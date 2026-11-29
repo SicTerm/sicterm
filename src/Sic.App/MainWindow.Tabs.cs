@@ -300,6 +300,8 @@ internal sealed partial class MainWindow
         var editor = InlineRename.Editor(_theme, TabLabel(host.Saved), TabContentHeight, 13, 280, "Tab name", (commit, refocus) => EndRenameAsync(host, commit, refocus));
         // Set before selecting: selecting a tab normally hands focus to its terminal, and OnTabSelected skips that while a rename is open.
         host.Editor = editor;
+        // Nor may a focus still waiting for a pane to load (SessionPane.FocusInput) take the keyboard from the editor later.
+        foreach (var pane in host.Panes) pane.CancelFocus();
         _tabs.SelectedItem = host.Item;
         Grid.SetColumn(editor, 2);
         host.Title.Visibility = Visibility.Collapsed;

@@ -174,6 +174,7 @@ internal sealed class PaneCanvas : Panel
         var focused = zoomed.HoldsFocus();
         Children.Remove(zoomed);
         Children.Insert(Children.IndexOf(_dropMark), zoomed);
+        // The pane reads as not loaded until it has loaded again, so the focus waits for that (SessionPane.FocusInput).
         if (focused) zoomed.FocusInput();
     }
 

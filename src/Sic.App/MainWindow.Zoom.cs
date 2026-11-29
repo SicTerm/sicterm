@@ -51,7 +51,7 @@ internal sealed partial class MainWindow
         ApplyZoom(host, animate: PanelSlides);
         var focus = pane ?? FocusedPane(host);
         SetActivePane(focus);
-        if (focus.IsRunning && ReferenceEquals(host, SelectedHost)) focus.FocusInput();
+        if (ReferenceEquals(host, SelectedHost)) focus.FocusInput();
         if (_started && !_closing) SaveLayout();
     }
 

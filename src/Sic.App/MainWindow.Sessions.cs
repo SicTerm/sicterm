@@ -229,6 +229,7 @@ internal sealed partial class MainWindow
         pane.MoveOutRequested += source => { try { MovePaneToNewTab(source); } catch (Exception exception) { ShowError(exception.Message); } };
         pane.ZoomRequested += source => { if (HostOf(source) is { } owner) SetZoomOn(owner.Content.Zoomed != source.Descriptor.Id, owner, source); };
         pane.MoveRequested += BeginPaneDrag;
+        pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
         pane.CloseRequested += async closing => { if (HostOf(closing) is { } owner) await ClosePaneAsync(owner, closing); };
         pane.Shortcut += async name => await HandleShortcutAsync(name);
         pane.ProgramCopied += NoteProgramCopy;

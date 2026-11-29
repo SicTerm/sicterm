@@ -976,6 +976,8 @@ internal sealed partial class MainWindow
             await ExpectAsync("Alt+Up from a placeholder to the strip", () => upFromPlaceholder && StripFocus() == focusCheckHost.Item);
             var movedLeft = MoveFocus(PaneDirection.Left);
             await ExpectAsync("Alt+Left on the strip back to the six panes, the keyboard kept on the strip", () => movedLeft && SelectedHost == shellHost && StripFocus() == shellHost.Item);
+            // With the keyboard on the strip, the active pane's border is faint, so it does not read as where typing goes.
+            await ExpectAsync("the active pane's border faint while the keyboard is on the strip", () => _activePane is { RingFaint: true });
             // F2 there (what its accelerator calls) renames the tab with the focus, though the tab is split.
             RenameFocused();
             await ExpectAsync("F2 on the strip renaming the focused tab", () => shellHost.Editor is not null && shellHost.Panes.All(item => item.Editor is null));
@@ -983,12 +985,16 @@ internal sealed partial class MainWindow
             shellHost.Item.Focus(FocusState.Keyboard);
             var backIn = MoveFocus(PaneDirection.Down);
             await ExpectAsync("Alt+Down back into the pane last focused, the second", () => backIn && _activePane == paneB && paneB.Terminal!.HasFocus);
+            await ExpectAsync("the border at full strength again with the keyboard back in the pane", () => !paneB.RingFaint);
             // The check tab is the last, and earlier checks may have left tabs before the six-pane one.
             var checkNumber = Math.Min(9, _tabs.TabItems.IndexOf(focusCheckHost.Item) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             var altDigitTaken = await paneB.Terminal!.PressKeyAsync(checkNumber, alt: true, code: "Digit" + checkNumber);
-            await ExpectAsync($"Alt+{checkNumber} from a terminal to the check tab", () => altDigitTaken && SelectedHost == focusCheckHost);
+            // The check tab's pane is not started: its placeholder takes the keyboard, so Alt+Arrow goes on between panes, not along the strip.
+            await ExpectAsync($"Alt+{checkNumber} from a terminal to the check tab, the keyboard in its placeholder", () => altDigitTaken && SelectedHost == focusCheckHost && focusCheckHost.Panes[0].HoldsFocus());
             if (await paneB.Terminal!.PressKeyAsync("1", alt: true, code: "Numpad1")) stripMisses.Add("Alt with the keypad's 1 was taken");
-            _tabs.SelectedItem = shellHost.Item;
+            // Chosen by its place on the strip, as Ctrl+1…9 does, the six panes' tab gives the keyboard to its running pane.
+            _tabs.SelectedIndex = _tabs.TabItems.IndexOf(shellHost.Item);
+            await ExpectAsync("a tab chosen by its number with the keyboard in its running pane", () => SelectedHost == shellHost && _activePane == paneB && paneB.Terminal!.HasFocus && !paneB.RingFaint);
             await CloseTabAsync(focusCheckHost.Item);
             var paneFocusMoved = focusMisses.Count == 0 && tabRemembersPane && stripMisses.Count == 0;
             if (!paneFocusMoved)
@@ -1207,6 +1213,22 @@ internal sealed partial class MainWindow
                 if (!ZoomedLast(zoomTab) || !zoomRight.Terminal!.HasFocus) zoomMisses.Add($"trip {trip}: after Ctrl+Tab the card's pane was not last among the children ({ZoomedLast(zoomTab)}) or had no keyboard ({zoomRight.Terminal!.HasFocus})");
                 await CaptureWindowAsync(Path.Combine(data, $"zoom-tab-{trip}.png"));
             }
+            // Chosen by its place on the strip, as Ctrl+1…9 does, with the zoom on: a tab not shown since the zoom came on zooms its
+            // focused pane as it is shown, which takes the pane out of the canvas's children and puts it back, and the keyboard must
+            // still end in it. Once with a running pane, once with a tab whose panes are not started (the placeholder's first control).
+            SetZoomOn(false, zoomTab, zoomRight);
+            SetZoomOn(true, zoomTab, zoomRight);
+            await EventuallyAsync(() => !zoomTab.Content.ZoomMoving);
+            _tabs.SelectedIndex = _tabs.TabItems.IndexOf(shellHost.Item);
+            if (!await EventuallyAsync(() => SelectedHost == shellHost && shellHost.Content.Zoomed == pane.Descriptor.Id && pane.Terminal!.HasFocus) || !ZoomedLast(shellHost))
+                zoomMisses.Add($"a tab chosen by its number with the zoom on did not end with the keyboard in its card (zoomed={shellHost.Content.Zoomed} focus={pane.Terminal!.HasFocus} last={ZoomedLast(shellHost)})");
+            var lateA = ZoomPane(6);
+            var lateTab = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), lateA.Title, [lateA, ZoomPane(7)]), select: false, at: _tabs.TabItems.IndexOf(shellHost.Item) + 1);
+            _tabs.SelectedIndex = _tabs.TabItems.IndexOf(lateTab.Item);
+            var lateFocused = FocusedPane(lateTab);
+            if (!await EventuallyAsync(() => SelectedHost == lateTab && lateTab.Content.Zoomed == lateFocused.Descriptor.Id && lateFocused.HoldsFocus()) || !ZoomedLast(lateTab))
+                zoomMisses.Add($"a tab of panes not started, chosen by its number with the zoom on, did not end with the keyboard in its card (zoomed={lateTab.Content.Zoomed} focus={lateFocused.HoldsFocus()} last={ZoomedLast(lateTab)})");
+            await CloseTabAsync(lateTab.Item);
             _tabs.SelectedItem = shellHost.Item;
             await EventuallyAsync(() => _activePane == pane);
             var zoomD = AddPane(shellHost, ZoomPane(4), zoomC, PaneSplit.Rows);
@@ -1266,10 +1288,11 @@ internal sealed partial class MainWindow
             // under, and not on the pane. Closed again, the tab is back to one pane.
             var olderConversation = _catalog.Get("claude:" + SmokeOlderSessionId) ?? throw new InvalidOperationException("The older fixture is not in the catalog.");
             SetActivePane(pane);
+            // The split's direction follows the pane's shape, so the retile after the zoom's panes closed must have been laid out.
+            shellHost.Content.UpdateLayout();
             var linkedPane = await OpenConversationAsync(olderConversation, split: true) ?? throw new InvalidOperationException("The older fixture did not open in a split.");
             var linkedPlaced = shellHost.Panes.Count == 2 && shellHost.Panes[1] == linkedPane && linkedPane.Terminal is null && PanesTiled(shellHost)
-                && shellHost.Content.Arrangement?.Panes[1].Rect.X > 0 && shellHost.Content.Arrangement?.Panes[1].Rect.Y == 0;
-            await RenamePaneAsync(linkedPane, " Older notes ");
+                && shellHost.Content.Arrangement?.Panes[1].Rect.X > 0 && shellHost.Content.Arrangement?.Panes[1].Rect.Y == 0;            await RenamePaneAsync(linkedPane, " Older notes ");
             await RefreshHistoryAsync();
             _search.Text = "older notes"; await SearchAsync();
             var linkedNamed = _preferences.ConversationNames.GetValueOrDefault("claude:" + SmokeOlderSessionId) == "Older notes" && linkedPane.Descriptor.CustomTitle is null

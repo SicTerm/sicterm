@@ -34,9 +34,13 @@ internal sealed partial class MainWindow
         var pane = host is { Panes.Count: > 0 } ? FocusedPane(host) : null;
         SetActivePane(pane);
         // A tab chosen on the tab strip from the keyboard keeps the keyboard there, for the next Alt+Left or Alt+Right; a click,
-        // a shortcut or a new tab gives it to the pane.
-        var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item);
-        if (pane is { IsRunning: true } && host?.Editor is null && !onStrip) pane.FocusInput();
+        // a shortcut or a new tab gives it to the pane, running or not (a placeholder's first control, so Enter starts it). The
+        // TabView itself moves the keyboard to the new tab when the old tab's content had it: the content leaves the window, the
+        // focus falls back to the strip's first stop and the TabView puts it on the tab, in Keyboard state after a key. That is
+        // not the strip chosen from the keyboard; only moves that began on the strip are (_focusMovesBeganOnStrip).
+        var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item)
+            && _focusMovesBeganOnStrip;
+        if (pane is not null && host?.Editor is null && !onStrip) pane.FocusInput();
         if (_started && !_closing) SaveLayout();
     }
 
@@ -70,12 +74,68 @@ internal sealed partial class MainWindow
         RefreshActiveRing();
     }
 
-    /// <summary>Draws the active pane's border in a tab of two or more panes, on a zoomed pane's card, or in any tab while the width is being set.</summary>
+    /// <summary>
+    /// Draws the active pane's border in a tab of two or more panes, on a zoomed pane's card, or in any tab while the width is
+    /// being set; faint while the keyboard is on the tab strip, where typing does not reach the pane (<see cref="KeyboardOnStrip"/>).
+    /// </summary>
     private void RefreshActiveRing()
     {
         if (_activePane is not { } pane) return;
         var host = _open.Values.FirstOrDefault(item => item.Panes.Contains(pane));
-        pane.SetActive(host is not null && (host.Panes.Count > 1 || host.Content.Zoomed is not null || _paneBorderPreview));
+        pane.SetActive(host is not null && (host.Panes.Count > 1 || host.Content.Zoomed is not null || _paneBorderPreview), faint: !_paneBorderPreview && KeyboardOnStrip());
+    }
+
+    private bool _ringRefreshQueued;
+
+    // The keyboard focus's moves in one pass of the UI thread (a key and all it sets off, a tab switch with the TabView's own
+    // moves among them), from FocusManager.GettingFocus, which is raised before each move and in step with it: whether the
+    // first of them began on the tab strip.
+    private bool _focusMovesBeganOnStrip, _focusMovesOpen;
+
+    private void FocusMoving(GettingFocusEventArgs args)
+    {
+        if (_focusMovesOpen) return;
+        _focusMovesOpen = true;
+        _focusMovesBeganOnStrip = OnStrip(args.OldFocusedElement);
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _focusMovesOpen = false)) _focusMovesOpen = false;
+    }
+
+    /// <summary>The keyboard focus moved: the border is drawn again once the move has settled, so a focus passing through the strip does not flicker it.</summary>
+    private void FocusMoved()
+    {
+        // Closing, the panes going take the focus with them; the window may be gone by the time a refresh would run.
+        if (_ringRefreshQueued || _closing) return;
+        _ringRefreshQueued = true;
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { _ringRefreshQueued = false; if (!_closing) RefreshActiveRing(); })) _ringRefreshQueued = false;
+    }
+
+    /// <summary>Whether the keyboard focus is on the tab strip (a tab, its close button, the new-tab button) rather than in a pane.</summary>
+    private bool KeyboardOnStrip() => _root.XamlRoot is { } root && OnStrip(FocusManager.GetFocusedElement(root) as DependencyObject);
+
+    /// <summary>
+    /// Whether the keyboard is held outside the panes and the tab strip: a setting, the search box, a dialog or a menu. Not when
+    /// nothing has it, or the strip, where it falls when a tab's content leaves the window: a focus a pane waits to take then is
+    /// still wanted (SessionPane.FocusInput).
+    /// </summary>
+    private bool KeyboardHeldOutsidePanes()
+    {
+        if (_root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Control focused || focused is ScrollViewer) return false;
+        for (var element = (DependencyObject)focused; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+            if (element is SessionPane || ReferenceEquals(element, _tabs)) return false;
+        // Under the window's root, or in a popup of its own (a dialog, a menu); an element taken out of the window has no root.
+        return focused.XamlRoot is not null;
+    }
+
+    /// <summary>Whether <paramref name="focused"/> is on the tab strip: inside the TabView and not inside a pane.</summary>
+    private bool OnStrip(DependencyObject? focused)
+    {
+        if (focused is not UIElement) return false;
+        for (var element = focused; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
+        {
+            if (element is SessionPane) return false;
+            if (ReferenceEquals(element, _tabs)) return true;
+        }
+        return false;
     }
 
     /// <summary>The side of the panes the tab strip lies on: above the top row, or below the bottom row with the tabs at the bottom (Settings → Tab bar).</summary>

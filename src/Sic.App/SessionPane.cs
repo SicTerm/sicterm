@@ -486,6 +486,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         var editor = InlineRename.Editor(_theme, Label, 22, 11, 320, "Pane name", EndRenameAsync);
         editor.HorizontalAlignment = HorizontalAlignment.Left;
         Editor = editor;
+        // A focus still waiting for the pane to load must not take the keyboard from the editor.
+        CancelFocus();
         _name.Visibility = _path.Visibility = Visibility.Collapsed;
         SetColumnSpan(editor, 2);
         _titleArea.Children.Add(editor);
@@ -519,8 +521,21 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         if (_splitButton.Flyout is MenuFlyout splits) splits.Placement = bottom ? FlyoutPlacementMode.Top : FlyoutPlacementMode.Bottom;
     }
 
-    /// <summary>Draws the border, <see cref="RingWidth"/> wide in <see cref="RingColor"/> or the theme's accent, that marks the pane receiving keyboard input.</summary>
-    internal void SetActive(bool active) => _ring.Color = active ? RingColor ?? _theme.Accent.Color : Microsoft.UI.Colors.Transparent;
+    /// <summary>
+    /// Draws the border, <see cref="RingWidth"/> wide in <see cref="RingColor"/> or the theme's accent, that marks the pane
+    /// receiving keyboard input; <paramref name="faint"/> draws it at a third of its strength, for a pane that keeps its place as
+    /// the active one while the keyboard is elsewhere (the tab strip).
+    /// </summary>
+    internal void SetActive(bool active, bool faint = false)
+    {
+        _ring.Color = active ? RingColor ?? _theme.Accent.Color : Microsoft.UI.Colors.Transparent;
+        _ringLine.Opacity = active && faint ? FaintRing : 1;
+    }
+
+    private const double FaintRing = 0.35;
+
+    /// <summary>Whether the border is drawn faint (<see cref="SetActive"/>), for verification.</summary>
+    internal bool RingFaint => _ringLine.Opacity < 1;
 
     /// <summary>The border's color when one is chosen (Settings → Session Indicator Color); null for the theme's accent. Shown by the next <see cref="SetActive"/>.</summary>
     internal Windows.UI.Color? RingColor { get; set; }
@@ -648,8 +663,18 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// </summary>
     private void FocusWhenLoaded(object sender, RoutedEventArgs args)
     {
-        if (_focusWanted) DispatcherQueue.TryEnqueue(() => { if (_focusWanted) FocusInput(); });
+        if (!_focusWanted) return;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_focusWanted) return;
+            // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it.
+            if (KeyboardHeldElsewhere?.Invoke() == true) { _focusWanted = false; return; }
+            FocusInput();
+        });
     }
+
+    /// <summary>Whether the keyboard is held outside the panes and the tab strip, by something given it on purpose (MainWindow.Focus.cs): a focus waiting for the pane to load then gives way.</summary>
+    internal Func<bool>? KeyboardHeldElsewhere { get; set; }
 
     /// <summary>The warning the placeholder shows, null when none, for verification.</summary>
     internal string? PreviewWarning { get; private set; }
