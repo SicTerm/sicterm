@@ -2,9 +2,10 @@
 param(
     # The release's version: the file goes to v<Version>/ in the bucket.
     [Parameter(Mandatory)] [string]$Version,
-    # The signed SicTerm-win-Setup.exe to publish.
+    # The signed SicTerm-win-Setup.exe to publish. Not read with -CheckOnly.
     [Parameter(Mandatory)] [string]$Setup,
-    # Only check that the credentials are set; Build-Release.ps1 does this before the build, so a missing one stops it early.
+    # Only check, without uploading, that the token is set and R2 accepts it, and that v<Version> holds no file yet.
+    # Build-Release.ps1 does this before the build, so a missing or refused token, or a version already used, stops it early.
     [switch]$CheckOnly
 )
 <#
@@ -23,6 +24,9 @@ the bucket in three environment variables, kept out of the repository and out of
 
 Create the token in Cloudflare (R2 → Manage API tokens) with Object Read & Write on the sicterm-downloads bucket only. After the
 upload the file is downloaded from its public address, which must answer without a redirect, and its SHA-256 compared with Setup's.
+
+-CheckOnly uploads nothing: it asks R2 for v<version>'s file, so a token R2 refuses, or a version that already holds a file,
+stops before the build. It does not read Setup, so Build-Release.ps1 passes '.' for it.
 #>
 $ErrorActionPreference = 'Stop'
 $bucket = 'sicterm-downloads'
@@ -32,12 +36,9 @@ $missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable(
 if ($missing) { throw "Publishing to download.sicterm.app needs an R2 API token in $($missing -join ', '). See scripts\Publish-Download.ps1." }
 $curl = Join-Path $env:SystemRoot 'System32\curl.exe'
 if (-not (Test-Path -LiteralPath $curl)) { throw "Windows' curl.exe is not at $curl." }
-if ($CheckOnly) { return }
 
-$Setup = (Resolve-Path -LiteralPath $Setup).Path
 $key = "v$Version/SicTerm-win-Setup.exe"
 $public = "$publicBase/$key"
-$hash = (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash
 
 # The credentials reach curl through its standard input as a config file, never as an argument another process could read.
 $endpoint = "https://$($env:SICTERM_R2_ACCOUNT_ID).r2.cloudflarestorage.com/$bucket/$key"
@@ -49,8 +50,9 @@ function Get-StoredETag {
     $answer = $credentials | & $curl --silent --show-error --config - --aws-sigv4 'aws:amz:auto:s3' --head --output NUL `
         --dump-header - --write-out '%{http_code}' $endpoint
     if ($LASTEXITCODE -ne 0) { throw "Asking R2 for $key failed (curl exit code $LASTEXITCODE)." }
-    $code = $answer[-1]
+    $code = @($answer)[-1]
     if ($code -eq '404') { return $null }
+    if ($code -in '401', '403') { throw "R2 refused the token in SICTERM_R2_ACCESS_KEY_ID and SICTERM_R2_SECRET_ACCESS_KEY (HTTP $code for $key)." }
     if ($code -ne '200') { throw "R2 answered HTTP $code for $key." }
     ($answer | Where-Object { $_ -match '^etag:\s*"?([^"\s]+)' } | ForEach-Object { $Matches[1] } | Select-Object -First 1)
 }
@@ -71,6 +73,15 @@ function Get-PublicHash {
 }
 
 $stored = Get-StoredETag
+if ($CheckOnly) {
+    # Before a build: a rebuilt Setup is signed again, so it never matches a file already there.
+    if ($stored) { throw "$public already holds a file. A Store submission may point at it, so it is never replaced; release under a new version." }
+    Write-Host "R2 accepts the token, and $key is free."
+    return
+}
+
+$Setup = (Resolve-Path -LiteralPath $Setup).Path
+$hash = (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash
 if ($stored) {
     # A single upload's ETag is the file's MD5; one uploaded in parts (from the dashboard, say) has a -<parts> suffix, and is
     # compared by downloading it instead, which is safe now that it is known to be there.

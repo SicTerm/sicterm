@@ -107,19 +107,26 @@ if ($LASTEXITCODE -ne 0 -or -not $token) { throw "The GitHub CLI has no login fo
 $env:GH_TOKEN = $token
 try {
     $title = "New version: $id version $Version"
+    # Each step's exit code is checked, so a failure is named where it happens rather than surfacing at the branch.
     $open = gh pr list --repo microsoft/winget-pkgs --state open --search "$id $Version in:title" --json url --jq '.[0].url'
+    if ($LASTEXITCODE -ne 0) { throw "Looking for an open pull request for $id $Version in microsoft/winget-pkgs failed (gh exit code $LASTEXITCODE)." }
     if ($open) { Write-Host "A pull request for $id $Version is already open: $open"; return $open }
     $fork = "$Account/winget-pkgs"
     gh repo fork microsoft/winget-pkgs --clone=false 2>&1 | Out-Null
     gh api -X POST "repos/$fork/merge-upstream" -f branch=master | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "Bringing $fork up to date with microsoft/winget-pkgs (merge-upstream) failed (gh exit code $LASTEXITCODE)." }
     $base = gh api "repos/$fork/git/ref/heads/master" --jq .object.sha
+    if ($LASTEXITCODE -ne 0 -or -not $base) { throw "Reading the master branch of $fork failed (gh exit code $LASTEXITCODE)." }
     $tree = gh api "repos/$fork/git/commits/$base" --jq .tree.sha
+    if ($LASTEXITCODE -ne 0 -or -not $tree) { throw "Reading the tree of $fork's master commit $base failed (gh exit code $LASTEXITCODE)." }
     $path = "manifests/s/SicTerm/SicTerm/$Version"
     $treeFile = Join-Path $folder 'tree.json'
     @{ base_tree = $tree; tree = @($files.Keys | ForEach-Object { @{ path = "$path/$_"; mode = '100644'; type = 'blob'; content = $files[$_].Replace("`r`n", "`n") } }) } |
         ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $treeFile -Encoding utf8NoBOM
     $newTree = gh api "repos/$fork/git/trees" --input $treeFile --jq .sha
+    if ($LASTEXITCODE -ne 0 -or -not $newTree) { throw "Creating the tree with the manifests in $fork failed (gh exit code $LASTEXITCODE)." }
     $commit = gh api "repos/$fork/git/commits" -f message=$title -f tree=$newTree -f "parents[]=$base" --jq .sha
+    if ($LASTEXITCODE -ne 0 -or -not $commit) { throw "Creating the commit with the manifests in $fork failed (gh exit code $LASTEXITCODE)." }
     $branch = "$id-$Version"
     gh api "repos/$fork/git/refs" -f ref="refs/heads/$branch" -f sha=$commit | Out-Null
     if ($LASTEXITCODE -ne 0) { throw "Creating the branch $branch in $fork failed; it may already exist." }

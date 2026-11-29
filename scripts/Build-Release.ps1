@@ -43,12 +43,15 @@ id's packages is refused before the build; move them to a folder of their own, s
 
 -Upload creates the GitHub release v<version> in the repository and attaches those files. It needs a clean working
 tree whose commit is on origin, so the tag names the code the release was built from, and the personal account's login in
-the GitHub CLI (gh auth login as chris-luton); its token goes to vpk and is never printed. Before the GitHub release, it
-publishes Setup to https://download.sicterm.app/v<version>/SicTerm-win-Setup.exe with scripts\Publish-Download.ps1, the address
-a Microsoft Store submission takes; that needs the R2 API token Publish-Download.ps1 describes, checked before the build.
+the GitHub CLI (gh auth login as chris-luton); its token goes to vpk and is never printed. After the GitHub release, it
+publishes the same Setup to https://download.sicterm.app/v<version>/SicTerm-win-Setup.exe with scripts\Publish-Download.ps1, the
+address a Microsoft Store submission takes; that needs the R2 API token Publish-Download.ps1 describes, which R2 is asked to
+accept before the build, when v<version> must also hold no file yet. GitHub comes first because R2 never replaces a file and a
+rebuild signs again: a failed GitHub upload leaves nothing on R2, and a failed R2 step leaves a Setup that
+Publish-Download.ps1 -Version <version> -Setup <path> publishes by itself, the command the failure names.
 
--Winget, with -Upload, then opens the winget pull request for the version with scripts\New-WingetPullRequest.ps1. Each release
-still needs a Store submission in Partner Center, with the download.sicterm.app address the build prints.
+-Winget, with -Upload, then opens the winget pull request for the version with scripts\New-WingetPullRequest.ps1, after the R2
+step. Each release still needs a Store submission in Partner Center, with the download.sicterm.app address the build prints.
 #>
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -96,12 +99,18 @@ try {
 
     if ($Upload) {
         $setup = Join-Path $OutputDir "$packageId-win-Setup.exe"
-        $download = & (Join-Path $PSScriptRoot 'Publish-Download.ps1') -Version $Version -Setup $setup | Select-Object -Last 1
+        # GitHub before R2: R2 never replaces a file and a rebuild signs again, so R2 first would strand the version on a
+        # failed GitHub upload. In this order a failed R2 step is finished by publishing this same Setup again.
         $token = gh auth token --hostname github.com --user $account 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $token) { throw "The GitHub CLI has no login for $account. Run gh auth login and sign in as $account, then build again." }
         dotnet vpk upload github --outputDir $OutputDir --repoUrl $repositoryUrl --token $token --publish --releaseName "SicTerm $Version" --tag "v$Version" --targetCommitish $head | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "vpk upload failed (exit code $LASTEXITCODE)." }
         "Released SicTerm $Version as $repositoryUrl/releases/tag/v$Version"
+        try { $download = & (Join-Path $PSScriptRoot 'Publish-Download.ps1') -Version $Version -Setup $setup | Select-Object -Last 1 }
+        catch {
+            $then = if ($Winget) { ", then scripts\New-WingetPullRequest.ps1 -Version $Version -Setup `"$setup`"" } else { '' }
+            throw "SicTerm $Version is released on GitHub, but publishing Setup to download.sicterm.app failed: $($_.Exception.Message) Publish the same Setup with scripts\Publish-Download.ps1 -Version $Version -Setup `"$setup`"$then. Do not build again: a rebuild is signed again and differs from the GitHub release's Setup."
+        }
         if ($Winget) { & (Join-Path $PSScriptRoot 'New-WingetPullRequest.ps1') -Version $Version -Setup $setup -Account $account | Select-Object -Last 1 | ForEach-Object { "winget: $_" } }
         "Microsoft Store: in Partner Center, start a new submission and set the package URL to $download (silent switch --silent)."
     }
