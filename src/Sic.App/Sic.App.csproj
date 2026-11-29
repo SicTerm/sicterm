@@ -18,7 +18,7 @@
     <PublishReadyToRun>true</PublishReadyToRun>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\brand\sic.ico</ApplicationIcon>
-    <Version>0.9.63</Version>
+    <Version>0.9.64</Version>
     <Product>SicTerm</Product>
     <AssemblyTitle>SicTerm</AssemblyTitle>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
