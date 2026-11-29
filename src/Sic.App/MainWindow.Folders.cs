@@ -415,7 +415,8 @@ internal sealed partial class MainWindow
     /// Adds the folders the history says are used most (<see cref="AutoPins"/>) to the list, after those there are, and remembers
     /// each in <see cref="AppPreferences.AutoPinnedFolders"/> so a folder removed since is not added again. The catalog is read and
     /// each folder checked off the UI thread, since a folder on a network or WSL path can take seconds to answer. The smoke passes
-    /// its own <paramref name="activity"/>. Returns the folders added.
+    /// its own <paramref name="activity"/>. Returns the folders added. The smoke is its only caller since November 27, 2026, when
+    /// Add folders took over offering these folders (MainWindow.FolderWizard.cs); it checks the rule they are chosen by.
     /// </summary>
     internal async Task<IReadOnlyList<string>> AddFoldersFromHistoryAsync(IReadOnlyList<(string? Folder, DateTimeOffset UpdatedAt)>? activity = null, bool quiet = false)
     {
@@ -443,15 +444,6 @@ internal sealed partial class MainWindow
                     ? $"A folder is offered once it has {AutoPins.MinConversations} conversations in {AutoPins.Window.Days} days, and once only: a folder removed stays removed."
                     : string.Join(", ", chosen.Select(Paths.Leaf)) + ", each a workspace of its name. A folder removed stays removed.");
         return chosen;
-    }
-
-    /// <summary>After each history refresh that read an agent: the home screen's Folders card in step with it.</summary>
-    private Task FirstSuggestionsAsync()
-    {
-        // It added the folders used most by itself until November 27, 2026: Add folders now offers them, ticked, and the person
-        // decides (Chris). The home screen's Folders card waits for the history, which this follows.
-        RefreshFoldersCard();
-        return Task.CompletedTask;
     }
 
     /// <summary>

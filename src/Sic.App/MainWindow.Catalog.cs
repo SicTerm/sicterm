@@ -745,10 +745,11 @@ internal sealed partial class MainWindow
                 Notify(InfoBarSeverity.Warning, result.Failed == 1 ? "One history file was skipped" : result.Failed + " history files were skipped",
                     string.Join("\n", result.Warnings.Take(8).Select(ShortenWarning)) + (result.Failed > 8 ? "\n" + (result.Failed - 8) + " more not shown." : "") + "\nThe original files were not changed.");
             NoteUnlistedSessions(result.Unlisted ?? [], noticed: result.Failed == 0);
-            // The first Pin common folders waits for a refresh that read an agent: on a first run the agents are undecided until
+            // The home screen's Folders card waits for a refresh that read an agent: on a first run the agents are undecided until
             // detection answers, so the refresh started beside it reads none and imports nothing, and the one detection then
-            // starts has them. The welcome's card learns the facts the same way (MainWindow.Welcome.cs).
-            if (definitions.Length > 0) { _refreshesWithAgents++; await FirstSuggestionsAsync(); }
+            // starts has them. The welcome's card learns the facts the same way (MainWindow.Welcome.cs). Until November 27, 2026
+            // the folders used most were added here by themselves; Add folders now offers them, ticked, and the person decides (Chris).
+            if (definitions.Length > 0) { _refreshesWithAgents++; RefreshFoldersCard(); }
             SendWelcomeContext();
             return true;
         }
@@ -1232,7 +1233,8 @@ internal sealed partial class MainWindow
     /// which is how Add folder came to answer "That did not work" on an installed copy (October 1, 2026). With <paramref name="start"/>
     /// the picker opens in that folder, or the nearest folder above it that exists, so a subfolder of the folder a session was
     /// about to start in is one click away (the New session dialog's Browse; asked for by Chris on November 8, 2026); without, where
-    /// Windows last left it.
+    /// Windows last left it. Opened over a focused terminal (its WebView2), the picker took the window down with a fail-fast
+    /// (0xC0000409; Chris, November 9, 2026), so whatever opens it holds the focus itself, as a button does.
     /// </summary>
     private async Task<string?> PickFolderAsync(string? start = null)
     {

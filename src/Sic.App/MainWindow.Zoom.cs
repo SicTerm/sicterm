@@ -57,7 +57,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Shows the tab as its saved zoom says, the card where <see cref="ZoomCard"/> puts it, and tells the panes whether they are
+    /// Shows the tab as its saved zoom says, the card the chosen share of the terminal area (<see cref="PaneZoom.Card"/>, which the canvas makes again at each new size), and tells the panes whether they are
     /// zoomed (their menu's item reads so). A tab of one pane keeps its zoom but shows no card (<see cref="PaneZoom.ShowsCard"/>):
     /// its pane stays at its full size, and takes the card once a second pane joins.
     /// </summary>
@@ -66,7 +66,7 @@ internal sealed partial class MainWindow
         var zoomed = host.Saved.Zoomed is { } id && host.Panes.Any(pane => pane.Descriptor.Id == id) ? id : null;
         foreach (var pane in host.Panes) pane.IsZoomed = pane.Descriptor.Id == zoomed;
         var card = PaneZoom.ShowsCard(host.Panes.Count) ? zoomed : null;
-        host.Content.Zoom(card, card is null ? default : ZoomCard(host.Content), animate && ReferenceEquals(host, SelectedHost));
+        host.Content.Zoom(card, _preferences.PaneZoomPercent, animate && ReferenceEquals(host, SelectedHost));
         RefreshActiveRing();
     }
 
@@ -82,17 +82,6 @@ internal sealed partial class MainWindow
             host.Item.Tag = host.Saved;
         }
         ApplyZoom(host);
-    }
-
-    /// <summary>The zoomed pane's card in <paramref name="canvas"/>'s pixels: the chosen share of the terminal area, centred in it.</summary>
-    private PaneRect ZoomCard(PaneCanvas canvas) => PaneZoom.Card(new PaneRect(0, 0, canvas.ActualWidth, canvas.ActualHeight), _preferences.PaneZoomPercent);
-
-    /// <summary>After every layout of the window: the showing tab's card follows the terminal area, which resizes with the window, the panel and the sidebar. Laid out again only when the card has changed.</summary>
-    private void FollowZoomFrame()
-    {
-        if (SelectedHost is not { Content: { Zoomed: { } zoomed } canvas }) return;
-        var card = ZoomCard(canvas);
-        if (card != canvas.ZoomCard) canvas.Zoom(zoomed, card);
     }
 
     /// <summary>The keyboard moved to <paramref name="pane"/>: with the zoom on, the zoom goes with it.</summary>

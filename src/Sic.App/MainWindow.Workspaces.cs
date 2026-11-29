@@ -337,23 +337,6 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Add folder… in the Folders panel: a folder chosen in Windows' folder picker joins the list. Opened over a focused terminal
-    /// (its WebView2), the picker took the window down with a fail-fast (0xC0000409; Chris, November 9, 2026, from the indicator's list,
-    /// which offered it then), so whatever opens it holds the focus itself, as the panel's button does.
-    /// </summary>
-    private async Task AddFolderFromPickerAsync()
-    {
-        try
-        {
-            if (await PickFolderAsync() is not { } folder) return;
-            var was = IsFolder(folder);
-            AddFolder(folder);
-            NotifyBriefly(was ? "Already in Folders" : "Added to Folders", Paths.Leaf(folder));
-        }
-        catch (Exception exception) { ShowError(exception.Message); }
-    }
-
-    /// <summary>
     /// Takes a folder out of the Folders list. Its tabs stay open and go where the rule now puts them, the folder above or Scratch,
     /// and the strip follows them when the folder's workspace was showing. Its fold, its tree and its workspace go; its emoji,
     /// color and sound stay in the file for the day it is listed again.

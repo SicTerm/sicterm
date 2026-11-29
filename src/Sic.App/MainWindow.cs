@@ -344,12 +344,9 @@ internal sealed partial class MainWindow : Window
         // The unseen emoji box, for the Emoji… item on a folder's menu in either panel (docs/decisions/folder-emoji.md): under the root, so it is there whichever panel shows.
         _root.Children.Add(BuildFolderEmojiBox());
         var status = BuildStatusBar(); Grid.SetRow(status, 1); _root.Children.Add(status);
-        // The zoomed pane's card follows the terminal area as it resizes (MainWindow.Zoom.cs).
-        _root.LayoutUpdated += (_, _) => FollowZoomFrame();
         // Where the keyboard went, for a tab switch to read, and the active pane's border faint while it is on the tab strip (MainWindow.Focus.cs).
         FocusManager.GettingFocus += (_, args) => FocusMoving(args);
         FocusManager.GotFocus += (_, _) => FocusMoved();
-        // A move or resize may put the window on another display, or at another scaling: the Screen frame reads the work area again.
         RegisterShortcuts();
         ApplySidebarSide();
         ApplyTabBarSide();

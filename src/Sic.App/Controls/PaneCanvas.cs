@@ -41,6 +41,9 @@ internal sealed class PaneCanvas : Panel
     private readonly Border _vacancy = new() { IsHitTestVisible = false, Background = new SolidColorBrush(Theme.Parse(Sic.Core.Appearance.ThemeCatalog.Terminal.Background)) };
     private string? _vacant;
     private string? _zoomed;
+    // The card's share of the canvas (Settings → Zoomed pane size), and the card it makes at the canvas's size, made again at
+    // each new size (Placements), so the card follows the window, the panel and the sidebar with no window-wide layout hook.
+    private int _zoomPercent;
     private PaneRect _zoomCard;
     // Over the tiled panes and the dividers: the dim, a pane on its way back from the card, the zoomed pane, and the drop mark above them all.
     private const int VacancyLayer = 1, DimLayer = 10, LeavingLayer = 11, ZoomedLayer = 12, DropLayer = 13;
@@ -102,16 +105,18 @@ internal sealed class PaneCanvas : Panel
     internal bool Dimmed => _dim.Visibility == Visibility.Visible;
 
     /// <summary>
-    /// Shows the pane <paramref name="pane"/> as a card at <paramref name="card"/> (the canvas's pixels; it may reach past the
-    /// canvas's edges), over the other panes, which stay tiled under a dim; null puts it back in its place. Only the arrangement
+    /// Shows the pane <paramref name="pane"/> as a card of <paramref name="percent"/> of the canvas, centred (<see cref="Sic.Core.Appearance.PaneZoom.Card"/>),
+    /// over the other panes, which stay tiled under a dim; null puts it back in its place. Only the arrangement
     /// changes: the pane stays a child of the canvas, so its terminal is resized and never reloaded. With <paramref name="animate"/>
     /// the card grows out of the pane's place, or shrinks back into it, and the dim fades, over <see cref="ZoomMotion"/>; a zoom
     /// moved to another pane does both at once. The task ends when the motion has, at once without one. A new card for the same
-    /// pane (the window resized) is never animated, and leaves a motion under way running.
+    /// pane (another size) is never animated, and leaves a motion under way running; a new size of the canvas makes the card
+    /// again by itself.
     /// </summary>
-    internal Task Zoom(string? pane, PaneRect card, bool animate = false)
+    internal Task Zoom(string? pane, int percent, bool animate = false)
     {
-        if (_zoomed == pane && (pane is null || _zoomCard == card)) return _zoomMoved?.Task ?? Task.CompletedTask;
+        if (_zoomed == pane && (pane is null || _zoomPercent == percent)) return _zoomMoved?.Task ?? Task.CompletedTask;
+        var card = Sic.Core.Appearance.PaneZoom.Card(new PaneRect(0, 0, ActualWidth, ActualHeight), percent);
         var leaving = _zoomed is not null && _zoomed != pane ? PaneById(_zoomed) : null;
         var arriving = pane is not null && pane != _zoomed ? PaneById(pane) : null;
         var wasZoomed = _zoomed is not null;
@@ -121,6 +126,7 @@ internal sealed class PaneCanvas : Panel
         if (leaving is not null || arriving is not null) FinishZoomMotion();
         if (leaving is not null) Canvas.SetZIndex(leaving, 0);
         _zoomed = pane;
+        _zoomPercent = percent;
         _zoomCard = card;
         // The place left empty: the zoomed pane's, or, zooming out, the one the pane is going back to until it gets there.
         _vacant = pane ?? leaving?.Descriptor.Id;
@@ -408,6 +414,7 @@ internal sealed class PaneCanvas : Panel
     {
         if (_placements is not null && _placedFor == (width, height)) return _placements;
         _arrangement = PaneLayout.Arrange(Tree, width, height, PaneSplitter.GrabSize);
+        if (_zoomed is not null) _zoomCard = Sic.Core.Appearance.PaneZoom.Card(new PaneRect(0, 0, width, height), _zoomPercent);
         var panes = Panes.ToDictionary(pane => pane.Descriptor.Id, StringComparer.Ordinal);
         var placements = new List<(UIElement, PaneRect)>(_arrangement.Panes.Count + _arrangement.Dividers.Count + 1);
         // The zoomed pane at its card; the others where the tree tiles them, under the dim, which covers the canvas.

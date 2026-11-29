@@ -234,7 +234,10 @@ public sealed class AppPreferences
     /// removed so a later run from the history does not add it again; cleaned as the folders are on load. The key keeps its old name.
     /// </summary>
     public List<string> AutoPinnedFolders { get; set; } = [];
-    /// <summary>Whether the first run of <see cref="AutoPins"/>, after the first history refresh, has happened; it runs once.</summary>
+    /// <summary>
+    /// Whether the first run of <see cref="AutoPins"/>, after the first history refresh, had happened. Not read since November 27,
+    /// 2026, when Add folders took over offering those folders; kept so settings files that have it load and keep it.
+    /// </summary>
     public bool AutoPinsDone { get; set; }
     /// <summary>
     /// The version of the welcome (the first-run film and card, docs/decisions/first-run.md) last shown on this PC; 0 before any.
