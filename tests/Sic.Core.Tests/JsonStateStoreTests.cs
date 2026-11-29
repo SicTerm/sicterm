@@ -87,7 +87,7 @@ public sealed class JsonStateStoreTests : IDisposable
         Assert.Equal((3L, 28L, "CloseAndMinimize"), (failure.Line, failure.Position, failure.Where));
         Assert.Equal("SicTerm could not read its settings file and did not start." + Environment.NewLine + Environment.NewLine
             + Path.GetFullPath(path) + Environment.NewLine
-            + "Line 3, position 28 (CloseAndMinimize): The JSON value could not be converted to System.String." + Environment.NewLine + Environment.NewLine
+            + "Line 3 (CloseAndMinimize): The JSON value could not be converted to System.String." + Environment.NewLine + Environment.NewLine
             + "The file has not been changed.", failure.Notice);
         Assert.Equal(text, File.ReadAllText(path));
     }

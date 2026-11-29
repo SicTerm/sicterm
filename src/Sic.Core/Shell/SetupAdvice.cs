@@ -116,7 +116,7 @@ public static class SetupCatalog
 
     /// <summary>The PowerShell card's arguments refused: <paramref name="argument"/> would take the hook SicTerm adds after them (<see cref="ShellStatus.TakesTheRest"/>).</summary>
     public static string ShellArgumentTakesTheRest(string argument) =>
-        "PowerShell tabs cannot take " + argument + ": it takes everything after it, and SicTerm adds its own command last.";
+        argument + " cannot be used here: SicTerm adds its own command last.";
 
     /// <summary>
     /// Node.js, for OpenCode, which has no Windows installer and installs through npm. Not a row of its own: OpenCode's popup leads

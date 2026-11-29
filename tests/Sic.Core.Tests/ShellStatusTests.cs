@@ -59,7 +59,7 @@ public sealed class ShellStatusTests(Xunit.Abstractions.ITestOutputHelper testOu
 
     [Fact]
     public void TakesTheRest_IsNamedInTheMessage() =>
-        Assert.Equal("PowerShell tabs cannot take -enc: it takes everything after it, and SicTerm adds its own command last.", SetupCatalog.ShellArgumentTakesTheRest("-enc"));
+        Assert.Equal("-enc cannot be used here: SicTerm adds its own command last.", SetupCatalog.ShellArgumentTakesTheRest("-enc"));
 
     /// <summary>
     /// A real shell, in both PowerShells: idle at the first prompt, working once Enter sends a command, and idle again when the

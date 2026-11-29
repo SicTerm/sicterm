@@ -105,7 +105,10 @@ internal sealed partial class MainWindow
             if (decided) host.Closing = true;
             else if (host.Panes.Any(pane => pane.IsRunning))
             {
-                var choice = await ChooseCloseAsync("Close this tab?", "An agent is still running in it. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
+                // An install's tab (MainWindow.Setup.cs) runs a PowerShell command, not an agent, until its shell is back at its prompt.
+                var installing = host.Panes.Any(pane => _installs.Any(install => install.Pane == pane && !install.Ended));
+                var choice = await ChooseCloseAsync("Close this tab?", installing ? "An install is still running in it. Closing the tab stops it."
+                    : "An agent is still running in it. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
                 if (choice == CloseChoice.Cancel) return;
                 // Decided: a Quit during the wait below saves the layout without this tab, as it would have been saved after it.
                 host.Closing = true;

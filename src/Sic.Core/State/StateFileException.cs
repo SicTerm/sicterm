@@ -36,7 +36,7 @@ public sealed class StateFileException(string filePath, string problem, long? li
 
     /// <summary>
     /// The message box's text: which file, where in it and what, and that it was not changed. For example: "SicTerm could not
-    /// read its settings file and did not start." then the path, then "Line 3, position 25 (CloseAndMinimize): The JSON value
+    /// read its settings file and did not start." then the path, then "Line 3 (CloseAndMinimize): The JSON value
     /// could not be converted to System.String." then "The file has not been changed."
     /// </summary>
     public string Notice
@@ -46,7 +46,7 @@ public sealed class StateFileException(string filePath, string problem, long? li
             var name = Path.GetFileName(FilePath);
             var kind = name.Equals("settings.json", StringComparison.OrdinalIgnoreCase) ? "settings file"
                 : name.Equals("layout.json", StringComparison.OrdinalIgnoreCase) ? "layout file" : "file " + name;
-            var at = Line is { } line ? "Line " + line + (Position is { } position ? ", position " + position : "") + (Where is { } where ? " (" + where + ")" : "") + ": " : "";
+            var at = Line is { } line ? "Line " + line + (Where is { } where ? " (" + where + ")" : "") + ": " : "";
             return "SicTerm could not read its " + kind + " and did not start." + Environment.NewLine + Environment.NewLine
                 + FilePath + Environment.NewLine + at + Problem + Environment.NewLine + Environment.NewLine
                 + "The file has not been changed.";

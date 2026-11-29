@@ -104,7 +104,7 @@ internal sealed partial class MainWindow
         var current = _activePane is { } active ? panes.FindIndex(entry => entry.Pane == active) : -1;
         if (WantedPanes.Next(panes.Select(entry => entry.Pane.PresenceState).ToList(), current) is not { } next)
         {
-            NotifyBriefly("No session waiting", "None needs attention, holds an unseen result or has failed.");
+            NotifyBriefly("No session waiting", "");
             return;
         }
         var (host, pane) = panes[next];

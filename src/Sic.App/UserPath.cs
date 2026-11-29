@@ -37,7 +37,7 @@ internal static class UserPath
         var raw = environment.GetValue("Path", null, RegistryValueOptions.DoNotExpandEnvironmentNames);
         if (raw is not null && environment.GetValueKind("Path") is not (RegistryValueKind.String or RegistryValueKind.ExpandString) and var held)
         {
-            leftAlone = "its Path is stored as " + held + ", not as text.";
+            leftAlone = "its value is a " + held + ", not text.";
             Diagnostics.Log("user path: not changed, " + leftAlone);
             return false;
         }
