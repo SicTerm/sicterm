@@ -101,8 +101,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         + "&font=" + Uri.EscapeDataString(FontFamily) + "&size=" + FontSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
-    /// The sides the page takes Alt+Arrow toward: those another pane of its tab lies on, and up, where the top row has the tab
-    /// strip above it. The rest reach the terminal. The page decides as the key comes in, so the sides are sent whenever they
+    /// The sides the page takes Alt+Arrow toward: those another pane of its tab lies on, never the tab strip's. The rest reach
+    /// the terminal. The page decides as the key comes in, so the sides are sent whenever they
     /// change and again once the page is ready.
     /// </summary>
     internal PaneNeighbors Neighbors

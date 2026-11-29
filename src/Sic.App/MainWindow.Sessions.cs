@@ -172,6 +172,8 @@ internal sealed partial class MainWindow
         var close = new MenuFlyoutItem { Text = "Close tab", Icon = new FontIcon { Glyph = "\uE711", FontFamily = Theme.Icons } };
         close.Click += async (_, _) => await CloseTabAsync(tab);
         menu.Items.Add(rename); menu.Items.Add(color); menu.Items.Add(splitRight); menu.Items.Add(splitDown); menu.Items.Add(evenItem); menu.Items.Add(moveOut); menu.Items.Add(duplicate); menu.Items.Add(resumeAll); menu.Items.Add(resumeHere); menu.Items.Add(consolidate); menu.Items.Add(new MenuFlyoutSeparator()); menu.Items.Add(closeOthers); menu.Items.Add(pinTab); menu.Items.Add(pinClose); menu.Items.Add(close);
+        // Opened with Ctrl+Shift+M, it hands the keyboard back to the tab's focused pane (MainWindow.Focus.cs).
+        menu.Closed += (_, _) => TabMenuClosed(host);
         tab.ContextFlyout = menu;
         tab.Content = content;
         _open.Add(tab, host);
@@ -270,17 +272,10 @@ internal sealed partial class MainWindow
             pane.CanSplit = host.Panes.Count < PaneLayout.MaxPanes;
             pane.CanMoveOut = host.Panes.Count > 1;
             pane.KeepEven = host.Saved.KeepEven == true;
-            // They change only with the tree.
-            pane.Neighbors = AltArrowSides(host.Saved.Layout!, pane.Descriptor.Id);
+            // The sides its terminal takes Alt+Arrow toward: those another pane lies on, never the tab strip's. They change only with the tree.
+            pane.Neighbors = PaneLayout.NeighborsOf(host.Saved.Layout!, pane.Descriptor.Id);
         }
     }
-
-    /// <summary>
-    /// The sides a pane's terminal takes Alt+Arrow toward: those another pane lies on, and always the strip's side, since the tab
-    /// strip lies beyond the top row, or beyond the bottom row with the tabs at the bottom (<see cref="StripSide"/>).
-    /// </summary>
-    private PaneNeighbors AltArrowSides(PaneNode tree, string pane) =>
-        TabsBottom ? PaneLayout.NeighborsOf(tree, pane) with { Down = true } : PaneLayout.NeighborsOf(tree, pane) with { Up = true };
 
     /// <summary>
     /// Adds a pane to a tab that has room for one, splitting <paramref name="after"/>'s room with it (to its right for columns,

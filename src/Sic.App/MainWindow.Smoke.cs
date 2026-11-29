@@ -926,7 +926,7 @@ internal sealed partial class MainWindow
                 try
                 {
                     if (_activePane != from) { focusMisses.Add($"{step} (the focus was on {_activePane?.NameText})"); return; }
-                    var sides = AltArrowSides(shellHost.Content.Tree, from.Descriptor.Id);
+                    var sides = PaneLayout.NeighborsOf(shellHost.Content.Tree, from.Descriptor.Id);
                     await WaitForAsync(async () => await from.Terminal!.ReadNeighborsAsync() == sides);
                     var taken = await from.Terminal!.PressKeyAsync(key, alt: true);
                     if (to is null) { if (taken || _activePane != from) focusMisses.Add(step); return; }
@@ -950,13 +950,16 @@ internal sealed partial class MainWindow
             var tabRemembersPane = true;
             try { await WaitForAsync(() => Task.FromResult(SelectedHost == shellHost && _activePane == paneF && paneF.Terminal!.HasFocus)); }
             catch (OperationCanceledException) { tabRemembersPane = false; }
-            // Alt+Up from the top row goes up to the tab strip: from the sixth pane up to the third, the second, then the tab. On
-            // the strip the window's Alt+Arrow keys (driven through what they call) show the tab beside with the keyboard kept on
-            // the strip, stop at its end, go into a tab (the check tab's placeholder gives its Start terminal button the keyboard),
-            // come back up from a placeholder, and go back into the six panes at the pane last focused there. Then Alt and the check
-            // tab's number from a terminal shows it, and Alt with the keypad's 1 is left to the terminal, for Windows' Alt codes.
+            // Alt+Arrow means panes and nothing else: from the sixth pane up to the third, the second, and Alt+Up from the top row
+            // then reaches the terminal, the keyboard left in the pane and the tab unchanged. With the keyboard put on the strip
+            // anyway (a click, Tab), the window's Alt+Arrow keys (driven through what they call) switch no tab and give it to the
+            // selected tab's focused pane, from the selected tab and from another one the arrow keys reached. Ctrl+Shift+M from a
+            // terminal opens the selected tab's menu at the tab with the keyboard in it, and closed it hands the keyboard back. Then
+            // Alt and the check tab's number from a terminal shows it, and Alt with the keypad's 1 is left to the terminal, for
+            // Windows' Alt codes.
             await PressAltArrowAsync(paneF, "ArrowUp", paneC);
             await PressAltArrowAsync(paneC, "ArrowUp", paneB);
+            await PressAltArrowAsync(paneB, "ArrowUp", null);
             var stripMisses = new List<string>();
             TabViewItem? StripFocus() => FocusManager.GetFocusedElement(_root.XamlRoot) is TabViewItem { FocusState: FocusState.Keyboard } item ? item : null;
             async Task ExpectAsync(string step, Func<bool> condition)
@@ -964,18 +967,10 @@ internal sealed partial class MainWindow
                 try { await WaitForAsync(() => Task.FromResult(condition())); }
                 catch (OperationCanceledException) { stripMisses.Add(step); }
             }
-            var upTaken = await paneB.Terminal!.PressKeyAsync("ArrowUp", alt: true);
-            await ExpectAsync("Alt+Up from the top row to the tab strip", () => upTaken && StripFocus() == shellHost.Item);
+            await ExpectAsync("Alt+Up from the top row leaving the keyboard in the pane and the tab unchanged", () => SelectedHost == shellHost && _activePane == paneB && paneB.Terminal!.HasFocus && StripFocus() is null);
+            shellHost.Item.Focus(FocusState.Keyboard);
+            await ExpectAsync("the keyboard put on the strip", () => StripFocus() == shellHost.Item);
             var stripFocusImage = await CaptureShellAsync(Path.Combine(data, "strip-focus-native.png"), paneB.Terminal!);
-            var movedRight = MoveFocus(PaneDirection.Right);
-            await ExpectAsync("Alt+Right on the strip to the next tab", () => movedRight && SelectedHost == focusCheckHost && StripFocus() == focusCheckHost.Item);
-            if (MoveFocus(PaneDirection.Right) || SelectedHost != focusCheckHost || StripFocus() != focusCheckHost.Item) stripMisses.Add("Alt+Right at the end of the strip");
-            var intoPlaceholder = MoveFocus(PaneDirection.Down);
-            await ExpectAsync("Alt+Down into the check tab's placeholder", () => intoPlaceholder && focusCheckHost.Panes[0].HoldsFocus() && FocusManager.GetFocusedElement(_root.XamlRoot) is Button);
-            var upFromPlaceholder = MoveFocus(PaneDirection.Up);
-            await ExpectAsync("Alt+Up from a placeholder to the strip", () => upFromPlaceholder && StripFocus() == focusCheckHost.Item);
-            var movedLeft = MoveFocus(PaneDirection.Left);
-            await ExpectAsync("Alt+Left on the strip back to the six panes, the keyboard kept on the strip", () => movedLeft && SelectedHost == shellHost && StripFocus() == shellHost.Item);
             // With the keyboard on the strip, the active pane's border is faint, so it does not read as where typing goes.
             await ExpectAsync("the active pane's border faint while the keyboard is on the strip", () => _activePane is { RingFaint: true });
             // F2 there (what its accelerator calls) renames the tab with the focus, though the tab is split.
@@ -983,9 +978,21 @@ internal sealed partial class MainWindow
             await ExpectAsync("F2 on the strip renaming the focused tab", () => shellHost.Editor is not null && shellHost.Panes.All(item => item.Editor is null));
             await EndRenameAsync(shellHost, commit: false, refocus: false);
             shellHost.Item.Focus(FocusState.Keyboard);
-            var backIn = MoveFocus(PaneDirection.Down);
-            await ExpectAsync("Alt+Down back into the pane last focused, the second", () => backIn && _activePane == paneB && paneB.Terminal!.HasFocus);
+            var backIn = MoveFocus(PaneDirection.Right);
+            await ExpectAsync("Alt+Right on the strip into the pane last focused, the second, the tab unchanged", () => backIn && SelectedHost == shellHost && _activePane == paneB && paneB.Terminal!.HasFocus);
             await ExpectAsync("the border at full strength again with the keyboard back in the pane", () => !paneB.RingFaint);
+            focusCheckHost.Item.Focus(FocusState.Keyboard);
+            var fromOtherTab = MoveFocus(PaneDirection.Left);
+            await ExpectAsync("Alt+Left on another tab of the strip into the tab showing, no tab switched", () => fromOtherTab && SelectedHost == shellHost && _activePane == paneB && paneB.Terminal!.HasFocus);
+            if (shellHost.Item.ContextFlyout is not MenuFlyout shownMenu) stripMisses.Add("the tab has no menu");
+            else
+            {
+                var menuTaken = await paneB.Terminal!.PressKeyAsync("M", ctrl: true, shift: true);
+                await ExpectAsync("Ctrl+Shift+M from a terminal opening the tab's menu with the keyboard in it", () => menuTaken && shownMenu.IsOpen && _tabMenuFromKey == shellHost
+                    && FocusManager.GetFocusedElement(_root.XamlRoot) is MenuFlyoutItemBase);
+                shownMenu.Hide();
+                await ExpectAsync("the tab's menu closed without a choice, the keyboard back in the pane", () => !shownMenu.IsOpen && _activePane == paneB && paneB.Terminal!.HasFocus && StripFocus() is null);
+            }
             // The check tab is the last, and earlier checks may have left tabs before the six-pane one.
             var checkNumber = Math.Min(9, _tabs.TabItems.IndexOf(focusCheckHost.Item) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
             var altDigitTaken = await paneB.Terminal!.PressKeyAsync(checkNumber, alt: true, code: "Digit" + checkNumber);
@@ -1279,18 +1286,17 @@ internal sealed partial class MainWindow
             await zoomB.Terminal!.StopAsync();
             foreach (var extra in new[] { zoomB, zoomC, zoomD }) await ClosePaneAsync(shellHost, extra);
             if (zoomMisses.Count > 0 || shellHost.Panes.Count != 1 || !pane.IsRunning) throw new InvalidOperationException("The zoomed pane was wrong: " + string.Join("; ", zoomMisses) + ".");
-            // Back to one pane, every side but the top is the tab's edge: Alt+Right and Alt+Down reach the terminal, and Alt+Up still
-            // goes up to the tab strip, from which Down comes back in.
+            // Back to one pane, every side is the tab's edge: Alt+Right, Alt+Down and Alt+Up all reach the terminal, the strip
+            // above included, and the keyboard stays in it.
             try
             {
-                await WaitForAsync(async () => await terminal.ReadNeighborsAsync() == AltArrowSides(shellHost.Content.Tree, pane.Descriptor.Id));
-                paneFocusMoved &= !await terminal.PressKeyAsync("ArrowRight", alt: true) && !await terminal.PressKeyAsync("ArrowDown", alt: true) && await terminal.PressKeyAsync("ArrowUp", alt: true);
-                await WaitForAsync(() => Task.FromResult(ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), shellHost.Item)));
-                paneFocusMoved &= EnterTab(shellHost.Item);
-                await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
+                var none = new PaneNeighbors(false, false, false, false);
+                await WaitForAsync(async () => await terminal.ReadNeighborsAsync() == none);
+                paneFocusMoved &= pane.Neighbors == none && !await terminal.PressKeyAsync("ArrowRight", alt: true) && !await terminal.PressKeyAsync("ArrowDown", alt: true) && !await terminal.PressKeyAsync("ArrowUp", alt: true);
+                await WaitForAsync(() => Task.FromResult(terminal.HasFocus && SelectedHost == shellHost));
             }
             catch (OperationCanceledException) { paneFocusMoved = false; }
-            if (!paneFocusMoved) throw new InvalidOperationException($"Back to one pane, Alt+Right or Alt+Down was taken instead of reaching the terminal, or Alt+Up did not reach the tab strip and come back: the page held {await terminal.ReadNeighborsAsync()}.");
+            if (!paneFocusMoved) throw new InvalidOperationException($"Back to one pane, an Alt+Arrow was taken instead of reaching the terminal: the page held {await terminal.ReadNeighborsAsync()}.");
 
             // A saved conversation opened in a split of the current tab goes beside the focused pane (the wide first pane splits
             // into columns) as a placeholder; renamed, the name is kept as the conversation's local name, which Sessions lists it
@@ -3237,20 +3243,13 @@ internal sealed partial class MainWindow
             await terminal.SendFromRendererAsync("PING:BOTTOM\r");
             await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PONG:BOTTOM"));
             bottomChecks["terminal-answers"] = pane.IsRunning;
-            // A lone pane: every side but the bottom is the tab's edge, and the strip is below it.
-            var loneSides = new PaneNeighbors(false, false, false, true);
-            var keysMirrored = shellHost.Panes.Count == 1 && pane.Neighbors == loneSides;
-            try
-            {
-                // The page's sides leave Alt+Up to the terminal; pressed here it would reach the fixture's input line, so it is not.
-                await WaitForAsync(async () => await terminal.ReadNeighborsAsync() == loneSides);
-                keysMirrored &= await terminal.PressKeyAsync("ArrowDown", alt: true);
-                await WaitForAsync(() => Task.FromResult(ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), shellHost.Item)));
-                keysMirrored &= EnterTab(shellHost.Item);
-                await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
-            }
-            catch (OperationCanceledException) { keysMirrored = false; }
-            bottomChecks["keys-mirrored"] = keysMirrored && KeyboardReference.SelectMany(group => group.Shortcuts).Any(shortcut => shortcut.Keys == "Alt+Down");
+            // A lone pane with the strip below it: Alt+Arrow never reaches the strip, so the page takes no side, and none is pressed
+            // here, since it would reach the fixture's input line.
+            var loneSides = new PaneNeighbors(false, false, false, false);
+            var noStripSide = shellHost.Panes.Count == 1 && pane.Neighbors == loneSides;
+            try { await WaitForAsync(async () => await terminal.ReadNeighborsAsync() == loneSides); }
+            catch (OperationCanceledException) { noStripSide = false; }
+            bottomChecks["no-strip-side"] = noStripSide;
             var band = StripBand;
             bottomChecks["strip-target"] = PaneDragTargetAt(pane, new Windows.Foundation.Point(8, band.Top + StripHeightNow / 2)).StripIndex is not null
                 && PaneDragTargetAt(pane, new Windows.Foundation.Point(8, StripHeightNow / 2)).StripIndex is null;
@@ -3346,7 +3345,7 @@ internal sealed partial class MainWindow
             bottomChecks["back-top"] = await EventuallyAsync(() => stripGrid is not null && Near(TopOf(stripGrid), TopOf(_tabs)) && Near(TopOf(shellHost.Content), TopOf(stripGrid) + stripGrid.ActualHeight) && Near(_stripBackdrop.ActualHeight, StripHeight))
                 && Grid.GetRow(stripGrid!) == 0 && stripFrame!.RowDefinitions[0].Height.IsAuto && !_open.Values.Any(TabTurned)
                 && _tabs.Margin == new Thickness(0) && _tabs.Padding == new Thickness(0, StripPadding, 0, 0)
-                && stripEdges.All(edge => edge.VerticalAlignment == VerticalAlignment.Bottom) && pane.Neighbors == new PaneNeighbors(false, false, true, false)
+                && stripEdges.All(edge => edge.VerticalAlignment == VerticalAlignment.Bottom) && pane.Neighbors == new PaneNeighbors(false, false, false, false)
                 && _railMark.Visibility == Visibility.Visible && _windowButtons.Visibility == Visibility.Collapsed && _noticeHost.Background is null
                 && !pane.HeaderAtBottom && Near(TopOf(pane.Header), TopOf(pane)) && pane.Header.BorderThickness == new Thickness(0, 0, 0, 1);
             // Windows' buttons are back over the strip's end, which keeps clear of them again.

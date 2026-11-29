@@ -183,11 +183,10 @@ const noteActivity = (): void => {
   trailingActivity ??= window.setTimeout(() => { trailingActivity = undefined; postActivity(); }, 750 - since);
 };
 
-// Which sides of this pane another pane of its tab lies on, sent by the host whenever the tab's tree changes; the strip's side is
-// always set, up since the tab strip lies above the top row, or down with the tab bar at the bottom. Alt+Arrow toward one of them
-// moves the focus there. Toward the tab's other edges, or in a tab of one pane, the key reaches the terminal, as Windows Terminal
-// passes it on, so an agent's own Alt+Left, Alt+Right and Alt+Down (word moves in Codex and Hermes, Codex's prompt stack) still
-// work wherever no pane lies that way; with the tab bar at the bottom, Alt+Up takes Alt+Down's place there.
+// Which sides of this pane another pane of its tab lies on, sent by the host whenever the tab's tree changes. Alt+Arrow toward one
+// of them moves the focus there, and Alt+Arrow means nothing else: the tab strip is never a side. Toward the tab's edges, or in a
+// tab of one pane, the key reaches the terminal, as Windows Terminal passes it on, so an agent's own Alt+Arrow keys (word moves in
+// Codex and Hermes, Codex's prompt stack, OpenCode's tab keys) still work wherever no pane lies that way.
 let neighbors: Neighbors = { left: false, right: false, up: false, down: false };
 const sides = new Map<string, keyof Neighbors>([['ArrowLeft', 'left'], ['ArrowRight', 'right'], ['ArrowUp', 'up'], ['ArrowDown', 'down']]);
 
@@ -221,6 +220,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'S': return 'toggle-panel';
       case 'A': return 'workspace-list';
       case 'Z': return 'zoom';
+      case 'M': return 'tab-menu';
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';

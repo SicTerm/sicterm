@@ -417,14 +417,14 @@ internal sealed partial class MainWindow
         return about;
     }
 
-    /// <summary>The keyboard reference, by what the keys act on, as the bars' side has the strip keys (Settings → Tabs). F1 shows it.</summary>
+    /// <summary>The keyboard reference, by what the keys act on. F1 shows it.</summary>
     internal (string Group, (string Keys, string Action)[] Shortcuts)[] KeyboardReference =>
     [
         ("Tabs",
         [
             ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+W", "Close tab"), ("Ctrl+Shift+D", "Duplicate tab (new session, same agent and folder)"),
             ("Ctrl+Tab", "Next tab (with Shift, the one before)"), ("Ctrl+1 … 9", "Jump to a tab (9, the last)"), ("Alt+1 … 9", "Jump to a tab, with the modifier the pane keys use"),
-            ("Ctrl+F2", "Rename the tab"), ("F5", "Resume all tabs, in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
+            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu: Tab color, Keep panes even, Pin tab, Close other tabs and the rest"), ("F5", "Resume all tabs, in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
         ]),
         ("Agent workspaces",
         [
@@ -438,9 +438,6 @@ internal sealed partial class MainWindow
             ("Alt+Shift+Plus", "Split right: a new session beside the focused pane"), ("Alt+Shift+Minus", "Split down: a new session below it (up to " + PaneLayout.MaxPanes + " panes per tab)"),
             ("Alt+Arrow", "Move to the pane on that side (where there is none, the key reaches the terminal)"),
             ("Ctrl+Shift+Z", "Zoom the focused pane over the others, and back; the zoom follows Alt+Arrow, a click on another pane, Ctrl+Tab and workspace switches (Settings → Zoomed pane size)"),
-            TabsBottom
-                ? ("Alt+Down", "From the bottom row, down to the tabs: Alt+Left and Alt+Right switch tabs, Alt+Up, Up or Enter go back in")
-                : ("Alt+Up", "From the top row, up to the tabs: Alt+Left and Alt+Right switch tabs, Alt+Down, Down or Enter go back in"),
             ("Ctrl+Shift+E", "Open in File Explorer: the folder last clicked in Folders or Agent Workspaces, otherwise the focused pane's working folder")
         ]),
         ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link")]),

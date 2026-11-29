@@ -477,8 +477,8 @@ internal sealed partial class MainWindow : Window
     /// Puts the bars along the top or along the bottom (Settings → Tabs). At the bottom the tab bar runs above the status bar
     /// and turns over with it everything that faces the panes: the strip and the content trade rows in the TabView's template
     /// (<see cref="FlipStripTemplate"/>), each tab is drawn upside down (<see cref="MirrorTab"/>), each pane's header goes under
-    /// its terminal (<see cref="SessionPane.HeaderAtBottom"/>), and the keyboard's way from the panes to the strip becomes
-    /// Alt+Down from the bottom row (<see cref="StripSide"/>). There is no title bar: Windows draws no buttons, SIC's own sit at
+    /// its terminal (<see cref="SessionPane.HeaderAtBottom"/>), and Enter, Esc and Up on the strip go into a tab, Up taking
+    /// Down's place (Alt+Arrow never reaches the strip). There is no title bar: Windows draws no buttons, SIC's own sit at
     /// the strip's end (<see cref="ApplyCaptionButtons"/>), and the window drags from the strip and the rail, so the panes reach
     /// the window's top edge. The notices stay above the status bar, so one showing lifts the strip with it.
     /// docs/decisions/tab-bar-side.md has the reasoning.
@@ -501,7 +501,7 @@ internal sealed partial class MainWindow : Window
         PlaceMark();
         PaintPanelHeader();
         foreach (var host in _open.Values)
-            foreach (var pane in host.Panes) { pane.Neighbors = AltArrowSides(host.Content.Tree, pane.Descriptor.Id); pane.HeaderAtBottom = bottom; }
+            foreach (var pane in host.Panes) pane.HeaderAtBottom = bottom;
         UpdateCaptionInset();
     }
 
@@ -884,10 +884,20 @@ internal sealed partial class MainWindow : Window
         WatchWindowInView();
         WatchTabDrags();
         WatchTabDrops();
-        // On the tab strip (reached with Alt+Up from a pane's top row), Down and Enter go into the focused tab and Esc back into
-        // the one showing; with the tabs at the bottom (reached with Alt+Down from the bottom row), Up takes Down's place. With
-        // Alt held the window's Alt+Arrow keys have it. Enter is taken even though a tab selects on it by itself, since selecting
-        // alone would leave the keyboard on the strip.
+        // On the tab strip (reached with a click or Tab; Alt+Arrow never goes there), Down and Enter go into the focused tab and
+        // Esc back into the one showing; with the tabs at the bottom, Up takes Down's place. Enter is taken even though a tab
+        // selects on it by itself, since selecting alone would leave the keyboard on the strip. Any Alt+Arrow there goes into the
+        // tab showing and switches none (MoveFocus); it is taken before the strip's list sees it, which otherwise moves the focus
+        // along the strip with it as with a plain arrow, onto the next tab or a close button, and the window's accelerator never
+        // hears it.
+        _tabs.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, args) =>
+        {
+            // Not with Ctrl or Shift too: Ctrl+Alt+Left and Right step through the workspaces.
+            var others = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) | Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift);
+            if (args.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down && AltHeld && (others & Windows.UI.Core.CoreVirtualKeyStates.Down) == 0
+                && OnStrip(args.OriginalSource as DependencyObject))
+                args.Handled = _tabs.SelectedItem is TabViewItem selected && EnterTab(selected);
+        }), handledEventsToo: true);
         _tabs.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
         {
             if (args.OriginalSource is not TabViewItem focused || AltHeld) return;
@@ -1016,6 +1026,8 @@ internal sealed partial class MainWindow : Window
         Add(VirtualKey.A, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "workspace-list");
         // WezTerm's key for a pane zoomed over its tab, and back (MainWindow.Zoom.cs).
         Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "zoom");
+        // The selected tab's right-click menu, at the tab, with the keyboard in it (MainWindow.Focus.cs, ShowTabMenu).
+        Add(VirtualKey.M, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "tab-menu");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control, "next-tab");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-tab");
         // VK_OEM_PLUS and VK_OEM_MINUS: Windows Terminal's own pair for a split into columns and into rows.
@@ -1043,8 +1055,8 @@ internal sealed partial class MainWindow : Window
         // Ctrl+Alt+Left and Right step through the workspaces.
         Add(VirtualKey.Left, VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu, "previous-workspace");
         Add(VirtualKey.Right, VirtualKeyModifiers.Control | VirtualKeyModifiers.Menu, "next-workspace");
-        // Alt+Arrow, Windows Terminal's pane keys: the pane on that side, the tab strip above the top row, or on the strip the tab
-        // beside; where there is none the key goes on to the control that has the focus (MoveFocus).
+        // Alt+Arrow, Windows Terminal's pane keys: the pane on that side and nothing else, never the tab strip; where there is none
+        // the key goes on to the control that has the focus. On the strip they go into the tab showing (MoveFocus).
         foreach (var (key, direction) in new[] { (VirtualKey.Left, PaneDirection.Left), (VirtualKey.Right, PaneDirection.Right), (VirtualKey.Up, PaneDirection.Up), (VirtualKey.Down, PaneDirection.Down) })
         {
             var accelerator = new KeyboardAccelerator { Key = key, Modifiers = VirtualKeyModifiers.Menu };

@@ -7,13 +7,14 @@ using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 using Path = System.IO.Path;
 
 namespace Sic.App;
 
-/// <summary>Which tab and pane have the keyboard: tab selection, the active pane, and Alt+Arrow between panes and the strip.</summary>
+/// <summary>Which tab and pane have the keyboard: tab selection, the active pane, and Alt+Arrow between panes.</summary>
 internal sealed partial class MainWindow
 {
     /// <summary>The tab painted as the selected one, so a selection repaints it and the new one rather than every tab (<see cref="PaintTab"/> reads the selection for two of its inks).</summary>
@@ -33,7 +34,8 @@ internal sealed partial class MainWindow
         if (host is not null) ShowZoom(host);
         var pane = host is { Panes.Count: > 0 } ? FocusedPane(host) : null;
         SetActivePane(pane);
-        // A tab chosen on the tab strip from the keyboard keeps the keyboard there, for the next Alt+Left or Alt+Right; a click,
+        // A tab chosen on the tab strip from the keyboard (Space on a tab the arrow keys reached) keeps the keyboard there, as a
+        // list does; Enter, Down and any Alt+Arrow there go into the tab (EnterTab, the strip's KeyDown handler, MoveFocus). A click,
         // a shortcut or a new tab gives it to the pane, running or not (a placeholder's first control, so Enter starts it). The
         // TabView itself moves the keyboard to the new tab when the old tab's content had it: the content leaves the window, the
         // focus falls back to the strip's first stop and the TabView puts it on the tab, in Keyboard state after a key. That is
@@ -138,58 +140,35 @@ internal sealed partial class MainWindow
         return false;
     }
 
-    /// <summary>The side of the panes the tab strip lies on: above the top row, or below the bottom row with the tabs at the bottom (Settings → Tab bar).</summary>
-    private PaneDirection StripSide => TabsBottom ? PaneDirection.Down : PaneDirection.Up;
-
     /// <summary>
     /// Alt+Arrow: moves the keyboard focus from the selected tab's focused pane to the pane on that side
-    /// (<see cref="PaneLayout.Neighbor"/>), or from the row beside the strip on to the tab strip (<see cref="StripSide"/>). False
-    /// when there is nothing that way, so the key goes on to where it was pressed, as Windows Terminal passes it on.
+    /// (<see cref="PaneLayout.Neighbor"/>), and does nothing else. False when no pane lies that way, the tab strip's side
+    /// included, so the key goes on to where it was pressed, as Windows Terminal passes it on.
     /// </summary>
     private bool MovePaneFocus(PaneDirection direction)
     {
         if (SelectedHost is not { Panes.Count: > 0 } host) return false;
         var panes = host.Panes.ToDictionary(pane => pane.Descriptor.Id, StringComparer.Ordinal);
         var next = PaneLayout.Neighbor(host.Content.Tree, FocusedPane(host).Descriptor.Id, direction, id => panes.TryGetValue(id, out var pane) ? pane.LastActive : 0);
-        if (next is not null && panes.TryGetValue(next, out var target))
-        {
-            SetActivePane(target);
-            target.FocusInput();
-            return true;
-        }
-        // Above the top row (or below the bottom row) is the tab strip, where Alt+Left and Alt+Right move between tabs and the
-        // opposite Alt+Arrow comes back in.
-        return direction == StripSide && host.Item.Focus(FocusState.Keyboard);
+        if (next is null || !panes.TryGetValue(next, out var target)) return false;
+        SetActivePane(target);
+        target.FocusInput();
+        return true;
     }
 
     /// <summary>
     /// The window's Alt+Arrow keys, pressed anywhere but in a terminal: a terminal decides in its page, the only place that can
-    /// still pass the key to the program. On the tab strip they move between tabs; anywhere else, between the selected tab's panes.
+    /// still pass the key to the program. With the keyboard on the tab strip (a click, Tab), any of them gives it to the
+    /// selected tab's focused pane and switches no tab; anywhere else they move between the selected tab's panes.
     /// </summary>
     private bool MoveFocus(PaneDirection direction) => FocusManager.GetFocusedElement(_root.XamlRoot) switch
     {
         WebView2 => false,
-        TabViewItem tab => MoveFromTab(tab, direction),
+        _ when KeyboardOnStrip() => _tabs.SelectedItem is TabViewItem selected && EnterTab(selected),
         _ => MovePaneFocus(direction)
     };
 
-    /// <summary>
-    /// Alt+Arrow on the tab strip: Left and Right show the tab beside the focused one and keep the keyboard on the strip, and
-    /// stop at its ends; towards the panes (Down, or Up with the tabs at the bottom) goes into the focused tab (<see cref="EnterTab"/>).
-    /// </summary>
-    private bool MoveFromTab(TabViewItem tab, PaneDirection direction)
-    {
-        if (direction == (TabsBottom ? PaneDirection.Up : PaneDirection.Down)) return EnterTab(tab);
-        var index = _tabs.TabItems.IndexOf(tab);
-        var next = index + (direction == PaneDirection.Left ? -1 : 1);
-        if (direction == StripSide || index < 0 || next < 0 || next >= _tabs.TabItems.Count || _tabs.TabItems[next] is not TabViewItem beside) return false;
-        // Focused before it is selected, so OnTabSelected leaves the keyboard on the strip.
-        beside.Focus(FocusState.Keyboard);
-        _tabs.SelectedItem = beside;
-        return true;
-    }
-
-    /// <summary>Shows the tab and gives the keyboard to the pane focused last in it: Down, Alt+Down or Enter on the tab strip (Up and Alt+Up with the tabs at the bottom), and Esc for the tab showing.</summary>
+    /// <summary>Shows the tab and gives the keyboard to the pane focused last in it: Down, Enter or any Alt+Arrow on the tab strip (Up with the tabs at the bottom), and Esc for the tab showing.</summary>
     private bool EnterTab(TabViewItem tab)
     {
         if (!_open.TryGetValue(tab, out var host)) return false;
@@ -198,6 +177,44 @@ internal sealed partial class MainWindow
         SetActivePane(pane);
         pane.FocusInput();
         return true;
+    }
+
+    /// <summary>The tab whose right-click menu Ctrl+Shift+M opened, until the menu has closed (<see cref="ShowTabMenu"/>).</summary>
+    private TabHost? _tabMenuFromKey;
+
+    /// <summary>
+    /// Ctrl+Shift+M, from a terminal or anywhere else: opens the selected tab's right-click menu at the tab, with the keyboard
+    /// in the menu, since Tab color, Keep panes even, Move pane to new tab, Close other tabs and the Pin items have no key of
+    /// their own. The tab takes the keyboard first, so the menu takes it from a terminal too (its WebView2 keeps it otherwise)
+    /// and hands it back there; closed with the keyboard still on the tab, it goes back to the tab's focused pane
+    /// (<see cref="TabMenuClosed"/>).
+    /// </summary>
+    private void ShowTabMenu()
+    {
+        if (SelectedHost is not { } host || host.Item.ContextFlyout is not MenuFlyout menu || menu.IsOpen) return;
+        _tabMenuFromKey = host;
+        host.Item.Focus(FocusState.Keyboard);
+        menu.ShowAt(host.Item, new FlyoutShowOptions
+        {
+            Placement = TabsBottom ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.BottomEdgeAlignedLeft, ShowMode = FlyoutShowMode.Standard
+        });
+    }
+
+    /// <summary>
+    /// A tab's menu closed. Opened with Ctrl+Shift+M and left with the keyboard on the tab (Esc, a click away, or a choice that
+    /// takes it nowhere else), the keyboard goes back to the tab's focused pane; a choice that took it elsewhere (Rename tab's
+    /// editor, Tab color, a question) keeps it. Read once the choice has run, which may come after the close.
+    /// </summary>
+    private void TabMenuClosed(TabHost host)
+    {
+        if (_tabMenuFromKey != host) return;
+        _tabMenuFromKey = null;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            if (_closing || !_open.ContainsKey(host.Item) || SelectedHost != host || host.Editor is not null) return;
+            if (_root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is var focused && (focused is null || ReferenceEquals(focused, host.Item)))
+                EnterTab(host.Item);
+        });
     }
 
     private static bool AltHeld => (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
