@@ -2902,6 +2902,13 @@ internal sealed partial class MainWindow
                     ClaudeOffPathOverride = false;
                     RefreshSetupAdvice();
                 }
+                // A Path that is there but not text is left as it is, not read as missing and replaced by the one folder.
+                using (var scratch = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(setupScratchKey))
+                    scratch.SetValue("Path", 7, Microsoft.Win32.RegistryValueKind.DWord);
+                var pathLeftAlone = !UserPath.Add(@"C:\SicTerm smoke folder", setupScratchKey, out var pathNotText) && pathNotText is not null;
+                using (var scratch = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(setupScratchKey)!)
+                    pathLeftAlone = pathLeftAlone && scratch.GetValueKind("Path") == Microsoft.Win32.RegistryValueKind.DWord && scratch.GetValue("Path") is 7;
+                setupAdded = setupAdded && pathLeftAlone;
                 _notice.IsOpen = false; LastNotice = null;
                 // Another notice over the setup notice only borrows its place: when it goes, the setup notice comes back with the
                 // gaps still open, as after "Agent turned on" (a Windows Sandbox run, November 27, 2026).

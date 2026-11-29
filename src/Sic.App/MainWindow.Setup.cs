@@ -704,7 +704,8 @@ internal sealed partial class MainWindow
     {
         try
         {
-            var added = UserPath.Add(ClaudeFolder, UserPathKeyOverride ?? UserPath.EnvironmentKey);
+            var added = UserPath.Add(ClaudeFolder, UserPathKeyOverride ?? UserPath.EnvironmentKey, out var leftAlone);
+            if (leftAlone is not null) { ShowError("The account's PATH was not changed: " + leftAlone); return; }
             Diagnostics.Log("setup: " + ClaudeFolder + (added ? " added to the account's Path" : " was already on the account's Path"));
             if (SetupCatalog.Item("claude") is { } claude)
                 ShowNotice(InfoBarSeverity.Success, "", SetupCatalog.ClaudeOnPathNotice, null, brief: false, content: InstalledActions(claude, offPath: false, pane, then: null));
