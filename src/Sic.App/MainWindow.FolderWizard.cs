@@ -58,9 +58,36 @@ internal sealed partial class MainWindow
     /// <summary>Opens Add folders: the history's suggestions first, ticked, then whatever Add folder… adds.</summary>
     internal async Task ShowFolderWizardAsync()
     {
-        // From New session, whose dialog is still closing: one dialog at a time.
-        for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
-        if (_dialogsOpen > 0 || _folderWizard is not null) return;
+        if (_wizardOpening || _folderWizard is not null) return;
+        _wizardOpening = true;
+        try
+        {
+            // From New session, whose dialog is still closing: one dialog at a time.
+            for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
+            if (_dialogsOpen > 0) return;
+            var suggestions = await WizardSuggestionsAsync();
+            // A dialog opened while the history was read (Ctrl+Shift+T, say): ShowAsync would throw.
+            if (_dialogsOpen > 0 || _closing) return;
+            await OpenFolderWizardAsync(suggestions);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            Diagnostics.Log("folder wizard: " + exception);
+            if (!_closing) ShowError("Add folders did not finish: " + exception.Message);
+        }
+        finally
+        {
+            _wizardOpening = false;
+            _folderWizard = null;
+            _wizardFolders = null; _wizardList = null; _wizardEmpty = null; _wizardMessage = null;
+        }
+    }
+
+    /// <summary>Set from the first wait to the popup's end, so a second click while the history is read opens nothing.</summary>
+    private bool _wizardOpening;
+
+    private async Task OpenFolderWizardAsync(IReadOnlyList<string> suggestions)
+    {
         _wizardAccepted = false;
         var content = new StackPanel { Spacing = 12, MinWidth = 500, MaxWidth = 600 };
         var intro = _theme.BodyText(FolderWizardText.Intro, 13); intro.TextWrapping = TextWrapping.Wrap; intro.Foreground = _theme.TextSecondary;
@@ -78,7 +105,6 @@ internal sealed partial class MainWindow
         content.Children.Add(_wizardMessage);
         var dialog = _folderWizard = Dialog(FolderWizardText.Title, content, "Add folders");
         dialog.Resources["ContentDialogMaxWidth"] = 680.0;
-        var suggestions = await WizardSuggestionsAsync();
         if (suggestions.Count > 0 && _wizardList is not null)
         {
             // Where they came from, so a list already filled in does not read as a mistake.
@@ -87,9 +113,8 @@ internal sealed partial class MainWindow
         }
         foreach (var folder in suggestions) AddWizardRow(folder, suggested: true);
         RefreshWizard();
-        ContentDialogResult result;
-        try { result = await dialog.ShowAsync(); }
-        finally { _folderWizard = null; }
+        var result = await dialog.ShowAsync();
+        _folderWizard = null;
         var rows = _wizardFolders;
         _wizardFolders = null; _wizardList = null; _wizardEmpty = null; _wizardMessage = null;
         if (result == ContentDialogResult.Primary || _wizardAccepted) ApplyFolderWizard(rows);
