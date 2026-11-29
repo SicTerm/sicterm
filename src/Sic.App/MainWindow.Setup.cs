@@ -657,7 +657,7 @@ internal sealed partial class MainWindow
         if (then is not null)
         {
             var next = Theme.TextButton("Install " + NextStepName(then));
-            next.Click += async (_, _) => { await CloseInstallTabAsync(pane); await ShowInstallAsync(then); };
+            next.Click += async (_, _) => { if (await CloseInstallTabAsync(pane)) await ShowInstallAsync(then); };
             actions.Children.Add(next);
         }
         else if (!SetupTool(item.Id))
@@ -675,11 +675,22 @@ internal sealed partial class MainWindow
         return actions;
     }
 
-    /// <summary>Closes an install's tab without asking, its notice with it: the tab is back at its prompt, with nothing to exit cleanly.</summary>
-    private async Task CloseInstallTabAsync(SessionPane? pane)
+    /// <summary>
+    /// Closes an install's tab, its notice with it. It closes without asking only when its shell has said it is back at its
+    /// prompt and the tab holds nothing else: the notice can come while the installer still runs (PowerShell 7 is found before
+    /// winget has finished, and the wait for a quiet screen gives up), and then the close asks as any tab's does. False when the
+    /// tab is still open, the close turned down.
+    /// </summary>
+    private async Task<bool> CloseInstallTabAsync(SessionPane? pane)
     {
+        if (pane is not null && HostOf(pane) is { } host)
+        {
+            var atPrompt = host.Panes.Count == 1 && pane.Presence.Reported == Sic.Core.Agents.ProgramState.Idle;
+            await CloseTabAsync(host.Item, decided: atPrompt);
+            if (HostOf(pane) is not null) return false;
+        }
         if (_notice.IsOpen && LastNotice is { Severity: InfoBarSeverity.Success }) _notice.IsOpen = false;
-        if (pane is not null && HostOf(pane) is { } host) await CloseTabAsync(host.Item, decided: true);
+        return true;
     }
 
     /// <summary>The key Add to PATH writes under, in place of the account's own, for the smoke; null in use.</summary>
