@@ -778,6 +778,7 @@ internal sealed partial class MainWindow
             {
                 var parsed = JsonSerializer.Deserialize<string[]>(_shellArguments.Text) ?? throw new InvalidDataException("Arguments must be a JSON string array.");
                 if (parsed.Any(argument => argument is null)) throw new InvalidDataException("Arguments must be a JSON string array.");
+                if (ShellStatus.TakesTheRest(parsed) is { } swallows) throw new InvalidDataException(SetupCatalog.ShellArgumentTakesTheRest(swallows));
                 error.Visibility = Visibility.Collapsed;
                 _preferences.ShellArguments = parsed;
                 SavePreferences();

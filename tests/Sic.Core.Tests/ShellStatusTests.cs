@@ -24,6 +24,43 @@ public sealed class ShellStatusTests(Xunit.Abstractions.ITestOutputHelper testOu
         Assert.Equal(ShellStatus.Script, Encoding.Unicode.GetString(Convert.FromBase64String(arguments[4])));
     }
 
+    [Theory]
+    [InlineData("-Command")]
+    [InlineData("-command")]
+    [InlineData("-c")]
+    [InlineData("-Co")]
+    [InlineData("-File")]
+    [InlineData("-f")]
+    [InlineData("-EncodedCommand")]
+    [InlineData("-e")]
+    [InlineData("-enc")]
+    [InlineData("-ec")]
+    [InlineData("-CommandWithArgs")]
+    [InlineData("-cwa")]
+    [InlineData("/Command")]
+    [InlineData("--file")]
+    [InlineData("\u2013Command")]
+    [InlineData("-File:script.ps1")]
+    public void TakesTheRest_FindsWhatWouldSwallowTheHook(string argument) =>
+        Assert.Equal(argument, ShellStatus.TakesTheRest(["-NoProfile", argument, "x"]));
+
+    [Theory]
+    [InlineData("-NoProfile")]
+    [InlineData("-ExecutionPolicy")]
+    [InlineData("-ex")]
+    [InlineData("-ConfigurationName")]
+    [InlineData("-WorkingDirectory")]
+    [InlineData("-Commands")]
+    [InlineData("-Files")]
+    [InlineData("-")]
+    [InlineData("Command")]
+    [InlineData("C:\\Folder")]
+    public void TakesTheRest_LeavesTheOthers(string argument) => Assert.Null(ShellStatus.TakesTheRest([argument]));
+
+    [Fact]
+    public void TakesTheRest_IsNamedInTheMessage() =>
+        Assert.Equal("PowerShell tabs cannot take -enc: it takes everything after it, and SicTerm adds its own command last.", SetupCatalog.ShellArgumentTakesTheRest("-enc"));
+
     /// <summary>
     /// A real shell, in both PowerShells: idle at the first prompt, working once Enter sends a command, and idle again when the
     /// prompt is back, with the command's output in between and its failure still seen by the prompt.

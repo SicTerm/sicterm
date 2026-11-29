@@ -114,6 +114,10 @@ public static class SetupCatalog
     /// <summary>Under the PowerShell card's arguments in Settings → Agents.</summary>
     public const string ShellArgumentsNote = "For PowerShell tabs only. Agents start without them.";
 
+    /// <summary>The PowerShell card's arguments refused: <paramref name="argument"/> would take the hook SicTerm adds after them (<see cref="ShellStatus.TakesTheRest"/>).</summary>
+    public static string ShellArgumentTakesTheRest(string argument) =>
+        "PowerShell tabs cannot take " + argument + ": it takes everything after it, and SicTerm adds its own command last.";
+
     /// <summary>
     /// Node.js, for OpenCode, which has no Windows installer and installs through npm. Not a row of its own: OpenCode's popup leads
     /// with it where npm is not on Path. Its winget package is the MSI (wix), installed for all users, so Windows asks for admin

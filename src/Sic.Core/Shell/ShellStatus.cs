@@ -41,4 +41,30 @@ public static class ShellStatus
     /// </summary>
     public static IReadOnlyList<string> Arguments(IEnumerable<string>? extra = null) =>
         ["-NoLogo", .. extra ?? [], "-NoExit", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(Script))];
+
+    /// <summary>
+    /// The first of <paramref name="extra"/> that takes everything after it, the hook <see cref="Arguments"/> adds included, or
+    /// null: -Command, -File, -EncodedCommand and -CommandWithArgs, as either PowerShell reads them, which is any prefix of the
+    /// name (-c, -f, -e, -enc) plus -ec and -cwa, in any case, after -, --, / or a typographic dash, with or without a :value.
+    /// </summary>
+    public static string? TakesTheRest(IEnumerable<string> extra)
+    {
+        foreach (var argument in extra)
+        {
+            var key = argument.AsSpan();
+            if (key.Length > 0 && (key[0] == '/' || IsDash(key[0]))) key = key[1..]; else continue;
+            if (key.Length > 0 && IsDash(key[0])) key = key[1..];
+            var colon = key.IndexOf(':');
+            if (colon >= 0) key = key[..colon];
+            if (key.IsEmpty) continue;
+            var name = key.ToString().ToLowerInvariant();
+            if ("commandwithargs".StartsWith(name, StringComparison.Ordinal) || "file".StartsWith(name, StringComparison.Ordinal)
+                || "encodedcommand".StartsWith(name, StringComparison.Ordinal) || name is "ec" or "cwa")
+                return argument;
+        }
+        return null;
+    }
+
+    /// <summary>The dashes PowerShell reads as a parameter's: the hyphen, the en dash, the em dash and the horizontal bar.</summary>
+    private static bool IsDash(char c) => c is '-' or '–' or '—' or '―';
 }
