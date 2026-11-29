@@ -129,6 +129,8 @@ internal sealed class PaneCanvas : Panel
         // Zooming out, the dim stays to fade, and no longer takes a press.
         _dim.Visibility = pane is not null || (moves && wasZoomed) ? Visibility.Visible : Visibility.Collapsed;
         _dim.IsHitTestVisible = pane is not null;
+        // Only a pane that has just become the zoomed one: a new card for the same pane (the window resized) leaves the children alone.
+        if (arriving is not null) KeepZoomedLast();
         ForgetPlacements();
         InvalidateMeasure();
         if (!moves) return Task.CompletedTask;
@@ -155,6 +157,24 @@ internal sealed class PaneCanvas : Panel
         motion.Begin();
         _ = FinishStalledMotionAsync(motion);
         return moved.Task;
+    }
+
+    /// <summary>
+    /// Puts the zoomed pane last among the panes in the children, so its terminal is drawn over the others'. Each terminal is a
+    /// WebView2, which WinUI composes outside XAML's own drawing (a ContentExternalOutputLink, with a hole in the XAML beneath
+    /// it): <see cref="Canvas.ZIndex"/> orders the headers, the dim and the dividers, but once a pane has been zoomed and put
+    /// back the terminals' outputs no longer follow it, and other panes' text showed inside the card. They do follow the order
+    /// of the children, the last on top (tested on DOVE, November 28, 2026; put back at its own index instead, the first child
+    /// still had two panes above it). The pane is moved within the same canvas, as a pane moved to another tab is, so its
+    /// terminal is neither reloaded nor refitted; the keyboard focus it held is lost, and given back here.
+    /// </summary>
+    private void KeepZoomedLast()
+    {
+        if (_zoomed is null || PaneById(_zoomed) is not { } zoomed) return;
+        var focused = zoomed.HoldsFocus();
+        Children.Remove(zoomed);
+        Children.Insert(Children.IndexOf(_dropMark), zoomed);
+        if (focused) zoomed.FocusInput();
     }
 
     private SessionPane? PaneById(string id) => Panes.FirstOrDefault(item => item.Descriptor.Id == id);
@@ -217,7 +237,7 @@ internal sealed class PaneCanvas : Panel
         _zoomMoved = null;
     }
 
-    /// <summary>The panes shown, in the tree's order.</summary>
+    /// <summary>The panes shown, in no set order: the zoomed one is kept last (<see cref="KeepZoomedLast"/>). For lookups; the tree says where each is.</summary>
     internal IEnumerable<SessionPane> Panes => Children.OfType<SessionPane>();
 
     /// <summary>The dividers shown, one per split, by path.</summary>
@@ -257,6 +277,8 @@ internal sealed class PaneCanvas : Panel
         if (_zoomed is not null && !panes.Any(pane => pane.Descriptor.Id == _zoomed)) { _zoomed = null; _dim.Visibility = Visibility.Collapsed; }
         // A pane moved in from another tab may still carry the layer it was zoomed on there.
         foreach (var pane in panes) Canvas.SetZIndex(pane, pane.Descriptor.Id == _zoomed ? ZoomedLayer : 0);
+        // A pane added by the retile lands after the zoomed one.
+        KeepZoomedLast();
         ForgetPlacements();
         InvalidateMeasure();
     }

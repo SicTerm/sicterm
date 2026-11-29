@@ -1136,11 +1136,17 @@ internal sealed partial class MainWindow
             // it back; the size setting remakes the card. Ctrl+Tab takes the zoom to the next tab's focused pane and back, each tab
             // keeping its card; captures over several round trips, with a screen full of text behind the other tab's card, show
             // whether anything behind a card is drawn through it. A pane joining the tab leaves the zoom where it is, and the same
-            // key zooms every tab out, the pane back at its tiled size. The first tab's other panes are placeholders.
+            // key zooms every tab out, the pane back at its tiled size. The pane on the right has a second live terminal, so two
+            // overlap while either is zoomed; the zoomed pane must be the last pane among the canvas's children, the order WinUI
+            // stacks terminals by (PaneCanvas.KeepZoomedLast), and keep the keyboard. The first tab's other panes are placeholders.
             SavedPane ZoomPane(int number) => new(Guid.NewGuid().ToString("N"), "shell", "PowerShell · zoom " + number, data, "");
             var zoomB = AddPane(shellHost, ZoomPane(2), pane, PaneSplit.Columns);
             var zoomC = AddPane(shellHost, ZoomPane(3), zoomB, PaneSplit.Rows);
+            await zoomB.StartAsync(CreateShellRequest(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "1..120 | ForEach-Object { 'RIGHT ' * 30 }; Start-Sleep -Seconds 600"], data), SmokeStart);
+            await WaitForAsync(async () => (await zoomB.Terminal!.ReadScreenAsync()).Contains("RIGHT"));
+            static bool ZoomedLast(TabHost host) => host.Content.Zoomed is { } id && host.Content.Panes.LastOrDefault()?.Descriptor.Id == id;
             SetActivePane(pane);
+            pane.FocusInput();
             var zoomMisses = new List<string>();
             SetPaneZoom(PaneZoom.DefaultPercent);
             var tiledSize = await WaitForSizeAsync(terminal, size => size.Columns < single.Columns);
@@ -1148,6 +1154,8 @@ internal sealed partial class MainWindow
             await EventuallyAsync(() => shellHost.Content.Zoomed == pane.Descriptor.Id && !shellHost.Content.ZoomMoving);
             if (!zoomTaken || !_zoomOn || shellHost.Content.Zoomed != pane.Descriptor.Id || !shellHost.Content.Dimmed || shellHost.Saved.Zoomed != pane.Descriptor.Id || !pane.IsZoomed || zoomB.IsZoomed)
                 zoomMisses.Add($"Ctrl+Shift+Z in the terminal did not zoom the pane (taken={zoomTaken} on={_zoomOn} zoomed={shellHost.Content.Zoomed} dimmed={shellHost.Content.Dimmed})");
+            if (!ZoomedLast(shellHost)) zoomMisses.Add("zoomed, the pane was not the last pane among the canvas's children");
+            if (!await EventuallyAsync(() => pane.Terminal!.HasFocus)) zoomMisses.Add("zoomed, the card's terminal did not have the keyboard");
             shellHost.Content.UpdateLayout();
             var areaCard = PaneZoom.Card(new PaneRect(0, 0, shellHost.Content.ActualWidth, shellHost.Content.ActualHeight), PaneZoom.DefaultPercent);
             var zoomedAt = pane.TransformToVisual(shellHost.Content).TransformPoint(new Windows.Foundation.Point(0, 0));
@@ -1161,9 +1169,13 @@ internal sealed partial class MainWindow
             await EventuallyAsync(() => shellHost.Content.Zoomed == zoomB.Descriptor.Id && !shellHost.Content.ZoomMoving);
             if (!zoomMoveTaken || shellHost.Content.Zoomed != zoomB.Descriptor.Id || _activePane != zoomB || pane.IsZoomed || !zoomB.IsZoomed || Canvas.GetZIndex(pane) != 0)
                 zoomMisses.Add($"Alt+Right did not move the zoom to the pane on the right (taken={zoomMoveTaken} zoomed={shellHost.Content.Zoomed})");
+            if (!ZoomedLast(shellHost)) zoomMisses.Add("after Alt+Right, the new card's pane was not the last among the canvas's children");
+            if (!await EventuallyAsync(() => zoomB.Terminal!.HasFocus)) zoomMisses.Add("after Alt+Right, the new card's terminal did not have the keyboard");
             ZoomPressed(shellHost, pane.Descriptor.Id);
             await EventuallyAsync(() => !shellHost.Content.ZoomMoving);
             if (shellHost.Content.Zoomed != pane.Descriptor.Id || _activePane != pane) zoomMisses.Add("a press on the dim over a pane did not give it the zoom");
+            if (!ZoomedLast(shellHost)) zoomMisses.Add("after a press on the dim, the card's pane was not the last among the canvas's children");
+            if (!await EventuallyAsync(() => pane.Terminal!.HasFocus)) zoomMisses.Add("after a press on the dim, the card's terminal did not have the keyboard");
             SetPaneZoom(60);
             shellHost.Content.UpdateLayout();
             var smallCard = PaneZoom.Card(new PaneRect(0, 0, shellHost.Content.ActualWidth, shellHost.Content.ActualHeight), 60);
@@ -1185,19 +1197,21 @@ internal sealed partial class MainWindow
             for (var trip = 1; trip <= 3; trip++)
             {
                 _tabs.SelectedItem = shellHost.Item;
-                await EventuallyAsync(() => _activePane == pane && pane.Terminal!.HasFocus);
+                if (!await EventuallyAsync(() => _activePane == pane && pane.Terminal!.HasFocus)) zoomMisses.Add($"trip {trip}: the first tab came back without the keyboard in its card");
                 if (shellHost.Content.Zoomed != pane.Descriptor.Id || !shellHost.Content.Dimmed) zoomMisses.Add($"trip {trip}: the first tab came back without its zoom");
                 var nextTaken = await terminal.PressKeyAsync("Tab", ctrl: true);
                 await EventuallyAsync(() => SelectedHost == zoomTab && _activePane == zoomRight);
                 await Task.Delay(400);
                 if (!nextTaken || SelectedHost != zoomTab || zoomTab.Content.Zoomed != zoomRight.Descriptor.Id || !zoomTab.Content.Dimmed || Canvas.GetZIndex(zoomRight) == 0 || !_zoomOn)
                     zoomMisses.Add($"trip {trip}: Ctrl+Tab did not show the next tab with its pane zoomed (taken={nextTaken} zoomed={zoomTab.Content.Zoomed})");
+                if (!ZoomedLast(zoomTab) || !zoomRight.Terminal!.HasFocus) zoomMisses.Add($"trip {trip}: after Ctrl+Tab the card's pane was not last among the children ({ZoomedLast(zoomTab)}) or had no keyboard ({zoomRight.Terminal!.HasFocus})");
                 await CaptureWindowAsync(Path.Combine(data, $"zoom-tab-{trip}.png"));
             }
             _tabs.SelectedItem = shellHost.Item;
             await EventuallyAsync(() => _activePane == pane);
             var zoomD = AddPane(shellHost, ZoomPane(4), zoomC, PaneSplit.Rows);
             if (shellHost.Content.Zoomed != pane.Descriptor.Id || shellHost.Saved.Zoomed != pane.Descriptor.Id) zoomMisses.Add("a pane joining the tab moved or ended the zoom");
+            if (!ZoomedLast(shellHost)) zoomMisses.Add("after a retile while zoomed, the card's pane was not the last among the canvas's children");
             var unzoomTaken = await terminal.PressKeyAsync("Z", ctrl: true, shift: true);
             await EventuallyAsync(() => shellHost.Content.Zoomed is null && !shellHost.Content.ZoomMoving);
             var unzoomedSize = await WaitForSizeAsync(terminal, size => size.Columns < zoomedSize.Columns);
@@ -1231,6 +1245,7 @@ internal sealed partial class MainWindow
                 }
                 finally { PaneCanvas.ZoomMotion = TimeSpan.FromMilliseconds(180); }
             }
+            await zoomB.Terminal!.StopAsync();
             foreach (var extra in new[] { zoomB, zoomC, zoomD }) await ClosePaneAsync(shellHost, extra);
             if (zoomMisses.Count > 0 || shellHost.Panes.Count != 1 || !pane.IsRunning) throw new InvalidOperationException("The zoomed pane was wrong: " + string.Join("; ", zoomMisses) + ".");
             // Back to one pane, every side but the top is the tab's edge: Alt+Right and Alt+Down reach the terminal, and Alt+Up still
