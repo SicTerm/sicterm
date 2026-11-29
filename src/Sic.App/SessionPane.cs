@@ -238,7 +238,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// <summary>False in a tab of one pane, which already is a tab of its own; the Move pane to new tab item is greyed.</summary>
     internal bool CanMoveOut { get; set; }
 
-    /// <summary>Whether the pane is shown as a card over its tab's other panes (MainWindow.Zoom.cs); the pane's menu offers Zoom out then.</summary>
+    /// <summary>Whether the pane is its tab's zoomed one (MainWindow.Zoom.cs), shown as a card over the other panes unless it is alone in its tab; the pane's menu offers Zoom out then.</summary>
     internal bool IsZoomed { get; set; }
 
     /// <summary>The pane's menu asked to zoom the pane, or to put it back while it is zoomed.</summary>

@@ -1187,13 +1187,22 @@ internal sealed partial class MainWindow
             var smallCard = PaneZoom.Card(new PaneRect(0, 0, shellHost.Content.ActualWidth, shellHost.Content.ActualHeight), 60);
             if (shellHost.Content.ZoomCard != smallCard || Math.Abs(pane.ActualWidth - smallCard.Width) > 1.5) zoomMisses.Add($"a size of 60% put the card at {shellHost.Content.ZoomCard}, not {smallCard}");
             SetPaneZoom(PaneZoom.DefaultPercent);
-            // A second tab, next on the strip and shown with the zoom on: its one pane is zoomed as the tab is shown. Its left pane
-            // fills its screen with text; the right one, which takes the zoom, writes one line.
+            // A second tab, next on the strip and shown with the zoom on. While it has one pane it keeps the zoom but stays at its
+            // full size (decided November 28, 2026): no card and no dim, the pane's menu offering Zoom out, and Ctrl+Shift+Z there
+            // still turns the zoom off and on. A second pane joining gives the first its card. Its left pane fills its screen with
+            // text; the right one, which takes the zoom, writes one line.
             var zoomLeftSaved = new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · zoom left", data, "");
             var zoomTab = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), zoomLeftSaved.Title, [zoomLeftSaved]), at: _tabs.TabItems.IndexOf(shellHost.Item) + 1);
             var zoomLeft = zoomTab.Panes[0];
-            if (zoomTab.Content.Zoomed != zoomLeft.Descriptor.Id) zoomMisses.Add("a tab shown with the zoom on did not zoom its pane");
+            if (zoomTab.Content.Zoomed is not null || zoomTab.Content.Dimmed || zoomTab.Saved.Zoomed != zoomLeft.Descriptor.Id || !zoomLeft.IsZoomed || !PanesTiled(zoomTab))
+                zoomMisses.Add($"a tab of one pane shown with the zoom on did not stay at its full size with the zoom kept (card={zoomTab.Content.Zoomed} saved={zoomTab.Saved.Zoomed} zoomed={zoomLeft.IsZoomed})");
+            ToggleZoom();
+            var loneOff = !_zoomOn && zoomTab.Saved.Zoomed is null && !zoomLeft.IsZoomed && zoomTab.Content.Zoomed is null;
+            ToggleZoom();
+            var loneOn = _zoomOn && zoomTab.Saved.Zoomed == zoomLeft.Descriptor.Id && zoomLeft.IsZoomed && zoomTab.Content.Zoomed is null && PanesTiled(zoomTab);
+            if (!loneOff || !loneOn) zoomMisses.Add($"Ctrl+Shift+Z in a tab of one pane did not turn the zoom off and on again without a card (off={loneOff} on={loneOn})");
             var zoomRight = AddPane(zoomTab, ZoomPane(5), zoomLeft, PaneSplit.Columns);
+            if (zoomTab.Content.Zoomed != zoomLeft.Descriptor.Id || !zoomTab.Content.Dimmed || !ZoomedLast(zoomTab)) zoomMisses.Add($"a second pane joining a tab of one pane with the zoom on did not give the first its card (card={zoomTab.Content.Zoomed})");
             await zoomLeft.StartAsync(CreateShellRequest(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "1..120 | ForEach-Object { 'BEHIND ' * 30 }; Start-Sleep -Seconds 600"], data), SmokeStart);
             await zoomRight.StartAsync(CreateShellRequest(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "'ZOOMED CARD'; Start-Sleep -Seconds 600"], data), SmokeStart);
             await WaitForAsync(async () => (await zoomLeft.Terminal!.ReadScreenAsync()).Contains("BEHIND") && (await zoomRight.Terminal!.ReadScreenAsync()).Contains("ZOOMED CARD"));

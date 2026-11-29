@@ -10,7 +10,8 @@ namespace Sic.App;
 /// with the keyboard, so Alt+Arrow, a click on a dimmed pane, a pane chosen in a panel, Ctrl+Tab and a workspace switched to
 /// each zoom the pane they bring forward, and a pane that joins or leaves the tab passes it to the one focused. Each tab keeps
 /// its card while it is not shown (<see cref="SavedTab.Zoomed"/>), so going back to it resizes nothing; zooming out puts every
-/// tab's back. The card is a share of the terminal area (Settings → Zoomed pane size).
+/// tab's back. The card is a share of the terminal area (Settings → Zoomed pane size). A tab of one pane stays at its full size
+/// while the zoom is on (<see cref="PaneZoom.ShowsCard"/>); it keeps the zoom, so its pane's menu reads Zoom out.
 /// </summary>
 internal sealed partial class MainWindow
 {
@@ -55,12 +56,17 @@ internal sealed partial class MainWindow
         if (_started && !_closing) SaveLayout();
     }
 
-    /// <summary>Shows the tab as its saved zoom says, the card where <see cref="ZoomCard"/> puts it, and tells the panes whether they are zoomed (their menu's item reads so).</summary>
+    /// <summary>
+    /// Shows the tab as its saved zoom says, the card where <see cref="ZoomCard"/> puts it, and tells the panes whether they are
+    /// zoomed (their menu's item reads so). A tab of one pane keeps its zoom but shows no card (<see cref="PaneZoom.ShowsCard"/>):
+    /// its pane stays at its full size, and takes the card once a second pane joins.
+    /// </summary>
     private void ApplyZoom(TabHost host, bool animate = false)
     {
         var zoomed = host.Saved.Zoomed is { } id && host.Panes.Any(pane => pane.Descriptor.Id == id) ? id : null;
         foreach (var pane in host.Panes) pane.IsZoomed = pane.Descriptor.Id == zoomed;
-        host.Content.Zoom(zoomed, zoomed is null ? default : ZoomCard(host.Content), animate && ReferenceEquals(host, SelectedHost));
+        var card = PaneZoom.ShowsCard(host.Panes.Count) ? zoomed : null;
+        host.Content.Zoom(card, card is null ? default : ZoomCard(host.Content), animate && ReferenceEquals(host, SelectedHost));
         RefreshActiveRing();
     }
 
@@ -92,7 +98,7 @@ internal sealed partial class MainWindow
     /// <summary>The keyboard moved to <paramref name="pane"/>: with the zoom on, the zoom goes with it.</summary>
     private void FollowZoom(SessionPane pane)
     {
-        if (_zoomOn && HostOf(pane) is { } host && host.Content.Zoomed != pane.Descriptor.Id) SetZoomed(host, pane);
+        if (_zoomOn && HostOf(pane) is { } host && host.Saved.Zoomed != pane.Descriptor.Id) SetZoomed(host, pane);
     }
 
     /// <summary>A press on a dimmed pane behind the card: that pane takes the zoom and the keyboard; the press never reaches its terminal.</summary>

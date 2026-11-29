@@ -18,6 +18,13 @@ public static class PaneZoom
     public static string PercentLabel(int percent) => Clamp(percent) + "%";
 
     /// <summary>
+    /// Whether a tab of <paramref name="panes"/> panes shows its zoomed pane as a card. A tab of one pane stays at its full size
+    /// while the zoom is on (decided November 28, 2026): a card over an empty dim would only shrink the terminal. It keeps the
+    /// zoom, so it takes a card once a second pane joins.
+    /// </summary>
+    public static bool ShowsCard(int panes) => panes > 1;
+
+    /// <summary>
     /// The card: <paramref name="percent"/> (clamped) of <paramref name="frame"/>'s width and of its height, centred in it, in
     /// whole pixels so the terminal's cells land on the same pixels each time. An empty frame gives an empty card.
     /// </summary>

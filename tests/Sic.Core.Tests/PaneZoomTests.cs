@@ -13,6 +13,13 @@ public sealed class PaneZoomTests
     [InlineData(100, PaneZoom.MaxPercent)]
     public void TheShareIsClamped(int percent, int expected) => Assert.Equal(expected, PaneZoom.Clamp(percent));
 
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, true)]
+    [InlineData(6, true)]
+    public void OnlyATabOfTwoOrMorePanesShowsACard(int panes, bool expected) => Assert.Equal(expected, PaneZoom.ShowsCard(panes));
+
     [Fact]
     public void ASettingsFileWithoutTheZoomTakesTheDefaults()
     {
