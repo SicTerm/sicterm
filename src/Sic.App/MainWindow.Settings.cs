@@ -422,31 +422,31 @@ internal sealed partial class MainWindow
     [
         ("Tabs",
         [
-            ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+D", "Duplicate tab (new session, same agent and folder)"),
-            ("Ctrl+Tab", "Next tab (with Shift, the one before)"),
-            ("Ctrl+Shift+J", "The next session waiting: Needs you first, then Failed, Your turn and Done, in any workspace"), ("Ctrl+1 … 9", "Jump to a tab (9, the last)"), ("Alt+1 … 9", "Jump to a tab, with the modifier the pane keys use"),
-            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu: Tab color, Keep panes even, Pin tab, Close other tabs and the rest"), ("F5", "Resume all tabs, in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
+            ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+D", "Duplicate tab (same agent and folder)"),
+            ("Ctrl+Tab", "Next tab (with Shift, the previous one)"),
+            ("Ctrl+Shift+J", "Next session waiting, in any workspace"), ("Ctrl+1 … 9", "Go to a tab (9 is the last)"), ("Alt+1 … 9", "Go to a tab, like Ctrl+1 to 9"),
+            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu"), ("F5", "Resume all tabs in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
         ]),
         ("Agent workspaces",
         [
-            ("Ctrl+Shift+A", "List the agent workspaces to switch to (a click on the name at the head of the tab strip lists them too)"),
-            ("Ctrl+Alt+1 … 9", "Switch to a workspace, in the Agent Workspaces panel's order (9, the last)"),
-            ("Ctrl+Alt+Left / Right", "The previous or next workspace")
+            ("Ctrl+Shift+A", "List workspaces to switch to"),
+            ("Ctrl+Alt+1 … 9", "Go to a workspace, in panel order (9 is the last)"),
+            ("Ctrl+Alt+Left / Right", "Previous or next workspace")
         ]),
         ("Panes",
         [
-            ("F2", "Rename the focused pane; in a tab of one pane, or on the tab strip, the tab"),
-            ("Alt+Shift+Plus", "Split right: a new session beside the focused pane"), ("Alt+Shift+Minus", "Split down: a new session below it (up to " + PaneLayout.MaxPanes + " panes per tab)"),
-            ("Alt+Arrow", "Move to the pane on that side (where there is none, the key reaches the terminal)"),
-            ("Ctrl+Shift+W", "Close the focused pane; in a tab of one pane, the tab (Close tab on the tab's menu closes them all)"),
-            ("Ctrl+Shift+Z", "Zoom the focused pane over the others, and back; the zoom follows Alt+Arrow, a click on another pane, Ctrl+Tab and workspace switches (Settings → Zoomed pane size)"),
-            ("Ctrl+Shift+E", "Open in File Explorer: the folder last clicked in Folders or Agent Workspaces, otherwise the focused pane's working folder")
+            ("F2", "Rename the pane, or the tab when it has one pane"),
+            ("Alt+Shift+Plus", "Split right: new session beside the pane"), ("Alt+Shift+Minus", "Split down: new session below (up to " + PaneLayout.MaxPanes + " panes per tab)"),
+            ("Alt+Arrow", "Move to the pane on that side"),
+            ("Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
+            ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
+            ("Ctrl+Shift+E", "Open the current folder in File Explorer")
         ]),
         ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link")]),
         ("Window",
         [
             ("F1", "These keyboard shortcuts"), ("Ctrl+Shift+K", "Search conversations (outside a terminal, Ctrl+K too)"), ("Ctrl+Shift+S", "Show or hide the panel"),
-            ("F11", "Full screen, and back: the rail and the panel wait at their edge for the pointer, or for Ctrl+Shift+K or Ctrl+Shift+S")
+            ("F11", "Full screen, and back")
         ])
     ];
 
