@@ -46,6 +46,8 @@ internal sealed partial class MainWindow
         view.StartRequested += () => DispatcherQueue.TryEnqueue(async () => { CloseWelcome(); await StartAfterWelcomeAsync(); });
         view.TourRequested += () => DispatcherQueue.TryEnqueue(async () =>
         {
+            // A tour already running, or a quit under way, starts nothing (StartTourAsync's own test), and the card stays.
+            if (TourRunning || _closing) return;
             // The film stays loaded, out of sight, for the tour to come back to.
             _welcomeHost.Visibility = Visibility.Collapsed;
             _tourFromWelcome = true;
