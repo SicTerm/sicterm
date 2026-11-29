@@ -30,7 +30,8 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; }
-body { background: var(--base); color: var(--text); font-family: var(--body); font-size: 13px; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
+/* --page is the host's base alone: the film's own theme beats (the end frame's SicTerm Light) restyle the miniature, never the margins beside it */
+body { background: var(--page, var(--base)); color: var(--text); font-family: var(--body); font-size: 13px; -webkit-font-smoothing: antialiased; user-select: none; cursor: default; }
 button { font: inherit; color: inherit; cursor: pointer; }
 svg { display: block; }
 [hidden] { display: none !important; }
@@ -1060,7 +1061,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   }
   if (host) host.addEventListener('message', event => {
     const m = event.data || {};
-    if (m.type === 'init') { if (m.theme) { hostTheme = m.theme; applyTheme(m.theme); } if (!scrub) { resetFilm(); jumpToEnd(); finish(); } }
+    if (m.type === 'init') { if (m.theme) { hostTheme = m.theme; applyTheme(m.theme); if (m.theme.base) document.documentElement.style.setProperty('--page', m.theme.base); } if (!scrub) { resetFilm(); jumpToEnd(); finish(); } }
     // The card first (Chris, November 27, 2026): Watch the demo plays the film, which ends on the card; the tour comes back to it with 'card'.
     else if (m.type === 'card') { if ($('card').hidden) jumpToEnd(); finish(); }
     else if (m.type === 'context') { C = { ...C, ...m }; if (!$('card').hidden) finish(); }
