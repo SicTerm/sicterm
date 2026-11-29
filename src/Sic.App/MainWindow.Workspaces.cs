@@ -968,7 +968,7 @@ internal sealed partial class MainWindow
             {
                 if (title.Text != pane.Label) title.Text = pane.Label;
                 var state = pane.PresenceState;
-                dot.Visibility = pane.IsRunning || state is PaneState.Attention or PaneState.Blocked or PaneState.Done or PaneState.Error ? Visibility.Visible : Visibility.Collapsed;
+                dot.Visibility = pane.IsRunning || WantedPanes.IsWanted(state) ? Visibility.Visible : Visibility.Collapsed;
                 dot.Fill = state switch
                 {
                     PaneState.Blocked or PaneState.Error => _theme.DangerDot,

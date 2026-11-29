@@ -82,7 +82,7 @@ internal sealed partial class MainWindow
         var starting = host.Panes.Any(pane => pane.Status == PaneStatus.Starting);
         var presence = host.Presence;
         // The user is wanted, or a result waits unseen: the tab says so in bold, and its dot takes the state's hue (docs/decisions/program-status.md).
-        var wanted = presence is PaneState.Attention or PaneState.Blocked or PaneState.Done or PaneState.Error;
+        var wanted = WantedPanes.IsWanted(presence);
         var working = presence == PaneState.Working;
         var spinning = working;
         host.Ring.IsActive = spinning;

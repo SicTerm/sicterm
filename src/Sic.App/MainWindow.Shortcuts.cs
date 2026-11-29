@@ -45,6 +45,7 @@ internal sealed partial class MainWindow
                 case "workspace-list": ShowWorkspaceSwitcher(); break;
                 case "zoom": ToggleZoom(); break;
                 case "tab-menu": ShowTabMenu(); break;
+                case "next-wanted": GoToNextWanted(); break;
                 // From a terminal's page, which only sends these toward a pane.
                 case "focus-left": MovePaneFocus(PaneDirection.Left); break;
                 case "focus-right": MovePaneFocus(PaneDirection.Right); break;
@@ -76,6 +77,29 @@ internal sealed partial class MainWindow
     {
         if (FocusManager.GetFocusedElement(_root.XamlRoot) is TabViewItem focused && _open.TryGetValue(focused, out var onStrip)) BeginRename(onStrip);
         else RenamePaneOrTab();
+    }
+
+    /// <summary>
+    /// Ctrl+Shift+J: the keyboard goes to the next session that wants the user (<see cref="WantedPanes.Next"/>), after the pane
+    /// that has it, in the Workspaces panel's order, Blocked ones first. It goes there as a click on that pane's row in the
+    /// panel does: its workspace and tab shown, the pane made the active one with the keyboard (a placeholder's first control),
+    /// so the zoom follows and the state is seen as for any pane that comes into view. With nothing wanted, nothing moves.
+    /// </summary>
+    private void GoToNextWanted()
+    {
+        var panes = _workspaces.SelectMany(workspace => HostsOf(workspace).Where(host => !host.Closing)
+            .SelectMany(host => host.Panes.Where(pane => !pane.Closing).Select(pane => (Host: host, Pane: pane)))).ToList();
+        var current = _activePane is { } active ? panes.FindIndex(entry => entry.Pane == active) : -1;
+        if (WantedPanes.Next(panes.Select(entry => entry.Pane.PresenceState).ToList(), current) is not { } next)
+        {
+            NotifyBriefly("No session waiting", "None needs attention, holds an unseen result or has failed.");
+            return;
+        }
+        var (host, pane) = panes[next];
+        ShowHost(host);
+        if (!host.Panes.Contains(pane)) return;
+        SetActivePane(pane);
+        pane.FocusInput();
     }
 
     private void SelectTabOffset(int offset)

@@ -1028,6 +1028,8 @@ internal sealed partial class MainWindow : Window
         Add(VirtualKey.Z, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "zoom");
         // The selected tab's right-click menu, at the tab, with the keyboard in it (MainWindow.Focus.cs, ShowTabMenu).
         Add(VirtualKey.M, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "tab-menu");
+        // The next session that wants the user, Blocked ones first (MainWindow.Shortcuts.cs, GoToNextWanted).
+        Add(VirtualKey.J, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "next-wanted");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control, "next-tab");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-tab");
         // VK_OEM_PLUS and VK_OEM_MINUS: Windows Terminal's own pair for a split into columns and into rows.

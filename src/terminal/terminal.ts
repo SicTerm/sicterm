@@ -221,6 +221,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'A': return 'workspace-list';
       case 'Z': return 'zoom';
       case 'M': return 'tab-menu';
+      case 'J': return 'next-wanted';
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';

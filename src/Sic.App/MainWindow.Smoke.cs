@@ -2142,6 +2142,29 @@ internal sealed partial class MainWindow
             if (!presenceReport)
                 throw new InvalidOperationException($"The agent's status reports did not decide the pane's state: working held under an idle title={reportHoldsWorking}, blocked shown={blockedShown} and steady in view={blockedInView}, done seen in view={doneInViewSeen} and shown out of it={doneShown}, error shown={errorShown}, cleared={claudeHost.Presence}.");
 
+            // Ctrl+Shift+J (next-wanted): with the agent pane in another tab reporting Needs you, the key pressed in the shell
+            // pane's terminal shows that tab and gives the agent pane the keyboard; with nothing wanted anywhere, nothing moves and
+            // a brief notice says so.
+            _tabs.SelectedItem = shellHost.Item;
+            await WaitForAsync(() => Task.FromResult(SelectedHost == shellHost && _activePane is { IsRunning: true, Terminal.HasFocus: true }));
+            var wantedFrom = _activePane!.Terminal!;
+            await agentTerminal.SendFromRendererAsync("STATUS:state=blocked\r");
+            await WaitForAsync(() => Task.FromResult(agentPane.PresenceState == PaneState.Blocked));
+            var wantedTaken = await wantedFrom.PressKeyAsync("J", ctrl: true, shift: true);
+            var wantedReached = wantedTaken && await EventuallyAsync(() => SelectedHost == claudeHost && _activePane == agentPane && agentTerminal.HasFocus);
+            await agentTerminal.SendFromRendererAsync("STATUS:state=clear\r");
+            await WaitForAsync(() => Task.FromResult(!agentPane.Presence.Reporting));
+            var nothingWanted = true;
+            if (!AllPanes.Any(item => WantedPanes.IsWanted(item.PresenceState)))
+            {
+                _notice.IsOpen = false;
+                await HandleShortcutAsync("next-wanted");
+                nothingWanted = SelectedHost == claudeHost && _activePane == agentPane && _notice.IsOpen && _notice.Title == "No session waiting" && LastNotice is { Brief: true };
+                _notice.IsOpen = false;
+            }
+            if (!wantedReached || !nothingWanted)
+                throw new InvalidOperationException($"Ctrl+Shift+J did not take the keyboard to the pane that wanted it, or with nothing wanted moved it or said nothing: taken={wantedTaken} reached={wantedReached} (on {_activePane?.NameText}) nothing-wanted={nothingWanted}.");
+
             // The ready chime, turned on through the Settings code path. With the window counted as inactive, a turn typed into the
             // selected Claude Code pane that works on past the minimum after the keystroke rings it once and asks for attention,
             // which the window coming back into view clears; a quicker one does not ring. With the window in view the same turn is
