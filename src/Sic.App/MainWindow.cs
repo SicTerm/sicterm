@@ -147,7 +147,7 @@ internal sealed partial class MainWindow : Window
         _preferences = _preferencesStore.Load(CreateDefaults);
         if (_preferences.Version != 1 || _preferences.Agents is null || _preferences.ConversationNames is null
             || _preferences.ConversationColors is null || _preferences.ConversationFolders is null || _preferences.RecentTabColors is null)
-            throw new InvalidDataException("Unsupported settings file. The existing file has not been changed.");
+            throw new StateFileException(_preferencesStore.FilePath, "It is not a settings file this version of SicTerm reads.");
         // A settings file saved before an agent was built in lists only the agents of its day; the new ones are offered too.
         _preferences.Agents = BuiltInAgents.Merge(_preferences.Agents, CreateDefaults().Agents);
         // Until October 19, 2026 detection switched off an agent it did not find, which kept it off once installed; such an

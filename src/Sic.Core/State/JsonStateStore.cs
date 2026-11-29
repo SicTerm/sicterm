@@ -9,17 +9,27 @@ public sealed class JsonStateStore<T>(string path) where T : class
         ReadCommentHandling = System.Text.Json.JsonCommentHandling.Skip, AllowTrailingCommas = true
     };
 
+    /// <summary>
+    /// The file's state, or <paramref name="createDefault"/>'s when there is no file. A file that is there and cannot be read
+    /// throws <see cref="StateFileException"/>, naming where and what, and is left as it is.
+    /// </summary>
     public T Load(Func<T> createDefault)
     {
         if (!File.Exists(FilePath)) return createDefault();
+        string text;
+        try { text = File.ReadAllText(FilePath); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new StateFileException(FilePath, exception.Message, inner: exception);
+        }
         try
         {
-            return System.Text.Json.JsonSerializer.Deserialize<T>(File.ReadAllText(FilePath), Options)
-                ?? throw new InvalidDataException("The state file contains null: " + FilePath);
+            return System.Text.Json.JsonSerializer.Deserialize<T>(text, Options)
+                ?? throw new StateFileException(FilePath, "The file holds null.");
         }
         catch (System.Text.Json.JsonException exception)
         {
-            throw new InvalidDataException("The saved state is invalid and has been preserved: " + FilePath, exception);
+            throw StateFileException.FromJson(FilePath, exception);
         }
     }
 

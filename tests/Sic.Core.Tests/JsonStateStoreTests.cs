@@ -73,8 +73,35 @@ public sealed class JsonStateStoreTests : IDisposable
     {
         var path = Path.Combine(_root, "layout.json");
         File.WriteAllText(path, "{broken");
-        Assert.Throws<InvalidDataException>(() => new JsonStateStore<WorkspaceLayout>(path).Load(() => new WorkspaceLayout()));
+        Assert.Throws<StateFileException>(() => new JsonStateStore<WorkspaceLayout>(path).Load(() => new WorkspaceLayout()));
         Assert.Equal("{broken", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Load_NamesTheFileTheLineAndTheSettingOfAWrongType()
+    {
+        var path = Path.Combine(_root, "settings.json");
+        var text = "{\n  \"Version\": 1,\n  \"CloseAndMinimize\": false\n}";
+        File.WriteAllText(path, text);
+        var failure = Assert.Throws<StateFileException>(() => new JsonStateStore<AppPreferences>(path).Load(() => new AppPreferences()));
+        Assert.Equal((3L, 28L, "CloseAndMinimize"), (failure.Line, failure.Position, failure.Where));
+        Assert.Equal("SicTerm could not read its settings file and did not start." + Environment.NewLine + Environment.NewLine
+            + Path.GetFullPath(path) + Environment.NewLine
+            + "Line 3, position 28 (CloseAndMinimize): The JSON value could not be converted to System.String." + Environment.NewLine + Environment.NewLine
+            + "The file has not been changed.", failure.Notice);
+        Assert.Equal(text, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public void Load_NamesTheLineOfInvalidJson()
+    {
+        var path = Path.Combine(_root, "layout.json");
+        File.WriteAllText(path, "{\n  \"Tabs\": [,]\n}");
+        var failure = Assert.Throws<StateFileException>(() => new JsonStateStore<WorkspaceLayout>(path).Load(() => new WorkspaceLayout()));
+        Assert.StartsWith("SicTerm could not read its layout file and did not start.", failure.Notice);
+        Assert.Equal(2L, failure.Line);
+        Assert.DoesNotContain("LineNumber", failure.Notice);
+        Assert.EndsWith("The file has not been changed.", failure.Notice);
     }
 
     [Fact]

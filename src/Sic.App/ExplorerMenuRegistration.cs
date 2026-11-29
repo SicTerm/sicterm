@@ -229,7 +229,7 @@ internal static class ExplorerMenuRegistration
         var data = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), StartupOptions.DataFolderName);
         IEnumerable<AgentDefinition> agents;
         try { agents = new JsonStateStore<AppPreferences>(Path.Combine(data, "settings.json")).Load(() => new AppPreferences()).Agents ?? []; }
-        catch (InvalidDataException) { agents = []; }
+        catch (StateFileException) { agents = []; }
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return BuiltInAgents.Merge(agents, BuiltInAgents.Create(home, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "hermes")));
     }

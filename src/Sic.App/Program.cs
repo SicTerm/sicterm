@@ -204,9 +204,21 @@ public sealed partial class SicApplication : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         _options.Trace("on-launched");
-        _window = new MainWindow(_options);
+        try { _window = new MainWindow(_options); }
+        catch (Sic.Core.State.StateFileException exception) when (!_options.SmokeTest && _options.ReportPath is null)
+        {
+            // Before any window shows: a launch that ended here said nothing at all. The smoke and --report carry the error instead.
+            Diagnostics.Log("fatal, a state file could not be read: " + exception);
+            MessageBox(0, exception.Notice, "SicTerm", 0x10);
+            Environment.ExitCode = 1;
+            Exit();
+            return;
+        }
         _options.Trace("window-constructed");
         _window.Activate();
         _options.Trace("window-activated");
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
+    private static extern int MessageBox(nint owner, string text, string caption, uint type);
 }
