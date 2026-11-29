@@ -1017,7 +1017,8 @@ internal sealed partial class MainWindow : Window
         // page sends only Ctrl+Shift+K on. Both now work from anywhere else (Chris, November 12, 2026).
         Add(VirtualKey.K, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "search");
         Add(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "new-tab");
-        Add(VirtualKey.W, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "close-tab");
+        // The focused pane, or the tab when it is the last (Windows Terminal's reading of the key; MainWindow.Shortcuts.cs).
+        Add(VirtualKey.W, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "close-pane");
         Add(VirtualKey.D, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "duplicate-tab");
         Add(VirtualKey.R, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "resume-all");
         Add(VirtualKey.F, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "find");

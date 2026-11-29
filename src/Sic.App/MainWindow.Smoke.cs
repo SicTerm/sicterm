@@ -1256,9 +1256,25 @@ internal sealed partial class MainWindow
             if (!unzoomTaken || _zoomOn || shellHost.Content.Zoomed is not null || shellHost.Content.Dimmed || shellHost.Saved.Zoomed is not null || pane.IsZoomed || !PanesTiled(shellHost))
                 zoomMisses.Add($"Ctrl+Shift+Z again did not put the pane back (taken={unzoomTaken} zoomed={shellHost.Content.Zoomed} size={unzoomedSize.Columns}×{unzoomedSize.Rows})");
             if (zoomTab.Content.Zoomed is not null || zoomTab.Saved.Zoomed is not null || zoomRight.IsZoomed) zoomMisses.Add("zooming out left the other tab's pane zoomed");
-            foreach (var stopping in new[] { zoomLeft, zoomRight }) await stopping.Terminal!.StopAsync();
-            await CloseTabAsync(zoomTab.Item);
+            // Ctrl+Shift+W (close-pane) from the zoomed right pane's terminal closes that pane only, as Windows Terminal does: the
+            // tab stays open with the left pane, which takes the keyboard and the zoom. Pressed again in the tab of one pane, it
+            // closes the tab.
+            _tabs.SelectedItem = zoomTab.Item;
+            SetZoomOn(true, zoomTab, zoomRight);
+            await EventuallyAsync(() => zoomTab.Content.Zoomed == zoomRight.Descriptor.Id && !zoomTab.Content.ZoomMoving && zoomRight.Terminal!.HasFocus);
+            var paneCloseTaken = await zoomRight.Terminal!.PressKeyAsync("W", ctrl: true, shift: true);
+            var paneClosed = paneCloseTaken && await EventuallyAsync(() => zoomTab.Panes.Count == 1 && _open.ContainsKey(zoomTab.Item) && SelectedHost == zoomTab
+                && _activePane == zoomLeft && zoomLeft.Terminal!.HasFocus && zoomTab.Saved.Zoomed == zoomLeft.Descriptor.Id && zoomLeft.IsZoomed);
+            if (!paneClosed)
+                zoomMisses.Add($"Ctrl+Shift+W in a tab of two panes did not close the zoomed pane alone with the keyboard and the zoom on the other (taken={paneCloseTaken} panes={zoomTab.Panes.Count} active={_activePane?.NameText} focus={zoomLeft.Terminal!.HasFocus} zoomed={zoomTab.Saved.Zoomed})");
+            SetZoomOn(false, zoomTab, zoomLeft);
+            await zoomLeft.Terminal!.StopAsync();
+            await HandleShortcutAsync("close-pane");
+            if (!await EventuallyAsync(() => !_open.ContainsKey(zoomTab.Item))) zoomMisses.Add("Ctrl+Shift+W in a tab of one pane did not close the tab");
+            // The strip settles its selection after the selected tab has gone; the motion below must not meet that switch.
             _tabs.SelectedItem = shellHost.Item;
+            await EventuallyAsync(() => SelectedHost == shellHost && _activePane == pane && pane.Terminal!.HasFocus);
+            await Task.Delay(300);
             // The motion, slowed to be seen, with Menu Animation on: part-way the pane is drawn by a transform from its place to the
             // card and the dim is fading in; at the end nothing is drawn off its place. Zooming out the same way. A capture
             // part-way shows whether the terminal's page follows the transform.

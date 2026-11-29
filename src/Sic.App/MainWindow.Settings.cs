@@ -422,7 +422,7 @@ internal sealed partial class MainWindow
     [
         ("Tabs",
         [
-            ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+W", "Close tab"), ("Ctrl+Shift+D", "Duplicate tab (new session, same agent and folder)"),
+            ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+D", "Duplicate tab (new session, same agent and folder)"),
             ("Ctrl+Tab", "Next tab (with Shift, the one before)"),
             ("Ctrl+Shift+J", "The next session waiting: Needs you first, then Failed, Your turn and Done, in any workspace"), ("Ctrl+1 … 9", "Jump to a tab (9, the last)"), ("Alt+1 … 9", "Jump to a tab, with the modifier the pane keys use"),
             ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu: Tab color, Keep panes even, Pin tab, Close other tabs and the rest"), ("F5", "Resume all tabs, in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
@@ -438,6 +438,7 @@ internal sealed partial class MainWindow
             ("F2", "Rename the focused pane; in a tab of one pane, or on the tab strip, the tab"),
             ("Alt+Shift+Plus", "Split right: a new session beside the focused pane"), ("Alt+Shift+Minus", "Split down: a new session below it (up to " + PaneLayout.MaxPanes + " panes per tab)"),
             ("Alt+Arrow", "Move to the pane on that side (where there is none, the key reaches the terminal)"),
+            ("Ctrl+Shift+W", "Close the focused pane; in a tab of one pane, the tab (Close tab on the tab's menu closes them all)"),
             ("Ctrl+Shift+Z", "Zoom the focused pane over the others, and back; the zoom follows Alt+Arrow, a click on another pane, Ctrl+Tab and workspace switches (Settings → Zoomed pane size)"),
             ("Ctrl+Shift+E", "Open in File Explorer: the folder last clicked in Folders or Agent Workspaces, otherwise the focused pane's working folder")
         ]),

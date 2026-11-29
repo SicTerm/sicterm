@@ -212,7 +212,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
   if (ctrl && shift && !alt) {
     switch (upper) {
       case 'T': return 'new-tab';
-      case 'W': return 'close-tab';
+      case 'W': return 'close-pane';
       case 'D': return 'duplicate-tab';
       case 'R': return 'resume-all';
       case 'F': return 'find';

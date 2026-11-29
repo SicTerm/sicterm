@@ -78,7 +78,15 @@ internal sealed partial class MainWindow
             host.Panes.Remove(pane);
             // The pane's room goes to the other side of its split; a drag under way on another divider is kept.
             SetTree(host, PaneLayout.Remove(host.Content.Tree, pane.Descriptor.Id)!);
-            if (_activePane == pane) { _activePane = null; SetActivePane(host.Panes[0]); }
+            // The keyboard goes to the pane of this tab focused before it (LastActive), never to the tab strip, where it falls
+            // as the closed pane's terminal leaves; with the zoom on, the zoom follows it as it does any move of the keyboard.
+            if (_activePane == pane)
+            {
+                _activePane = null;
+                var next = FocusedPane(host);
+                SetActivePane(next);
+                if (SelectedHost == host) next.FocusInput();
+            }
             RefreshTabStatus(host); SaveLayout(); UpdateStatus(); RefreshConversationRows();
             RefreshHistoryAfterClose([pane]);
         }

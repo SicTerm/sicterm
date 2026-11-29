@@ -24,7 +24,7 @@ internal sealed partial class MainWindow
             {
                 case "search": FocusSearch(); break;
                 case "new-tab": await ShowNewSessionAsync(); break;
-                case "close-tab": if (_tabs.SelectedItem is TabViewItem closing) await CloseTabAsync(closing); break;
+                case "close-pane": await CloseFocusedPaneAsync(); break;
                 case "next-tab": SelectTabOffset(1); break;
                 case "previous-tab": SelectTabOffset(-1); break;
                 case "find": _activePane?.OpenFind(); break;
@@ -77,6 +77,18 @@ internal sealed partial class MainWindow
     {
         if (FocusManager.GetFocusedElement(_root.XamlRoot) is TabViewItem focused && _open.TryGetValue(focused, out var onStrip)) BeginRename(onStrip);
         else RenamePaneOrTab();
+    }
+
+    /// <summary>
+    /// Ctrl+Shift+W, as Windows Terminal has it: closes the selected tab's focused pane, the same way as the pane's own close
+    /// button (the same question while its session runs), and the tab only when that pane is its last. A slip closes one
+    /// session, not a whole split; the tab's menu still has Close tab.
+    /// </summary>
+    private async Task CloseFocusedPaneAsync()
+    {
+        if (SelectedHost is not { } host) return;
+        if (host.Panes.Count > 1) await ClosePaneAsync(host, FocusedPane(host));
+        else await CloseTabAsync(host.Item);
     }
 
     /// <summary>

@@ -1136,7 +1136,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         var pinned = pinnable && IsPinned;
         AddItem(menu, pinned ? "Unpin pane" : "Pin pane", pinned ? Theme.UnpinGlyph : Theme.PinGlyph, pinnable, () => { PinRequested?.Invoke(this); return Task.CompletedTask; });
         AddItem(menu, "Pin and close pane", Theme.PinGlyph, pinnable, () => { PinAndCloseRequested?.Invoke(this); return Task.CompletedTask; });
-        AddItem(menu, "Close pane", "", true, () => { CloseRequested?.Invoke(this); return Task.CompletedTask; });
+        AddItem(menu, "Close pane", "", true, () => { CloseRequested?.Invoke(this); return Task.CompletedTask; }, "Ctrl+Shift+W");
     }
 
     /// <summary>A menu item whose click reports its own failure in the header, since an exception leaving a handler ends SicTerm.</summary>
