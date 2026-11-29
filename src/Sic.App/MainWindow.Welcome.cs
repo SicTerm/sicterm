@@ -43,7 +43,13 @@ internal sealed partial class MainWindow
         var view = _welcomeFilm = new WelcomeView(Path.Combine(_options.DataDirectory, "WebView2"), _theme.Base.Color);
         // The card comes first, with Watch the demo, Take the tour and Start using SicTerm; the demo and the tour each come back to it
         // (Chris, November 27, 2026). Start using SicTerm leads on to what this PC still needs (<see cref="StartAfterWelcomeAsync"/>).
-        view.StartRequested += () => DispatcherQueue.TryEnqueue(async () => { CloseWelcome(); await StartAfterWelcomeAsync(); });
+        view.StartRequested += () => DispatcherQueue.TryEnqueue(async () =>
+        {
+            CloseWelcome();
+            // On the dispatcher, where a throw would end the app.
+            try { await StartAfterWelcomeAsync(); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("welcome start: " + exception); if (!_closing) ShowError(exception.Message); }
+        });
         view.TourRequested += () => DispatcherQueue.TryEnqueue(async () =>
         {
             // A tour already running, or a quit under way, starts nothing (StartTourAsync's own test), and the card stays.
