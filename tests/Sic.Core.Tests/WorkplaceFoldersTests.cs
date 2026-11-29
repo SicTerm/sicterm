@@ -65,7 +65,7 @@ public sealed class WorkplaceFoldersTests : IDisposable
 
     [Fact]
     public void Load_RejectsAWorkplaceThatIsNeitherAPathNorAGroup() =>
-        Assert.Throws<InvalidDataException>(() => new JsonStateStore<AppPreferences>(WriteSettings("""{ "Version": 1, "Workplaces": [ 42 ] }""")).Load(() => new AppPreferences()));
+        Assert.Throws<StateFileException>(() => new JsonStateStore<AppPreferences>(WriteSettings("""{ "Version": 1, "Workplaces": [ 42 ] }""")).Load(() => new AppPreferences()));
 
     private AppPreferences Load(string json) => new JsonStateStore<AppPreferences>(WriteSettings(json)).Load(() => throw new Exception("Missing preferences"));
 
