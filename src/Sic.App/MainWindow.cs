@@ -1039,6 +1039,14 @@ internal sealed partial class MainWindow : Window
         var rename = new KeyboardAccelerator { Key = VirtualKey.F2, Modifiers = VirtualKeyModifiers.None };
         rename.Invoked += (_, args) => { args.Handled = true; RenameFocused(); };
         _root.KeyboardAccelerators.Add(rename);
+        // F3 and Shift+F3, find next and previous as in a browser or Notepad: the focused pane's find bar steps through its
+        // matches, or opens when it is shut or empty (MainWindow.Shortcuts.cs).
+        Add(VirtualKey.F3, VirtualKeyModifiers.None, "find-next");
+        Add(VirtualKey.F3, VirtualKeyModifiers.Shift, "find-previous");
+        // Ctrl+F4 closes the tab, as in a browser; TabView's own Ctrl+F4 did so only from the tab strip. Ctrl+Shift+F4 is Pin and
+        // close tab.
+        Add(VirtualKey.F4, VirtualKeyModifiers.Control, "close-tab");
+        Add(VirtualKey.F4, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "pin-close-tab");
         Add(VirtualKey.F5, VirtualKeyModifiers.None, "resume-all");
         // Ctrl+F5: F5 for the current workspace alone (MainWindow.ResumeAll.cs).
         Add(VirtualKey.F5, VirtualKeyModifiers.Control, "resume-workspace");

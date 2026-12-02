@@ -28,6 +28,10 @@ internal sealed partial class MainWindow
                 case "next-tab": SelectTabOffset(1); break;
                 case "previous-tab": SelectTabOffset(-1); break;
                 case "find": _activePane?.OpenFind(); break;
+                case "find-next": _activePane?.FindStep(backward: false); break;
+                case "find-previous": _activePane?.FindStep(backward: true); break;
+                case "close-tab": if (SelectedHost is { } closing) await CloseTabAsync(closing.Item); break;
+                case "pin-close-tab": await PinAndCloseSelectedTabAsync(); break;
                 case "open-folder": OpenChosenFolder(); break;
                 case "split": await SplitAsync(SelectedHost, SelectedHost is { } splitting ? FocusedPane(splitting) : null, PaneSplit.Columns); break;
                 case "split-down": await SplitAsync(SelectedHost, SelectedHost is { } stacking ? FocusedPane(stacking) : null, PaneSplit.Rows); break;
@@ -59,6 +63,17 @@ internal sealed partial class MainWindow
             }
         }
         catch (Exception exception) { ShowError(exception.Message); }
+    }
+
+    /// <summary>
+    /// Ctrl+Shift+F4: Pin and close tab on the selected tab. A tab with nothing saved to pin, where the menu item is greyed, stays
+    /// open, and a brief notice says why, since a key that did nothing would look broken.
+    /// </summary>
+    private async Task PinAndCloseSelectedTabAsync()
+    {
+        if (SelectedHost is not { } host) return;
+        if (!CanPinTab(host)) { NotifyBriefly("Nothing to pin yet", "The tab holds no saved conversation, so it stays open."); return; }
+        await PinAndCloseTabAsync(host.Item);
     }
 
     /// <summary>F2: the focused pane of a split tab, or the tab of one pane, whose name is its pane's too. Ctrl+F2 renames the tab whatever it holds.</summary>

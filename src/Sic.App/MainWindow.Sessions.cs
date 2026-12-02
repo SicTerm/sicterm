@@ -159,7 +159,7 @@ internal sealed partial class MainWindow
         // (a shell, an agent pane not yet linked, a new session nothing was typed into).
         var pinTab = new MenuFlyoutItem { Text = "Pin tab", Icon = new FontIcon { Glyph = PinGlyph, FontFamily = Theme.Icons } };
         pinTab.Click += async (_, _) => await TogglePinTabAsync(tab);
-        var pinClose = new MenuFlyoutItem { Text = "Pin and close tab", Icon = new FontIcon { Glyph = PinGlyph, FontFamily = Theme.Icons } };
+        var pinClose = new MenuFlyoutItem { Text = "Pin and close tab", KeyboardAcceleratorTextOverride = "Ctrl+Shift+F4", Icon = new FontIcon { Glyph = PinGlyph, FontFamily = Theme.Icons } };
         pinClose.Click += async (_, _) => await PinAndCloseTabAsync(tab);
         menu.Opening += (_, _) =>
         {
@@ -169,7 +169,7 @@ internal sealed partial class MainWindow
             pinTab.Text = pinned ? "Unpin tab" : "Pin tab";
             pinTab.Icon = new FontIcon { Glyph = pinned ? Theme.UnpinGlyph : PinGlyph, FontFamily = Theme.Icons };
         };
-        var close = new MenuFlyoutItem { Text = "Close tab", Icon = new FontIcon { Glyph = "\uE711", FontFamily = Theme.Icons } };
+        var close = new MenuFlyoutItem { Text = "Close tab", KeyboardAcceleratorTextOverride = "Ctrl+F4", Icon = new FontIcon { Glyph = "\uE711", FontFamily = Theme.Icons } };
         close.Click += async (_, _) => await CloseTabAsync(tab);
         menu.Items.Add(rename); menu.Items.Add(color); menu.Items.Add(splitRight); menu.Items.Add(splitDown); menu.Items.Add(evenItem); menu.Items.Add(moveOut); menu.Items.Add(duplicate); menu.Items.Add(resumeAll); menu.Items.Add(resumeHere); menu.Items.Add(consolidate); menu.Items.Add(new MenuFlyoutSeparator()); menu.Items.Add(closeOthers); menu.Items.Add(pinTab); menu.Items.Add(pinClose); menu.Items.Add(close);
         // Opened with Ctrl+Shift+M, it hands the keyboard back to the tab's focused pane (MainWindow.Focus.cs).

@@ -16,7 +16,9 @@ internal sealed class FindBar : Grid
 
     internal event Action<string, bool, bool>? FindRequested;
     internal event Action? Closed;
-    internal string Query => _query.Text;
+    internal string Query { get => _query.Text; set => _query.Text = value; }
+    /// <summary>The match position as shown ("2 of 5"), for verification.</summary>
+    internal string Count => _count.Text;
 
     internal FindBar(Theme theme)
     {
@@ -51,10 +53,10 @@ internal sealed class FindBar : Grid
         _count = theme.Tertiary("");
         _count.MinWidth = 56; _count.Margin = new Thickness(6, 0, 2, 0);
         SetColumn(_count, 2); Children.Add(_count);
-        var previous = theme.IconButton("", "Previous match (Shift+Enter)", 28, 12);
+        var previous = theme.IconButton("", "Previous match (Shift+Enter or Shift+F3)", 28, 12);
         previous.Click += (_, _) => { FlushTyping(); FindRequested?.Invoke(_query.Text, true, false); };
         SetColumn(previous, 3); Children.Add(previous);
-        var next = theme.IconButton("", "Next match (Enter)", 28, 12);
+        var next = theme.IconButton("", "Next match (Enter or F3)", 28, 12);
         next.Click += (_, _) => { FlushTyping(); FindRequested?.Invoke(_query.Text, false, false); };
         SetColumn(next, 4); Children.Add(next);
         var close = theme.IconButton("", "Close (Esc)", 28, 12);
@@ -87,6 +89,13 @@ internal sealed class FindBar : Grid
     }
 
     internal bool IsOpen => Visibility == Visibility.Visible;
+
+    /// <summary>F3 and Shift+F3: the next or previous match of the query, as Enter and Shift+Enter step, wherever the keyboard is.</summary>
+    internal void Step(bool backward)
+    {
+        FlushTyping();
+        FindRequested?.Invoke(_query.Text, backward, false);
+    }
 
     internal void SetResults(int index, int count) =>
         _count.Text = _query.Text.Length == 0 ? "" : count == 0 ? "No matches" : index < 0 ? count + " matches" : (index + 1) + " of " + count;

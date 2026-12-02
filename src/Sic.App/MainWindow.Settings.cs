@@ -425,7 +425,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+D", "Duplicate tab (same agent and folder)"),
             ("Ctrl+Tab", "Next tab (with Shift, the previous one)"),
             ("Ctrl+Shift+J", "Next session waiting, in any workspace"), ("Ctrl+1 … 9", "Go to a tab (9 is the last)"), ("Alt+1 … 9", "Go to a tab, like Ctrl+1 to 9"),
-            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu"), ("F5", "Resume all tabs in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
+            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu"), ("Ctrl+F4", "Close the tab"), ("Ctrl+Shift+F4", "Pin the tab to Sessions and close it"), ("F5", "Resume all tabs in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
         ]),
         ("Agent workspaces",
         [
@@ -442,7 +442,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
             ("Ctrl+Shift+E", "Open the current folder in File Explorer")
         ]),
-        ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link")]),
+        ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("F3", "Find next (with Shift, the previous one)"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link")]),
         ("Window",
         [
             ("F1", "These keyboard shortcuts"), ("Ctrl+Shift+K", "Search conversations (outside a terminal, Ctrl+K too)"), ("Ctrl+Shift+S", "Show or hide the panel"),

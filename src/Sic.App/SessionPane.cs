@@ -1056,6 +1056,17 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _find.Open();
     }
 
+    /// <summary>
+    /// F3 and Shift+F3: with the find bar open on a query, the next or previous match, the keyboard left where it is; otherwise the
+    /// bar opens, as Ctrl+Shift+F opens it, with the last query selected.
+    /// </summary>
+    internal void FindStep(bool backward)
+    {
+        if (Terminal is null) return;
+        if (_find.IsOpen && _find.Query.Length > 0) _find.Step(backward);
+        else _find.Open();
+    }
+
     private async void HandleShortcut(string name, string? text)
     {
         try
@@ -1063,6 +1074,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             switch (name)
             {
                 case "find": OpenFind(); break;
+                case "find-next": FindStep(backward: false); break;
+                case "find-previous": FindStep(backward: true); break;
                 case "copy": if (!string.IsNullOrEmpty(text)) CopyToClipboard(text); break;
                 case "paste": await PasteFromClipboardAsync(asPath: false); break;
                 case "paste-or-key":

@@ -572,7 +572,9 @@ internal sealed partial class MainWindow
             var pinCloseOffered = pinCloseHost.Item.ContextFlyout is MenuFlyout pinCloseMenu && pinCloseMenu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Pin and close tab")
                 && PinnableKeys(pinCloseHost).SequenceEqual([pinCloseKey]);
             var refreshesBefore = HistoryRefreshes;
-            await PinAndCloseTabAsync(pinCloseHost.Item);
+            // Through Ctrl+Shift+F4's route, on the selected tab, as the menu item does it.
+            _tabs.SelectedItem = pinCloseHost.Item;
+            await HandleShortcutAsync("pin-close-tab");
             await WaitForAsync(() => Task.FromResult(HistoryRefreshes > refreshesBefore && !_refresh.Running));
             var refreshTip = ToolTipService.GetToolTip(_refreshButton) as string ?? "";
             var pinnedAndClosed = pinCloseOffered && !_open.ContainsKey(pinCloseHost.Item) && _preferences.PinnedConversations.Contains(pinCloseKey)
@@ -654,6 +656,27 @@ internal sealed partial class MainWindow
             var findBarOpened = pane.Find.IsOpen;
             pane.Find.Close();
             if (!findMatched || !findBarOpened || pane.Find.IsOpen) throw new InvalidOperationException("Find in terminal did not match known output or the find bar did not open and close.");
+            // F3 from inside the live terminal, through the page's chord table: with the bar shut it opens it; with a query of several
+            // matches it steps to the next, Shift+F3 back to where it was, and F3 from the find box (the window's key) on again.
+            var f3Opens = await terminal.PressKeyAsync("F3") && await EventuallyAsync(() => pane.Find.IsOpen);
+            pane.Find.Query = "PONG:";
+            var stepped = new List<string>();
+            async Task<string> SettledCountAsync(string before)
+            {
+                await EventuallyAsync(() => pane.Find.Count != before && pane.Find.Count.Contains(" of ", StringComparison.Ordinal));
+                return pane.Find.Count;
+            }
+            stepped.Add(await SettledCountAsync(""));
+            var f3Taken = await terminal.PressKeyAsync("F3");
+            stepped.Add(await SettledCountAsync(stepped[^1]));
+            var shiftF3Taken = await terminal.PressKeyAsync("F3", shift: true);
+            stepped.Add(await SettledCountAsync(stepped[^1]));
+            await HandleShortcutAsync("find-next");
+            stepped.Add(await SettledCountAsync(stepped[^1]));
+            pane.Find.Close();
+            var f3Steps = f3Opens && f3Taken && shiftF3Taken && stepped.All(count => count.Contains(" of ", StringComparison.Ordinal))
+                && stepped[1] != stepped[0] && stepped[2] == stepped[0] && stepped[3] == stepped[1] && !pane.Find.IsOpen;
+            if (!f3Steps) throw new InvalidOperationException($"F3 did not open the find bar, or F3 and Shift+F3 did not step through the matches: opened={f3Opens} taken={f3Taken}/{shiftF3Taken} counts={string.Join(" → ", stepped)}.");
             // Resolves the folder without launching Explorer, which would leave a window behind on every smoke run.
             if (!pane.CanOpenFolder || pane.FolderToOpen != data) throw new InvalidOperationException("The pane header's folder button is disabled or does not resolve to the pane's working folder.");
             // Ctrl+Shift+E from inside the live terminal, through the page's chord table, goes to the same folder (recorded, not opened).
@@ -1958,6 +1981,22 @@ internal sealed partial class MainWindow
             _tabs.SelectedItem = shellHost.Item;
             if (!ctrlF5Resumes || !menuResumes) throw new InvalidOperationException($"Ctrl+F5 did not resume the current workspace's tabs alone, or Resume workspace tabs did not resume another's and go there: {ctrlF5Parts}.");
             await SetPanelOpen(true, persist: false, animate: false);
+
+            // Ctrl+Shift+F4 and Ctrl+F4 from inside a live terminal, through the page's chord table, on the selected tab: a shell tab
+            // has nothing to pin, so Ctrl+Shift+F4 leaves it open and says so; Ctrl+F4 closes it, with no question while nothing runs.
+            var f4Host = PlaceholderTab("PowerShell · Ctrl+F4", data, "shell");
+            _tabs.SelectedItem = f4Host.Item;
+            _notice.IsOpen = false;
+            LastNotice = null;
+            var pinCloseKeyTaken = await terminal.PressKeyAsync("F4", ctrl: true, shift: true);
+            var pinCloseRefused = await EventuallyAsync(() => LastNotice is { Brief: true, Title: "Nothing to pin yet" }) && _open.ContainsKey(f4Host.Item);
+            var closeKeyTaken = await terminal.PressKeyAsync("F4", ctrl: true);
+            var closedByKey = await EventuallyAsync(() => !_open.ContainsKey(f4Host.Item));
+            if (_open.ContainsKey(f4Host.Item)) await CloseTabAsync(f4Host.Item);
+            _notice.IsOpen = false;
+            _tabs.SelectedItem = shellHost.Item;
+            if (!pinCloseKeyTaken || !pinCloseRefused || !closeKeyTaken || !closedByKey)
+                throw new InvalidOperationException($"Ctrl+Shift+F4 did not leave a tab with nothing to pin open and say so, or Ctrl+F4 did not close the tab: pinTaken={pinCloseKeyTaken} refused={pinCloseRefused} closeTaken={closeKeyTaken} closed={closedByKey} notice='{LastNotice?.Title}'.");
 
             // F1 from inside a live terminal: the keyboard reference in a dialog under the mark and the name, every group and key
             // listed; a second F1 while it is up opens nothing more, and closed it is gone.
