@@ -677,6 +677,31 @@ internal sealed partial class MainWindow
             var f3Steps = f3Opens && f3Taken && shiftF3Taken && stepped.All(count => count.Contains(" of ", StringComparison.Ordinal))
                 && stepped[1] != stepped[0] && stepped[2] == stepped[0] && stepped[3] == stepped[1] && !pane.Find.IsOpen;
             if (!f3Steps) throw new InvalidOperationException($"F3 did not open the find bar, or F3 and Shift+F3 did not step through the matches: opened={f3Opens} taken={f3Taken}/{shiftF3Taken} counts={string.Join(" → ", stepped)}.");
+            // Each F3 brings its match into view: FILL's 80 lines put FILL:1 and FILL:10 to 19 above the rows shown, and every step
+            // through the eleven, round to the first again, leaves the match on a row in view, the terminal scrolled up for the early
+            // ones. Input then takes the view back to the bottom, as typing does.
+            await terminal.SendFromRendererAsync("FILL\r");
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("FILL:80"));
+            pane.OpenFind();
+            pane.Find.Query = "FILL:1";
+            await EventuallyAsync(() => pane.Find.Count.Contains(" of 11", StringComparison.Ordinal));
+            var fillViews = new List<(int Top, int Base, int Rows, int SelectionRow)> { await terminal.ReadViewportAsync() };
+            for (var step = 0; step < 12; step++)
+            {
+                var before = fillViews[^1].SelectionRow;
+                await terminal.PressKeyAsync("F3");
+                var deadline = DateTime.UtcNow.AddSeconds(3);
+                var view = await terminal.ReadViewportAsync();
+                while (view.SelectionRow == before && DateTime.UtcNow < deadline) { await Task.Delay(30); view = await terminal.ReadViewportAsync(); }
+                fillViews.Add(view);
+            }
+            pane.Find.Close();
+            await terminal.SendFromRendererAsync("PING:" + nonce + "-bottom\r");
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PONG:" + nonce + "-bottom"));
+            var bottomAgain = await terminal.ReadViewportAsync();
+            var f3Scrolls = fillViews.Skip(1).All(view => view.SelectionRow >= view.Top && view.SelectionRow < view.Top + view.Rows)
+                && fillViews.Skip(1).Select(view => view.SelectionRow).Distinct().Count() == 11 && fillViews.Any(view => view.Top < view.Base) && bottomAgain.Top == bottomAgain.Base;
+            if (!f3Scrolls) throw new InvalidOperationException($"F3 did not bring each match into view: {string.Join(" ", fillViews.Select(view => $"[top={view.Top} base={view.Base} rows={view.Rows} match={view.SelectionRow}]"))} after={bottomAgain}.");
             // Resolves the folder without launching Explorer, which would leave a window behind on every smoke run.
             if (!pane.CanOpenFolder || pane.FolderToOpen != data) throw new InvalidOperationException("The pane header's folder button is disabled or does not resolve to the pane's working folder.");
             // Ctrl+Shift+E from inside the live terminal, through the page's chord table, goes to the same folder (recorded, not opened).

@@ -46,6 +46,7 @@ declare global {
       clear(): void;
       screenText(): string;
       dimensions(): { columns: number; rows: number };
+      viewport(): { top: number; base: number; rows: number; selectionRow: number };
       focus(): void;
       find(query: string, options?: FindOptions): boolean;
       clearFind(): void;
@@ -499,6 +500,9 @@ window.sic = {
     return lines.join('\n');
   },
   dimensions: () => ({ columns: terminal.cols, rows: terminal.rows }),
+  // Verification hook: the top row in view, the bottom of the scrollback's top, the rows shown and the row the selection (a find's
+  // match) starts on, -1 with none.
+  viewport: () => ({ top: terminal.buffer.active.viewportY, base: terminal.buffer.active.baseY, rows: terminal.rows, selectionRow: terminal.getSelectionPosition()?.start.y ?? -1 }),
   // Verification hook: the column the text starts at on the last buffer line that holds it, -1 when none does. A wide
   // character's second cell holds no text, so the columns come from the cells, not from the line's string.
   columnOf: text => {

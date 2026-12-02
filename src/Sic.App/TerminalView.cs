@@ -652,6 +652,13 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         using var json = JsonDocument.Parse(await ScriptAsync("window.sic.dimensions()"));
         return (json.RootElement.GetProperty("columns").GetInt32(), json.RootElement.GetProperty("rows").GetInt32());
     }
+    /// <summary>Verification: the top row in view, the scrollback's bottom top row, the rows shown, and the row the selection starts on (-1 with none).</summary>
+    internal async Task<(int Top, int Base, int Rows, int SelectionRow)> ReadViewportAsync()
+    {
+        using var json = JsonDocument.Parse(await ScriptAsync("window.sic.viewport()"));
+        var root = json.RootElement;
+        return (root.GetProperty("top").GetInt32(), root.GetProperty("base").GetInt32(), root.GetProperty("rows").GetInt32(), root.GetProperty("selectionRow").GetInt32());
+    }
     internal async Task FocusInputAsync()
     {
         _webView.Focus(FocusState.Programmatic);
