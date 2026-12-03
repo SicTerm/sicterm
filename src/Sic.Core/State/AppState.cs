@@ -114,6 +114,12 @@ public sealed class AppPreferences
     /// and their text included (Settings → Window opacity). Clamped on load. Since November 12, 2026.
     /// </summary>
     public int WindowOpacity { get; set; } = 100;
+    /// <summary>
+    /// How solid the terminals' background is, in percent (<see cref="Appearance.TerminalOpacity"/>). 100 is solid; less lets
+    /// what is behind SicTerm show through the terminals while their text stays solid (Settings → Terminal opacity). Clamped
+    /// on load. Since December 3, 2026.
+    /// </summary>
+    public int TerminalOpacity { get; set; } = 100;
     /// <summary>A <see cref="TabBarSide"/> word: which edge of the terminal area the tab bar runs along. Normalized on load.</summary>
     public string TabBar { get; set; } = TabBarSide.Top;
     /// <summary>

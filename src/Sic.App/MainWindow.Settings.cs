@@ -82,7 +82,7 @@ internal sealed partial class MainWindow
         foreach (var style in ChromeStyle.Choices) chrome.Items.Add(new ComboBoxItem { Content = ChromeStyle.Label(style), Tag = style });
         chrome.SelectedItem = chrome.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Chrome);
         chrome.SelectionChanged += (_, _) => { if (chrome.SelectedItem is ComboBoxItem { Tag: string style }) SetChrome(style); };
-        Explain(chrome, "Frosted: the sidebar, the panel, the tab strip and the status bar show the desktop behind SicTerm, blurred; over Remote Desktop, Windows draws plain colors instead. Clear: the same with no blur. The terminals stay solid.");
+        Explain(chrome, "Frosted: the sidebar, the panel, the tab strip and the status bar show the desktop behind SicTerm, blurred; over Remote Desktop, Windows draws plain colors instead. Clear: the same with no blur. Terminal opacity sets how much shows through the terminals.");
         stack.Children.Add(chrome);
         // The whole window's opacity, applied as the slider moves (MainWindow.Opacity.cs).
         var opacity = new Slider
@@ -101,6 +101,23 @@ internal sealed partial class MainWindow
         opacityRow.Children.Add(opacity);
         Grid.SetColumn(_windowOpacityValue, 1); opacityRow.Children.Add(_windowOpacityValue);
         stack.Children.Add(opacityRow);
+        // The terminals' background only, applied as the slider moves (MainWindow.Opacity.cs).
+        var terminalOpacity = new Slider
+        {
+            Header = "Terminal opacity", Minimum = TerminalOpacity.Min, Maximum = TerminalOpacity.Max, StepFrequency = 1, SmallChange = 1, LargeChange = 5,
+            Value = _preferences.TerminalOpacity, IsThumbToolTipEnabled = false
+        };
+        terminalOpacity.ValueChanged += (_, args) => SetTerminalOpacity((int)Math.Round(args.NewValue));
+        Explain(terminalOpacity, "Below 100%, the desktop behind SicTerm shows through the terminals' background; the text stays solid. With the Frosted chrome it shows blurred, and over Remote Desktop as a plain color.");
+        _terminalOpacityValue = _theme.Caption(_preferences.TerminalOpacity + "%");
+        _terminalOpacityValue.VerticalAlignment = VerticalAlignment.Bottom;
+        _terminalOpacityValue.Margin = new Thickness(0, 0, 0, 8);
+        var terminalOpacityRow = new Grid { ColumnSpacing = 8 };
+        terminalOpacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        terminalOpacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        terminalOpacityRow.Children.Add(terminalOpacity);
+        Grid.SetColumn(_terminalOpacityValue, 1); terminalOpacityRow.Children.Add(_terminalOpacityValue);
+        stack.Children.Add(terminalOpacityRow);
         var tabBar = new ComboBox { Header = "Tabs", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var side in TabBarSide.Choices) tabBar.Items.Add(new ComboBoxItem { Content = TabBarSide.Label(side), Tag = side });
         tabBar.SelectedItem = tabBar.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.TabBar);
@@ -621,11 +638,12 @@ internal sealed partial class MainWindow
         _preferences.Chrome = style;
         SavePreferences();
         _theme.Frosted = ChromeStyle.SeeThrough(style);
-        _backdrop.Style = style;
+        _backdrop.Style = TerminalOpacity.Backdrop(style, _preferences.TerminalOpacity);
         _theme.Apply(_theme.Definition);
         ApplyThemeChrome();
         PaintTabs();
         RefreshWorkspaceChip();
+        LogTransparencyIfSeeThrough("chrome " + style);
     }
 
     /// <summary>Settings → Tabs. Saved and applied at once: the tabs, the pane headers and the window buttons move to that edge, the running terminals with them as they are.</summary>

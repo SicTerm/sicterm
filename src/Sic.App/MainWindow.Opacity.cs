@@ -50,6 +50,86 @@ internal sealed partial class MainWindow
         SetLayeredWindowAttributes(window, 0, (byte)Math.Round(255 * _preferences.WindowOpacity / 100.0), 2);
     }
 
+    private TextBlock? _terminalOpacityValue;
+
+    /// <summary>
+    /// Settings → Terminal opacity (December 3, 2026; Sic.Core.Appearance.TerminalOpacity), saved and applied at once, as the
+    /// slider moves: the running terminals' background at that share, their text solid. A pane not yet running stays solid:
+    /// it is XAML over the window's solid base, which a see-through XAML surface cannot see past. Unlike
+    /// window opacity nothing is layered: the page paints its background see-through over a clear browser backing
+    /// (TerminalView.BackingKeys), and the window's backdrop shows there. A solid chrome has Mica for a backdrop, which is
+    /// not see-through, so below 100 % it takes the clear backdrop and its own surfaces are painted solid over it.
+    /// </summary>
+    internal void SetTerminalOpacity(int percent)
+    {
+        percent = Sic.Core.Appearance.TerminalOpacity.Clamp(percent);
+        if (_preferences.TerminalOpacity != percent)
+        {
+            _preferences.TerminalOpacity = percent;
+            SavePreferences();
+        }
+        var backdrop = Sic.Core.Appearance.TerminalOpacity.Backdrop(_preferences.Chrome, percent);
+        if (_backdrop.Style != backdrop)
+        {
+            _backdrop.Style = backdrop;
+            ApplyThemeChrome();
+        }
+        if (_terminalOpacityValue is not null) _terminalOpacityValue.Text = percent + "%";
+        foreach (var pane in AllPanes.ToArray())
+        {
+            if (pane.Terminal is not { } terminal) continue;
+            _ = ApplyBackgroundOpacity(terminal, percent);
+        }
+
+        // Called from the slider's handler, so a terminal that fails is logged and the rest still take the change.
+        static async Task ApplyBackgroundOpacity(TerminalView terminal, int percent)
+        {
+            try { await terminal.ApplyBackgroundOpacityAsync(percent); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("terminal opacity: " + exception.Message); }
+        }
+    }
+
+    /// <summary>
+    /// Writes the transparency of the window and of every terminal to sic.log: the chrome and the backdrop, whether Windows
+    /// composes the window with its alpha, and for each terminal its backing (TerminalView.BackingKeys), the browser control's
+    /// state, and the alphas its page paints. Logged on a tab change, a chrome change and the window's activation while the
+    /// terminals are see-through, and on Ctrl+Shift+F12 always: a terminal reported solid can then be traced to the layer that is.
+    /// </summary>
+    internal async Task LogTransparencyAsync(string reason)
+    {
+        try
+        {
+            var selected = SelectedHost?.Panes.ToHashSet() ?? [];
+            Diagnostics.Log($"transparency ({reason}): chrome {_preferences.Chrome}, terminal opacity {_preferences.TerminalOpacity}, window opacity {_preferences.WindowOpacity}, "
+                + $"backdrop {_backdrop.Style}, clear drawn {_backdrop.ClearDrawn}, root {(_root.Background is null ? "clear" : ReferenceEquals(_root.Background, _theme.Base) ? "base" : "other")}, "
+                + $"active {_windowActive}, full screen {_fullScreen}");
+            foreach (var pane in AllPanes.ToArray())
+            {
+                var shown = selected.Contains(pane) ? "shown" : "hidden";
+                if (pane.Terminal is not { } terminal) { Diagnostics.Log($"  {pane.Descriptor.AgentId} ({shown}): no terminal"); continue; }
+                var page = "page not ready";
+                if (terminal.Ready.IsCompletedSuccessfully)
+                {
+                    var (wanted, alpha, color, layers) = await terminal.ReadBackgroundAlphasAsync();
+                    page = $"page wants {wanted:0.00}, paints {alpha:0.00} in {color}, layers over it {layers:0.00}";
+                }
+                Diagnostics.Log($"  {pane.Descriptor.AgentId} ({shown}): {terminal.BackingReport}; {page}");
+            }
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("transparency log failed: " + exception.Message); }
+    }
+
+    /// <summary>
+    /// The automatic entries of <see cref="LogTransparencyAsync"/>: only while the terminals are see-through, so a solid setup
+    /// logs nothing, and a moment later, so a tab just chosen has drawn.
+    /// </summary>
+    private void LogTransparencyIfSeeThrough(string reason)
+    {
+        if (!Sic.Core.Appearance.TerminalOpacity.SeeThrough(_preferences.TerminalOpacity)) return;
+        _ = Later();
+        async Task Later() { await Task.Delay(600); await LogTransparencyAsync(reason); }
+    }
+
     /// <summary>What Windows has for the window: whether it is layered, and the alpha it is blended at (255 when it is not).</summary>
     internal (bool Layered, byte Alpha) ReadWindowOpacity()
     {
