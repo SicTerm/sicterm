@@ -24,6 +24,7 @@ type Appearance = {
   scrollback?: number;
   copyOnSelect?: boolean;
   petImages?: boolean;
+  backgroundOpacity?: number;
 };
 type Options = { cursorStyle: string; cursorInactiveStyle: string; cursorBlink: boolean; scrollback: number; copyOnSelect: boolean };
 type CursorStyle = 'bar' | 'block' | 'underline';
@@ -51,6 +52,7 @@ declare global {
       clearFind(): void;
       setAppearance(settings: Appearance): void;
       appearance(): { background: string; foreground: string };
+      backgroundAlphas(): { wanted: number; page: number; pageColor: string; layers: number };
       lineHeight(): number;
       font(): { family: string; loaded: boolean; cellWidth: number };
       key(name: string, modifiers?: KeyModifiers): boolean;
@@ -95,10 +97,50 @@ let copyOnSelect = false;
 let searchActive = '#4cc2ff';
 const firstFamily = (family: string): string => '"' + (family.split(',')[0] ?? '').trim().replace(/["']/g, '') + '"';
 
-const paintBackground = (color: string): void => {
-  document.documentElement.style.backgroundColor = color;
-  document.documentElement.style.setProperty('--terminal-background', color);
-  document.body.style.backgroundColor = color;
+// Settings → Terminal opacity (docs/decisions/window-transparency.md): the background's alpha, 0.2 to 1, from the address
+// for the first paint and with every appearance after. Only the background takes it; the text, the cursor, the selection and
+// cells a program colors stay solid. The host leaves the browser's own backing clear while it is below 1 (TerminalView).
+const MIN_ALPHA = 0.2;
+const requestedAlpha = Number(query.get('opacity'));
+let backgroundAlpha = requestedAlpha >= MIN_ALPHA && requestedAlpha <= 1 ? requestedAlpha : 1;
+let backgroundColor = initialBackground;
+
+/** A CSS color's red, green, blue and alpha, from #rrggbb, rgb() or rgba() as the browser writes them; null for anything else. */
+const channels = (color: string): [number, number, number, number] | null => {
+  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
+  if (hex) return [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16), 1];
+  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(color);
+  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])] : null;
+};
+
+/** The color at the background's alpha. At 1 a hex comes back as it was, so a solid terminal paints exactly as it always has. */
+const atBackgroundAlpha = (color: string): string => {
+  if (backgroundAlpha >= 1 && HEX.test(color) && color.length === 7) return color;
+  const parts = channels(color);
+  if (!parts) return color;
+  const [red, green, blue] = parts;
+  return backgroundAlpha >= 1 ? `rgb(${red}, ${green}, ${blue})` : `rgba(${red}, ${green}, ${blue}, ${backgroundAlpha})`;
+};
+
+/** The alpha a painted color has, 1 when it has none or cannot be read. */
+const alphaOf = (color: string): number => channels(color)?.[3] ?? 1;
+
+// The color xterm last painted its screen in, the theme's or a program's (OSC 11), taken from the screen while see-through.
+let screenColor: string | null = null;
+const seeThrough = (): boolean => backgroundAlpha < 1;
+
+/**
+ * Solid, the page, the body and xterm's viewport are each painted in the theme's color, as they always were, and xterm paints
+ * its screen over them. See-through, layers at the same alpha would add up (four at 70 % come to 99 %), so only the page is
+ * painted, in the screen's color at the alpha, and the rest are clear: one layer, the padding and the screen alike.
+ */
+const paintBackground = (opaque: string): void => {
+  backgroundColor = opaque;
+  const solid = !seeThrough();
+  const shown = solid ? opaque : atBackgroundAlpha(screenColor ?? opaque);
+  document.documentElement.style.backgroundColor = shown;
+  document.documentElement.style.setProperty('--terminal-background', solid ? opaque : 'transparent');
+  document.body.style.backgroundColor = solid ? opaque : 'transparent';
 };
 paintBackground(initialBackground);
 
@@ -156,6 +198,24 @@ terminal.loadAddon(new WebLinksAddon((event, uri) => {
   if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
 }));
 terminal.open(document.getElementById('terminal')!);
+// xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
+// OSC 11 (Hermes's skin), always solid. See-through, each color it paints there is taken for the page (paintBackground) and
+// the screen is left clear; solid again, the screen gets back the last color xterm gave it.
+const screenElement = terminal.element?.querySelector<HTMLElement>('.xterm-scrollable-element') ?? null;
+const matchScreen = (): void => {
+  if (!screenElement) return;
+  const painted = screenElement.style.backgroundColor;
+  if (seeThrough()) {
+    if (!painted || painted === 'transparent' || !channels(painted)) return;
+    screenColor = painted;
+    screenElement.style.backgroundColor = 'transparent';
+    paintBackground(backgroundColor);
+  } else if (painted === 'transparent') {
+    screenElement.style.backgroundColor = screenColor ?? backgroundColor;
+  }
+};
+if (screenElement) new MutationObserver(matchScreen).observe(screenElement, { attributes: true, attributeFilter: ['style'] });
+matchScreen();
 // Hermes's pet through kitty's Unicode placeholders; the host takes the images out of the stream (Settings → Pet images,
 // told before the first output). See kittyImages.ts.
 const images = new KittyImages(terminal, post);
@@ -225,6 +285,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';
+      case 'F12': return 'transparency-log';
     }
   }
   if (ctrl && !shift && !alt) {
@@ -411,6 +472,12 @@ const setFont = (family: string): void => {
 };
 
 const setAppearance = (settings: Appearance): void => {
+  const alpha = settings.backgroundOpacity;
+  if (typeof alpha === 'number' && alpha >= MIN_ALPHA && alpha <= 1 && alpha !== backgroundAlpha) {
+    backgroundAlpha = alpha;
+    paintBackground(backgroundColor);
+    matchScreen();
+  }
   if (settings.theme && isHex(settings.theme.background)) {
     const next: Record<string, string> = {};
     for (const [name, value] of Object.entries(settings.theme)) if (isHex(value)) next[name] = value;
@@ -616,7 +683,21 @@ window.sic = {
   imageAgain: message => images.again(message),
   deleteImage: id => images.remove(id),
   petImagesOn: on => images.setEnabled(on),
-  petImages: () => images.check()
+  petImages: () => images.check(),
+  // Verification hook: the alpha Settings asks for; the alpha and color (red,green,blue) the page is painted in, where a
+  // see-through terminal shows a program's OSC 11; and the most alpha any layer over it has (body, viewport, screen): none
+  // while see-through, so the layers do not add up, and full while solid.
+  backgroundAlphas: () => {
+    const page = channels(getComputedStyle(document.documentElement).backgroundColor);
+    const layers = [document.body, terminal.element?.querySelector<HTMLElement>('.xterm-viewport'), screenElement]
+      .map(layer => layer ? channels(getComputedStyle(layer).backgroundColor)?.[3] ?? 0 : -1);
+    return {
+      wanted: backgroundAlpha,
+      page: page?.[3] ?? -1,
+      pageColor: page ? page.slice(0, 3).join(',') : '',
+      layers: Math.max(...layers)
+    };
+  }
 };
 
 // Refit once the size settles: the panel slides and the window is dragged over many frames, and every fit resizes the

@@ -96,9 +96,83 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal string FontFamily { get; init; } = "Cascadia Mono, Consolas, monospace";
     internal int FontSize { get; init; } = 14;
 
-    /// <summary>The page's address, with the colors, the font and the size it opens with; what every navigation and message is checked against.</summary>
+    /// <summary>
+    /// Settings → Terminal opacity, in percent (<see cref="TerminalOpacity"/>), as the view starts; carried in the page's address
+    /// so the first paint has it. A change later comes with the appearance (<see cref="ApplyAppearanceAsync"/>).
+    /// </summary>
+    internal int BackgroundOpacity
+    {
+        get => _backgroundOpacity;
+        init { _backgroundOpacity = TerminalOpacity.Clamp(value); PaintBacking(); }
+    }
+
+    /// <summary>The page's address, with the colors, the font, the size and the opacity it opens with; what every navigation and message is checked against.</summary>
     private string Page => _page ??= PageBase + "?bg=" + Palette.Background.ToLowerInvariant() + "&fg=" + Palette.Foreground.ToLowerInvariant()
-        + "&font=" + Uri.EscapeDataString(FontFamily) + "&size=" + FontSize.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        + "&font=" + Uri.EscapeDataString(FontFamily) + "&size=" + FontSize.ToString(System.Globalization.CultureInfo.InvariantCulture)
+        + "&opacity=" + TerminalOpacity.Alpha(_backgroundOpacity).ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The color WinUI's WebView2 fills its browser's backing layer with, where the page has painted nothing yet or paints
+    /// see-through. WinUI takes it from a brush of this name in the control's own resources and makes one in the app theme's
+    /// background (#202020 in the dark theme) only when none is there (microsoft-ui-xaml, controls/dev/WebView2/WebView2.cpp,
+    /// GetThemeBackgroundColor), so the view puts its own there first: the terminal's background when solid, clear when the
+    /// terminal is see-through, so the window's backdrop shows through the page (docs/decisions/window-transparency.md). Not a
+    /// documented contract: the smoke fails if WinUI makes a brush of its own beside it (<see cref="BackingIsOurs"/>).
+    /// </summary>
+    internal static readonly string[] BackingKeys = ["BrushForThemeBackgroundColor", "BrushForThemeBackgroundColor_HC"];
+    private readonly SolidColorBrush _backing = new(Microsoft.UI.Colors.Transparent);
+    private int _backgroundOpacity = TerminalOpacity.Max;
+
+    /// <summary>The backing and the view's own background (seen until the browser is up) for the opacity now set.</summary>
+    private void PaintBacking()
+    {
+        var solid = Theme.Parse(Palette.Background);
+        _backing.Color = TerminalOpacity.SeeThrough(_backgroundOpacity) ? Microsoft.UI.Colors.Transparent : solid;
+        if (Background is SolidColorBrush own) own.Color = Theme.WithAlpha(solid, TerminalOpacity.Alpha(_backgroundOpacity));
+    }
+
+    /// <summary>
+    /// Settings → Terminal opacity changed while the view is open. WinUI reads the backing brush only as the browser's visual
+    /// is made and when the control's theme changes, so the control's theme is turned over and back to have it read again.
+    /// </summary>
+    private void SetBackgroundOpacity(int percent)
+    {
+        percent = TerminalOpacity.Clamp(percent);
+        if (percent == _backgroundOpacity) return;
+        var wasSeeThrough = TerminalOpacity.SeeThrough(_backgroundOpacity);
+        _backgroundOpacity = percent;
+        PaintBacking();
+        if (wasSeeThrough == TerminalOpacity.SeeThrough(percent) || _webView.CoreWebView2 is null) return;
+        var other = _webView.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
+        _webView.RequestedTheme = other;
+        _webView.RequestedTheme = ElementTheme.Default;
+    }
+
+    /// <summary>
+    /// Settings → Terminal opacity, as the slider moves: the backing at once, and the page's background once the page is up
+    /// (a page still loading takes it with the appearance its start applies).
+    /// </summary>
+    internal async Task ApplyBackgroundOpacityAsync(int percent)
+    {
+        SetBackgroundOpacity(percent);
+        if (!Ready.IsCompletedSuccessfully || _webView.CoreWebView2 is null) return;
+        var alpha = TerminalOpacity.Alpha(_backgroundOpacity).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance({ backgroundOpacity: " + alpha + " })");
+    }
+
+    /// <summary>Verification: the backing brush is the view's own under each of WinUI's names, and WinUI has added no brush of its own beside them.</summary>
+    internal bool BackingIsOurs =>
+        _webView.Resources.Count == BackingKeys.Length
+        && BackingKeys.All(key => _webView.Resources.TryGetValue(key, out var brush) && ReferenceEquals(brush, _backing));
+
+    /// <summary>Verification: the backing's alpha, 0 when the window's backdrop shows through the browser.</summary>
+    internal byte BackingAlpha => _backing.Color.A;
+
+    /// <summary>For sic.log (MainWindow.LogTransparencyAsync): the backing and the browser control as they are now.</summary>
+    internal string BackingReport =>
+        $"opacity {_backgroundOpacity}, backing {(BackingIsOurs ? "ours" : "NOT ours (" + _webView.Resources.Count + " brushes)")} alpha {_backing.Color.A}, "
+        + $"browser default alpha {_webView.DefaultBackgroundColor.A}, loaded {_webView.IsLoaded}, theme {_webView.ActualTheme} (asked {_webView.RequestedTheme}), "
+        + $"browser {(_webView.CoreWebView2 is null ? "not up" : "up")}, ready {Ready.IsCompletedSuccessfully}";
 
     /// <summary>
     /// The sides the page takes Alt+Arrow toward: those another pane of its tab lies on, never the tab strip's. The rest reach
@@ -120,9 +194,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal TerminalView(string browserDirectory)
     {
         _browserDirectory = browserDirectory;
-        var background = Theme.Parse(Palette.Background);
-        Background = new SolidColorBrush(background);
-        _webView.DefaultBackgroundColor = background;
+        // The page paints the terminal's background itself, at Settings → Terminal opacity; the browser's own default is clear
+        // so nothing solid lies under a see-through page, and the backing under it is the view's (BackingKeys).
+        foreach (var key in BackingKeys) _webView.Resources[key] = _backing;
+        Background = new SolidColorBrush(Theme.Parse(Palette.Background));
+        PaintBacking();
+        _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
         Children.Add(_webView);
         // Files, folders and text dragged from another app. Under WinUI the WebView2 does not hand such a drag to the page (seen
         // October 4, 2026: a not-allowed cursor), so the view takes it here and pastes as the page's own drop would.
@@ -473,8 +550,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         {
             theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch = Css(Palette.Selection), searchActive = accent, accent,
             cursorStyle = TerminalOptions.NormalizeCursorStyle(preferences.CursorStyle), preferences.CursorBlink,
-            scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages
+            scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages,
+            backgroundOpacity = TerminalOpacity.Alpha(preferences.TerminalOpacity)
         };
+        SetBackgroundOpacity(preferences.TerminalOpacity);
         if (!preferences.PetImages && _petImages)
         {
             _petImages = false;
@@ -488,6 +567,18 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     {
         await WaitForPageAsync();
         return await _webView.CoreWebView2.ExecuteScriptAsync(expression);
+    }
+
+    /// <summary>
+    /// Verification: the alpha the page was asked for; the alpha and color ("r,g,b") the page is painted in; and the most alpha
+    /// any layer over it has, the body, xterm's viewport and its screen (0 while see-through, 1 while solid).
+    /// </summary>
+    internal async Task<(double Wanted, double Page, string PageColor, double Layers)> ReadBackgroundAlphasAsync()
+    {
+        using var json = JsonDocument.Parse(await ScriptAsync("window.sic.backgroundAlphas()"));
+        var alphas = json.RootElement;
+        return (alphas.GetProperty("wanted").GetDouble(), alphas.GetProperty("page").GetDouble(), alphas.GetProperty("pageColor").GetString() ?? "",
+            alphas.GetProperty("layers").GetDouble());
     }
 
     internal async Task<(string Background, string Foreground)> ReadAppearanceAsync()

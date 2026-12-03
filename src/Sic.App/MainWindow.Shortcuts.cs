@@ -46,6 +46,7 @@ internal sealed partial class MainWindow
                 case "zoom": ToggleZoom(); break;
                 case "tab-menu": ShowTabMenu(); break;
                 case "next-wanted": GoToNextWanted(); break;
+                case "transparency-log": await LogTransparencyAsync("Ctrl+Shift+F12"); break;
                 // From a terminal's page, which only sends these toward a pane.
                 case "focus-left": MovePaneFocus(PaneDirection.Left); break;
                 case "focus-right": MovePaneFocus(PaneDirection.Right); break;

@@ -3573,6 +3573,60 @@ internal sealed partial class MainWindow
             if (opacityChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"Window opacity was wrong at: {string.Join(", ", opacityChecks.Where(check => !check.Value).Select(check => check.Key))}; {ReadWindowOpacity()}, saved {_preferences.WindowOpacity}.");
 
+            // Terminal opacity: below 100 % every running terminal's browser backing is clear and its page paints the background
+            // at that share in one layer, xterm's screen left clear, in a color a program sets with OSC 11 too; a solid chrome takes the clear
+            // backdrop with its root painted solid, a frosted one keeps its acrylic; at 100 % all is as before. The backing brush
+            // must be the view's own under WinUI's names: a WinUI that reads another name would leave the terminals solid.
+            var terminalOpacityChecks = new Dictionary<string, bool>();
+            var opacityTerminals = AllPanes.Select(each => each.Terminal).OfType<TerminalView>().Where(view => view.Ready.IsCompletedSuccessfully).ToArray();
+            // One painted layer while see-through, so the share on screen is the slider's: the page at the alpha and nothing over it.
+            async Task<bool> PagesAt(double alpha, TerminalView? only = null, string? pageColor = null)
+            {
+                foreach (var view in only is null ? opacityTerminals : new[] { only })
+                {
+                    var painted = false;
+                    for (var attempt = 0; attempt < 40 && !painted; attempt++)
+                    {
+                        var (wanted, page, color, layers) = await view.ReadBackgroundAlphasAsync();
+                        painted = Math.Abs(wanted - alpha) < 0.01 && Math.Abs(page - alpha) < 0.01 && Math.Abs(layers - (alpha < 1 ? 0 : 1)) < 0.01
+                            && (pageColor is null || color == pageColor);
+                        if (!painted) await Task.Delay(50);
+                    }
+                    if (!painted) return false;
+                }
+                return true;
+            }
+            terminalOpacityChecks["terminals"] = opacityTerminals.Length > 0;
+            terminalOpacityChecks["solid"] = _preferences.TerminalOpacity == 100 && _backdrop.Style == ChromeStyle.Solid
+                && opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 255) && await PagesAt(1);
+            SetTerminalOpacity(70);
+            await Task.Delay(250);
+            terminalOpacityChecks["on-saved"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 70 && (_terminalOpacityValue is null || _terminalOpacityValue.Text == "70%");
+            terminalOpacityChecks["on-backdrop"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && ReferenceEquals(_root.Background, _theme.Base);
+            terminalOpacityChecks["on-backing"] = opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 0);
+            terminalOpacityChecks["on-pages"] = await PagesAt(0.7);
+            var osc = opacityTerminals.FirstOrDefault();
+            if (osc is not null) await osc.RenderAsync("\u001b]11;#203040\u0007");
+            terminalOpacityChecks["osc11"] = osc is not null && await PagesAt(0.7, osc, "32,48,64");
+            if (osc is not null) await osc.RenderAsync("\u001b]111\u0007");
+            var paletteScreen = string.Join(',', new[] { 0, 2, 4 }.Select(at => Convert.ToInt32(ThemeCatalog.Terminal.Background.Substring(at, 2), 16)));
+            terminalOpacityChecks["osc111"] = osc is not null && await PagesAt(0.7, osc, paletteScreen);
+            SetChrome(ChromeStyle.Frosted);
+            await Task.Delay(250);
+            terminalOpacityChecks["frosted"] = _backdrop.Style == ChromeStyle.Frosted && !_backdrop.ClearDrawn && _root.Background is null && await PagesAt(0.7);
+            SetChrome(ChromeStyle.Solid);
+            await Task.Delay(250);
+            terminalOpacityChecks["solidChrome"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && ReferenceEquals(_root.Background, _theme.Base);
+            SetTerminalOpacity(5);
+            terminalOpacityChecks["clamped"] = _preferences.TerminalOpacity == TerminalOpacity.Min && await PagesAt(TerminalOpacity.Min / 100.0);
+            SetTerminalOpacity(100);
+            await Task.Delay(250);
+            terminalOpacityChecks["off"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 100 && _backdrop.Style == ChromeStyle.Solid && !_backdrop.ClearDrawn
+                && (_root.Background is null) == _theme.Definition.Mica
+                && opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 255) && await PagesAt(1);
+            if (terminalOpacityChecks.Values.Any(passed => !passed))
+                throw new InvalidOperationException($"Terminal opacity was wrong at: {string.Join(", ", terminalOpacityChecks.Where(check => !check.Value).Select(check => check.Key))}; {opacityTerminals.Length} terminals, backdrop {_backdrop.Style}, saved {_preferences.TerminalOpacity}.");
+
             // Every theme reaches the chrome and leaves the terminal's own palette alone.
             // Themes as files (docs/decisions/theme-files.md): a minimal file of the user's own in the data folder's themes folder
             // is listed after Reload and applied, its chrome reaching the window and the choice saved; a broken file is named
