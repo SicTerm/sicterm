@@ -54,6 +54,10 @@ internal sealed partial class MainWindow
         // drawing; ALTEXIT goes back to the main screen.
         "elseif ($line -eq 'ALT') { $e = [string][char]27; [Console]::Write($e + '[?1049h' + $e + '[2J' + $e + '[3;1HALT apple one' + $e + '[6;1HALT apple two' + $e + '[9;1HALT apple three' + $e + '[12;1H') } " +
         "elseif ($line -eq 'ALTSPIN') { $e = [string][char]27; $s = $e + '[2J'; 1..5 | ForEach-Object { $s += $e + '[' + ($_ * 2) + ';1HALT apple ' + $_ }; [Console]::Write($s + $e + '[12;1H'); 1..80 | ForEach-Object { Start-Sleep -Milliseconds 50; [Console]::Write($e + '[1;1H' + '|/-+'[$_ % 4] + $e + '[12;1H') }; [Console]::Write('SPUN') } " +
+        // ALTMOVE draws five apples, then after 800 ms draws them one row lower and puts the cursor back where it was, as a
+        // full-screen program scrolls: no line feed and no cursor move for the terminal to see.
+        "elseif ($line -eq 'ALTMOVE') { $e = [string][char]27; $s = $e + '[2J'; 1..5 | ForEach-Object { $s += $e + '[' + ($_ * 2) + ';1HALT apple ' + $_ }; [Console]::Write($s + $e + '[12;1H'); Start-Sleep -Milliseconds 800; " +
+        "$s = $e + '[2J'; 1..5 | ForEach-Object { $s += $e + '[' + ($_ * 2 + 1) + ';' + ($_ * 3) + 'Hmoved apple ' + $_ }; [Console]::Write($s + $e + '[20;1HMOVED' + $e + '[12;1H'); Start-Sleep -Seconds 2; [Console]::WriteLine('STILL') } " +
         "elseif ($line -eq 'ALTEXIT') { [Console]::Write([string][char]27 + '[?1049l') } " +
         // The row the console host's cursor is on, against the top of its window, and the rows it has, with the line's nonce.
         "elseif ($line.StartsWith('CURSOR:')) { [Console]::WriteLine(('ROW:{0};TOP:{1};ROWS:{2};{3}' -f [Console]::CursorTop, [Console]::WindowTop, [Console]::WindowHeight, $line.Substring(7))) } " +
@@ -734,11 +738,24 @@ internal sealed partial class MainWindow
             await Task.Delay(150);
             var altSelected = await terminal.EvaluateForCheckAsync("window.sic.selection()");
             await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("SPUN"));
+            // A redraw the terminal cannot tell from the last (ALTMOVE: the apples a row lower and further right, the cursor put back,
+            // no line feed): F3 after it selects an apple where it now is, not where the addon's cached lines had it (December 2,
+            // 2026, after a scroll in Claude Code). The cache is reached by name, so a new addon that renames it fails here.
+            var cacheReachable = await terminal.EvaluateForCheckAsync("window.sic.lineCacheReachable()") == "true";
+            await terminal.SendFromRendererAsync("ALTMOVE\r");
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("MOVED"));
+            await Task.Delay(300);
+            var moveStepTaken = await terminal.PressKeyAsync("F3");
+            await Task.Delay(150);
+            var movedSelected = await terminal.EvaluateForCheckAsync("window.sic.selection()");
+            var movedRow = (await terminal.ReadViewportAsync()).SelectionRow;
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("STILL"));
+            var movedFound = cacheReachable && moveStepTaken && movedSelected == "\"apple\"" && movedRow is 2 or 4 or 6 or 8 or 10;
             pane.Find.Close();
             await terminal.SendFromRendererAsync("ALTEXIT\r");
             var mainAgain = await WaitUntilAsync(async () => !await AlternateAsync());
-            var altFind = altShown && altThree && altNoted && altFive && stillSpinning && altPaused && pauseHeld && altStepTaken && altResumed && altSelected == "\"apple\"" && mainAgain && !pane.Find.ScreenNoteShown;
-            if (!altFind) throw new InvalidOperationException($"Find on the alternate screen did not keep up with a program that keeps drawing: shown={altShown} three={altThree} noted={altNoted} five={altFive} (count '{pane.Find.Count}', spinning={stillSpinning}) paused={altPaused} held={pauseHeld} step={altStepTaken} resumed={altResumed} selected={altSelected} main={mainAgain} noteAfter={pane.Find.ScreenNoteShown}.");
+            var altFind = altShown && movedFound && altThree && altNoted && altFive && stillSpinning && altPaused && pauseHeld && altStepTaken && altResumed && altSelected == "\"apple\"" && mainAgain && !pane.Find.ScreenNoteShown;
+            if (!altFind) throw new InvalidOperationException($"Find on the alternate screen did not keep up with a program that keeps drawing: moved={movedFound} (cache={cacheReachable} step={moveStepTaken} selected={movedSelected} row={movedRow}) shown={altShown} three={altThree} noted={altNoted} five={altFive} (count '{pane.Find.Count}', spinning={stillSpinning}) paused={altPaused} held={pauseHeld} step={altStepTaken} resumed={altResumed} selected={altSelected} main={mainAgain} noteAfter={pane.Find.ScreenNoteShown}.");
             // Resolves the folder without launching Explorer, which would leave a window behind on every smoke run.
             if (!pane.CanOpenFolder || pane.FolderToOpen != data) throw new InvalidOperationException("The pane header's folder button is disabled or does not resolve to the pane's working folder.");
             // Ctrl+Shift+E from inside the live terminal, through the page's chord table, goes to the same folder (recorded, not opened).

@@ -51,6 +51,7 @@ declare global {
       find(query: string, options?: FindOptions): boolean;
       clearFind(): void;
       alternateScreen(): boolean;
+      lineCacheReachable(): boolean;
       setAppearance(settings: Appearance): void;
       appearance(): { background: string; foreground: string };
       lineHeight(): number;
@@ -420,6 +421,14 @@ const remark = (): void => {
 };
 let lastRemark = 0;
 let pendingRemark: number | undefined;
+// The addon keeps each line's text for 15 s and drops it only on a line feed, a resize, or a write that leaves the cursor somewhere
+// else. A full-screen program redraws and puts the cursor back where it was, so a search after its redraw found the words where
+// they had been, and marked text that was no longer there (Chris, December 2, 2026: F3 after a scroll in Claude Code). While a
+// search is open the cache is dropped after every write. The addon has no public way to drop it, so it is reached by name;
+// lineCacheReachable lets the smoke fail if a new addon renames it.
+type LineCacheHolder = { _lineCache?: { value?: { _destroyLinesCache?: () => void } } };
+const lineCache = (): { _destroyLinesCache?: () => void } | undefined => (search as unknown as LineCacheHolder)._lineCache?.value;
+terminal.onWriteParsed(() => { if (activeFind !== undefined) lineCache()?._destroyLinesCache?.(); });
 terminal.onWriteParsed(() => {
   if (activeFind === undefined || !onAlternate() || pendingRemark !== undefined) return;
   pendingRemark = window.setTimeout(() => {
@@ -603,6 +612,7 @@ window.sic = {
   },
   clearFind: () => { activeFind = undefined; findPaused = false; search.clearDecorations(); terminal.clearSelection(); },
   alternateScreen: () => onAlternate(),
+  lineCacheReachable: () => typeof lineCache()?._destroyLinesCache === 'function',
   setAppearance,
   appearance: () => ({ background: theme.background ?? initialBackground, foreground: theme.foreground ?? initialForeground }),
   lineHeight: () => terminal.options.lineHeight ?? 1,
