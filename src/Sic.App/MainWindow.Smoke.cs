@@ -722,15 +722,23 @@ internal sealed partial class MainWindow
             await terminal.SendFromRendererAsync("ALTSPIN\r");
             var altFive = await EventuallyAsync(() => pane.Find.Count.EndsWith(" of 5", StringComparison.Ordinal));
             var stillSpinning = !(await terminal.ReadScreenAsync()).Contains("SPUN");
+            // The wheel, which the program takes on its screen: the search pauses, its marks and selection gone and kept gone while
+            // the program goes on drawing, and the find bar says so; F3 then searches the screen as drawn.
+            await terminal.EvaluateForCheckAsync("window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100 }))");
+            var altPaused = await EventuallyAsync(() => pane.Find.Count == FindBar.PausedText);
+            await Task.Delay(400);
+            var pauseHeld = pane.Find.Count == FindBar.PausedText && await terminal.EvaluateForCheckAsync("window.sic.selection()") == "\"\""
+                && !(await terminal.ReadScreenAsync()).Contains("SPUN");
             var altStepTaken = await terminal.PressKeyAsync("F3");
+            var altResumed = await EventuallyAsync(() => pane.Find.Count == "1 of 5");
             await Task.Delay(150);
             var altSelected = await terminal.EvaluateForCheckAsync("window.sic.selection()");
             await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("SPUN"));
             pane.Find.Close();
             await terminal.SendFromRendererAsync("ALTEXIT\r");
             var mainAgain = await WaitUntilAsync(async () => !await AlternateAsync());
-            var altFind = altShown && altThree && altNoted && altFive && stillSpinning && altStepTaken && altSelected == "\"apple\"" && mainAgain && !pane.Find.ScreenNoteShown;
-            if (!altFind) throw new InvalidOperationException($"Find on the alternate screen did not keep up with a program that keeps drawing: shown={altShown} three={altThree} noted={altNoted} five={altFive} (count '{pane.Find.Count}', spinning={stillSpinning}) step={altStepTaken} selected={altSelected} main={mainAgain} noteAfter={pane.Find.ScreenNoteShown}.");
+            var altFind = altShown && altThree && altNoted && altFive && stillSpinning && altPaused && pauseHeld && altStepTaken && altResumed && altSelected == "\"apple\"" && mainAgain && !pane.Find.ScreenNoteShown;
+            if (!altFind) throw new InvalidOperationException($"Find on the alternate screen did not keep up with a program that keeps drawing: shown={altShown} three={altThree} noted={altNoted} five={altFive} (count '{pane.Find.Count}', spinning={stillSpinning}) paused={altPaused} held={pauseHeld} step={altStepTaken} resumed={altResumed} selected={altSelected} main={mainAgain} noteAfter={pane.Find.ScreenNoteShown}.");
             // Resolves the folder without launching Explorer, which would leave a window behind on every smoke run.
             if (!pane.CanOpenFolder || pane.FolderToOpen != data) throw new InvalidOperationException("The pane header's folder button is disabled or does not resolve to the pane's working folder.");
             // Ctrl+Shift+E from inside the live terminal, through the page's chord table, goes to the same folder (recorded, not opened).

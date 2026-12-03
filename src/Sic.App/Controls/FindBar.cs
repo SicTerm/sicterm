@@ -100,6 +100,15 @@ internal sealed class FindBar : Grid
 
     internal bool IsOpen => Visibility == Visibility.Visible;
 
+    /// <summary>What the count reads once the wheel has paused the search (terminal.ts, the wheel), until the next search.</summary>
+    internal const string PausedText = "Scrolled; F3 finds again";
+
+    /// <summary>The wheel went to the program, which drew other rows where the marks were; the page cleared them.</summary>
+    internal void SetPaused()
+    {
+        if (IsOpen) _count.Text = PausedText;
+    }
+
     /// <summary>Shows the note while the alternate screen shows (<see cref="_screenNote"/>).</summary>
     internal void SetAlternateScreen(bool alternate) => _screenNote.Visibility = alternate ? Visibility.Visible : Visibility.Collapsed;
 

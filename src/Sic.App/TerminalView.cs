@@ -77,6 +77,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal event Action<int, int>? SearchResults;
     /// <summary>Whether the alternate screen now shows, where a full-screen program draws every row and the terminal keeps no scrollback.</summary>
     internal event Action<bool>? ScreenChanged;
+    /// <summary>The wheel went to the program, which drew other rows under the find bar's marks; the page cleared them (terminal.ts).</summary>
+    internal event Action? FindPaused;
     /// <summary>Whether the alternate screen shows, as the page last said.</summary>
     internal bool AlternateScreen { get; private set; }
     /// <summary>
@@ -265,6 +267,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     break;
                 case "search-results":
                     SearchResults?.Invoke(message.GetProperty("index").GetInt32(), message.GetProperty("count").GetInt32());
+                    break;
+                case "find-paused":
+                    FindPaused?.Invoke();
                     break;
                 case "screen":
                     AlternateScreen = message.GetProperty("alternate").GetBoolean();

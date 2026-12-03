@@ -414,7 +414,7 @@ const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: 
 // Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
 // the addon's own refresh does) and marks every match afresh. No scrollback, so nothing scrolls.
 const remark = (): void => {
-  if (activeFind === undefined) return;
+  if (activeFind === undefined || findPaused) return;
   search.clearDecorations();
   search.findPrevious(activeFind, findOptions(true));
 };
@@ -436,6 +436,19 @@ terminal.buffer.onBufferChange(buffer => {
   search.clearDecorations();
   if (buffer.type === 'alternate') remark();
 });
+// The wheel, where the program takes it (on the alternate screen, or with mouse reporting on, as Claude Code has it): the program
+// draws other rows where the marks were, so the marks went over other words (Chris, December 2, 2026). The search is paused
+// instead: its marks and selection are cleared, they stay cleared while the program draws, and the find bar says so; the next
+// step (F3, Enter, the buttons) or a change to the query searches the screen as it then is. On the main screen without mouse
+// reporting the wheel scrolls the terminal's own scrollback, and the marks move with the rows they mark.
+let findPaused = false;
+window.addEventListener('wheel', () => {
+  if (activeFind === undefined || findPaused || !(onAlternate() || terminal.modes.mouseTrackingMode !== 'none')) return;
+  findPaused = true;
+  search.clearDecorations();
+  terminal.clearSelection();
+  post({ type: 'find-paused' });
+}, { capture: true, passive: true });
 
 // A font of the page's own (terminal.css) loads only when asked for, and the terminal measures its cells when the font is set:
 // set before the font had loaded, the cells would be measured in the fallback. So the faces are loaded first, regular and bold;
@@ -570,15 +583,25 @@ window.sic = {
   windowsPty: () => ({ ...terminal.options.windowsPty }),
   focus: () => terminal.focus(),
   find: (text, options) => {
+    const resumed = findPaused;
+    findPaused = false;
     if (!text) { activeFind = undefined; search.clearDecorations(); return false; }
     const incremental = options?.incremental === true;
-    // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included.
-    if (!incremental && onAlternate() && activeFind === text) remark();
+    // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included. After a pause the
+    // marks are already gone, and the step marks them afresh and goes from the top of the screen (Shift+F3 from the bottom).
+    if (!incremental && !resumed && onAlternate() && activeFind === text) remark();
+    // From the screen shown, not from the top of a main screen's scrollback: a one-cell selection at its first cell (its last for
+    // Shift+F3) is where the addon starts a search it has not cached.
+    if (resumed && !incremental) {
+      const top = terminal.buffer.active.viewportY;
+      if (options?.backward === true) terminal.select(terminal.cols - 1, top + terminal.rows - 1, 1);
+      else terminal.select(0, top, 1);
+    }
     activeFind = text;
     const searchOptions = findOptions(incremental);
     return options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
   },
-  clearFind: () => { activeFind = undefined; search.clearDecorations(); terminal.clearSelection(); },
+  clearFind: () => { activeFind = undefined; findPaused = false; search.clearDecorations(); terminal.clearSelection(); },
   alternateScreen: () => onAlternate(),
   setAppearance,
   appearance: () => ({ background: theme.background ?? initialBackground, foreground: theme.foreground ?? initialForeground }),
