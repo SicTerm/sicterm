@@ -49,6 +49,12 @@ internal sealed partial class MainWindow
         // packaged host, counting by grapheme cluster, says 7; Windows' own gave the accent a column and said 8.
         "elseif ($line -eq 'ZERO') { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write('a' + [char]0x301 + 'b|ZERO'); [Console]::WriteLine(' HOST:' + [Console]::CursorLeft) } " +
         "elseif ($line -eq 'FILL') { 1..80 | ForEach-Object { [Console]::WriteLine('FILL:' + $_) } } " +
+        // The alternate screen as a full-screen program uses it (Claude Code): ALT switches to it with three apples drawn; ALTSPIN
+        // draws five elsewhere, then redraws a spinner in the corner every 50 ms for four seconds, as such a program never stops
+        // drawing; ALTEXIT goes back to the main screen.
+        "elseif ($line -eq 'ALT') { $e = [string][char]27; [Console]::Write($e + '[?1049h' + $e + '[2J' + $e + '[3;1HALT apple one' + $e + '[6;1HALT apple two' + $e + '[9;1HALT apple three' + $e + '[12;1H') } " +
+        "elseif ($line -eq 'ALTSPIN') { $e = [string][char]27; $s = $e + '[2J'; 1..5 | ForEach-Object { $s += $e + '[' + ($_ * 2) + ';1HALT apple ' + $_ }; [Console]::Write($s + $e + '[12;1H'); 1..80 | ForEach-Object { Start-Sleep -Milliseconds 50; [Console]::Write($e + '[1;1H' + '|/-+'[$_ % 4] + $e + '[12;1H') }; [Console]::Write('SPUN') } " +
+        "elseif ($line -eq 'ALTEXIT') { [Console]::Write([string][char]27 + '[?1049l') } " +
         // The row the console host's cursor is on, against the top of its window, and the rows it has, with the line's nonce.
         "elseif ($line.StartsWith('CURSOR:')) { [Console]::WriteLine(('ROW:{0};TOP:{1};ROWS:{2};{3}' -f [Console]::CursorTop, [Console]::WindowTop, [Console]::WindowHeight, $line.Substring(7))) } " +
         // Hermes's pet as its TUI sends it in kitty mode (docs/decisions/pet-images.md): the PNG as a kitty transmission for image
@@ -702,6 +708,29 @@ internal sealed partial class MainWindow
             var f3Scrolls = fillViews.Skip(1).All(view => view.SelectionRow >= view.Top && view.SelectionRow < view.Top + view.Rows)
                 && fillViews.Skip(1).Select(view => view.SelectionRow).Distinct().Count() == 11 && fillViews.Any(view => view.Top < view.Base) && bottomAgain.Top == bottomAgain.Base;
             if (!f3Scrolls) throw new InvalidOperationException($"F3 did not bring each match into view: {string.Join(" ", fillViews.Select(view => $"[top={view.Top} base={view.Base} rows={view.Rows} match={view.SelectionRow}]"))} after={bottomAgain}.");
+            // Find on the alternate screen, where a full-screen program redraws without pause (Claude Code, December 2, 2026): the
+            // find bar says only the screen shown is searched; the matches are marked again while the program keeps drawing (five
+            // apples in place of three, the spinner still turning), where the addon waited for a pause that never came; F3 then
+            // selects an apple as drawn; back on the main screen the note goes.
+            async Task<bool> AlternateAsync() => await terminal.EvaluateForCheckAsync("window.sic.alternateScreen()") == "true";
+            await terminal.SendFromRendererAsync("ALT\r");
+            var altShown = await WaitUntilAsync(AlternateAsync);
+            pane.OpenFind();
+            pane.Find.Query = "apple";
+            var altThree = await EventuallyAsync(() => pane.Find.Count.EndsWith(" of 3", StringComparison.Ordinal));
+            var altNoted = pane.Find.ScreenNoteShown;
+            await terminal.SendFromRendererAsync("ALTSPIN\r");
+            var altFive = await EventuallyAsync(() => pane.Find.Count.EndsWith(" of 5", StringComparison.Ordinal));
+            var stillSpinning = !(await terminal.ReadScreenAsync()).Contains("SPUN");
+            var altStepTaken = await terminal.PressKeyAsync("F3");
+            await Task.Delay(150);
+            var altSelected = await terminal.EvaluateForCheckAsync("window.sic.selection()");
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("SPUN"));
+            pane.Find.Close();
+            await terminal.SendFromRendererAsync("ALTEXIT\r");
+            var mainAgain = await WaitUntilAsync(async () => !await AlternateAsync());
+            var altFind = altShown && altThree && altNoted && altFive && stillSpinning && altStepTaken && altSelected == "\"apple\"" && mainAgain && !pane.Find.ScreenNoteShown;
+            if (!altFind) throw new InvalidOperationException($"Find on the alternate screen did not keep up with a program that keeps drawing: shown={altShown} three={altThree} noted={altNoted} five={altFive} (count '{pane.Find.Count}', spinning={stillSpinning}) step={altStepTaken} selected={altSelected} main={mainAgain} noteAfter={pane.Find.ScreenNoteShown}.");
             // Resolves the folder without launching Explorer, which would leave a window behind on every smoke run.
             if (!pane.CanOpenFolder || pane.FolderToOpen != data) throw new InvalidOperationException("The pane header's folder button is disabled or does not resolve to the pane's working folder.");
             // Ctrl+Shift+E from inside the live terminal, through the page's chord table, goes to the same folder (recorded, not opened).
@@ -4387,6 +4416,13 @@ internal sealed partial class MainWindow
     {
         for (var waited = 0; waited < 3000; waited += 75) { if (condition()) return true; await Task.Delay(75); }
         return condition();
+    }
+
+    /// <summary>Whether the condition comes true within three seconds, as <see cref="EventuallyAsync"/> for a condition read from a page.</summary>
+    private static async Task<bool> WaitUntilAsync(Func<Task<bool>> condition)
+    {
+        for (var waited = 0; waited < 3000; waited += 75) { if (await condition()) return true; await Task.Delay(75); }
+        return await condition();
     }
 
     private static async Task WaitForAsync(Func<Task<bool>> condition)

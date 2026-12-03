@@ -9,6 +9,11 @@ internal sealed class FindBar : Grid
 {
     private readonly TextBox _query = new() { PlaceholderText = "Find in terminal", MinWidth = 220, MaxLength = 512 };
     private readonly TextBlock _count;
+    // On the alternate screen a full-screen program (Claude Code, say) draws every row and scrolls by drawing them again, so the
+    // terminal holds only the screen shown and find searches that alone; the note says so, where a step that scrolled nowhere
+    // looked broken (December 2, 2026).
+    private readonly TextBlock _screenNote;
+    internal const string ScreenNoteText = "Only the screen shown is searched; the program keeps its own scrollback.";
     // A search as typed runs once the typing has paused: each one scans the whole scrollback and marks every match, so a word
     // typed as five keystrokes used to be five scans, each across to the page and back.
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _typing;
@@ -61,6 +66,11 @@ internal sealed class FindBar : Grid
         SetColumn(next, 4); Children.Add(next);
         var close = theme.IconButton("", "Close (Esc)", 28, 12);
         close.Click += (_, _) => Close();
+        _screenNote = theme.Tertiary(ScreenNoteText);
+        _screenNote.Margin = new Thickness(8, 0, 4, 0);
+        _screenNote.Visibility = Visibility.Collapsed;
+        ToolTipService.SetToolTip(_screenNote, ScreenNoteText);
+        SetColumn(_screenNote, 5); Children.Add(_screenNote);
         SetColumn(close, 6); Children.Add(close);
     }
 
@@ -89,6 +99,12 @@ internal sealed class FindBar : Grid
     }
 
     internal bool IsOpen => Visibility == Visibility.Visible;
+
+    /// <summary>Shows the note while the alternate screen shows (<see cref="_screenNote"/>).</summary>
+    internal void SetAlternateScreen(bool alternate) => _screenNote.Visibility = alternate ? Visibility.Visible : Visibility.Collapsed;
+
+    /// <summary>Whether the note shows, for verification.</summary>
+    internal bool ScreenNoteShown => _screenNote.Visibility == Visibility.Visible;
 
     /// <summary>F3 and Shift+F3: the next or previous match of the query, as Enter and Shift+Enter step, wherever the keyboard is.</summary>
     internal void Step(bool backward)

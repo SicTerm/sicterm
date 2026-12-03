@@ -50,6 +50,7 @@ declare global {
       focus(): void;
       find(query: string, options?: FindOptions): boolean;
       clearFind(): void;
+      alternateScreen(): boolean;
       setAppearance(settings: Appearance): void;
       appearance(): { background: string; foreground: string };
       lineHeight(): number;
@@ -401,6 +402,41 @@ const decorations = (): ISearchOptions['decorations'] => ({
   activeMatchBackground: searchActive, activeMatchColorOverviewRuler: searchActive
 });
 
+// The find bar on the alternate screen, where a full-screen program (Claude Code, Codex, OpenCode, Hermes) draws every row itself
+// and scrolls by drawing them again: the terminal keeps no scrollback there, only the screen shown. The addon marks the matches
+// once and marks them again only after 200 ms without output, which a program that redraws all the time never gives it, so the
+// marks stayed where the words had been (Chris, December 2, 2026, in Claude Code). Here they are marked again at most every
+// 200 ms while it draws, and before each step, so a step goes on from the match on screen. The host is told which screen
+// shows, and the find bar says that only the screen shown is searched.
+let activeFind: string | undefined;
+const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
+const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
+// Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
+// the addon's own refresh does) and marks every match afresh. No scrollback, so nothing scrolls.
+const remark = (): void => {
+  if (activeFind === undefined) return;
+  search.clearDecorations();
+  search.findPrevious(activeFind, findOptions(true));
+};
+let lastRemark = 0;
+let pendingRemark: number | undefined;
+terminal.onWriteParsed(() => {
+  if (activeFind === undefined || !onAlternate() || pendingRemark !== undefined) return;
+  pendingRemark = window.setTimeout(() => {
+    pendingRemark = undefined;
+    lastRemark = performance.now();
+    if (onAlternate()) remark();
+  }, Math.max(0, 200 - (performance.now() - lastRemark)));
+});
+// Marks from the other screen mark nothing on this one: cleared, and drawn again at once on the alternate screen; on the main
+// one the next step marks them again, so leaving a program does not scroll the view to a match.
+terminal.buffer.onBufferChange(buffer => {
+  post({ type: 'screen', alternate: buffer.type === 'alternate' });
+  if (activeFind === undefined) return;
+  search.clearDecorations();
+  if (buffer.type === 'alternate') remark();
+});
+
 // A font of the page's own (terminal.css) loads only when asked for, and the terminal measures its cells when the font is set:
 // set before the font had loaded, the cells would be measured in the fallback. So the faces are loaded first, regular and bold;
 // a font Windows has needs no loading and is set at once. Only the latest request is applied.
@@ -534,11 +570,16 @@ window.sic = {
   windowsPty: () => ({ ...terminal.options.windowsPty }),
   focus: () => terminal.focus(),
   find: (text, options) => {
-    if (!text) { search.clearDecorations(); return false; }
-    const searchOptions: ISearchOptions = { caseSensitive: false, regex: false, incremental: options?.incremental === true, decorations: decorations() };
+    if (!text) { activeFind = undefined; search.clearDecorations(); return false; }
+    const incremental = options?.incremental === true;
+    // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included.
+    if (!incremental && onAlternate() && activeFind === text) remark();
+    activeFind = text;
+    const searchOptions = findOptions(incremental);
     return options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
   },
-  clearFind: () => { search.clearDecorations(); terminal.clearSelection(); },
+  clearFind: () => { activeFind = undefined; search.clearDecorations(); terminal.clearSelection(); },
+  alternateScreen: () => onAlternate(),
   setAppearance,
   appearance: () => ({ background: theme.background ?? initialBackground, foreground: theme.foreground ?? initialForeground }),
   lineHeight: () => terminal.options.lineHeight ?? 1,

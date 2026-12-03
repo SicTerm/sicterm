@@ -897,6 +897,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
                 catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); }
             };
             view.SearchResults += (index, count) => _find.SetResults(index, count);
+            _find.SetAlternateScreen(false);
+            view.ScreenChanged += _find.SetAlternateScreen;
             _viewport.Content = view; PreviewWarning = null;
             RefreshLinkButton();
             SetStatus(PaneStatus.Starting, "Starting");

@@ -75,6 +75,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// <summary>The program asked to put this many characters on the clipboard, more than one message carries; nothing was copied.</summary>
     internal event Action<int>? ProgramCopyRefused;
     internal event Action<int, int>? SearchResults;
+    /// <summary>Whether the alternate screen now shows, where a full-screen program draws every row and the terminal keeps no scrollback.</summary>
+    internal event Action<bool>? ScreenChanged;
+    /// <summary>Whether the alternate screen shows, as the page last said.</summary>
+    internal bool AlternateScreen { get; private set; }
     /// <summary>
     /// The drag caption for files and folders. SIC only types their paths, but what the program does with them is its own
     /// affair: Claude Code attaches a dropped image, so an agent pane says Add to prompt where PowerShell says Paste path.
@@ -261,6 +265,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     break;
                 case "search-results":
                     SearchResults?.Invoke(message.GetProperty("index").GetInt32(), message.GetProperty("count").GetInt32());
+                    break;
+                case "screen":
+                    AlternateScreen = message.GetProperty("alternate").GetBoolean();
+                    ScreenChanged?.Invoke(AlternateScreen);
                     break;
                 case "kitty-miss" when _petImages:
                     // The page was sent a frame by reference and no longer holds it: the image goes again in full, if still remembered.
