@@ -119,6 +119,41 @@ internal sealed partial class MainWindow
         catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("transparency log failed: " + exception.Message); }
     }
 
+    private int _recomposeStep;
+
+    /// <summary>
+    /// Trial, Ctrl+Shift+F11: on a PC that draws the acrylic, the window was seen composed solid after the chrome changes, every
+    /// layer of ours still see-through (sic.log), until a resize of the window. Each press tries the next of three ways to
+    /// have Windows compose it again, lightest first, and logs which, so the first that brings the transparency back names the
+    /// fix: the backdrop laid on again, the frame recalculated, then the window a pixel wider and back.
+    /// </summary>
+    internal async Task RecomposeAsync()
+    {
+        var step = _recomposeStep++ % 3 + 1;
+        try
+        {
+            switch (step)
+            {
+                case 1: _backdrop.Reapply(); break;
+                case 2: _backdrop.RecalculateFrame(); break;
+                default:
+                    if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: not Microsoft.UI.Windowing.OverlappedPresenterState.Restored })
+                    {
+                        Diagnostics.Log("recompose 3 (resize): skipped, the window is not restored");
+                        return;
+                    }
+                    var size = AppWindow.Size;
+                    AppWindow.Resize(new Windows.Graphics.SizeInt32(size.Width + 1, size.Height));
+                    await Task.Delay(150);
+                    AppWindow.Resize(size);
+                    break;
+            }
+            Diagnostics.Log("recompose " + step + " (" + (step switch { 1 => "backdrop laid on again", 2 => "frame recalculated", _ => "a pixel wider and back" }) + ")");
+            await LogTransparencyAsync("after recompose " + step);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("recompose " + step + " failed: " + exception.Message); }
+    }
+
     /// <summary>
     /// The automatic entries of <see cref="LogTransparencyAsync"/>: only while the terminals are see-through, so a solid setup
     /// logs nothing, and a moment later, so a tab just chosen has drawn.

@@ -293,6 +293,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'V': return 'paste';
       case 'K': return 'search';
       case 'F12': return 'transparency-log';
+      case 'F11': return 'recompose';
     }
   }
   if (ctrl && !shift && !alt) {
