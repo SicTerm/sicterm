@@ -1039,6 +1039,8 @@ internal sealed partial class MainWindow : Window
         Add(VirtualKey.F1, VirtualKeyModifiers.None, "help");
         // Not in the keyboard reference: writes the window's and the terminals' transparency to sic.log, for a report (MainWindow.Opacity.cs).
         Add(VirtualKey.F12, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "transparency-log");
+        // Trial only, as Ctrl+Shift+F12: tries the next way of having Windows compose the window again (MainWindow.RecomposeAsync).
+        Add(VirtualKey.F11, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "recompose");
         Add(VirtualKey.F2, VirtualKeyModifiers.Control, "rename-tab");
         // F2 from anywhere but a terminal: the tab with the focus on the tab strip, else the pane or tab F2 names (RenameFocused).
         var rename = new KeyboardAccelerator { Key = VirtualKey.F2, Modifiers = VirtualKeyModifiers.None };
