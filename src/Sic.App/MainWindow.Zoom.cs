@@ -66,6 +66,7 @@ internal sealed partial class MainWindow
         var zoomed = host.Saved.Zoomed is { } id && host.Panes.Any(pane => pane.Descriptor.Id == id) ? id : null;
         foreach (var pane in host.Panes) pane.IsZoomed = pane.Descriptor.Id == zoomed;
         var card = PaneZoom.ShowsCard(host.Panes.Count) ? zoomed : null;
+        foreach (var pane in host.Panes) pane.OnCard = pane.Descriptor.Id == card;
         host.Content.Zoom(card, _preferences.PaneZoomPercent, animate && ReferenceEquals(host, SelectedHost));
         RefreshActiveRing();
     }

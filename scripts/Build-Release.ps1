@@ -6,6 +6,10 @@ param(
     [switch]$Upload,
     # With -Upload, also open the pull request that adds the version to winget (scripts\New-WingetPullRequest.ps1).
     [switch]$Winget,
+    # With -Upload, also update the Microsoft Store to the version and submit it for certification (scripts\Publish-Store.ps1).
+    [switch]$Store,
+    # With -Store, the plain-text file with the Store listing's approved What's new for the version.
+    [string]$StoreWhatsNew,
     # Leave the app and Setup unsigned, for a local trial on a PC that cannot sign; never with -Upload.
     [switch]$Unsigned,
     [switch]$SkipSmoke,
@@ -51,7 +55,13 @@ rebuild signs again: a failed GitHub upload leaves nothing on R2, and a failed R
 Publish-Download.ps1 -Version <version> -Setup <path> publishes by itself, the command the failure names.
 
 -Winget, with -Upload, then opens the winget pull request for the version with scripts\New-WingetPullRequest.ps1, after the R2
-step. Each release still needs a Store submission in Partner Center, with the download.sicterm.app address the build prints.
+step.
+
+-Store, with -Upload, then points the Microsoft Store's package at the download.sicterm.app address, sets the listing's What's
+new from -StoreWhatsNew, and submits it for certification with scripts\Publish-Store.ps1, after the R2 step and before winget.
+Before the build it checks that the Store API accepts its credentials and that no Store submission is in progress, which the
+API could neither change nor cancel. A release that skips -Store still reaches Store installs, which update themselves from
+GitHub; the Store's listing then keeps offering the version before to new installs.
 #>
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -67,7 +77,10 @@ if ($foreign) { throw "$OutputDir holds packages of another package id, such as 
 
 if ($Upload -and $Unsigned) { throw 'A release is never uploaded unsigned.' }
 if ($Winget -and -not $Upload) { throw '-Winget needs -Upload: winget installs from the GitHub release.' }
+if ($Store -and -not $Upload) { throw '-Store needs -Upload: the Store installs from the download.sicterm.app address -Upload publishes.' }
+if ($Store -and -not $StoreWhatsNew) { throw "-Store needs -StoreWhatsNew, the plain-text file with the Store listing's approved What's new." }
 if ($Upload) { & (Join-Path $PSScriptRoot 'Publish-Download.ps1') -Version $Version -Setup . -CheckOnly }
+if ($Store) { & (Join-Path $PSScriptRoot 'Publish-Store.ps1') -Version $Version -WhatsNew $StoreWhatsNew -CheckOnly }
 # Checked before the build, so a missing sign-in stops it before the smoke rather than after it.
 $signing = if ($Unsigned) { $null } else { & (Join-Path $PSScriptRoot 'Use-ArtifactSigning.ps1') }
 
@@ -111,8 +124,15 @@ try {
             $then = if ($Winget) { ", then scripts\New-WingetPullRequest.ps1 -Version $Version -Setup `"$setup`"" } else { '' }
             throw "SicTerm $Version is released on GitHub, but publishing Setup to download.sicterm.app failed: $($_.Exception.Message) Publish the same Setup with scripts\Publish-Download.ps1 -Version $Version -Setup `"$setup`"$then. Do not build again: a rebuild is signed again and differs from the GitHub release's Setup."
         }
+        if ($Store) {
+            try { & (Join-Path $PSScriptRoot 'Publish-Store.ps1') -Version $Version -WhatsNew $StoreWhatsNew | ForEach-Object { "Microsoft Store: $_" } }
+            catch {
+                $then = if ($Winget) { ", then scripts\New-WingetPullRequest.ps1 -Version $Version -Setup `"$setup`"" } else { '' }
+                throw "SicTerm $Version is released on GitHub and download.sicterm.app, but the Store update failed: $($_.Exception.Message) Finish it with scripts\Publish-Store.ps1 -Version $Version -WhatsNew `"$StoreWhatsNew`"$then. Do not build again."
+            }
+        }
         if ($Winget) { & (Join-Path $PSScriptRoot 'New-WingetPullRequest.ps1') -Version $Version -Setup $setup -Account $account | Select-Object -Last 1 | ForEach-Object { "winget: $_" } }
-        "Microsoft Store: in Partner Center, start a new submission and set the package URL to $download (silent switch --silent)."
+        if (-not $Store) { "Microsoft Store: scripts\Publish-Store.ps1 -Version $Version -WhatsNew <file> updates it, or in Partner Center set the package URL to $download (silent switch --silent)." }
     }
 }
 finally { Pop-Location }
