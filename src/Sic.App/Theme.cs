@@ -29,6 +29,8 @@ internal sealed class Theme
     internal bool Frosted { get; set; }
     /// <summary>Settings → Bar and panel opacity (Sic.Core.Appearance.BarOpacity): how solid the frosted or clear rail, strip, status bar and panel are. Read by <see cref="Apply"/>.</summary>
     internal int BarOpacity { get; set; } = Sic.Core.Appearance.BarOpacity.Default;
+    /// <summary>Settings → Terminal opacity (Sic.Core.Appearance.TerminalOpacity), for a pane that is not running (<see cref="PaneFill"/>). Read by <see cref="Apply"/>.</summary>
+    internal int TerminalOpacity { get; set; } = Sic.Core.Appearance.TerminalOpacity.Max;
     internal SolidColorBrush Base { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Rail { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush RailText { get; } = new(Microsoft.UI.Colors.Transparent);
@@ -78,6 +80,20 @@ internal sealed class Theme
     internal SolidColorBrush LimitDivider { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Terminal { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Transparent { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>
+    /// What a pane is painted on: the terminal's color, and nothing under a frosted or clear chrome, where the pane's header
+    /// and its page are each part-clear over the window's backdrop and a solid color beneath them would close it off.
+    /// </summary>
+    internal SolidColorBrush PaneBase { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>
+    /// The hairline along an edge of a bar (the status bar's top) and of the panel, where nothing else is painted under it:
+    /// the stroke, and under a frosted or clear chrome the stroke as it looks on that surface, at the surface's own share.
+    /// The stroke alone is nearly clear, and there it was a slit onto the desktop (December 4, 2026).
+    /// </summary>
+    internal SolidColorBrush BarEdge { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelEdge { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The page of a pane that is not running: the terminal's color, at Terminal opacity under a frosted or clear chrome, as a running terminal's background is.</summary>
+    internal SolidColorBrush PaneFill { get; } = new(Microsoft.UI.Colors.Transparent);
     // The tab strip sits on the rail color, which in SIC light is dark under a light theme, so its ink is chosen against
     // that surface rather than taken from the theme's body text.
     internal SolidColorBrush StripText { get; } = new(Microsoft.UI.Colors.Transparent);
@@ -117,6 +133,9 @@ internal sealed class Theme
         Apply(definition);
     }
 
+    /// <summary><see cref="PaneFill"/> at the Terminal opacity now set: with the theme, and as the slider or the wheel moves it.</summary>
+    internal void PaintPaneFill() => PaneFill.Color = Frosted ? WithAlpha(Terminal.Color, Sic.Core.Appearance.TerminalOpacity.Alpha(TerminalOpacity)) : Terminal.Color;
+
     internal void Apply(ThemeDefinition definition)
     {
         Definition = definition;
@@ -138,14 +157,22 @@ internal sealed class Theme
         Success.Color = Parse(definition.Success); Warning.Color = Parse(definition.Warning);
         Danger.Color = Parse(definition.Danger); Neutral.Color = Parse(definition.Neutral);
         Terminal.Color = Parse(definition.Terminal.Background);
+        PaneBase.Color = Frosted ? Microsoft.UI.Colors.Transparent : Terminal.Color;
+        PaintPaneFill();
         foreach (var (id, brush) in _agents) brush.Color = Parse(definition.AgentHue(id));
         foreach (var (id, brush) in _agentFills) brush.Color = Parse(definition.AgentFill(id));
         StripSurface = Over(Rail.Color, Base.Color);
         StripDark = Luminance(StripSurface) < 0.4;
+        BarEdge.Color = Stroke.Color; PanelEdge.Color = Stroke.Color;
         if (Frosted)
         {
-            Rail.Color = WithAlpha(StripSurface, Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity));
-            Panel.Color = WithAlpha(Over(Panel.Color, Base.Color), Sic.Core.Appearance.BarOpacity.PanelAlpha(BarOpacity));
+            var railAlpha = Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity);
+            var panelAlpha = Sic.Core.Appearance.BarOpacity.PanelAlpha(BarOpacity);
+            var panel = Over(Panel.Color, Base.Color);
+            Rail.Color = WithAlpha(StripSurface, railAlpha);
+            Panel.Color = WithAlpha(panel, panelAlpha);
+            BarEdge.Color = WithAlpha(Over(Stroke.Color, StripSurface), railAlpha);
+            PanelEdge.Color = WithAlpha(Over(Stroke.Color, panel), panelAlpha);
         }
         SuccessDot.Color = Vivid(Success.Color, StripDark); WarningDot.Color = Vivid(Warning.Color, StripDark); DangerDot.Color = Vivid(Danger.Color, StripDark);
         var limits = LimitColors.For(definition);

@@ -146,7 +146,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// </summary>
     private void SetBackgroundOpacity(int percent)
     {
-        percent = TerminalOpacity.Clamp(percent);
+        percent = Card ? TerminalOpacity.Max : TerminalOpacity.Clamp(percent);
         if (percent == _backgroundOpacity) return;
         var wasSeeThrough = TerminalOpacity.SeeThrough(_backgroundOpacity);
         _backgroundOpacity = percent;
@@ -161,6 +161,20 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// Settings → Terminal opacity, as the slider moves: the backing at once, and the page's background once the page is up
     /// (a page still loading takes it with the appearance its start applies).
     /// </summary>
+    /// <summary>
+    /// Whether the view is on the zoom's card (MainWindow.Zoom.cs). A card is solid whatever Terminal opacity says: the browser's
+    /// picture takes the place of the XAML beneath it but not of the other terminals', so a see-through card showed their
+    /// text through its own, and the desktop more clearly over its own empty place than over them (Chris, December 4, 2026).
+    /// Taken up by the next <see cref="ApplyBackgroundOpacityAsync"/> or <see cref="ApplyAppearanceAsync"/>.
+    /// </summary>
+    internal bool Card { get; set; }
+
+    /// <summary>
+    /// The color find marks the match it is on with: the pane's border color (Settings → Highlight color), with the
+    /// other matches in a paler shade of it; null for the terminal's own accent and selection color, as before December 4, 2026.
+    /// </summary>
+    internal Windows.UI.Color? FindColor { get; set; }
+
     internal async Task ApplyBackgroundOpacityAsync(int percent)
     {
         SetBackgroundOpacity(percent);
@@ -555,14 +569,17 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     {
         await WaitForPageAsync();
         var accent = Css(ThemeCatalog.TerminalAccent);
+        static string Hex(Windows.UI.Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+        var searchActive = FindColor is { } active ? Hex(active) : accent;
+        var searchMatch = FindColor is { } tint ? Hex(Theme.Over(Theme.WithAlpha(tint, 0.4), Theme.Parse(Palette.Background))) : Css(Palette.Selection);
+        SetBackgroundOpacity(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity));
         var settings = new
         {
-            theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch = Css(Palette.Selection), searchActive = accent, accent,
+            theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch, searchActive, accent,
             cursorStyle = TerminalOptions.NormalizeCursorStyle(preferences.CursorStyle), preferences.CursorBlink,
             scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages,
-            backgroundOpacity = TerminalOpacity.Alpha(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity))
+            backgroundOpacity = TerminalOpacity.Alpha(_backgroundOpacity)
         };
-        SetBackgroundOpacity(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity));
         if (!preferences.PetImages && _petImages)
         {
             _petImages = false;
