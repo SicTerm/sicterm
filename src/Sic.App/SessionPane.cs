@@ -249,7 +249,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     internal bool OnCard
     {
         get => ReferenceEquals(Background, _theme.Terminal);
-        set => Background = value ? _theme.Terminal : _theme.PaneBase;
+        set { Background = value ? _theme.Terminal : _theme.PaneBase; if (Terminal is { } terminal) terminal.Card = value; }
     }
 
     /// <summary>The pane's menu asked to zoom the pane, or to put it back while it is zoomed.</summary>
@@ -867,7 +867,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             var view = Terminal = new TerminalView(_browserDirectory)
             {
                 Neighbors = _neighbors, FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt", PetImages = _preferences.PetImages,
-                FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, BackgroundOpacity = Sic.Core.Appearance.TerminalOpacity.Effective(_preferences.Chrome, _preferences.TerminalOpacity)
+                FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, Card = OnCard,
+                BackgroundOpacity = OnCard ? Sic.Core.Appearance.TerminalOpacity.Max : Sic.Core.Appearance.TerminalOpacity.Effective(_preferences.Chrome, _preferences.TerminalOpacity)
             };
             view.Loaded += FocusWhenLoaded;
             ExitedOnRequest = false;
@@ -969,6 +970,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         // A terminal still loading takes the settings as they are once it is ready (StartAsync applies them). Waiting for it
         // here held a Settings change for as long as the page took, and a page that never loaded threw from the switch.
         if (Terminal is not { } terminal || !terminal.Ready.IsCompletedSuccessfully) return;
+        terminal.FindColor = RingColor ?? _theme.Accent.Color;
         await terminal.ApplyAppearanceAsync(_preferences);
     }
 
