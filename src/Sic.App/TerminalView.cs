@@ -94,6 +94,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal bool PetImages { get => _petImages; init => _petImages = value; }
 
     /// <summary>
+    /// Whether the program in the view opens a link itself when it has the mouse, as Claude Code does in its fullscreen mode:
+    /// the page then leaves Ctrl+click on a link to it, which would otherwise open the link a second time (terminal.ts, openLink).
+    /// </summary>
+    internal bool ProgramOpensLinks { get; init; }
+
+    /// <summary>
     /// The font and size the page opens with (Settings → Terminal), carried in the page's address so the terminal is built in
     /// them: the grid the page reports ready with is then the pane's true grid, the pseudoconsole starts at it, and the
     /// appearance sent after the start changes nothing. They used to reach the page only then, so a font or size other than
@@ -594,6 +600,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch, searchActive, accent,
             cursorStyle = TerminalOptions.NormalizeCursorStyle(preferences.CursorStyle), preferences.CursorBlink,
             scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages,
+            programOpensLinks = ProgramOpensLinks,
             backgroundOpacity = TerminalOpacity.Alpha(_backgroundOpacity)
         };
         if (!preferences.PetImages && _petImages)

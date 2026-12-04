@@ -24,6 +24,7 @@ type Appearance = {
   scrollback?: number;
   copyOnSelect?: boolean;
   petImages?: boolean;
+  programOpensLinks?: boolean;
   backgroundOpacity?: number;
 };
 type Options = { cursorStyle: string; cursorInactiveStyle: string; cursorBlink: boolean; scrollback: number; copyOnSelect: boolean };
@@ -181,8 +182,15 @@ try {
 // Ctrl+click opens a web link in the PC's browser, through the host. A link a program writes as a hyperlink (OSC 8, as Claude
 // Code writes its URLs) takes the same path as one found in the text: left to xterm, a hyperlink asks in a browser dialog
 // and then opens a window, which the host refuses, so nothing opened.
+// Claude Code, in its fullscreen mode, takes the mouse and opens a link itself on the same gesture, so opening it here too
+// opened it twice (Chris, December 4, 2026). Where the host says the program does that and the program has the mouse, the
+// click is left to it, as Windows Terminal leaves it. With Shift the click is the terminal's alone (xterm reports none to
+// the program then), so Ctrl+Shift+click still opens the link from here.
+let programOpensLinks = false;
 const openLink = (event: MouseEvent, uri: string): void => {
-  if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
+  if (!event.ctrlKey || !/^https?:\/\//i.test(uri)) return;
+  if (programOpensLinks && terminal.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
+  post({ type: 'link', uri });
 };
 
 // A hyperlink's text need not be its address: a program, or a file it prints, can show one address and open another. The
@@ -542,13 +550,37 @@ const paintFind = (): void => {
   document.documentElement.style.setProperty('--find-ink', (0.299 * red + 0.587 * green + 0.114 * blue) > 150 ? '#000000' : '#ffffff');
 };
 const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
+// The search keeps its place in the terminal's selection, and xterm clears the selection at any input to the program, a mouse
+// report included: under a program that takes the mouse (Hermes, Claude Code), the pointer moving over the pane lost the
+// place, and the next marking began again from the foot of the screen, on the last match (Chris, December 4, 2026: F3
+// reached a match and at once went to the last one). The place is noted after each search and put back where the
+// selection has gone.
+let findPlace: { column: number; row: number; length: number } | undefined;
+const noteFindPlace = (): void => {
+  const selected = activeFind === undefined ? undefined : terminal.getSelectionPosition();
+  findPlace = selected && { column: selected.start.x, row: selected.start.y, length: (selected.end.y - selected.start.y) * terminal.cols + selected.end.x - selected.start.x };
+};
+const holdFindPlace = (): void => {
+  if (activeFind === undefined || findPaused) return;
+  if (findPlace && findPlace.length > 0 && !terminal.hasSelection()) terminal.select(findPlace.column, findPlace.row, findPlace.length);
+};
+// The addon marks the matches again by itself 200 ms after a write, from the selection too, so the place is put back as soon
+// as the selection goes and not only before the searches made here. Once the search in hand is over: the addon clears the
+// selection itself on its way to a match, and has selected that match by the time this runs.
+terminal.onSelectionChange(() => {
+  if (activeFind === undefined || findPaused) return;
+  if (terminal.hasSelection()) noteFindPlace();
+  else if (findPlace) queueMicrotask(holdFindPlace);
+});
 const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
 // Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
 // the addon's own refresh does) and marks every match afresh. No scrollback, so nothing scrolls.
 const remark = (): void => {
   if (activeFind === undefined || findPaused) return;
+  holdFindPlace();
   search.clearDecorations();
   search.findPrevious(activeFind, findOptions(true));
+  noteFindPlace();
 };
 let lastRemark = 0;
 let pendingRemark: number | undefined;
@@ -573,6 +605,7 @@ terminal.onWriteParsed(() => {
 terminal.buffer.onBufferChange(buffer => {
   post({ type: 'screen', alternate: buffer.type === 'alternate' });
   if (activeFind === undefined) return;
+  findPlace = undefined;
   search.clearDecorations();
   if (buffer.type === 'alternate') remark();
 });
@@ -586,6 +619,7 @@ window.addEventListener('wheel', event => {
   // Ctrl+wheel is the font size and Ctrl+Shift+wheel the opacity (above): neither reaches the program, so neither pauses the search.
   if (event.ctrlKey || activeFind === undefined || findPaused || !(onAlternate() || terminal.modes.mouseTrackingMode !== 'none')) return;
   findPaused = true;
+  findPlace = undefined;
   search.clearDecorations();
   terminal.clearSelection();
   post({ type: 'find-paused' });
@@ -641,6 +675,7 @@ const setAppearance = (settings: Appearance): void => {
   if (typeof settings.scrollback === 'number' && Number.isInteger(settings.scrollback) && settings.scrollback >= 1000 && settings.scrollback <= 50000) terminal.options.scrollback = settings.scrollback;
   if (typeof settings.copyOnSelect === 'boolean') copyOnSelect = settings.copyOnSelect;
   if (typeof settings.petImages === 'boolean') images.setEnabled(settings.petImages);
+  if (typeof settings.programOpensLinks === 'boolean') programOpensLinks = settings.programOpensLinks;
   fit.fit();
 };
 
@@ -732,8 +767,9 @@ window.sic = {
   find: (text, options) => {
     const resumed = findPaused;
     findPaused = false;
-    if (!text) { activeFind = undefined; search.clearDecorations(); paintFind(); return false; }
+    if (!text) { activeFind = undefined; findPlace = undefined; search.clearDecorations(); paintFind(); return false; }
     const incremental = options?.incremental === true;
+    if (!resumed) holdFindPlace();
     // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included. After a pause the
     // marks are already gone, and the step marks them afresh and goes from the top of the screen (Shift+F3 from the bottom).
     if (!incremental && !resumed && onAlternate() && activeFind === text) remark();
@@ -747,9 +783,11 @@ window.sic = {
     activeFind = text;
     paintFind();
     const searchOptions = findOptions(incremental);
-    return options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
+    const found = options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
+    noteFindPlace();
+    return found;
   },
-  clearFind: () => { activeFind = undefined; findPaused = false; search.clearDecorations(); terminal.clearSelection(); paintFind(); },
+  clearFind: () => { activeFind = undefined; findPaused = false; findPlace = undefined; search.clearDecorations(); terminal.clearSelection(); paintFind(); },
   alternateScreen: () => onAlternate(),
   lineCacheReachable: () => typeof lineCache()?._destroyLinesCache === 'function',
   setAppearance,

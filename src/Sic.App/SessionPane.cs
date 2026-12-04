@@ -867,7 +867,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             var view = Terminal = new TerminalView(_browserDirectory)
             {
                 Neighbors = _neighbors, FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt", PetImages = _preferences.PetImages,
-                FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, Card = OnCard,
+                FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, Card = OnCard, ProgramOpensLinks = Descriptor.AgentId == "claude",
                 BackgroundOpacity = OnCard ? Sic.Core.Appearance.TerminalOpacity.Max : Sic.Core.Appearance.TerminalOpacity.Effective(_preferences.Chrome, _preferences.TerminalOpacity)
             };
             view.Loaded += FocusWhenLoaded;
