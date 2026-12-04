@@ -141,11 +141,8 @@ internal sealed partial class MainWindow
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.Children.Add(head);
-        // Hermes's own rows, always in view: its interface and Pet images (MainWindow.HermesCard.cs).
-        if (id == "hermes") { var hermesOptions = BuildHermesOptions(); Grid.SetRow(hermesOptions, 1); body.Children.Add(hermesOptions); }
-        Grid.SetRow(details, 2); body.Children.Add(details);
+        Grid.SetRow(details, 1); body.Children.Add(details);
         _agentRows[id] = new(toggle, identity, status, where, install, addPath);
         return new Border
         {

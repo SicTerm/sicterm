@@ -200,7 +200,10 @@ internal sealed partial class MainWindow
         confirmPaste.Toggled += (_, _) => SetConfirmMultiLinePaste(confirmPaste.IsOn);
         Explain(confirmPaste, "PowerShell runs each pasted line at once");
         stack.Children.Add(confirmPaste);
-        // Pet images is on the Hermes card under Agents since November 29, 2026 (MainWindow.HermesCard.cs).
+        var petImages = new ToggleSwitch { Header = "Pet images", IsOn = _preferences.PetImages };
+        petImages.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.PetImages = petImages.IsOn);
+        Explain(petImages, "Hermes's pet as an image, in kitty render mode");
+        stack.Children.Add(petImages);
 
         BuildAgentsPage(agents);
 
@@ -390,8 +393,6 @@ internal sealed partial class MainWindow
         }
         // A start can fall back to Windows' console host after the panel was built.
         if (tab == SettingsTabs.About && _consoleHostText is { } host) host.Text = ConsoleHostLine();
-        // Hermes's config.yaml may have changed since, and so may the console host.
-        if (tab == SettingsTabs.Agents) RefreshHermesPetLine();
         if (!ReferenceEquals(_settingsScroll.Content, _settingsTabs[tab].Page))
         {
             _settingsScroll.Content = _settingsTabs[tab].Page;

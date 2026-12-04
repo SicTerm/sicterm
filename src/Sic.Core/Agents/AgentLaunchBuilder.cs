@@ -5,8 +5,7 @@ namespace Sic.Core.Agents;
 public static class AgentLaunchBuilder
 {
     public static TerminalLaunchRequest Build(string powerShell, AgentDefinition agent, string directory,
-        string? resumeId = null, string? newSessionId = null, bool loadProfile = true, IReadOnlyList<string>? extraArguments = null,
-        string? hermesInterface = null)
+        string? resumeId = null, string? newSessionId = null, bool loadProfile = true, IReadOnlyList<string>? extraArguments = null)
     {
         if (resumeId is not null && newSessionId is not null)
             throw new ArgumentException("A launch cannot be both new and resumed.");
@@ -19,21 +18,14 @@ public static class AgentLaunchBuilder
         if (extraArguments is not null) arguments.AddRange(extraArguments);
         // A new Hermes session starts untitled, so Hermes names it and records its folder, and the pane finds it by that
         // folder and its start (HermesHistoryReader.FindCreated; docs/decisions/hermes-session-names.md).
-        // Settings → Agents → Hermes → Interface (HermesInterface): --tui or --cli, or nothing for Hermes's own display.interface.
-        var interfaceFlag = agent.Id == "hermes" ? HermesInterface.Flag(hermesInterface) : null;
-        if (agent.Id == "hermes" && resumeId is null)
-        {
-            arguments.Add("chat");
-            if (interfaceFlag is not null) arguments.Add(interfaceFlag);
-            arguments.AddRange(["--in", directory]);
-        }
+        if (agent.Id == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", directory]);
         // OpenCode's --session continues that session, or creates it under that ID when it does not exist.
         if (newSessionId is not null) arguments.AddRange([agent.Id == "opencode" ? "--session" : "--session-id", newSessionId]);
         if (resumeId is not null)
         {
             arguments.AddRange(agent.Id switch
             {
-                "hermes" => interfaceFlag is null ? new[] { "--resume", resumeId, "--in", directory } : [interfaceFlag, "--resume", resumeId, "--in", directory],
+                "hermes" => new[] { "--resume", resumeId, "--in", directory },
                 "claude" => new[] { "--resume", resumeId },
                 "codex" => new[] { "resume", resumeId, "--cd", directory },
                 "opencode" => new[] { "--session", resumeId },
