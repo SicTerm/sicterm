@@ -556,8 +556,9 @@ terminal.buffer.onBufferChange(buffer => {
 // step (F3, Enter, the buttons) or a change to the query searches the screen as it then is. On the main screen without mouse
 // reporting the wheel scrolls the terminal's own scrollback, and the marks move with the rows they mark.
 let findPaused = false;
-window.addEventListener('wheel', () => {
-  if (activeFind === undefined || findPaused || !(onAlternate() || terminal.modes.mouseTrackingMode !== 'none')) return;
+window.addEventListener('wheel', event => {
+  // Ctrl+wheel is the font size and Ctrl+Shift+wheel the opacity (above): neither reaches the program, so neither pauses the search.
+  if (event.ctrlKey || activeFind === undefined || findPaused || !(onAlternate() || terminal.modes.mouseTrackingMode !== 'none')) return;
   findPaused = true;
   search.clearDecorations();
   terminal.clearSelection();

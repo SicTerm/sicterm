@@ -216,7 +216,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         foreach (var key in BackingKeys) _webView.Resources[key] = _backing;
         Background = new SolidColorBrush(Theme.Parse(Palette.Background));
         PaintBacking();
-        _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;        Children.Add(_webView);
+        _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
+        Children.Add(_webView);
         // Files, folders and text dragged from another app. Under WinUI the WebView2 does not hand such a drag to the page (seen
         // October 4, 2026: a not-allowed cursor), so the view takes it here and pastes as the page's own drop would.
         AllowDrop = true;
