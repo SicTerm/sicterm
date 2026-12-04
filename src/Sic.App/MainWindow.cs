@@ -162,6 +162,7 @@ internal sealed partial class MainWindow : Window
         _preferences.CursorStyle = TerminalOptions.NormalizeCursorStyle(_preferences.CursorStyle);
         _preferences.Scrollback = TerminalOptions.ClampScrollback(_preferences.Scrollback);
         _preferences.Motion = MotionSetting.Normalize(_preferences.Motion);
+        _preferences.HermesInterface = HermesInterface.Normalize(_preferences.HermesInterface);
         _preferences.GroupBy = ConversationListing.NormalizeGrouping(_preferences.GroupBy);
         _preferences.SortBy = ConversationListing.NormalizeSort(_preferences.SortBy);
         _preferences.FoldedSections = SectionFolds.Clean(_preferences.FoldedSections);

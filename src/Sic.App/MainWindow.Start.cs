@@ -173,7 +173,8 @@ internal sealed partial class MainWindow
             launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
             var limitArguments = await Task.Run(() => ClaudeLimitArguments(definition, saved.WorkingDirectory));
-            await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: limitArguments), request);
+            await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: limitArguments,
+                hermesInterface: _preferences.HermesInterface), request);
             SaveLayout();
             RefreshConversationRows();
             return pane.IsRunning;
@@ -332,7 +333,8 @@ internal sealed partial class MainWindow
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
         var limitArguments = await Task.Run(() => ClaudeLimitArguments(definition, saved.WorkingDirectory));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: limitArguments);
+            newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: limitArguments,
+            hermesInterface: _preferences.HermesInterface);
     }
 
     /// <summary>
