@@ -237,7 +237,8 @@ terminal.loadAddon(search);
 // column short of what ConPTY's console host and the program had written, and a later repaint of part of that row landed a
 // column off (October 6, 2026: Hermes's tool list overwritten with letters out of place). See docs/decisions/terminal-text-width.md.
 terminal.loadAddon(new UnicodeGraphemesAddon());
-terminal.loadAddon(new WebLinksAddon(openLink));
+// An address found in the text shows in the same strip as a hyperlink's, so every link reads the same way under the pointer.
+terminal.loadAddon(new WebLinksAddon(openLink, { hover: showLinkAddress, leave: hideLinkAddress }));
 terminal.open(document.getElementById('terminal')!);
 terminal.onScroll(hideLinkAddress);
 // xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
