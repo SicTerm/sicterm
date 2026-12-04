@@ -753,7 +753,7 @@ internal sealed partial class MainWindow : Window
 
     private FrameworkElement BuildPanel()
     {
-        _panelBody.BorderBrush = _theme.Stroke;
+        _panelBody.BorderBrush = _theme.PanelEdge;
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         // The fill is the rows', not the body's: with the rail on the right the header joins the title band and takes the rail's
@@ -978,7 +978,7 @@ internal sealed partial class MainWindow : Window
 
     private FrameworkElement BuildStatusBar()
     {
-        var bar = new Grid { Height = 26, Padding = new Thickness(12, 0, 12, 0), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 1, 0, 0), Background = _theme.Rail };
+        var bar = new Grid { Height = 26, Padding = new Thickness(12, 0, 12, 0), BorderBrush = _theme.BarEdge, BorderThickness = new Thickness(0, 1, 0, 0), Background = _theme.Rail };
         // The running count at the left; the history line takes what is left and trims; the usage limits at the right end
         // (MainWindow.Limits.cs). The ink is the rail text lifted to 4.5:1 on the bar (Theme.BarInk), for any theme file.
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
