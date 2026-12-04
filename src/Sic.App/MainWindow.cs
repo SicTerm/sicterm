@@ -1008,6 +1008,16 @@ internal sealed partial class MainWindow : Window
         // its own) popped "Ctrl+K" from the root and "Ctrl+F4" from TabView's built-in close-tab accelerator.
         _root.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
         _tabs.KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden;
+        // TabView's own Ctrl+F4 closes the whole tab, and is heard before the root's wherever the focus is inside the tab view
+        // but not in a terminal (a pane not running, a pane header, the strip). It is taken out, so Ctrl+F4 is the root's
+        // everywhere: the pane, and the tab only when that pane is its last.
+        void DropTabViewClose()
+        {
+            foreach (var builtIn in _tabs.KeyboardAccelerators.Where(accelerator => accelerator.Key == VirtualKey.F4 && accelerator.Modifiers == VirtualKeyModifiers.Control).ToList())
+                _tabs.KeyboardAccelerators.Remove(builtIn);
+        }
+        DropTabViewClose();
+        _tabs.Loaded += (_, _) => DropTabViewClose();
         void Add(VirtualKey key, VirtualKeyModifiers modifiers, string name)
         {
             var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers };
@@ -1048,9 +1058,9 @@ internal sealed partial class MainWindow : Window
         // matches, or opens when it is shut or empty (MainWindow.Shortcuts.cs).
         Add(VirtualKey.F3, VirtualKeyModifiers.None, "find-next");
         Add(VirtualKey.F3, VirtualKeyModifiers.Shift, "find-previous");
-        // Ctrl+F4 closes the tab, as in a browser; TabView's own Ctrl+F4 did so only from the tab strip. Ctrl+Shift+F4 is Pin and
-        // close tab.
-        Add(VirtualKey.F4, VirtualKeyModifiers.Control, "close-tab");
+        // Ctrl+F4 closes the focused pane, and the tab when that pane is its last, as Ctrl+Shift+W does: it closed the whole
+        // tab until December 4, 2026, when Chris lost a split to it. Ctrl+Shift+F4 is Pin and close tab, which keeps what it closes.
+        Add(VirtualKey.F4, VirtualKeyModifiers.Control, "close-pane");
         Add(VirtualKey.F4, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "pin-close-tab");
         Add(VirtualKey.F5, VirtualKeyModifiers.None, "resume-all");
         // Ctrl+F5: F5 for the current workspace alone (MainWindow.ResumeAll.cs).

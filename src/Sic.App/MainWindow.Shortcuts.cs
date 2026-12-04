@@ -30,7 +30,6 @@ internal sealed partial class MainWindow
                 case "find": _activePane?.OpenFind(); break;
                 case "find-next": _activePane?.FindStep(backward: false); break;
                 case "find-previous": _activePane?.FindStep(backward: true); break;
-                case "close-tab": if (SelectedHost is { } closing) await CloseTabAsync(closing.Item); break;
                 case "pin-close-tab": await PinAndCloseSelectedTabAsync(); break;
                 case "open-folder": OpenChosenFolder(); break;
                 case "split": await SplitAsync(SelectedHost, SelectedHost is { } splitting ? FocusedPane(splitting) : null, PaneSplit.Columns); break;
@@ -100,7 +99,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Ctrl+Shift+W, as Windows Terminal has it: closes the selected tab's focused pane, the same way as the pane's own close
+    /// Ctrl+Shift+W, as Windows Terminal has it, and Ctrl+F4: closes the selected tab's focused pane, the same way as the pane's own close
     /// button (the same question while its session runs), and the tab only when that pane is its last. A slip closes one
     /// session, not a whole split; the tab's menu still has Close tab.
     /// </summary>
