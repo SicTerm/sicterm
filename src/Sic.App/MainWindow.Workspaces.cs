@@ -784,7 +784,7 @@ internal sealed partial class MainWindow
             var color = Theme.Parse(hex);
             tint = Theme.Over(Theme.WithAlpha(color, StripWash), strip);
             // Frosted, the strip in the workspace's color is part-clear as the rail is; inks are still chosen against the solid tint.
-            _stripTint.Color = _theme.Frosted ? Theme.WithAlpha(tint.Value, Theme.RailFrost) : tint.Value;
+            _stripTint.Color = _theme.Frosted ? Theme.WithAlpha(tint.Value, Sic.Core.Appearance.BarOpacity.RailAlpha(_theme.BarOpacity)) : tint.Value;
             if (!ReferenceEquals(_stripBackdrop.Background, _stripTint)) _stripBackdrop.Background = _stripTint;
             _chipHover.Color = Theme.Over(Theme.WithAlpha(color, ChipHoverWash), strip);
             _chipPressed.Color = Theme.Over(Theme.WithAlpha(color, ChipPressedWash), strip);

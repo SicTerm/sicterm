@@ -65,7 +65,6 @@ internal sealed partial class MainWindow
             if (!_fullScreenWasMaximized) _restoredBounds = new(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
             _fullScreen = true;
             AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
-            ApplyWindowOpacity();
             PlaceWork();
             HideSidebar(animate: false);
             WatchSidebar(true);
@@ -76,7 +75,6 @@ internal sealed partial class MainWindow
             WatchSidebar(false);
             // Still _fullScreen through the presenter change and the move back, so neither is recorded as a placement.
             AppWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
-            ApplyWindowOpacity();
             if (_fullScreenWasMaximized) (AppWindow.Presenter as OverlappedPresenter)?.Maximize();
             else if (bounds.Width > 0 && (AppWindow.Size.Width != bounds.Width || AppWindow.Size.Height != bounds.Height || AppWindow.Position.X != bounds.X || AppWindow.Position.Y != bounds.Y))
                 AppWindow.MoveAndResize(new RectInt32(bounds.X, bounds.Y, bounds.Width, bounds.Height));

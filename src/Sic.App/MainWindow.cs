@@ -178,11 +178,13 @@ internal sealed partial class MainWindow : Window
         if (_preferences.PaneBorder is { } borderWord) { _preferences.PaneBorderWidth = PaneBorder.FromWord(borderWord); _preferences.PaneBorder = null; }
         _preferences.PaneBorderWidth = PaneBorder.Clamp(_preferences.PaneBorderWidth);
         _preferences.PaneZoomPercent = PaneZoom.Clamp(_preferences.PaneZoomPercent);
-        _preferences.WindowOpacity = ClampWindowOpacity(_preferences.WindowOpacity);
-        _preferences.TerminalOpacity = TerminalOpacity.Clamp(_preferences.TerminalOpacity);
         // The Frosted chrome switch of an early build (0.9.52-trial.1) is read once into the Chrome choice, and not written again.
         if (_preferences.FrostedChrome is { } frosted) { if (frosted) _preferences.Chrome = ChromeStyle.Frosted; _preferences.FrostedChrome = null; }
         _preferences.Chrome = ChromeStyle.Normalize(_preferences.Chrome);
+        // Window opacity, which faded the whole window with its text (0.9.63 and 0.9.64), is read once into the chrome and the two opacities.
+        _preferences.FoldWindowOpacity();
+        _preferences.TerminalOpacity = TerminalOpacity.Clamp(_preferences.TerminalOpacity);
+        _preferences.BarOpacity = BarOpacity.Clamp(_preferences.BarOpacity);
         _preferences.PaneBorderColor = PaneBorder.NormalizeColor(_preferences.PaneBorderColor);
         _preferences.CloseAndMinimize = CloseAndMinimize.Normalize(_preferences.CloseAndMinimize);
         _preferences.SettingsTab = SettingsTabs.Normalize(_preferences.SettingsTab);
@@ -195,17 +197,15 @@ internal sealed partial class MainWindow : Window
         // (docs/decisions/theme-files.md); a file that cannot be used is logged here and shown under Settings → Theme.
         foreach (var problem in ThemeCatalog.Reload(Path.Combine(options.DataDirectory, "themes"))) Diagnostics.Log("theme file " + problem.File + ": " + problem.Error);
         foreach (var problem in SoundCatalog.Reload(Path.Combine(options.DataDirectory, "sounds"))) Diagnostics.Log("sound file " + problem.File + ": " + problem.Error);
-        _theme = new Theme(ThemeCatalog.Find(_preferences.Theme)) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome) };
+        _theme = new Theme(ThemeCatalog.Find(_preferences.Theme)) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity };
         if (_theme.Frosted) _theme.Apply(_theme.Definition);
-        SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this),
-            TerminalOpacity.Backdrop(_preferences.Chrome, _preferences.TerminalOpacity), _theme.Base.Color);
+        SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
         _indexer = new HistoryIndexer(_catalog);
         CreateUpdates();
         BuildShell();
         Content = _root;
         ExtendsContentIntoTitleBar = true;
-        ApplyWindowOpacity();
         ApplyCaptionButtons();
         TrackDragRegions();
         TrackWindowButtons();
@@ -879,8 +879,7 @@ internal sealed partial class MainWindow : Window
         _tabs.Loaded += (_, _) => FlipStripTemplate();
         _tabs.LayoutUpdated += FitTabList;
         _tabs.TabCloseRequested += async (_, args) => await CloseTabAsync(args.Tab);
-        _tabs.SelectionChanged += (_, _) => { OnTabSelected(); LogTransparencyIfSeeThrough("tab change"); };
-        Activated += (_, args) => { if (args.WindowActivationState != WindowActivationState.Deactivated) LogTransparencyIfSeeThrough("window activated"); };
+        _tabs.SelectionChanged += (_, _) => OnTabSelected();
         WatchWindowInView();
         WatchTabDrags();
         WatchTabDrops();
@@ -1037,10 +1036,6 @@ internal sealed partial class MainWindow : Window
         Add((VirtualKey)0xBB, VirtualKeyModifiers.Menu | VirtualKeyModifiers.Shift, "split");
         Add((VirtualKey)0xBD, VirtualKeyModifiers.Menu | VirtualKeyModifiers.Shift, "split-down");
         Add(VirtualKey.F1, VirtualKeyModifiers.None, "help");
-        // Not in the keyboard reference: writes the window's and the terminals' transparency to sic.log, for a report (MainWindow.Opacity.cs).
-        Add(VirtualKey.F12, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "transparency-log");
-        // Trial only, as Ctrl+Shift+F12: tries the next way of having Windows compose the window again (MainWindow.RecomposeAsync).
-        Add(VirtualKey.F11, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "recompose");
         Add(VirtualKey.F2, VirtualKeyModifiers.Control, "rename-tab");
         // F2 from anywhere but a terminal: the tab with the focus on the tab strip, else the pane or tab F2 names (RenameFocused).
         var rename = new KeyboardAccelerator { Key = VirtualKey.F2, Modifiers = VirtualKeyModifiers.None };
@@ -1222,9 +1217,7 @@ internal sealed partial class MainWindow : Window
         var definition = _theme.Definition;
         _root.RequestedTheme = definition.Light ? ElementTheme.Light : ElementTheme.Dark;
         // With a frosted or clear chrome, the backdrop shows wherever nothing solid is painted: the root is clear, and the terminal area has its own base.
-        // A solid chrome over the clear backdrop (see-through terminals, TerminalOpacity.Backdrop) has no Mica to show, so the
-        // root is the theme's base there even for a Mica theme; the terminals are not XAML's to cover, and show the backdrop.
-        _root.Background = _theme.Frosted || definition.Mica && _backdrop.Style != ChromeStyle.Clear ? null : _theme.Base;
+        _root.Background = definition.Mica || _theme.Frosted ? null : _theme.Base;
         _workBacking.Background = _theme.Frosted ? _theme.Base : null;
         // The 6 px the notice's row keeps under the terminals is the window's base too, not a slit onto the desktop.
         if (!TabsBottom) _noticeHost.Background = _theme.Frosted ? _theme.Base : null;

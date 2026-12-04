@@ -110,16 +110,40 @@ public sealed class AppPreferences
     /// </summary>
     public string Chrome { get; set; } = Appearance.ChromeStyle.Solid;
     /// <summary>
-    /// How solid the whole window is, in percent. 100 is solid; less lets what is behind SicTerm show through all of it, the terminals
-    /// and their text included (Settings → Window opacity). Clamped on load. Since November 12, 2026.
+    /// Settings → Window opacity as 0.9.63 and 0.9.64 saved it: how solid the whole window was, its text included, in percent.
+    /// Read once by <see cref="FoldWindowOpacity"/> into the chrome and the two opacities that replaced it (December 3, 2026),
+    /// then cleared, and a null is not written.
     /// </summary>
-    public int WindowOpacity { get; set; } = 100;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WindowOpacity { get; set; }
+    /// <summary>
+    /// How solid the bars and the panel are under a frosted or clear chrome, in percent (<see cref="Appearance.BarOpacity"/>;
+    /// Settings → Bar and panel opacity). Clamped on load. Since December 3, 2026.
+    /// </summary>
+    public int BarOpacity { get; set; } = Appearance.BarOpacity.Default;
     /// <summary>
     /// How solid the terminals' background is, in percent (<see cref="Appearance.TerminalOpacity"/>). 100 is solid; less lets
     /// what is behind SicTerm show through the terminals while their text stays solid (Settings → Terminal opacity). Clamped
     /// on load. Since December 3, 2026.
     /// </summary>
     public int TerminalOpacity { get; set; } = 100;
+
+    /// <summary>
+    /// A window opacity below 100 saved by an earlier SicTerm becomes the see-through it gave, with the text solid now: the
+    /// clear chrome where the chrome was solid, and the terminals and the bars no more solid than the window was. Then it is
+    /// cleared, so this runs once.
+    /// </summary>
+    public void FoldWindowOpacity()
+    {
+        if (WindowOpacity is not { } window) return;
+        WindowOpacity = null;
+        if (window >= 100) return;
+        // Solid bars faded with the window were at its share; frosted or clear ones were already less solid than their own.
+        var solid = !Appearance.ChromeStyle.SeeThrough(Chrome);
+        if (solid) Chrome = Appearance.ChromeStyle.Clear;
+        TerminalOpacity = Appearance.TerminalOpacity.Clamp(Math.Min(TerminalOpacity, window));
+        BarOpacity = Appearance.BarOpacity.Clamp(solid ? window : Math.Min(BarOpacity, window));
+    }
     /// <summary>A <see cref="TabBarSide"/> word: which edge of the terminal area the tab bar runs along. Normalized on load.</summary>
     public string TabBar { get; set; } = TabBarSide.Top;
     /// <summary>

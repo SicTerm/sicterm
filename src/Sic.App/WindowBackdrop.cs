@@ -60,17 +60,6 @@ internal sealed class WindowBackdrop : SystemBackdrop
     /// <summary>Whether Windows is composing the window's client area with its alpha, as the clear backdrop has it.</summary>
     internal bool ClearDrawn => _clearDrawn;
 
-    /// <summary>Trial (MainWindow.RecomposeAsync): lays the current style on the window again, as a change of style does.</summary>
-    internal void Reapply()
-    {
-        if (_target is null || _xamlRoot is null) return;
-        Release(_target);
-        Attach(_target, _xamlRoot);
-    }
-
-    /// <summary>Trial (MainWindow.RecomposeAsync): Windows recalculates the window's frame and composes it again, without moving or sizing it.</summary>
-    internal void RecalculateFrame() => SetWindowPos(_window, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020);
-
     /// <summary>The theme's base, which tints the blur and stands in for it where Windows draws no blur.</summary>
     internal Color Tint
     {
@@ -188,7 +177,6 @@ internal sealed class WindowBackdrop : SystemBackdrop
     [StructLayout(LayoutKind.Sequential)] private struct BlurBehind { internal uint Flags; internal int Enable; internal nint Region; internal int TransitionOnMaximized; }
     [StructLayout(LayoutKind.Sequential)] private struct NativeRect { internal int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] private struct DispatcherQueueOptions { internal int Size; internal int ThreadType; internal int ApartmentType; }
-    [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmEnableBlurBehindWindow(nint window, ref BlurBehind blur);
     [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool DeleteObject(nint item);
