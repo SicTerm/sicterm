@@ -438,7 +438,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+T", "New session"), ("Ctrl+Shift+D", "Duplicate tab (same agent and folder)"),
             ("Ctrl+Tab", "Next tab (with Shift, the previous one)"),
             ("Ctrl+Shift+J", "Next session waiting, in any workspace"), ("Ctrl+1 … 9", "Go to a tab (9 is the last)"), ("Alt+1 … 9", "Go to a tab, like Ctrl+1 to 9"),
-            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu"), ("Ctrl+F4", "Close the tab"), ("Ctrl+Shift+F4", "Pin the tab to Sessions and close it"), ("F5", "Resume all tabs in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
+            ("Ctrl+F2", "Rename the tab"), ("Ctrl+Shift+M", "Open the tab's menu"), ("Ctrl+Shift+F4", "Pin the tab to Sessions and close it"), ("F5", "Resume all tabs in every workspace (also Ctrl+Shift+R)"), ("Ctrl+F5", "Resume this workspace's tabs only"), ("F6", "Consolidate this workspace's tabs by folder")
         ]),
         ("Agent workspaces",
         [
@@ -451,7 +451,7 @@ internal sealed partial class MainWindow
             ("F2", "Rename the pane, or the tab when it has one pane"),
             ("Alt+Shift+Plus", "Split right: new session beside the pane"), ("Alt+Shift+Minus", "Split down: new session below (up to " + PaneLayout.MaxPanes + " panes per tab)"),
             ("Alt+Arrow", "Move to the pane on that side"),
-            ("Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
+            ("Ctrl+F4 or Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
             ("Ctrl+Shift+E", "Open the current folder in File Explorer")
         ]),

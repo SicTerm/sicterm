@@ -210,6 +210,8 @@ internal sealed partial class MainWindow
     private static void FitCloseButton(TabViewItem tab)
     {
         if (FindNamed<Button>(tab, "CloseButton") is not { } close) return;
+        // WinUI's own tooltip names Ctrl+F4, which closes the pane here and not the tab.
+        ToolTipService.SetToolTip(close, "Close tab");
         close.Height = TabContentHeight;
         close.Margin = new Thickness(close.Margin.Left, 0, close.Margin.Right, -TabContentOverhang);
     }

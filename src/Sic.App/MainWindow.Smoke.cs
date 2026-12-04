@@ -2062,7 +2062,8 @@ internal sealed partial class MainWindow
             await SetPanelOpen(true, persist: false, animate: false);
 
             // Ctrl+Shift+F4 and Ctrl+F4 from inside a live terminal, through the page's chord table, on the selected tab: a shell tab
-            // has nothing to pin, so Ctrl+Shift+F4 leaves it open and says so; Ctrl+F4 closes it, with no question while nothing runs.
+            // has nothing to pin, so Ctrl+Shift+F4 leaves it open and says so; Ctrl+F4 closes its one pane and so the tab, with no
+            // question while nothing runs.
             var f4Host = PlaceholderTab("PowerShell · Ctrl+F4", data, "shell");
             _tabs.SelectedItem = f4Host.Item;
             _notice.IsOpen = false;
