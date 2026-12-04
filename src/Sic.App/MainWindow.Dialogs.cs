@@ -252,6 +252,16 @@ internal sealed partial class MainWindow
         content.Children.Add(_theme.Eyebrow("Agent"));
         var tiles = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var group = new List<ToggleButton>();
+        // The tiles are one stop for Tab, the chosen one, and the arrow keys move the choice along them, round the ends; Enter
+        // on a tile is Start. The dialog opens on the chosen tile, so a new session is the arrows and Enter (Chris, December 4,
+        // 2026); until then it opened in the folder box, where the arrows moved the caret, and Enter on a tile only pressed it.
+        Action? startByKey = null;
+        void ChooseByKey(ToggleButton from, int step)
+        {
+            var next = group[((group.IndexOf(from) + step) % group.Count + group.Count) % group.Count];
+            next.IsChecked = true;
+            next.Focus(FocusState.Keyboard);
+        }
         // A tile added while the dialog is up (found) goes before PowerShell's and leaves the choice already made alone.
         void AddChoice(string id, string name, bool detected, bool found = false)
         {
@@ -266,7 +276,19 @@ internal sealed partial class MainWindow
             foreach (var key in new[] { "ToggleButtonBackgroundChecked", "ToggleButtonBackgroundCheckedPointerOver", "ToggleButtonBackgroundCheckedPressed" }) Theme.Override(button.Resources, key, _theme.AccentSoft);
             foreach (var key in new[] { "ToggleButtonBorderBrushChecked", "ToggleButtonBorderBrushCheckedPointerOver", "ToggleButtonBorderBrushCheckedPressed" }) Theme.Override(button.Resources, key, _theme.Accent);
             foreach (var key in new[] { "ToggleButtonForegroundChecked", "ToggleButtonForegroundCheckedPointerOver", "ToggleButtonForegroundCheckedPressed" }) Theme.Override(button.Resources, key, _theme.Text);
-            button.Checked += (sender, _) => { foreach (var other in group) if (!ReferenceEquals(other, sender)) other.IsChecked = false; };
+            button.IsTabStop = button.IsChecked == true;
+            button.Checked += (sender, _) => { foreach (var other in group) { if (!ReferenceEquals(other, sender)) other.IsChecked = false; other.IsTabStop = ReferenceEquals(other, sender); } };
+            button.PreviewKeyDown += (sender, args) =>
+            {
+                switch (args.Key)
+                {
+                    case Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Up: ChooseByKey((ToggleButton)sender, -1); break;
+                    case Windows.System.VirtualKey.Right or Windows.System.VirtualKey.Down: ChooseByKey((ToggleButton)sender, 1); break;
+                    case Windows.System.VirtualKey.Enter: ((ToggleButton)sender).IsChecked = true; startByKey?.Invoke(); break;
+                    default: return;
+                }
+                args.Handled = true;
+            };
             button.Unchecked += (sender, _) => { if (group.All(item => item.IsChecked != true)) ((ToggleButton)sender).IsChecked = true; };
             if (found) { group.Insert(group.Count - 1, button); tiles.Children.Insert(tiles.Children.Count - 1, button); }
             else { group.Add(button); tiles.Children.Add(button); }
@@ -274,6 +296,7 @@ internal sealed partial class MainWindow
         foreach (var definition in _preferences.Agents.Where(agent => agent.IsOn)) AddChoice(definition.Id, definition.Name, _available.GetValueOrDefault(definition.Id));
         AddChoice("shell", "PowerShell", true);
         if (group.All(item => item.IsChecked != true)) group[0].IsChecked = true;
+        foreach (var tile in group) tile.IsTabStop = tile.IsChecked == true;
         content.Children.Add(tiles);
         // No agent on this PC: the dialog says so and leads to Get set up (MainWindow.Setup.cs). It had shown PowerShell alone under
         // "Agent", with nothing to say agents exist (a Windows Sandbox run, November 27, 2026).
@@ -345,12 +368,16 @@ internal sealed partial class MainWindow
         var dialog = Dialog(target is null ? "New session" : "Split: new session", content, "Start");
         // Room for a row of six agent tiles; ContentDialog's own limit is 548.
         dialog.Resources["ContentDialogMaxWidth"] = 720.0;
-        dialog.Opened += (_, _) => { directory.Focus(FocusState.Programmatic); directory.SelectAll(); };
-        dialog.PrimaryButtonClick += (_, args) =>
+        dialog.Opened += (_, _) => { directory.SelectAll(); group.First(item => item.IsChecked == true).Focus(FocusState.Keyboard); };
+        bool FolderStands()
         {
-            if (!Path.IsPathFullyQualified(directory.Text) || !Directory.Exists(directory.Text))
-            { args.Cancel = true; error.Text = "Choose an existing absolute folder path."; }
-        };
+            if (Path.IsPathFullyQualified(directory.Text) && Directory.Exists(directory.Text)) return true;
+            error.Text = "Choose an existing absolute folder path.";
+            return false;
+        }
+        dialog.PrimaryButtonClick += (_, args) => args.Cancel = !FolderStands();
+        var startedByKey = false;
+        startByKey = () => { if (FolderStands()) { startedByKey = true; dialog.Hide(); } };
         _newSessionDialog = dialog; _newSessionFolder = directory; _newSessionTiles = tiles;
         // An agent installed since detection last looked: the detection under way, or one started now (DetectForNewSession),
         // turns it on, and its tile joins the dialog if it is still up.
@@ -363,7 +390,7 @@ internal sealed partial class MainWindow
             foreach (var definition in _preferences.Agents.Where(agent => agent.IsOn && group.All(item => (string)item.Tag != agent.Id)))
                 AddChoice(definition.Id, definition.Name, _available.GetValueOrDefault(definition.Id), found: true);
         }
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary)
+        if (await dialog.ShowAsync() != ContentDialogResult.Primary && !startedByKey)
         {
             if (setUp) OpenSetup();
             // The dialog is gone first: one dialog at a time.
