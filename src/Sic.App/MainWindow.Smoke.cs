@@ -3645,14 +3645,17 @@ internal sealed partial class MainWindow
             if (autoHideChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"Autohide sidebar was wrong at: {string.Join(", ", autoHideChecks.Where(check => !check.Value).Select(check => check.Key))}; sidebar out {_sidebarOut}, rail {_rail.Visibility}, work at {LeftOf(_work)} spanning {Grid.GetColumnSpan(_work)}.");
 
-            // Chrome: frosted, the window has the acrylic backdrop, a clear root, a solid base under the terminal
-            // area and a part-clear rail; off, everything is as the theme has it. Saved either way.
+            // Chrome: frosted, the window has the acrylic backdrop, a clear root, a part-clear rail, and a terminal area in the
+            // rail's part-clear color under panes with no base of their own and part-clear headers; off, everything is as the
+            // theme has it. Saved either way.
             var frostChecks = new Dictionary<string, bool>();
             var frostRailBefore = _theme.Rail.Color;
             SetChrome(ChromeStyle.Frosted);
             // The backdrop joins the window over the next frames.
             await Task.Delay(250);
-            frostChecks["on"] = _backdrop.Style == ChromeStyle.Frosted && !_backdrop.ClearDrawn && _root.Background is null && ReferenceEquals(_workBacking.Background, _theme.Base)
+            frostChecks["on"] = _backdrop.Style == ChromeStyle.Frosted && !_backdrop.ClearDrawn && _root.Background is null && ReferenceEquals(_workBacking.Background, _theme.Rail)
+                && _theme.PaneBase.Color.A == 0 && AllPanes.All(pane => pane.OnCard || ReferenceEquals(pane.Background, _theme.PaneBase))
+                && _open.Values.All(host => host.Paint.Selected.Color.A == _theme.Rail.Color.A)
                 && _theme.Rail.Color.A is > 0 and < 255 && _theme.Panel.Color.A is > 0 and < 255 && _theme.Base.Color.A == 255
                 && SavedPreferences(() => new AppPreferences()).Chrome == ChromeStyle.Frosted;
             // A theme change while frosted re-tints the blur and keeps the chrome part-clear.
@@ -3661,10 +3664,11 @@ internal sealed partial class MainWindow
             await Task.Delay(250);
             frostChecks["theme"] = _backdrop.Tint == _theme.Base.Color && _theme.Rail.Color.A is > 0 and < 255 && _root.Background is null;
             ApplyTheme(frostTheme);
-            // Clear: no backdrop, Windows composing the window with its alpha, and the same part-clear chrome over a solid terminal area.
+            // Clear: no backdrop, Windows composing the window with its alpha, and the same part-clear chrome and terminal area.
             SetChrome(ChromeStyle.Clear);
             await Task.Delay(250);
-            frostChecks["clear"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && _root.Background is null && ReferenceEquals(_workBacking.Background, _theme.Base)
+            frostChecks["clear"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && _root.Background is null && ReferenceEquals(_workBacking.Background, _theme.Rail)
+                && _theme.PaneBase.Color.A == 0 && _open.Values.All(host => host.Paint.Selected.Color.A == _theme.Rail.Color.A)
                 && _theme.Rail.Color.A is > 0 and < 255 && SavedPreferences(() => new AppPreferences()).Chrome == ChromeStyle.Clear;
             ApplyTheme(ThemeCatalog.Toggle(_theme.Definition).Id);
             await Task.Delay(250);
@@ -3673,6 +3677,7 @@ internal sealed partial class MainWindow
             SetChrome(ChromeStyle.Solid);
             await Task.Delay(250);
             frostChecks["off"] = _backdrop.Style == ChromeStyle.Solid && !_backdrop.ClearDrawn && _workBacking.Background is null && _theme.Rail.Color == frostRailBefore
+                && _theme.PaneBase.Color == _theme.Terminal.Color && _theme.PaneFill.Color == _theme.Terminal.Color && _open.Values.All(host => host.Paint.Selected.Color.A == 255)
                 && (_root.Background is null) == _theme.Definition.Mica && SavedPreferences(() => new AppPreferences()).Chrome == ChromeStyle.Solid;
             if (frostChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"The chrome was wrong at: {string.Join(", ", frostChecks.Where(check => !check.Value).Select(check => check.Key))}; rail {_theme.Rail.Color}, style {_backdrop.Style}.");

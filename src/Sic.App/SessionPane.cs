@@ -241,6 +241,17 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the pane is its tab's zoomed one (MainWindow.Zoom.cs), shown as a card over the other panes unless it is alone in its tab; the pane's menu offers Zoom out then.</summary>
     internal bool IsZoomed { get; set; }
 
+    /// <summary>
+    /// Whether the pane is shown as the zoom's card, over its tab's other panes. A card is painted on the terminal's solid
+    /// color: under a frosted or clear chrome a pane has no base of its own (Theme.PaneBase), and a card without one would
+    /// show the dimmed panes beneath it through its header.
+    /// </summary>
+    internal bool OnCard
+    {
+        get => ReferenceEquals(Background, _theme.Terminal);
+        set => Background = value ? _theme.Terminal : _theme.PaneBase;
+    }
+
     /// <summary>The pane's menu asked to zoom the pane, or to put it back while it is zoomed.</summary>
     internal event Action<SessionPane>? ZoomRequested;
     /// <summary>The placeholder's Turn on, for an agent switched off in Settings: the agent's ID.</summary>
@@ -285,7 +296,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         Descriptor = descriptor; _browserDirectory = browserDirectory; _preferences = preferences; _chrome = chrome;
         _theme = theme; _resume = resume; _link = link; _rename = rename; _folderMark = folderMark; _confirmPaste = confirmPaste; _canPin = canPin;
         Presence = new PresenceTracker(descriptor.AgentId, selected: false);
-        Background = _theme.Terminal;
+        Background = _theme.PaneBase;
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -777,7 +788,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             page.Children.Add(transcript);
             if (loading) _ = FillTranscriptAsync(conversation!, transcript, loadBody!);
         }
-        _viewport.Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        _viewport.Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill };
     }
 
     /// <summary>A notice on the placeholder page: an icon in the given ink, the text beside it, and a control after the text when one is given, all inside a bordered band.</summary>

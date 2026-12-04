@@ -146,6 +146,9 @@ internal sealed partial class MainWindow
         // The drag look hides the selected fill's shape and lays this solid fill under the tab's own wash and ink: the selected
         // fill for the active tab and the strip for the others, which their wash then tints as it does on the strip.
         paint.Drag.Color = ReferenceEquals(_tabs.SelectedItem, host.Item) ? selected : StripTint is null ? _theme.StripSurface : paint.Idle.Color;
+        // Frosted or clear, the active tab and its pane headers are part-clear as the bars are, at Bar and panel opacity, over
+        // the part-clear strip and terminal area; the inks above were chosen against the solid fill, as the rail's are.
+        if (_theme.Frosted) paint.Selected.Color = Theme.WithAlpha(selected, BarOpacity.RailAlpha(_theme.BarOpacity));
     }
 
     /// <summary>

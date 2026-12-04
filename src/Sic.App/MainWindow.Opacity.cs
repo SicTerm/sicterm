@@ -22,8 +22,8 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Settings → Terminal opacity or Ctrl+Shift+wheel, saved and applied at once: the running terminals' background at that
-    /// share, their text solid. A pane not yet running stays solid: it is XAML over the window's solid base, which a see-through
-    /// XAML surface cannot see past. Nothing is layered: the page paints its background see-through over a clear browser
+    /// share, their text solid, and the page of a pane not running at the same share (Theme.PaneFill). Nothing is layered: the
+    /// page paints its background see-through over a clear browser
     /// backing (TerminalView.BackingKeys), and the window's backdrop shows there. Saved under the solid chrome too, for when
     /// the chrome changes.
     /// </summary>
@@ -37,6 +37,8 @@ internal sealed partial class MainWindow
         }
         if (_terminalOpacityValue is not null) _terminalOpacityValue.Text = percent + "%";
         if (_terminalOpacitySlider is { } slider && (int)Math.Round(slider.Value) != percent) slider.Value = percent;
+        _theme.TerminalOpacity = percent;
+        _theme.PaintPaneFill();
         ApplyTerminalOpacity();
     }
 

@@ -197,7 +197,7 @@ internal sealed partial class MainWindow : Window
         // (docs/decisions/theme-files.md); a file that cannot be used is logged here and shown under Settings → Theme.
         foreach (var problem in ThemeCatalog.Reload(Path.Combine(options.DataDirectory, "themes"))) Diagnostics.Log("theme file " + problem.File + ": " + problem.Error);
         foreach (var problem in SoundCatalog.Reload(Path.Combine(options.DataDirectory, "sounds"))) Diagnostics.Log("sound file " + problem.File + ": " + problem.Error);
-        _theme = new Theme(ThemeCatalog.Find(_preferences.Theme)) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity };
+        _theme = new Theme(ThemeCatalog.Find(_preferences.Theme)) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity, TerminalOpacity = _preferences.TerminalOpacity };
         if (_theme.Frosted) _theme.Apply(_theme.Definition);
         SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
@@ -491,8 +491,9 @@ internal sealed partial class MainWindow : Window
         foreach (var host in _open.Values) MirrorTab(host);
         _stripBackdrop.VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         // The notice's row keeps the 6 px under a closed notice, which at the bottom lies between the strip and the status bar:
-        // in the rail's color the two read as one band rather than two split by a line of the window's base.
-        _noticeHost.Background = bottom ? _theme.Rail : _theme.Frosted ? _theme.Base : null;
+        // in the rail's color the two read as one band rather than two split by a line of the window's base. Frosted or clear,
+        // it is the rail's part-clear color on either edge, as the gaps between the panes are.
+        _noticeHost.Background = bottom || _theme.Frosted ? _theme.Rail : null;
         _welcome.Margin = new Thickness(0, bottom ? 0 : StripHeight, 0, bottom ? BottomStripHeight : 0);
         _welcomeHost.Margin = _welcome.Margin;
         _workBacking.Margin = _welcome.Margin;
@@ -837,7 +838,9 @@ internal sealed partial class MainWindow : Window
         var work = new Grid();
         work.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         work.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        // With a frosted or clear chrome, the window has no base of its own, so the terminal area gets one: the gaps between panes and the welcome page stay solid.
+        // With a frosted or clear chrome, the window has no base of its own, so the terminal area gets a sheet of the rail's
+        // part-clear color: the gaps between the panes, and the pane headers over it, are see-through as the bars are (Bar and
+        // panel opacity). A terminal is not painted over it: the browser's picture takes the place of the XAML beneath it.
         _workBacking.Margin = new Thickness(0, StripHeight, 0, 0);
         work.Children.Add(_workBacking);
         _stripBackdrop.Background = _theme.Rail;
@@ -1224,11 +1227,14 @@ internal sealed partial class MainWindow : Window
     {
         var definition = _theme.Definition;
         _root.RequestedTheme = definition.Light ? ElementTheme.Light : ElementTheme.Dark;
-        // With a frosted or clear chrome, the backdrop shows wherever nothing solid is painted: the root is clear, and the terminal area has its own base.
+        // With a frosted or clear chrome, the backdrop shows wherever nothing solid is painted: the root is clear, and the
+        // terminal area is a sheet of the rail's part-clear color. The home page and the welcome, read as pages, keep a solid base.
         _root.Background = definition.Mica || _theme.Frosted ? null : _theme.Base;
-        _workBacking.Background = _theme.Frosted ? _theme.Base : null;
-        // The 6 px the notice's row keeps under the terminals is the window's base too, not a slit onto the desktop.
-        if (!TabsBottom) _noticeHost.Background = _theme.Frosted ? _theme.Base : null;
+        _workBacking.Background = _theme.Frosted ? _theme.Rail : null;
+        _welcome.Background = _theme.Frosted ? _theme.Base : null;
+        _welcomeHost.Background = _theme.Frosted ? _theme.Base : null;
+        // The 6 px the notice's row keeps under the terminals is that sheet's color too, not a slit onto the desktop.
+        if (!TabsBottom) _noticeHost.Background = _theme.Frosted ? _theme.Rail : null;
         _backdrop.Tint = _theme.Base.Color;
         foreach (var text in _displayText) text.FontFamily = _theme.Display;
         // The mark has a set for light surfaces and one for dark, and lays its faint tail over the surface: the rail, the
