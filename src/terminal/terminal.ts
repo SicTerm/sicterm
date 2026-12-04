@@ -173,7 +173,15 @@ try {
   await Promise.all([document.fonts.load(face), document.fonts.load('bold ' + face)]);
 } catch { /* The fallback measures the cells, as a font that fails to load from Settings leaves it. */ }
 
+// Ctrl+click opens a web link in the PC's browser, through the host. A link a program writes as a hyperlink (OSC 8, as Claude
+// Code writes its URLs) takes the same path as one found in the text: left to xterm, a hyperlink asks in a browser dialog
+// and then opens a window, which the host refuses, so nothing opened.
+const openLink = (event: MouseEvent, uri: string): void => {
+  if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
+};
+
 const terminal = new Terminal({
+  linkHandler: { activate: openLink },
   cursorBlink: true,
   cursorStyle: 'bar',
   cursorInactiveStyle: inactiveCursor('bar'),
@@ -197,9 +205,7 @@ terminal.loadAddon(search);
 // column short of what ConPTY's console host and the program had written, and a later repaint of part of that row landed a
 // column off (October 6, 2026: Hermes's tool list overwritten with letters out of place). See docs/decisions/terminal-text-width.md.
 terminal.loadAddon(new UnicodeGraphemesAddon());
-terminal.loadAddon(new WebLinksAddon((event, uri) => {
-  if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
-}));
+terminal.loadAddon(new WebLinksAddon(openLink));
 terminal.open(document.getElementById('terminal')!);
 // xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
 // OSC 11 (Hermes's skin), always solid. See-through, each color it paints there is taken for the page (paintBackground) and
