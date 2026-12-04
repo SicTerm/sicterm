@@ -38,6 +38,7 @@ internal sealed partial class MainWindow
         if (_terminalOpacityValue is not null) _terminalOpacityValue.Text = percent + "%";
         if (_terminalOpacitySlider is { } slider && (int)Math.Round(slider.Value) != percent) slider.Value = percent;
         ApplyTerminalOpacity();
+        TraceSeeThrough("terminal opacity changed");
     }
 
     /// <summary>Ctrl+Shift+wheel over a terminal: a step more or less solid. Under the solid chrome a brief notice says why nothing changes.</summary>

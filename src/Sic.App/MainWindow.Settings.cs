@@ -642,6 +642,7 @@ internal sealed partial class MainWindow
         RefreshWorkspaceChip();
         ApplyTerminalOpacity();
         ShowOpacityRows();
+        TraceSeeThrough("chrome changed");
     }
 
     /// <summary>Settings → Tabs. Saved and applied at once: the tabs, the pane headers and the window buttons move to that edge, the running terminals with them as they are.</summary>

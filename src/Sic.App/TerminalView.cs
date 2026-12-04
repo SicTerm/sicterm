@@ -177,6 +177,56 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// <summary>Verification: the backing's alpha, 0 when the window's backdrop shows through the browser.</summary>
     internal byte BackingAlpha => _backing.Color.A;
 
+    private string? _traceGpu;
+
+    /// <summary>
+    /// Trial only (December 4, 2026), removed before the release: every layer this terminal's see-through depends on, for
+    /// sic.log. The view's own (the opacity wanted, the backing brush WinUI reads, the browser's default background), the
+    /// page's (its background's alpha and the layers over it), what the browser draws (the alpha of a pixel of its picture),
+    /// and the browser itself (its process, when that started, and the graphics adapter it draws with).
+    /// </summary>
+    internal async Task<string> SeeThroughReportAsync()
+    {
+        var own = Background is SolidColorBrush brush ? brush.Color.A.ToString() : "none";
+        var view = $"wanted {_backgroundOpacity}, backing alpha {_backing.Color.A} ours {BackingIsOurs}, browser loaded {_webView.IsLoaded}, "
+            + $"default background alpha {_webView.DefaultBackgroundColor.A}, view background alpha {own}";
+        var core = _webView.CoreWebView2;
+        if (core is null || !Ready.IsCompletedSuccessfully) return view + "; page not up";
+        string page, picture, browser;
+        try
+        {
+            var alphas = await ReadBackgroundAlphasAsync();
+            page = $"page wanted {alphas.Wanted:0.##} painted {alphas.Page:0.##} layers over it {alphas.Layers:0.##}";
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { page = "page failed: " + exception.Message; }
+        try
+        {
+            using var stream = new Windows.Storage.Streams.InMemoryRandomAccessStream();
+            await core.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
+            stream.Seek(0);
+            var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
+            var data = await decoder.GetPixelDataAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Straight,
+                new Windows.Graphics.Imaging.BitmapTransform(), Windows.Graphics.Imaging.ExifOrientationMode.IgnoreExifOrientation, Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage);
+            var pixels = data.DetachPixelData();
+            int width = (int)decoder.PixelWidth, height = (int)decoder.PixelHeight;
+            // The bottom right corner, inside the scroll bar's column: the last rows there are blank in nearly every terminal.
+            var at = (Math.Max(0, height - 12) * width + Math.Max(0, width - 40)) * 4;
+            picture = at + 3 < pixels.Length ? $"picture {width}x{height} alpha {pixels[at + 3]} color {pixels[at + 2]},{pixels[at + 1]},{pixels[at]}" : $"picture {width}x{height} empty";
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { picture = "picture failed: " + exception.Message; }
+        try
+        {
+            _traceGpu ??= JsonSerializer.Deserialize<string>(await core.ExecuteScriptAsync(
+                "(() => { try { const gl = document.createElement('canvas').getContext('webgl'); const info = gl && gl.getExtension('WEBGL_debug_renderer_info'); "
+                + "return info ? String(gl.getParameter(info.UNMASKED_RENDERER_WEBGL)) : 'no webgl'; } catch (e) { return 'webgl failed: ' + e; } })()")) ?? "";
+            var id = (int)core.BrowserProcessId;
+            using var process = Process.GetProcessById(id);
+            browser = $"browser {core.Environment.BrowserVersionString} process {id} started {process.StartTime:HH:mm:ss}, adapter {_traceGpu}";
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { browser = "browser failed: " + exception.Message; }
+        return $"{view}; {page}; {picture}; {browser}";
+    }
+
     /// <summary>
     /// The sides the page takes Alt+Arrow toward: those another pane of its tab lies on, never the tab strip's. The rest reach
     /// the terminal. The page decides as the key comes in, so the sides are sent whenever they

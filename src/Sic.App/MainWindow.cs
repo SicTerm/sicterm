@@ -240,6 +240,7 @@ internal sealed partial class MainWindow : Window
         catch (System.ComponentModel.Win32Exception exception) { ShowError(exception.Message + " Closing the window quits SicTerm."); }
         // Trial only: each drag of the window writes its smoothness to sic.log (MainWindow.DragTrace.cs).
         WatchDrags();
+        TraceSeeThrough("start", 12);
         _root.Loaded += (_, _) => UpdateCaptionInset();
         _root.SizeChanged += (_, _) => UpdateCaptionInset();
         _root.Loaded += async (_, _) =>

@@ -38,6 +38,7 @@ internal sealed partial class MainWindow
                     try { Diagnostics.Log(summary + " | " + DragContext(window)); }
                     catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log(summary + " | context failed: " + exception.Message); }
                 }
+                TraceSeeThrough("after a drag");
                 break;
             case 0x0046 or 0x0047 when DragTrace.Active: // WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED: Windows' and WinUI's handling of a move, timed
                 var started = Stopwatch.GetTimestamp();
