@@ -93,7 +93,12 @@ const requestedFont = query.get('font') ?? '';
 const initialFontFamily = requestedFont.length > 0 && requestedFont.length <= 128 ? requestedFont : '"Cascadia Mono", "Cascadia Code", Consolas, monospace';
 const requestedSize = Number(query.get('size'));
 const initialFontSize = Number.isInteger(requestedSize) && requestedSize >= 8 && requestedSize <= 48 ? requestedSize : 14;
-let theme: ITheme = { background: initialBackground, foreground: initialForeground, cursor: initialForeground };
+// xterm rules off the strip beside its scrollbar (the overview ruler, where find marks its matches) with a line in the
+// foreground color at full strength, the brightest line in the pane and brighter still over a see-through background.
+// It is drawn faint instead, as the window's own hairlines are.
+const ruled = (colors: ITheme): ITheme =>
+  typeof colors.foreground === 'string' && HEX.test(colors.foreground) ? { ...colors, overviewRulerBorder: colors.foreground.slice(0, 7) + '24' } : colors;
+let theme: ITheme = ruled({ background: initialBackground, foreground: initialForeground, cursor: initialForeground });
 let themeSent = '';
 let searchMatch = '#264f78';
 let copyOnSelect = false;
@@ -572,7 +577,7 @@ const setAppearance = (settings: Appearance): void => {
     const sent = JSON.stringify(next);
     if (sent !== themeSent) {
       themeSent = sent;
-      theme = next as ITheme;
+      theme = ruled(next as ITheme);
       terminal.options.theme = theme;
       paintBackground(theme.background!);
     }

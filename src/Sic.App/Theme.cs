@@ -85,6 +85,13 @@ internal sealed class Theme
     /// and its page are each part-clear over the window's backdrop and a solid color beneath them would close it off.
     /// </summary>
     internal SolidColorBrush PaneBase { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>
+    /// The hairline along an edge of a bar (the status bar's top) and of the panel, where nothing else is painted under it:
+    /// the stroke, and under a frosted or clear chrome the stroke as it looks on that surface, at the surface's own share.
+    /// The stroke alone is nearly clear, and there it was a slit onto the desktop (December 4, 2026).
+    /// </summary>
+    internal SolidColorBrush BarEdge { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelEdge { get; } = new(Microsoft.UI.Colors.Transparent);
     /// <summary>The page of a pane that is not running: the terminal's color, at Terminal opacity under a frosted or clear chrome, as a running terminal's background is.</summary>
     internal SolidColorBrush PaneFill { get; } = new(Microsoft.UI.Colors.Transparent);
     // The tab strip sits on the rail color, which in SIC light is dark under a light theme, so its ink is chosen against
@@ -156,10 +163,16 @@ internal sealed class Theme
         foreach (var (id, brush) in _agentFills) brush.Color = Parse(definition.AgentFill(id));
         StripSurface = Over(Rail.Color, Base.Color);
         StripDark = Luminance(StripSurface) < 0.4;
+        BarEdge.Color = Stroke.Color; PanelEdge.Color = Stroke.Color;
         if (Frosted)
         {
-            Rail.Color = WithAlpha(StripSurface, Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity));
-            Panel.Color = WithAlpha(Over(Panel.Color, Base.Color), Sic.Core.Appearance.BarOpacity.PanelAlpha(BarOpacity));
+            var railAlpha = Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity);
+            var panelAlpha = Sic.Core.Appearance.BarOpacity.PanelAlpha(BarOpacity);
+            var panel = Over(Panel.Color, Base.Color);
+            Rail.Color = WithAlpha(StripSurface, railAlpha);
+            Panel.Color = WithAlpha(panel, panelAlpha);
+            BarEdge.Color = WithAlpha(Over(Stroke.Color, StripSurface), railAlpha);
+            PanelEdge.Color = WithAlpha(Over(Stroke.Color, panel), panelAlpha);
         }
         SuccessDot.Color = Vivid(Success.Color, StripDark); WarningDot.Color = Vivid(Warning.Color, StripDark); DangerDot.Color = Vivid(Danger.Color, StripDark);
         var limits = LimitColors.For(definition);
