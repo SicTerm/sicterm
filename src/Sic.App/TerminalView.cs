@@ -158,10 +158,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// Settings → Terminal opacity, as the slider moves: the backing at once, and the page's background once the page is up
-    /// (a page still loading takes it with the appearance its start applies).
-    /// </summary>
-    /// <summary>
     /// Whether the view is on the zoom's card (MainWindow.Zoom.cs). A card is solid whatever Terminal opacity says: the browser's
     /// picture takes the place of the XAML beneath it but not of the other terminals', so a see-through card showed their
     /// text through its own, and the desktop more clearly over its own empty place than over them (Chris, December 4, 2026).
@@ -175,6 +171,27 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// </summary>
     internal Windows.UI.Color? FindColor { get; set; }
 
+    /// <summary>The colors find marks with, for the page: the match it is on, and the others.</summary>
+    private (string Active, string Others) FindColors()
+    {
+        static string Hex(Windows.UI.Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
+        return FindColor is { } color
+            ? (Hex(color), Hex(Theme.Over(Theme.WithAlpha(color, 0.4), Theme.Parse(Palette.Background))))
+            : (Css(ThemeCatalog.TerminalAccent), Css(Palette.Selection));
+    }
+
+    /// <summary>Settings → Highlight color changed, or the theme whose accent it is: find's two colors alone, to a page that is up.</summary>
+    internal async Task ApplyFindColorAsync()
+    {
+        if (!Ready.IsCompletedSuccessfully || _webView.CoreWebView2 is null) return;
+        var (active, others) = FindColors();
+        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(new { searchMatch = others, searchActive = active }) + ")");
+    }
+
+    /// <summary>
+    /// Settings → Terminal opacity, as the slider moves: the backing at once, and the page's background once the page is up
+    /// (a page still loading takes it with the appearance its start applies).
+    /// </summary>
     internal async Task ApplyBackgroundOpacityAsync(int percent)
     {
         SetBackgroundOpacity(percent);
@@ -570,9 +587,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     {
         await WaitForPageAsync();
         var accent = Css(ThemeCatalog.TerminalAccent);
-        static string Hex(Windows.UI.Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
-        var searchActive = FindColor is { } active ? Hex(active) : accent;
-        var searchMatch = FindColor is { } tint ? Hex(Theme.Over(Theme.WithAlpha(tint, 0.4), Theme.Parse(Palette.Background))) : Css(Palette.Selection);
+        var (searchActive, searchMatch) = FindColors();
         SetBackgroundOpacity(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity));
         var settings = new
         {

@@ -191,12 +191,26 @@ const openLink = (event: MouseEvent, uri: string): void => {
 const linkAddress = document.createElement('div');
 linkAddress.id = 'link-address';
 document.body.appendChild(linkAddress);
+// The site comes first and by itself, as the browser will read it (after any name and password, and in its ASCII form), so a
+// long address or one dressed up to look like another site's cannot push it out of the strip.
 const showLinkAddress = (event: MouseEvent, uri: string): void => {
-  linkAddress.textContent = uri.length > 300 ? uri.slice(0, 300) + '…' : uri;
+  let site = '';
+  try { site = new URL(uri).host; } catch { /* Not an address a browser reads: shown as written. */ }
+  const address = document.createElement('span');
+  address.textContent = uri.length > 300 ? uri.slice(0, 300) + '…' : uri;
+  if (site) {
+    const host = document.createElement('strong');
+    host.textContent = site;
+    linkAddress.replaceChildren(host, address);
+  } else linkAddress.replaceChildren(address);
   linkAddress.classList.toggle('top', event.clientY > window.innerHeight * 0.7);
   linkAddress.classList.add('shown');
 };
+// xterm says the pointer has left a link only on a move or a redraw there, so the strip also goes when the window or the
+// tab stops showing or having the keyboard.
 const hideLinkAddress = (): void => linkAddress.classList.remove('shown');
+window.addEventListener('blur', hideLinkAddress);
+document.addEventListener('visibilitychange', hideLinkAddress);
 
 const terminal = new Terminal({
   linkHandler: { activate: openLink, hover: showLinkAddress, leave: hideLinkAddress },
@@ -225,6 +239,7 @@ terminal.loadAddon(search);
 terminal.loadAddon(new UnicodeGraphemesAddon());
 terminal.loadAddon(new WebLinksAddon(openLink));
 terminal.open(document.getElementById('terminal')!);
+terminal.onScroll(hideLinkAddress);
 // xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
 // OSC 11 (Hermes's skin), always solid. See-through, each color it paints there is taken for the page (paintBackground) and
 // the screen is left clear; solid again, the screen gets back the last color xterm gave it.
@@ -514,19 +529,16 @@ const decorations = (): ISearchOptions['decorations'] => ({
 let activeFind: string | undefined;
 // The search selects the match it is on, and xterm paints a selection over a mark: the match in hand was drawn in the
 // selection's color, the unfocused one while the keyboard is in the find bar, fainter than the marks round it (Chris,
-// December 4, 2026). While a find is open the selection takes the find's own color, with ink that reads on it.
-const findTheme = (): ITheme => {
-  if (activeFind === undefined) return theme;
-  const [red, green, blue] = channels(searchActive) ?? [0, 0, 0, 1];
-  const ink = (0.299 * red + 0.587 * green + 0.114 * blue) > 150 ? '#000000' : '#ffffff';
-  return { ...theme, selectionBackground: searchActive, selectionInactiveBackground: searchActive, selectionForeground: ink };
-};
-let findThemed = '';
+// December 4, 2026). While a find is open the selection takes the find's own color, with ink that reads on it, through
+// the style sheet (terminal.css, body.finding). Not through the theme: setting it puts back every color a program has
+// set for itself (OSC 4, 10, 11, as Hermes's skin does), and the program does not send them again.
 const paintFind = (): void => {
-  const wanted = activeFind === undefined ? '' : searchActive;
-  if (wanted === findThemed) return;
-  findThemed = wanted;
-  terminal.options.theme = findTheme();
+  const open = activeFind !== undefined;
+  document.body.classList.toggle('finding', open);
+  if (!open) return;
+  const [red, green, blue] = channels(searchActive) ?? [0, 0, 0, 1];
+  document.documentElement.style.setProperty('--find-active', searchActive);
+  document.documentElement.style.setProperty('--find-ink', (0.299 * red + 0.587 * green + 0.114 * blue) > 150 ? '#000000' : '#ffffff');
 };
 const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
 const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
@@ -608,7 +620,7 @@ const setAppearance = (settings: Appearance): void => {
     if (sent !== themeSent) {
       themeSent = sent;
       theme = ruled(next as ITheme);
-      terminal.options.theme = findTheme();
+      terminal.options.theme = theme;
       paintBackground(theme.background!);
     }
   }

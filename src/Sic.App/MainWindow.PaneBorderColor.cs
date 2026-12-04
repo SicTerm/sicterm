@@ -91,8 +91,17 @@ internal sealed partial class MainWindow
         var resolved = PaneBorderColor;
         foreach (var pane in AllPanes) pane.RingColor = resolved;
         RefreshActiveRing();
-        // Find marks its match in the border's color (TerminalView.FindColor), so the running terminals take it too.
-        _ = ApplyAppearanceToAllAsync();
+        // Find marks its match in the border's color (TerminalView.FindColor), so the running terminals take it too: those
+        // two colors alone, read as each pane is reached, so a later pick is never undone by an earlier one still going round.
+        _ = ApplyFindColorToAllAsync();
+        async Task ApplyFindColorToAllAsync()
+        {
+            foreach (var pane in AllPanes.ToArray())
+            {
+                try { await pane.ApplyFindColorAsync(); }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("find color: " + exception.Message); }
+            }
+        }
         RepaintPaneBorderColor();
     }
 

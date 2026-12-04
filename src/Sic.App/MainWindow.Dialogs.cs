@@ -256,9 +256,10 @@ internal sealed partial class MainWindow
         // on a tile is Start. The dialog opens on the chosen tile, so a new session is the arrows and Enter (Chris, December 4,
         // 2026); until then it opened in the folder box, where the arrows moved the caret, and Enter on a tile only pressed it.
         Action? startByKey = null;
-        void ChooseByKey(ToggleButton from, int step)
+        // From the chosen tile, not the one with the keyboard: a tile clicked takes the choice at once.
+        void ChooseByKey(int step)
         {
-            var next = group[((group.IndexOf(from) + step) % group.Count + group.Count) % group.Count];
+            var next = group[((group.FindIndex(tile => tile.IsChecked == true) + step) % group.Count + group.Count) % group.Count];
             next.IsChecked = true;
             next.Focus(FocusState.Keyboard);
         }
@@ -277,14 +278,21 @@ internal sealed partial class MainWindow
             foreach (var key in new[] { "ToggleButtonBorderBrushChecked", "ToggleButtonBorderBrushCheckedPointerOver", "ToggleButtonBorderBrushCheckedPressed" }) Theme.Override(button.Resources, key, _theme.Accent);
             foreach (var key in new[] { "ToggleButtonForegroundChecked", "ToggleButtonForegroundCheckedPointerOver", "ToggleButtonForegroundCheckedPressed" }) Theme.Override(button.Resources, key, _theme.Text);
             button.IsTabStop = button.IsChecked == true;
-            button.Checked += (sender, _) => { foreach (var other in group) { if (!ReferenceEquals(other, sender)) other.IsChecked = false; other.IsTabStop = ReferenceEquals(other, sender); } };
-            button.PreviewKeyDown += (sender, args) =>
+            // The keyboard goes with the choice. A tile that is no stop for Tab cannot take the keyboard, so a click chose it
+            // and left the keyboard on the tile chosen before, and Enter there started that one.
+            button.Checked += (sender, _) =>
+            {
+                foreach (var other in group) { if (!ReferenceEquals(other, sender)) other.IsChecked = false; other.IsTabStop = ReferenceEquals(other, sender); }
+                if (group.Any(tile => tile.FocusState != FocusState.Unfocused)) ((ToggleButton)sender).Focus(FocusState.Programmatic);
+            };
+            button.PreviewKeyDown += (_, args) =>
             {
                 switch (args.Key)
                 {
-                    case Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Up: ChooseByKey((ToggleButton)sender, -1); break;
-                    case Windows.System.VirtualKey.Right or Windows.System.VirtualKey.Down: ChooseByKey((ToggleButton)sender, 1); break;
-                    case Windows.System.VirtualKey.Enter: ((ToggleButton)sender).IsChecked = true; startByKey?.Invoke(); break;
+                    case Windows.System.VirtualKey.Left or Windows.System.VirtualKey.Up: ChooseByKey(-1); break;
+                    case Windows.System.VirtualKey.Right or Windows.System.VirtualKey.Down: ChooseByKey(1); break;
+                    // Start takes the chosen tile (below), whichever tile heard the key.
+                    case Windows.System.VirtualKey.Enter: startByKey?.Invoke(); break;
                     default: return;
                 }
                 args.Handled = true;

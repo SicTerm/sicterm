@@ -81,7 +81,7 @@ if ($Store -and -not $Upload) { throw '-Store needs -Upload: the Store installs 
 if ($Store -and -not $StoreWhatsNew) { throw "-Store needs -StoreWhatsNew, the plain-text file with the Store listing's approved What's new." }
 # A full path from here on: the check below runs in the caller's folder and the update itself in the repository's, where a
 # relative path named another file or none.
-if ($Store) { $StoreWhatsNew = (Resolve-Path -LiteralPath $StoreWhatsNew).Path }
+if ($Store) { $StoreWhatsNew = (Resolve-Path -LiteralPath $StoreWhatsNew).ProviderPath }
 if ($Upload) { & (Join-Path $PSScriptRoot 'Publish-Download.ps1') -Version $Version -Setup . -CheckOnly }
 if ($Store) { & (Join-Path $PSScriptRoot 'Publish-Store.ps1') -Version $Version -WhatsNew $StoreWhatsNew -CheckOnly }
 # Checked before the build, so a missing sign-in stops it before the smoke rather than after it.

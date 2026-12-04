@@ -974,6 +974,14 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         await terminal.ApplyAppearanceAsync(_preferences);
     }
 
+    /// <summary>Find's colors alone, after Settings → Highlight color or the theme changed: no font, fit or options with them.</summary>
+    internal async Task ApplyFindColorAsync()
+    {
+        if (Terminal is not { } terminal || !terminal.Ready.IsCompletedSuccessfully) return;
+        terminal.FindColor = RingColor ?? _theme.Accent.Color;
+        await terminal.ApplyFindColorAsync();
+    }
+
     /// <summary>The least room the folder is shown in: about ten characters of its shortest form, the drive and the start of the folder's name; less is a fragment that says nothing.</summary>
     private const double MinFolderRoom = 72;
 
