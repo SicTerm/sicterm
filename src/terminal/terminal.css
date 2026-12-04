@@ -28,3 +28,7 @@ html,body{height:100%;width:100%;margin:0;overflow:hidden;background:#0f1722;col
 @media(prefers-reduced-motion:reduce){*{transition:none!important}*:not(.xterm-cursor-blink),body:not(.cursor-blink) .xterm-cursor-blink{animation:none!important}}
 /* A drag the terminal will take: an accent line just inside the pane's edges, in the margin around the cells, so it covers none of them. */
 body.drop-target::after{content:'';position:fixed;inset:0;border:2px solid var(--terminal-accent,#4cc2ff);pointer-events:none;z-index:20}
+/* The address of the hyperlink under the pointer (terminal.ts, showLinkAddress). */
+#link-address{position:fixed;left:8px;bottom:8px;max-width:calc(100% - 40px);padding:2px 8px;border:1px solid #6d819d;border-radius:4px;background:#101a28;color:#eaf2ff;font:12px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:30;display:none}
+#link-address.top{bottom:auto;top:8px}
+#link-address.shown{display:block}

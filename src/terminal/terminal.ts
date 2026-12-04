@@ -185,8 +185,21 @@ const openLink = (event: MouseEvent, uri: string): void => {
   if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
 };
 
+// A hyperlink's text need not be its address: a program, or a file it prints, can show one address and open another. The
+// address is shown while the pointer is on the link, in a strip at the foot of the terminal, or at its head when the link is
+// near the foot, as a browser shows a link's address. xterm's own question, which also showed it, went with the fix above.
+const linkAddress = document.createElement('div');
+linkAddress.id = 'link-address';
+document.body.appendChild(linkAddress);
+const showLinkAddress = (event: MouseEvent, uri: string): void => {
+  linkAddress.textContent = uri.length > 300 ? uri.slice(0, 300) + '…' : uri;
+  linkAddress.classList.toggle('top', event.clientY > window.innerHeight * 0.7);
+  linkAddress.classList.add('shown');
+};
+const hideLinkAddress = (): void => linkAddress.classList.remove('shown');
+
 const terminal = new Terminal({
-  linkHandler: { activate: openLink },
+  linkHandler: { activate: openLink, hover: showLinkAddress, leave: hideLinkAddress },
   cursorBlink: true,
   cursorStyle: 'bar',
   cursorInactiveStyle: inactiveCursor('bar'),
