@@ -27,8 +27,8 @@ internal sealed class Theme
     /// or not there at all, shows through them (WindowBackdrop). Inks are still chosen against the solid colors, which the tinted blur comes close to.
     /// </summary>
     internal bool Frosted { get; set; }
-    /// <summary>How solid the frosted rail (and the strip and status bar in its color) and the frosted panel are.</summary>
-    internal const double RailFrost = 0.55, PanelFrost = 0.72;
+    /// <summary>Settings → Bar and panel opacity (Sic.Core.Appearance.BarOpacity): how solid the frosted or clear rail, strip, status bar and panel are. Read by <see cref="Apply"/>.</summary>
+    internal int BarOpacity { get; set; } = Sic.Core.Appearance.BarOpacity.Default;
     internal SolidColorBrush Base { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Rail { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush RailText { get; } = new(Microsoft.UI.Colors.Transparent);
@@ -144,8 +144,8 @@ internal sealed class Theme
         StripDark = Luminance(StripSurface) < 0.4;
         if (Frosted)
         {
-            Rail.Color = WithAlpha(StripSurface, RailFrost);
-            Panel.Color = WithAlpha(Over(Panel.Color, Base.Color), PanelFrost);
+            Rail.Color = WithAlpha(StripSurface, Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity));
+            Panel.Color = WithAlpha(Over(Panel.Color, Base.Color), Sic.Core.Appearance.BarOpacity.PanelAlpha(BarOpacity));
         }
         SuccessDot.Color = Vivid(Success.Color, StripDark); WarningDot.Color = Vivid(Warning.Color, StripDark); DangerDot.Color = Vivid(Danger.Color, StripDark);
         var limits = LimitColors.For(definition);

@@ -7,6 +7,9 @@ namespace Sic.Core.Terminals;
 /// </summary>
 public static class TerminalOptions
 {
+    /// <summary>The font sizes Settings → Font size and Ctrl+wheel over a terminal allow, in points.</summary>
+    public const int MinFontSize = 8, MaxFontSize = 48;
+
     /// <summary>
     /// The fonts Settings lists, as the CSS font lists the terminal is given; any other installed font can still be typed in
     /// (docs/decisions/terminal-fonts.md). Six that look clearly different: Windows' Cascadia Mono, the default, and Consolas,

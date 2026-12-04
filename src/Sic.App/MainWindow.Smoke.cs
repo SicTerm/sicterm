@@ -3677,24 +3677,28 @@ internal sealed partial class MainWindow
             if (frostChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"The chrome was wrong at: {string.Join(", ", frostChecks.Where(check => !check.Value).Select(check => check.Key))}; rail {_theme.Rail.Color}, style {_backdrop.Style}.");
 
-            // Window opacity: below 100 % the window is layered and blended at that share, through full screen and back;
-            // at 100 % it is not layered. Saved either way, and a value out of range is brought into it.
-            var opacityChecks = new Dictionary<string, bool>();
-            opacityChecks["solid"] = ReadWindowOpacity() == (false, (byte)255) && _preferences.WindowOpacity == 100;
-            SetWindowOpacity(80);
-            opacityChecks["on"] = ReadWindowOpacity() == (true, (byte)204) && SavedPreferences(() => new AppPreferences()).WindowOpacity == 80 && (_windowOpacityValue is null || _windowOpacityValue.Text == "80%");
-            SetWindowOpacity(10);
-            opacityChecks["clamped"] = _preferences.WindowOpacity == WindowOpacityMin && ReadWindowOpacity().Layered;
-            SetWindowOpacity(100);
-            await Task.Delay(100);
-            opacityChecks["off"] = ReadWindowOpacity() == (false, (byte)255) && SavedPreferences(() => new AppPreferences()).WindowOpacity == 100;
-            if (opacityChecks.Values.Any(passed => !passed))
-                throw new InvalidOperationException($"Window opacity was wrong at: {string.Join(", ", opacityChecks.Where(check => !check.Value).Select(check => check.Key))}; {ReadWindowOpacity()}, saved {_preferences.WindowOpacity}.");
+            // Bar and panel opacity: under a see-through chrome the rail and the panel take its share, the panel a little more
+            // solid; a value out of range is brought into it; under the solid chrome the theme's own colors stand and the two
+            // opacity rows are put away. Saved either way.
+            var barChecks = new Dictionary<string, bool>();
+            SetChrome(ChromeStyle.Clear);
+            SetBarOpacity(80);
+            barChecks["on"] = _theme.Rail.Color.A == 204 && _theme.Panel.Color.A == (byte)Math.Round(255 * BarOpacity.PanelAlpha(80)) && _theme.Panel.Color.A > _theme.Rail.Color.A
+                && SavedPreferences(() => new AppPreferences()).BarOpacity == 80 && (_barOpacityValue is null || _barOpacityValue.Text == "80%")
+                && _opacityRows.All(row => row.Visibility == Visibility.Visible);
+            SetBarOpacity(5);
+            barChecks["clamped"] = _preferences.BarOpacity == BarOpacity.Min && _theme.Rail.Color.A == (byte)Math.Round(255 * BarOpacity.RailAlpha(BarOpacity.Min));
+            SetBarOpacity(BarOpacity.Default);
+            SetChrome(ChromeStyle.Solid);
+            barChecks["solid"] = _theme.Rail.Color == frostRailBefore && _opacityRows.All(row => row.Visibility == Visibility.Collapsed);
+            if (barChecks.Values.Any(passed => !passed))
+                throw new InvalidOperationException($"Bar and panel opacity was wrong at: {string.Join(", ", barChecks.Where(check => !check.Value).Select(check => check.Key))}; rail {_theme.Rail.Color}, panel {_theme.Panel.Color}, saved {_preferences.BarOpacity}.");
 
-            // Terminal opacity: below 100 % every running terminal's browser backing is clear and its page paints the background
-            // at that share in one layer, xterm's screen left clear, in a color a program sets with OSC 11 too; a solid chrome takes the clear
-            // backdrop with its root painted solid, a frosted one keeps its acrylic; at 100 % all is as before. The backing brush
-            // must be the view's own under WinUI's names: a WinUI that reads another name would leave the terminals solid.
+            // Terminal opacity: under a frosted or clear chrome and below 100 % every running terminal's browser backing is clear
+            // and its page paints the background at that share in one layer, xterm's screen left clear, in a color a program sets
+            // with OSC 11 too; under the solid chrome the terminals stay solid with the share saved for later; at 100 % all is as
+            // before. Ctrl+Shift+wheel over a terminal steps it. The backing brush must be the view's own under WinUI's names: a
+            // WinUI that reads another name would leave the terminals solid.
             var terminalOpacityChecks = new Dictionary<string, bool>();
             var opacityTerminals = AllPanes.Select(each => each.Terminal).OfType<TerminalView>().Where(view => view.Ready.IsCompletedSuccessfully).ToArray();
             // One painted layer while see-through, so the share on screen is the slider's: the page at the alpha and nothing over it.
@@ -3714,13 +3718,21 @@ internal sealed partial class MainWindow
                 }
                 return true;
             }
+            async Task<bool> Eventually(Func<bool> condition)
+            {
+                for (var attempt = 0; attempt < 40 && !condition(); attempt++) await Task.Delay(50);
+                return condition();
+            }
             terminalOpacityChecks["terminals"] = opacityTerminals.Length > 0;
             terminalOpacityChecks["solid"] = _preferences.TerminalOpacity == 100 && _backdrop.Style == ChromeStyle.Solid
                 && opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 255) && await PagesAt(1);
             SetTerminalOpacity(70);
             await Task.Delay(250);
-            terminalOpacityChecks["on-saved"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 70 && (_terminalOpacityValue is null || _terminalOpacityValue.Text == "70%");
-            terminalOpacityChecks["on-backdrop"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && ReferenceEquals(_root.Background, _theme.Base);
+            terminalOpacityChecks["under-solid"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 70 && (_terminalOpacityValue is null || _terminalOpacityValue.Text == "70%")
+                && _backdrop.Style == ChromeStyle.Solid && opacityTerminals.All(view => view.BackingAlpha == 255) && await PagesAt(1);
+            SetChrome(ChromeStyle.Clear);
+            await Task.Delay(250);
+            terminalOpacityChecks["on-backdrop"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && _root.Background is null;
             terminalOpacityChecks["on-backing"] = opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 0);
             terminalOpacityChecks["on-pages"] = await PagesAt(0.7);
             var osc = opacityTerminals.FirstOrDefault();
@@ -3729,19 +3741,33 @@ internal sealed partial class MainWindow
             if (osc is not null) await osc.RenderAsync("\u001b]111\u0007");
             var paletteScreen = string.Join(',', new[] { 0, 2, 4 }.Select(at => Convert.ToInt32(ThemeCatalog.Terminal.Background.Substring(at, 2), 16)));
             terminalOpacityChecks["osc111"] = osc is not null && await PagesAt(0.7, osc, paletteScreen);
+            // A notch toward the screen is a step more solid, one away a step less.
+            terminalOpacityChecks["wheel"] = osc is not null && await osc!.WheelAsync(-100, shift: true) && await Eventually(() => _preferences.TerminalOpacity == 75)
+                && await osc!.WheelAsync(100, shift: true) && await Eventually(() => _preferences.TerminalOpacity == 70) && await PagesAt(0.7);
             SetChrome(ChromeStyle.Frosted);
             await Task.Delay(250);
             terminalOpacityChecks["frosted"] = _backdrop.Style == ChromeStyle.Frosted && !_backdrop.ClearDrawn && _root.Background is null && await PagesAt(0.7);
-            SetChrome(ChromeStyle.Solid);
-            await Task.Delay(250);
-            terminalOpacityChecks["solidChrome"] = _backdrop.Style == ChromeStyle.Clear && _backdrop.ClearDrawn && ReferenceEquals(_root.Background, _theme.Base);
             SetTerminalOpacity(5);
             terminalOpacityChecks["clamped"] = _preferences.TerminalOpacity == TerminalOpacity.Min && await PagesAt(TerminalOpacity.Min / 100.0);
+            SetChrome(ChromeStyle.Solid);
+            await Task.Delay(250);
+            terminalOpacityChecks["solid-again"] = _backdrop.Style == ChromeStyle.Solid && !_backdrop.ClearDrawn && (_root.Background is null) == _theme.Definition.Mica
+                && opacityTerminals.All(view => view.BackingAlpha == 255) && await PagesAt(1) && _preferences.TerminalOpacity == TerminalOpacity.Min;
+            // Under the solid chrome the wheel leaves the share alone.
+            terminalOpacityChecks["wheel-solid"] = osc is not null && await osc!.WheelAsync(-100, shift: true) && !await Eventually(() => _preferences.TerminalOpacity != TerminalOpacity.Min);
             SetTerminalOpacity(100);
             await Task.Delay(250);
-            terminalOpacityChecks["off"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 100 && _backdrop.Style == ChromeStyle.Solid && !_backdrop.ClearDrawn
-                && (_root.Background is null) == _theme.Definition.Mica
+            terminalOpacityChecks["off"] = SavedPreferences(() => new AppPreferences()).TerminalOpacity == 100 && _backdrop.Style == ChromeStyle.Solid
                 && opacityTerminals.All(view => view.BackingIsOurs && view.BackingAlpha == 255) && await PagesAt(1);
+            // Ctrl+wheel: a notch toward the screen is a point larger in every terminal, saved; one away a point smaller; never past the limits.
+            var wheelFontBefore = _preferences.FontSize;
+            terminalOpacityChecks["font-wheel"] = osc is not null && await osc!.WheelAsync(-100, shift: false) && await Eventually(() => _preferences.FontSize == wheelFontBefore + 1)
+                && SavedPreferences(() => new AppPreferences()).FontSize == wheelFontBefore + 1
+                && await osc!.WheelAsync(100, shift: false) && await Eventually(() => _preferences.FontSize == wheelFontBefore);
+            _preferences.FontSize = TerminalOptions.MaxFontSize;
+            await StepFontSizeAsync(1);
+            terminalOpacityChecks["font-limit"] = _preferences.FontSize == TerminalOptions.MaxFontSize;
+            await ApplyFontAsync(_preferences.FontFamily, wheelFontBefore);
             if (terminalOpacityChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"Terminal opacity was wrong at: {string.Join(", ", terminalOpacityChecks.Where(check => !check.Value).Select(check => check.Key))}; {opacityTerminals.Length} terminals, backdrop {_backdrop.Style}, saved {_preferences.TerminalOpacity}.");
 

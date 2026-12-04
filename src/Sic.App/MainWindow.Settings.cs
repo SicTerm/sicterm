@@ -82,42 +82,37 @@ internal sealed partial class MainWindow
         foreach (var style in ChromeStyle.Choices) chrome.Items.Add(new ComboBoxItem { Content = ChromeStyle.Label(style), Tag = style });
         chrome.SelectedItem = chrome.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Chrome);
         chrome.SelectionChanged += (_, _) => { if (chrome.SelectedItem is ComboBoxItem { Tag: string style }) SetChrome(style); };
-        Explain(chrome, "Frosted: the sidebar, the panel, the tab strip and the status bar show the desktop behind SicTerm, blurred; over Remote Desktop, Windows draws plain colors instead. Clear: the same with no blur. Terminal opacity sets how much shows through the terminals.");
+        Explain(chrome, "Solid: nothing is see-through. Frosted: the desktop behind SicTerm shows through, blurred; over Remote Desktop, Windows draws a plain color instead. Clear: the desktop shows through as it is.");
         stack.Children.Add(chrome);
-        // The whole window's opacity, applied as the slider moves (MainWindow.Opacity.cs).
-        var opacity = new Slider
+        // Under a frosted or clear chrome only, each applied as its slider moves (MainWindow.Opacity.cs).
+        _opacityRows.Clear();
+        _terminalOpacitySlider = OpacityRow("Terminal opacity", TerminalOpacity.Min, TerminalOpacity.Max, _preferences.TerminalOpacity, SetTerminalOpacity,
+            "The terminals' background; the text stays solid. Ctrl+Shift+wheel over a terminal changes it too.", out _terminalOpacityValue);
+        _barOpacitySlider = OpacityRow("Bar and panel opacity", BarOpacity.Min, BarOpacity.Max, _preferences.BarOpacity, SetBarOpacity,
+            "The sidebar, the panel, the tab strip and the status bar.", out _barOpacityValue);
+        ShowOpacityRows();
+
+        Slider OpacityRow(string header, int minimum, int maximum, int value, Action<int> set, string explanation, out TextBlock shown)
         {
-            Header = "Window opacity", Minimum = WindowOpacityMin, Maximum = 100, StepFrequency = 1, SmallChange = 1, LargeChange = 5,
-            Value = _preferences.WindowOpacity, IsThumbToolTipEnabled = false
-        };
-        opacity.ValueChanged += (_, args) => SetWindowOpacity((int)Math.Round(args.NewValue));
-        Explain(opacity, "Below 100%, the desktop behind SicTerm shows through the whole window, the terminals and their text included. It shows over Remote Desktop too.");
-        _windowOpacityValue = _theme.Caption(_preferences.WindowOpacity + "%");
-        _windowOpacityValue.VerticalAlignment = VerticalAlignment.Bottom;
-        _windowOpacityValue.Margin = new Thickness(0, 0, 0, 8);
-        var opacityRow = new Grid { ColumnSpacing = 8 };
-        opacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        opacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        opacityRow.Children.Add(opacity);
-        Grid.SetColumn(_windowOpacityValue, 1); opacityRow.Children.Add(_windowOpacityValue);
-        stack.Children.Add(opacityRow);
-        // The terminals' background only, applied as the slider moves (MainWindow.Opacity.cs).
-        var terminalOpacity = new Slider
-        {
-            Header = "Terminal opacity", Minimum = TerminalOpacity.Min, Maximum = TerminalOpacity.Max, StepFrequency = 1, SmallChange = 1, LargeChange = 5,
-            Value = _preferences.TerminalOpacity, IsThumbToolTipEnabled = false
-        };
-        terminalOpacity.ValueChanged += (_, args) => SetTerminalOpacity((int)Math.Round(args.NewValue));
-        Explain(terminalOpacity, "Below 100%, the desktop behind SicTerm shows through the terminals' background; the text stays solid. With the Frosted chrome it shows blurred, and over Remote Desktop as a plain color.");
-        _terminalOpacityValue = _theme.Caption(_preferences.TerminalOpacity + "%");
-        _terminalOpacityValue.VerticalAlignment = VerticalAlignment.Bottom;
-        _terminalOpacityValue.Margin = new Thickness(0, 0, 0, 8);
-        var terminalOpacityRow = new Grid { ColumnSpacing = 8 };
-        terminalOpacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        terminalOpacityRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        terminalOpacityRow.Children.Add(terminalOpacity);
-        Grid.SetColumn(_terminalOpacityValue, 1); terminalOpacityRow.Children.Add(_terminalOpacityValue);
-        stack.Children.Add(terminalOpacityRow);
+            var slider = new Slider
+            {
+                Header = header, Minimum = minimum, Maximum = maximum, StepFrequency = 1, SmallChange = 1, LargeChange = 5,
+                Value = value, IsThumbToolTipEnabled = false
+            };
+            slider.ValueChanged += (_, args) => set((int)Math.Round(args.NewValue));
+            Explain(slider, explanation);
+            shown = _theme.Caption(value + "%");
+            shown.VerticalAlignment = VerticalAlignment.Bottom;
+            shown.Margin = new Thickness(0, 0, 0, 8);
+            var row = new Grid { ColumnSpacing = 8 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(slider);
+            Grid.SetColumn(shown, 1); row.Children.Add(shown);
+            stack.Children.Add(row);
+            _opacityRows.Add(row);
+            return slider;
+        }
         var tabBar = new ComboBox { Header = "Tabs", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var side in TabBarSide.Choices) tabBar.Items.Add(new ComboBoxItem { Content = TabBarSide.Label(side), Tag = side });
         tabBar.SelectedItem = tabBar.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.TabBar);
@@ -176,8 +171,9 @@ internal sealed partial class MainWindow
         font.TextSubmitted += async (_, args) => { args.Handled = true; await ApplyFontAsync(args.Text, _preferences.FontSize); };
         Explain(font, "Or type any installed font");
         stack.Children.Add(font);
-        var size = new NumberBox { Header = "Font size", Minimum = 8, Maximum = 48, Value = _preferences.FontSize, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1 };
+        var size = new NumberBox { Header = "Font size", Minimum = TerminalOptions.MinFontSize, Maximum = TerminalOptions.MaxFontSize, Value = _preferences.FontSize, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1 };
         size.ValueChanged += async (_, args) => { if (double.IsFinite(args.NewValue) && (int)args.NewValue != _preferences.FontSize) await ApplyFontAsync(_preferences.FontFamily, (int)args.NewValue); };
+        _fontSizeBox = size;
         stack.Children.Add(size);
         var cursor = new ComboBox { Header = "Cursor", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var style in TerminalOptions.CursorStyles) cursor.Items.Add(new ComboBoxItem { Content = TerminalOptions.CursorLabel(style), Tag = style });
@@ -459,7 +455,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
             ("Ctrl+Shift+E", "Open the current folder in File Explorer")
         ]),
-        ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("F3", "Find next (with Shift, the previous one)"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link")]),
+        ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("F3", "Find next (with Shift, the previous one)"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link"), ("Ctrl+wheel", "Font size, in every terminal"), ("Ctrl+Shift+wheel", "Terminal opacity (Frosted or Clear chrome)")]),
         ("Window",
         [
             ("F1", "These keyboard shortcuts"), ("Ctrl+Shift+K", "Search conversations (outside a terminal, Ctrl+K too)"), ("Ctrl+Shift+S", "Show or hide the panel"),
@@ -629,8 +625,9 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Settings → Chrome. Saved and applied at once: frosted or clear, the window's backdrop becomes acrylic or nothing
-    /// and the rail, the panel, the strip and the status bar are painted part-clear over it; solid, the theme's own colors and
-    /// Mica come back.
+    /// and the rail, the panel, the strip and the status bar are painted part-clear over it at Bar and panel opacity, the
+    /// terminals at Terminal opacity; solid, the theme's own colors, Mica and solid terminals come back, and the two opacity
+    /// sliders are put away until the chrome is see-through again.
     /// </summary>
     internal void SetChrome(string style)
     {
@@ -638,12 +635,13 @@ internal sealed partial class MainWindow
         _preferences.Chrome = style;
         SavePreferences();
         _theme.Frosted = ChromeStyle.SeeThrough(style);
-        _backdrop.Style = TerminalOpacity.Backdrop(style, _preferences.TerminalOpacity);
+        _backdrop.Style = style;
         _theme.Apply(_theme.Definition);
         ApplyThemeChrome();
         PaintTabs();
         RefreshWorkspaceChip();
-        LogTransparencyIfSeeThrough("chrome " + style);
+        ApplyTerminalOpacity();
+        ShowOpacityRows();
     }
 
     /// <summary>Settings → Tabs. Saved and applied at once: the tabs, the pane headers and the window buttons move to that edge, the running terminals with them as they are.</summary>
@@ -729,7 +727,7 @@ internal sealed partial class MainWindow
     private async Task ApplyFontAsync(string family, int size)
     {
         family = family.Trim();
-        if (family.Length is 0 or > 128 || size is < 8 or > 48) { ShowError("The font must have a name and a size from 8 to 48."); return; }
+        if (family.Length is 0 or > 128 || size < TerminalOptions.MinFontSize || size > TerminalOptions.MaxFontSize) { ShowError($"The font must have a name and a size from {TerminalOptions.MinFontSize} to {TerminalOptions.MaxFontSize}."); return; }
         _preferences.FontFamily = family; _preferences.FontSize = size;
         SavePreferences();
         await ApplyAppearanceToAllAsync();

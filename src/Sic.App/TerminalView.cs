@@ -177,12 +177,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// <summary>Verification: the backing's alpha, 0 when the window's backdrop shows through the browser.</summary>
     internal byte BackingAlpha => _backing.Color.A;
 
-    /// <summary>For sic.log (MainWindow.LogTransparencyAsync): the backing and the browser control as they are now.</summary>
-    internal string BackingReport =>
-        $"opacity {_backgroundOpacity}, backing {(BackingIsOurs ? "ours" : "NOT ours (" + _webView.Resources.Count + " brushes)")} alpha {_backing.Color.A}, "
-        + $"browser default alpha {_webView.DefaultBackgroundColor.A}, loaded {_webView.IsLoaded}, theme {_webView.ActualTheme} (asked {_webView.RequestedTheme}), "
-        + $"browser {(_webView.CoreWebView2 is null ? "not up" : "up")}, ready {Ready.IsCompletedSuccessfully}";
-
     /// <summary>
     /// The sides the page takes Alt+Arrow toward: those another pane of its tab lies on, never the tab strip's. The rest reach
     /// the terminal. The page decides as the key comes in, so the sides are sent whenever they
@@ -566,9 +560,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch = Css(Palette.Selection), searchActive = accent, accent,
             cursorStyle = TerminalOptions.NormalizeCursorStyle(preferences.CursorStyle), preferences.CursorBlink,
             scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages,
-            backgroundOpacity = TerminalOpacity.Alpha(preferences.TerminalOpacity)
+            backgroundOpacity = TerminalOpacity.Alpha(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity))
         };
-        SetBackgroundOpacity(preferences.TerminalOpacity);
+        SetBackgroundOpacity(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity));
         if (!preferences.PetImages && _petImages)
         {
             _petImages = false;
@@ -642,6 +636,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task<bool> ProgramCopiedAsync() => JsonSerializer.Deserialize<bool>(await ScriptAsync("window.sic.programCopied()"));
     /// <summary>Verification: a press of the left button sent to the page's window, where its own listeners hear it and xterm's do not.</summary>
     internal async Task PressLeftAsync() => await ScriptAsync("window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }))");
+    /// <summary>Verification: a wheel notch over the terminal with Ctrl held, and Shift if asked; true when the page took it (Ctrl+wheel, Ctrl+Shift+wheel).</summary>
+    internal async Task<bool> WheelAsync(int deltaY, bool shift) => JsonSerializer.Deserialize<bool>(await ScriptAsync($"!(document.querySelector('.xterm-screen') ?? document.body).dispatchEvent(new WheelEvent('wheel', {{ deltaY: {deltaY}, ctrlKey: true, shiftKey: {(shift ? "true" : "false")}, bubbles: true, cancelable: true }}))"));
     /// <summary>Verification: the page forgets the user's last key or click, so a program's copy that follows is one nobody asked for.</summary>
     internal async Task ForgetGestureAsync() => await ScriptAsync("window.sic.forgetGesture()");
     /// <summary>

@@ -292,8 +292,6 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';
-      case 'F12': return 'transparency-log';
-      case 'F11': return 'recompose';
     }
   }
   if (ctrl && !shift && !alt) {
@@ -334,6 +332,24 @@ terminal.attachCustomKeyEventHandler(event => {
   }
   return false;
 });
+
+// Ctrl+wheel steps the font size and Ctrl+Shift+wheel the terminal opacity, as Windows Terminal has them; the host applies
+// either to every terminal and saves it. Taken on the window ahead of xterm, so neither scrolls nor reaches a program that
+// reads the mouse. A touchpad's small deltas add up to a step; a mouse notch is one (Chromium turns Shift+wheel sideways).
+let wheelSum = 0;
+window.addEventListener('wheel', event => {
+  if (!event.ctrlKey || event.altKey) { wheelSum = 0; return; }
+  event.preventDefault();
+  event.stopPropagation();
+  const delta = event.deltaY !== 0 ? event.deltaY : event.deltaX;
+  if (delta === 0) return;
+  if (Math.sign(delta) !== Math.sign(wheelSum)) wheelSum = 0;
+  wheelSum += delta;
+  if (Math.abs(wheelSum) < 50) return;
+  const up = wheelSum < 0;
+  wheelSum = 0;
+  post({ type: 'shortcut', name: (event.shiftKey ? 'opacity-' : 'font-') + (up ? 'up' : 'down') });
+}, { capture: true, passive: false });
 
 // When the user last pressed a key or a mouse button in this pane, or dragged with one held: a program's copy that follows such
 // an action within moments was asked for, and an agent says "copied" itself. Captured on the window, ahead of xterm.

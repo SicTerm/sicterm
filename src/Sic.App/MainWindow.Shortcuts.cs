@@ -50,13 +50,16 @@ internal sealed partial class MainWindow
                 case "zoom": ToggleZoom(); break;
                 case "tab-menu": ShowTabMenu(); break;
                 case "next-wanted": GoToNextWanted(); break;
-                case "transparency-log": await LogTransparencyAsync("Ctrl+Shift+F12"); break;
-                case "recompose": await RecomposeAsync(); break;
                 // From a terminal's page, which only sends these toward a pane.
                 case "focus-left": MovePaneFocus(PaneDirection.Left); break;
                 case "focus-right": MovePaneFocus(PaneDirection.Right); break;
                 case "focus-up": MovePaneFocus(PaneDirection.Up); break;
                 case "focus-down": MovePaneFocus(PaneDirection.Down); break;
+                // Ctrl+wheel and Ctrl+Shift+wheel over a terminal (terminal.ts): toward the screen is larger and more solid.
+                case "font-up": await StepFontSizeAsync(1); break;
+                case "font-down": await StepFontSizeAsync(-1); break;
+                case "opacity-up": StepTerminalOpacity(1); break;
+                case "opacity-down": StepTerminalOpacity(-1); break;
                 default:
                     if (name.StartsWith("tab-", StringComparison.Ordinal) && int.TryParse(name[4..], out var digit) && _tabs.TabItems.Count > 0)
                         _tabs.SelectedIndex = digit >= 9 ? _tabs.TabItems.Count - 1 : Math.Min(digit - 1, _tabs.TabItems.Count - 1);
