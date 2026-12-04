@@ -347,7 +347,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     if (IsRunning && _columns > 0 && _rows > 0) _session!.Resize(_columns, _rows);
                     break;
                 case "link":
-                    if (Uri.TryCreate(message.GetProperty("uri").GetString(), UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+                    // Web addresses only, and none longer than the page sends (terminal.ts, MAX_LINK).
+                    if (message.GetProperty("uri").GetString() is { Length: <= 2048 } address && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
                         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
                     break;
                 case "activity":

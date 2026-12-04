@@ -189,8 +189,11 @@ try {
 // Only for a hyperlink, the kind seen to open twice: an address the terminal finds in the text is opened from here as ever,
 // since a link opened twice is a smaller fault than one that neither side opens.
 let programOpensLinks = false;
+// No address longer than a browser takes whole (MAX_LINK, the same on the host): one cut short on its way could open
+// another site than the strip showed.
+const MAX_LINK = 2048;
 const openLink = (event: MouseEvent, uri: string): void => {
-  if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
+  if (event.ctrlKey && uri.length <= MAX_LINK && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
 };
 const openHyperlink = (event: MouseEvent, uri: string): void => {
   if (programOpensLinks && terminal.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
