@@ -238,6 +238,8 @@ internal sealed partial class MainWindow : Window
             if (!options.RestoreOnly) _trayPlacement = TrayIcon.PlaceOnTaskbarAsync();
         }
         catch (System.ComponentModel.Win32Exception exception) { ShowError(exception.Message + " Closing the window quits SicTerm."); }
+        // Trial only: each drag of the window writes its smoothness to sic.log (MainWindow.DragTrace.cs).
+        WatchDrags();
         _root.Loaded += (_, _) => UpdateCaptionInset();
         _root.SizeChanged += (_, _) => UpdateCaptionInset();
         _root.Loaded += async (_, _) =>
@@ -1380,6 +1382,7 @@ internal sealed partial class MainWindow : Window
             _presenceTimer.Interval = TimeSpan.FromMilliseconds(500);
             _presenceTimer.Tick += (_, _) =>
             {
+                using var trace = DragTrace.Time("presence check");
                 foreach (var host in _open.Values.ToArray()) RefreshPresence(host);
                 if (!AllPanes.Any(pane => pane.IsRunning)) _presenceTimer.Stop();
             };
@@ -1389,6 +1392,7 @@ internal sealed partial class MainWindow : Window
 
     private void UpdateStatus(string? detail = null)
     {
+        using var trace = DragTrace.Time("status bar");
         var running = AllPanes.Count(pane => pane.IsRunning);
         var working = AllPanes.Count(pane => pane.IsRunning && pane.PresenceState == PaneState.Working);
         // Panes whose agent says it waits for the user, or whose turn ended unseen without saying how (docs/decisions/program-status.md).

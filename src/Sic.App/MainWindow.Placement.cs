@@ -50,7 +50,7 @@ internal sealed partial class MainWindow
         _placementTracked = true;
         AppWindow.Changed += (_, args) =>
         {
-            if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange) RecordPlacement();
+            if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange) { using var trace = DragTrace.Time("placement"); RecordPlacement(); }
         };
     }
 

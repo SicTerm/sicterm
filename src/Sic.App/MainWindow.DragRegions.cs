@@ -53,6 +53,7 @@ internal sealed partial class MainWindow
     /// <summary>Recomputes the drag areas and hands them to Windows when they changed. A failure leaves the last areas in place rather than take the window down.</summary>
     private void UpdateDragRegions()
     {
+        using var trace = DragTrace.Time("drag regions");
         if (_closing || _allowClose || _root.XamlRoot is not { } root || !_root.IsLoaded) return;
         // Minimized, the window's origin is parked off screen; the areas set before still fit the window it restores to.
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized }) return;

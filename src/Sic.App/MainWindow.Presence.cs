@@ -51,7 +51,7 @@ internal sealed partial class MainWindow
         {
             _blinkTimer = DispatcherQueue.CreateTimer();
             _blinkTimer.Interval = StateDots.BlinkHalf;
-            _blinkTimer.Tick += (_, _) => { _blinkOffBeat = !_blinkOffBeat; ApplyBlink(); };
+            _blinkTimer.Tick += (_, _) => { using var trace = DragTrace.Time("dot blink"); _blinkOffBeat = !_blinkOffBeat; ApplyBlink(); };
         }
         if (!_blinkTimer.IsRunning) _blinkTimer.Start();
         ApplyBlink();

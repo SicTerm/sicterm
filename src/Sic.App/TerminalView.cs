@@ -275,6 +275,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     private async void HandleMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs args)
     {
+        // Trial: the few messages that wait on something count their wait too; the rest (activity, title, size) do not wait.
+        using var trace = DragTrace.Time("page messages");
         try
         {
             if (!string.Equals(args.Source, Page, StringComparison.OrdinalIgnoreCase)) return;
@@ -494,6 +496,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
                 await DispatchAsync(() =>
                 {
+                    using var trace = DragTrace.Time("terminal output", this);
                     if (_webView.CoreWebView2 is { } core) { foreach (var message in batch) core.PostWebMessageAsJson(message); return; }
                     if (droppedLogged || _disposal is not null) return;
                     droppedLogged = true;

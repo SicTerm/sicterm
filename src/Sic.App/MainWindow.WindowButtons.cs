@@ -88,7 +88,7 @@ internal sealed partial class MainWindow
     /// <summary>Follows the window's state and activation, as Windows' own buttons do: maximize and restore arrive as size and position changes.</summary>
     private void TrackWindowButtons()
     {
-        AppWindow.Changed += (_, args) => { if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange) RefreshWindowButtons(); };
+        AppWindow.Changed += (_, args) => { if (args.DidSizeChange || args.DidPositionChange || args.DidPresenterChange) { using var trace = DragTrace.Time("window buttons"); RefreshWindowButtons(); } };
         Activated += (_, args) => { _windowButtonsActive = args.WindowActivationState != WindowActivationState.Deactivated; RefreshWindowButtons(); };
     }
 
