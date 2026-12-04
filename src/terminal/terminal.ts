@@ -186,11 +186,15 @@ try {
 // opened it twice (Chris, December 4, 2026). Where the host says the program does that and the program has the mouse, the
 // click is left to it, as Windows Terminal leaves it. With Shift the click is the terminal's alone (xterm reports none to
 // the program then), so Ctrl+Shift+click still opens the link from here.
+// Only for a hyperlink, the kind seen to open twice: an address the terminal finds in the text is opened from here as ever,
+// since a link opened twice is a smaller fault than one that neither side opens.
 let programOpensLinks = false;
 const openLink = (event: MouseEvent, uri: string): void => {
-  if (!event.ctrlKey || !/^https?:\/\//i.test(uri)) return;
+  if (event.ctrlKey && /^https?:\/\//i.test(uri)) post({ type: 'link', uri });
+};
+const openHyperlink = (event: MouseEvent, uri: string): void => {
   if (programOpensLinks && terminal.modes.mouseTrackingMode !== 'none' && !event.shiftKey) return;
-  post({ type: 'link', uri });
+  openLink(event, uri);
 };
 
 // A hyperlink's text need not be its address: a program, or a file it prints, can show one address and open another. The
@@ -199,8 +203,9 @@ const openLink = (event: MouseEvent, uri: string): void => {
 const linkAddress = document.createElement('div');
 linkAddress.id = 'link-address';
 document.body.appendChild(linkAddress);
-// The site comes first and by itself, as the browser will read it (after any name and password, and in its ASCII form), so a
-// long address or one dressed up to look like another site's cannot push it out of the strip.
+// The site comes first and by itself, as the browser will read it (after any name and password, and in its ASCII form), and
+// is never cut short by the address after it (terminal.css): a long address or one dressed up to look like another site's
+// cannot push it out of the strip. A site too long to show whole keeps its end, where the name that owns it is.
 const showLinkAddress = (event: MouseEvent, uri: string): void => {
   let site = '';
   try { site = new URL(uri).host; } catch { /* Not an address a browser reads: shown as written. */ }
@@ -208,20 +213,20 @@ const showLinkAddress = (event: MouseEvent, uri: string): void => {
   address.textContent = uri.length > 300 ? uri.slice(0, 300) + '…' : uri;
   if (site) {
     const host = document.createElement('strong');
-    host.textContent = site;
+    host.textContent = site.length > 60 ? '…' + site.slice(-60) : site;
     linkAddress.replaceChildren(host, address);
   } else linkAddress.replaceChildren(address);
   linkAddress.classList.toggle('top', event.clientY > window.innerHeight * 0.7);
   linkAddress.classList.add('shown');
 };
-// xterm says the pointer has left a link only on a move or a redraw there, so the strip also goes when the window or the
-// tab stops showing or having the keyboard.
+// xterm says the pointer has left a link only on a move or a redraw there, so the strip also goes when the page stops
+// showing (another tab). Not when the keyboard goes elsewhere or the terminal scrolls: the pointer may still be on the
+// link, and xterm says so only as it comes onto one, so the strip would not come back.
 const hideLinkAddress = (): void => linkAddress.classList.remove('shown');
-window.addEventListener('blur', hideLinkAddress);
 document.addEventListener('visibilitychange', hideLinkAddress);
 
 const terminal = new Terminal({
-  linkHandler: { activate: openLink, hover: showLinkAddress, leave: hideLinkAddress },
+  linkHandler: { activate: openHyperlink, hover: showLinkAddress, leave: hideLinkAddress },
   cursorBlink: true,
   cursorStyle: 'bar',
   cursorInactiveStyle: inactiveCursor('bar'),
@@ -248,7 +253,7 @@ terminal.loadAddon(new UnicodeGraphemesAddon());
 // An address found in the text shows in the same strip as a hyperlink's, so every link reads the same way under the pointer.
 terminal.loadAddon(new WebLinksAddon(openLink, { hover: showLinkAddress, leave: hideLinkAddress }));
 terminal.open(document.getElementById('terminal')!);
-terminal.onScroll(hideLinkAddress);
+
 // xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
 // OSC 11 (Hermes's skin), always solid. See-through, each color it paints there is taken for the page (paintBackground) and
 // the screen is left clear; solid again, the screen gets back the last color xterm gave it.
@@ -344,7 +349,8 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
   }
   if (ctrl && !shift && !alt) {
     if (/^[1-9]$/.test(key)) return 'tab-' + key;
-    if (upper === 'C' && terminal.hasSelection()) return 'copy';
+    // Not the selection find holds on its match: with a find open Ctrl+C would copy the word looked for and never interrupt.
+    if (upper === 'C' && terminal.hasSelection() && !findHolds()) return 'copy';
     // Ctrl+V pastes as Ctrl+Shift+V does, as in Windows Terminal. The host sends ^V on to the program when the clipboard has
     // no text or files (an image only), so an agent that reads the clipboard itself on Ctrl+V still gets the key.
     if (upper === 'V') return 'paste-or-key';
@@ -476,7 +482,7 @@ for (const type of ['mousedown', 'mouseup'] as const) {
 // it. The last text sent is kept for the verification hook.
 let lastCopied = '';
 document.addEventListener('mouseup', event => {
-  if (event.button !== 0 || !copyOnSelect || !terminal.hasSelection()) return;
+  if (event.button !== 0 || !copyOnSelect || !terminal.hasSelection() || findHolds()) return;
   const text = terminal.getSelection();
   if (!text) return;
   lastCopied = text;
@@ -553,8 +559,9 @@ const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
 // The search keeps its place in the terminal's selection, and xterm clears the selection at any input to the program, a mouse
 // report included: under a program that takes the mouse (Hermes, Claude Code), the pointer moving over the pane lost the
 // place, and the next marking began again from the foot of the screen, on the last match (Chris, December 4, 2026: F3
-// reached a match and at once went to the last one). The place is noted after each search and put back where the
-// selection has gone.
+// reached a match and at once went to the last one). The place is noted after each search and put back, where the
+// selection has gone, just before the next one. Not between searches: a selection that came back by itself kept Ctrl+C
+// copying where it should interrupt, could not be put away with a click, and stayed on text that no longer matched.
 let findPlace: { column: number; row: number; length: number } | undefined;
 const noteFindPlace = (): void => {
   const selected = activeFind === undefined ? undefined : terminal.getSelectionPosition();
@@ -564,23 +571,35 @@ const holdFindPlace = (): void => {
   if (activeFind === undefined || findPaused) return;
   if (findPlace && findPlace.length > 0 && !terminal.hasSelection()) terminal.select(findPlace.column, findPlace.row, findPlace.length);
 };
-// The addon marks the matches again by itself 200 ms after a write, from the selection too, so the place is put back as soon
-// as the selection goes and not only before the searches made here. Once the search in hand is over: the addon clears the
-// selection itself on its way to a match, and has selected that match by the time this runs.
-terminal.onSelectionChange(() => {
-  if (activeFind === undefined || findPaused) return;
-  if (terminal.hasSelection()) noteFindPlace();
-  else if (findPlace) queueMicrotask(holdFindPlace);
-});
+// Every search goes through the addon's findNext and findPrevious: those made here, and the addon's own, which marks the
+// matches again 200 ms after a write from the selection too. Both are wrapped, so each takes the place before it looks and
+// leaves the place it found, or none.
+type Finder = (...parameters: unknown[]) => boolean;
+const finders = search as unknown as { findNext: Finder; findPrevious: Finder };
+for (const name of ['findNext', 'findPrevious'] as const) {
+  const find = finders[name].bind(search);
+  finders[name] = (...parameters) => {
+    holdFindPlace();
+    const found = find(...parameters);
+    noteFindPlace();
+    return found;
+  };
+}
+// A new size moves the text: the place is no longer where it was.
+terminal.onResize(() => { findPlace = undefined; });
+/** Whether the selection is the one find holds on its match, which is no selection of the user's to copy. */
+const findHolds = (): boolean => {
+  const selected = activeFind === undefined || !findPlace ? undefined : terminal.getSelectionPosition();
+  return !!selected && !!findPlace && selected.start.x === findPlace.column && selected.start.y === findPlace.row
+    && (selected.end.y - selected.start.y) * terminal.cols + selected.end.x - selected.start.x === findPlace.length;
+};
 const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
 // Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
 // the addon's own refresh does) and marks every match afresh. No scrollback, so nothing scrolls.
 const remark = (): void => {
   if (activeFind === undefined || findPaused) return;
-  holdFindPlace();
   search.clearDecorations();
   search.findPrevious(activeFind, findOptions(true));
-  noteFindPlace();
 };
 let lastRemark = 0;
 let pendingRemark: number | undefined;
@@ -659,8 +678,11 @@ const setAppearance = (settings: Appearance): void => {
       paintBackground(theme.background!);
     }
   }
+  const findColors = searchMatch + searchActive;
   if (isHex(settings.searchMatch)) searchMatch = settings.searchMatch.slice(0, 7);
-  if (isHex(settings.searchActive)) { searchActive = settings.searchActive.slice(0, 7); paintFind(); }
+  if (isHex(settings.searchActive)) searchActive = settings.searchActive.slice(0, 7);
+  // New colors for find: the match in hand at once, and the other marks, which keep the color they were made in, made again.
+  if (findColors !== searchMatch + searchActive) { paintFind(); remark(); }
   if (isHex(settings.accent)) document.documentElement.style.setProperty('--terminal-accent', settings.accent.slice(0, 7));
   if (typeof settings.fontSize === 'number' && settings.fontSize >= 8 && settings.fontSize <= 48) terminal.options.fontSize = settings.fontSize;
   if (typeof settings.fontFamily === 'string' && settings.fontFamily.length <= 128) setFont(settings.fontFamily);
@@ -769,7 +791,6 @@ window.sic = {
     findPaused = false;
     if (!text) { activeFind = undefined; findPlace = undefined; search.clearDecorations(); paintFind(); return false; }
     const incremental = options?.incremental === true;
-    if (!resumed) holdFindPlace();
     // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included. After a pause the
     // marks are already gone, and the step marks them afresh and goes from the top of the screen (Shift+F3 from the bottom).
     if (!incremental && !resumed && onAlternate() && activeFind === text) remark();
@@ -783,9 +804,7 @@ window.sic = {
     activeFind = text;
     paintFind();
     const searchOptions = findOptions(incremental);
-    const found = options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
-    noteFindPlace();
-    return found;
+    return options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
   },
   clearFind: () => { activeFind = undefined; findPaused = false; findPlace = undefined; search.clearDecorations(); terminal.clearSelection(); paintFind(); },
   alternateScreen: () => onAlternate(),

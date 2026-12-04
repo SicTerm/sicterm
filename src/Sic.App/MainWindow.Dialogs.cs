@@ -282,8 +282,11 @@ internal sealed partial class MainWindow
             // and left the keyboard on the tile chosen before, and Enter there started that one.
             button.Checked += (sender, _) =>
             {
+                // Read before the stops change: a tile that stops being one may give the keyboard up at once. The new tile
+                // takes it the way the old one had it, so the arrows keep the keyboard's own focus mark.
+                var held = group.Select(tile => tile.FocusState).FirstOrDefault(state => state != FocusState.Unfocused);
                 foreach (var other in group) { if (!ReferenceEquals(other, sender)) other.IsChecked = false; other.IsTabStop = ReferenceEquals(other, sender); }
-                if (group.Any(tile => tile.FocusState != FocusState.Unfocused)) ((ToggleButton)sender).Focus(FocusState.Programmatic);
+                if (held != FocusState.Unfocused) ((ToggleButton)sender).Focus(held == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
             };
             button.PreviewKeyDown += (_, args) =>
             {

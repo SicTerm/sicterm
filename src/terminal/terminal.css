@@ -31,9 +31,9 @@ body.drop-target::after{content:'';position:fixed;inset:0;border:2px solid var(-
 /* The address of the hyperlink under the pointer (terminal.ts, showLinkAddress). */
 #link-address{position:fixed;left:8px;bottom:8px;max-width:calc(100% - 40px);padding:2px 8px;border:1px solid #6d819d;border-radius:4px;background:#101a28;color:#eaf2ff;font:12px/1.5 "Segoe UI Variable Text","Segoe UI",sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;z-index:30;display:none}
 #link-address.top{bottom:auto;top:8px}
-#link-address.shown{display:block}
-#link-address strong{margin-right:10px;font-weight:600}
-#link-address span{opacity:.75}
+#link-address.shown{display:flex}
+#link-address strong{flex:none;margin-right:10px;font-weight:600}
+#link-address span{min-width:0;overflow:hidden;text-overflow:ellipsis;opacity:.75}
 /* While a find is open the selection, which the search puts on the match in hand, is in the find's color (terminal.ts, paintFind):
    the selection's own layer, and the cells xterm lifts above it. */
 body.finding .xterm .xterm-selection div{background-color:var(--find-active)!important}

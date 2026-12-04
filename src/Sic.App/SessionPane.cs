@@ -974,7 +974,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         await terminal.ApplyAppearanceAsync(_preferences);
     }
 
-    /// <summary>Find's colors alone, after Settings → Highlight color or the theme changed: no font, fit or options with them.</summary>
+    /// <summary>Find's colors alone, after Settings → Highlight color or the theme changed, without the font and the options.</summary>
     internal async Task ApplyFindColorAsync()
     {
         if (Terminal is not { } terminal || !terminal.Ready.IsCompletedSuccessfully) return;
