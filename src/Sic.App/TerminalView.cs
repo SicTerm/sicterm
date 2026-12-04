@@ -132,8 +132,11 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// Settings → Terminal opacity changed while the view is open. WinUI reads the backing brush only as the browser's visual
-    /// is made and when the control's theme changes, so the control's theme is turned over and back to have it read again.
+    /// Settings → Terminal opacity changed while the view is open. WinUI reads the backing brush as the browser's visual is
+    /// attached, on every Loaded, so a view on screen that crosses between solid and see-through has its browser taken out
+    /// and put back to have it read again; a view not on screen reads it as its tab is next shown. Turning the control's
+    /// theme over and back, the other time WinUI reads it, was tried first: after the view had been off screen once (a tab
+    /// change), the control raised no theme change and the backing stayed as it was (December 3, 2026).
     /// </summary>
     private void SetBackgroundOpacity(int percent)
     {
@@ -142,10 +145,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         var wasSeeThrough = TerminalOpacity.SeeThrough(_backgroundOpacity);
         _backgroundOpacity = percent;
         PaintBacking();
-        if (wasSeeThrough == TerminalOpacity.SeeThrough(percent) || _webView.CoreWebView2 is null) return;
-        var other = _webView.ActualTheme == ElementTheme.Dark ? ElementTheme.Light : ElementTheme.Dark;
-        _webView.RequestedTheme = other;
-        _webView.RequestedTheme = ElementTheme.Default;
+        if (wasSeeThrough == TerminalOpacity.SeeThrough(percent) || _webView.CoreWebView2 is null || !_webView.IsLoaded) return;
+        var index = Children.IndexOf(_webView);
+        Children.RemoveAt(index);
+        Children.Insert(index, _webView);
     }
 
     /// <summary>
@@ -199,8 +202,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         foreach (var key in BackingKeys) _webView.Resources[key] = _backing;
         Background = new SolidColorBrush(Theme.Parse(Palette.Background));
         PaintBacking();
-        _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
-        Children.Add(_webView);
+        _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;        Children.Add(_webView);
         // Files, folders and text dragged from another app. Under WinUI the WebView2 does not hand such a drag to the page (seen
         // October 4, 2026: a not-allowed cursor), so the view takes it here and pastes as the page's own drop would.
         AllowDrop = true;
