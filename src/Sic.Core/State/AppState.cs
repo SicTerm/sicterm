@@ -152,7 +152,7 @@ public sealed class AppPreferences
     /// </summary>
     public int PaneBorderWidth { get; set; } = Appearance.PaneBorder.Default;
     /// <summary>
-    /// The border's color (Settings → Session Indicator Color): null, not written, for the theme's accent; else a tab color
+    /// The border's color (Settings → Highlight color): null, not written, for the theme's accent; else a tab color
     /// preset id or RRGGBB. Normalized on load by <see cref="Appearance.PaneBorder.NormalizeColor"/>.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

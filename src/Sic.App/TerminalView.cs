@@ -170,7 +170,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal bool Card { get; set; }
 
     /// <summary>
-    /// The color find marks the match it is on with: the pane's border color (Settings → Session Indicator Color), with the
+    /// The color find marks the match it is on with: the pane's border color (Settings → Highlight color), with the
     /// other matches in a paler shade of it; null for the terminal's own accent and selection color, as before December 4, 2026.
     /// </summary>
     internal Windows.UI.Color? FindColor { get; set; }

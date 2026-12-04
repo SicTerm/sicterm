@@ -136,12 +136,20 @@ internal sealed partial class MainWindow
         var paneBorderRow = new Grid { ColumnSpacing = 8 };
         paneBorderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         paneBorderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        paneBorderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         paneBorderRow.Children.Add(paneBorder);
         Grid.SetColumn(_paneBorderValue, 1); paneBorderRow.Children.Add(_paneBorderValue);
-        // The border's color, at the row's end: a dot of it, whose flyout is the tab colors' swatches (MainWindow.PaneBorderColor.cs).
+        // The color that marks where the keyboard and a search are: the active pane's border and the match find is on. A row of
+        // its own, above the border's width, since find took the color too (December 4, 2026); until then a dot at the end of
+        // the width's row. The dot's flyout is the tab colors' swatches (MainWindow.PaneBorderColor.cs).
+        var highlightRow = new Grid { ColumnSpacing = 8 };
+        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var highlightLabel = new TextBlock { Text = "Highlight color", VerticalAlignment = VerticalAlignment.Center };
+        Explain(highlightLabel, "The border of the active pane and the match find is on");
+        highlightRow.Children.Add(highlightLabel);
         var paneBorderColor = BuildPaneBorderColorButton();
-        Grid.SetColumn(paneBorderColor, 2); paneBorderRow.Children.Add(paneBorderColor);
+        Grid.SetColumn(paneBorderColor, 1); highlightRow.Children.Add(paneBorderColor);
+        stack.Children.Add(highlightRow);
         stack.Children.Add(paneBorderRow);
         // The zoomed pane's card (Ctrl+Shift+Z, MainWindow.Zoom.cs): its share of the terminal area, applied at once.
         var zoomSize = new Slider

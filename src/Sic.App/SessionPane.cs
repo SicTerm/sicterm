@@ -548,7 +548,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the border is drawn faint (<see cref="SetActive"/>), for verification.</summary>
     internal bool RingFaint => _ringLine.Opacity < 1;
 
-    /// <summary>The border's color when one is chosen (Settings → Session Indicator Color); null for the theme's accent. Shown by the next <see cref="SetActive"/>.</summary>
+    /// <summary>The border's color when one is chosen (Settings → Highlight color); null for the theme's accent. Shown by the next <see cref="SetActive"/>.</summary>
     internal Windows.UI.Color? RingColor { get; set; }
 
     /// <summary>The accent border's width in DIPs (Settings → Session Indicator Width, <see cref="PaneBorder"/>).</summary>
