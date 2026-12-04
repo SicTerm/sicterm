@@ -66,7 +66,16 @@ internal sealed partial class MainWindow
         var zoomed = host.Saved.Zoomed is { } id && host.Panes.Any(pane => pane.Descriptor.Id == id) ? id : null;
         foreach (var pane in host.Panes) pane.IsZoomed = pane.Descriptor.Id == zoomed;
         var card = PaneZoom.ShowsCard(host.Panes.Count) ? zoomed : null;
-        foreach (var pane in host.Panes) pane.OnCard = pane.Descriptor.Id == card;
+        // The card is solid and the others see-through (TerminalView.Card): a pane that goes onto the card or comes off it is painted again.
+        var carded = false;
+        foreach (var pane in host.Panes)
+        {
+            var on = pane.Descriptor.Id == card;
+            if (pane.OnCard == on) continue;
+            pane.OnCard = on;
+            carded = true;
+        }
+        if (carded) ApplyTerminalOpacity();
         host.Content.Zoom(card, _preferences.PaneZoomPercent, animate && ReferenceEquals(host, SelectedHost));
         RefreshActiveRing();
     }

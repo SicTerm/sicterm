@@ -36,9 +36,9 @@ internal sealed class PaneCanvas : Panel
     // its edges over the window's body; and the dim over the other panes, which takes a press so it never reaches their terminals.
     private readonly Border _dim = new() { Visibility = Visibility.Collapsed };
     // The zoomed pane's own place, filled with the terminal's background while the card is out (and while it goes back), so it
-    // matches the dimmed panes beside it instead of showing the window's background through (Chris, November 28, 2026). The
-    // terminal palette is the same in every theme (ThemeCatalog.Terminal), so this one color fits them all.
-    private readonly Border _vacancy = new() { IsHitTestVisible = false, Background = new SolidColorBrush(Theme.Parse(Sic.Core.Appearance.ThemeCatalog.Terminal.Background)) };
+    // matches the dimmed panes beside it instead of showing the window's background through (Chris, November 28, 2026): the
+    // fill of a pane that is not running (Theme.PaneFill), see-through at Terminal opacity when the terminals are.
+    private readonly Border _vacancy = new() { IsHitTestVisible = false };
     private string? _vacant;
     private string? _zoomed;
     // The card's share of the canvas (Settings → Zoomed pane size), and the card it makes at the canvas's size, made again at
@@ -91,6 +91,7 @@ internal sealed class PaneCanvas : Panel
             if (NearestPane(args.GetCurrentPoint(this).Position) is { } pressed) DimPressed?.Invoke(pressed.Pane);
         };
         Children.Add(_dim);
+        _vacancy.Background = theme.PaneFill;
         Canvas.SetZIndex(_vacancy, VacancyLayer);
         Children.Add(_vacancy);
     }

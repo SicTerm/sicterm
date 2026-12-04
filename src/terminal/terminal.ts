@@ -493,6 +493,22 @@ const decorations = (): ISearchOptions['decorations'] => ({
 // 200 ms while it draws, and before each step, so a step goes on from the match on screen. The host is told which screen
 // shows, and the find bar says that only the screen shown is searched.
 let activeFind: string | undefined;
+// The search selects the match it is on, and xterm paints a selection over a mark: the match in hand was drawn in the
+// selection's color, the unfocused one while the keyboard is in the find bar, fainter than the marks round it (Chris,
+// December 4, 2026). While a find is open the selection takes the find's own color, with ink that reads on it.
+const findTheme = (): ITheme => {
+  if (activeFind === undefined) return theme;
+  const [red, green, blue] = channels(searchActive) ?? [0, 0, 0, 1];
+  const ink = (0.299 * red + 0.587 * green + 0.114 * blue) > 150 ? '#000000' : '#ffffff';
+  return { ...theme, selectionBackground: searchActive, selectionInactiveBackground: searchActive, selectionForeground: ink };
+};
+let findThemed = '';
+const paintFind = (): void => {
+  const wanted = activeFind === undefined ? '' : searchActive;
+  if (wanted === findThemed) return;
+  findThemed = wanted;
+  terminal.options.theme = findTheme();
+};
 const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
 const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
 // Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
@@ -572,12 +588,12 @@ const setAppearance = (settings: Appearance): void => {
     if (sent !== themeSent) {
       themeSent = sent;
       theme = ruled(next as ITheme);
-      terminal.options.theme = theme;
+      terminal.options.theme = findTheme();
       paintBackground(theme.background!);
     }
   }
   if (isHex(settings.searchMatch)) searchMatch = settings.searchMatch.slice(0, 7);
-  if (isHex(settings.searchActive)) searchActive = settings.searchActive.slice(0, 7);
+  if (isHex(settings.searchActive)) { searchActive = settings.searchActive.slice(0, 7); paintFind(); }
   if (isHex(settings.accent)) document.documentElement.style.setProperty('--terminal-accent', settings.accent.slice(0, 7));
   if (typeof settings.fontSize === 'number' && settings.fontSize >= 8 && settings.fontSize <= 48) terminal.options.fontSize = settings.fontSize;
   if (typeof settings.fontFamily === 'string' && settings.fontFamily.length <= 128) setFont(settings.fontFamily);
@@ -683,7 +699,7 @@ window.sic = {
   find: (text, options) => {
     const resumed = findPaused;
     findPaused = false;
-    if (!text) { activeFind = undefined; search.clearDecorations(); return false; }
+    if (!text) { activeFind = undefined; search.clearDecorations(); paintFind(); return false; }
     const incremental = options?.incremental === true;
     // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included. After a pause the
     // marks are already gone, and the step marks them afresh and goes from the top of the screen (Shift+F3 from the bottom).
@@ -696,10 +712,11 @@ window.sic = {
       else terminal.select(0, top, 1);
     }
     activeFind = text;
+    paintFind();
     const searchOptions = findOptions(incremental);
     return options?.backward === true ? search.findPrevious(text, searchOptions) : search.findNext(text, searchOptions);
   },
-  clearFind: () => { activeFind = undefined; findPaused = false; search.clearDecorations(); terminal.clearSelection(); },
+  clearFind: () => { activeFind = undefined; findPaused = false; search.clearDecorations(); terminal.clearSelection(); paintFind(); },
   alternateScreen: () => onAlternate(),
   lineCacheReachable: () => typeof lineCache()?._destroyLinesCache === 'function',
   setAppearance,

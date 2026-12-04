@@ -92,6 +92,8 @@ internal sealed partial class MainWindow
         var resolved = PaneBorderColor;
         foreach (var pane in AllPanes) pane.RingColor = resolved;
         RefreshActiveRing();
+        // Find marks its match in the border's color (TerminalView.FindColor), so the running terminals take it too.
+        _ = ApplyAppearanceToAllAsync();
         RepaintPaneBorderColor();
     }
 
