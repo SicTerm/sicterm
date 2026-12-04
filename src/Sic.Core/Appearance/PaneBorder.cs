@@ -22,7 +22,7 @@ public static class PaneBorder
     public static string Label(int width) => Clamp(width) + " px";
 
     /// <summary>
-    /// The border's color as kept (Settings → Appearance → Session Indicator Color, since October 18, 2026): null for the theme's
+    /// The border's color as kept (Settings → Highlight color, since October 18, 2026): null for the theme's
     /// accent, else a <see cref="TabColors"/> preset id, a theme color's id or an upper-case RRGGBB. Anything else, <see cref="TabColors.None"/>
     /// included, reads as the accent, so a hand-edited file cannot leave the border invisible.
     /// </summary>
