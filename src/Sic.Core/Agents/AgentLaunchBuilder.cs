@@ -145,5 +145,5 @@ public static class AgentLaunchBuilder
         "Write-Host 'OpenCode 2.0 is the npm package @opencode/cli, not opencode-ai: npm install -g --allow-scripts=@opencode/cli @opencode/cli@latest'; " +
         "exit 1 };";
 
-    private static string Literal(string value) => "'" + value.Replace("'", "''", StringComparison.Ordinal) + "'";
+    private static string Literal(string value) => PathPaste.Literal(value);
 }

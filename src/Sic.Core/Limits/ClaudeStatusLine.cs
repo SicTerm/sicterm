@@ -194,7 +194,13 @@ public static class ClaudeStatusLine
         return string.IsNullOrWhiteSpace(command) ? "" : runUserCommand(command, input) ?? "";
     }
 
-    /// <summary>The session's folder from the status line input: <c>workspace.current_dir</c>, else <c>cwd</c>.</summary>
+    /// <summary>
+    /// The folder Claude Code was started in, from the status line input: <c>workspace.project_dir</c>, and none when the input
+    /// has none. That is the folder whose trust the user accepted and whose settings Claude Code itself loads. Not the
+    /// current folder (<c>workspace.current_dir</c>, <c>cwd</c>), which follows the agent as it changes directory: read from
+    /// there, as until 0.9.65, a status line command in the .claude settings of a folder the agent had only entered (a cloned
+    /// repository, an unpacked archive) was run without the user ever trusting that folder (security review, December 4, 2026).
+    /// </summary>
     public static string? WorkingDirectory(string input)
     {
         try
@@ -202,9 +208,8 @@ public static class ClaudeStatusLine
             using var document = JsonDocument.Parse(input);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return null;
-            if (root.TryGetProperty("workspace", out var workspace) && workspace.ValueKind == JsonValueKind.Object
-                && workspace.TryGetProperty("current_dir", out var current) && current.ValueKind == JsonValueKind.String) return current.GetString();
-            return root.TryGetProperty("cwd", out var cwd) && cwd.ValueKind == JsonValueKind.String ? cwd.GetString() : null;
+            return root.TryGetProperty("workspace", out var workspace) && workspace.ValueKind == JsonValueKind.Object
+                && workspace.TryGetProperty("project_dir", out var project) && project.ValueKind == JsonValueKind.String ? project.GetString() : null;
         }
         catch (JsonException) { return null; }
     }
@@ -219,7 +224,8 @@ public static class ClaudeStatusLine
         var bash = GitBash();
         var start = bash is not null
             ? new ProcessStartInfo(bash) { ArgumentList = { "-c", command } }
-            : new ProcessStartInfo("powershell.exe") { ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", command } };
+            // By its full path: a bare name is looked for in the current folder first, which here is the agent's.
+            : new ProcessStartInfo(Shell.PowerShellLocator.WindowsPowerShell) { ArgumentList = { "-NoProfile", "-NonInteractive", "-Command", command } };
         start.RedirectStandardInput = start.RedirectStandardOutput = true;
         start.RedirectStandardError = true;
         start.UseShellExecute = false;

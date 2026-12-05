@@ -13,7 +13,7 @@ public sealed class ClaudeStatusLineTests : IDisposable
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private const string Input = """
-        {"session_id":"s","workspace":{"current_dir":"__DIR__"},"rate_limits":{"five_hour":{"used_percentage":31,"resets_at":1791900000},"seven_day":{"used_percentage":22,"resets_at":1792300000}}}
+        {"session_id":"s","workspace":{"current_dir":"__DIR__","project_dir":"__DIR__"},"rate_limits":{"five_hour":{"used_percentage":31,"resets_at":1791900000},"seven_day":{"used_percentage":22,"resets_at":1792300000}}}
         """;
 
     [Fact]
@@ -105,11 +105,29 @@ public sealed class ClaudeStatusLineTests : IDisposable
     }
 
     [Theory]
-    [InlineData("""{"workspace":{"current_dir":"C:\\a"},"cwd":"C:\\b"}""", @"C:\a")]
-    [InlineData("""{"cwd":"C:\\b"}""", @"C:\b")]
+    // The folder Claude Code was started in, never the one the agent has changed into: a status line in the settings of a
+    // folder the agent only entered must not be read, let alone run.
+    [InlineData("""{"workspace":{"project_dir":"C:\\a","current_dir":"C:\\c"},"cwd":"C:\\b"}""", @"C:\a")]
+    [InlineData("""{"workspace":{"current_dir":"C:\\a"},"cwd":"C:\\b"}""", null)]
+    [InlineData("""{"cwd":"C:\\b"}""", null)]
     [InlineData("""{}""", null)]
     [InlineData("nonsense", null)]
     public void TheWorkingFolderComesFromTheInput(string input, string? expected) => Assert.Equal(expected, ClaudeStatusLine.WorkingDirectory(input));
+
+    [Fact]
+    public void AStatusLineInAFolderTheAgentOnlyEnteredIsNotRun()
+    {
+        var entered = Path.Combine(_root, "entered");
+        Directory.CreateDirectory(Path.Combine(entered, ".claude"));
+        File.WriteAllText(Path.Combine(entered, ".claude", "settings.json"), """{"statusLine":{"type":"command","command":"calc"}}""");
+        var started = Path.Combine(_root, "started");
+        Directory.CreateDirectory(started);
+        var input = """{"session_id":"s","workspace":{"project_dir":"__STARTED__","current_dir":"__ENTERED__"},"cwd":"__ENTERED__"}"""
+            .Replace("__STARTED__", started.Replace("\\", "\\\\")).Replace("__ENTERED__", entered.Replace("\\", "\\\\"));
+        var ran = new List<string>();
+        ClaudeStatusLine.Handle(input, Path.Combine(_root, "data"), DateTimeOffset.UtcNow, (command, _) => { ran.Add(command); return ""; });
+        Assert.DoesNotContain("calc", ran);
+    }
 
     [Fact]
     public void ExtraArgumentsReachTheAgentsCommandLine()

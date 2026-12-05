@@ -2,9 +2,14 @@ namespace Sic.App;
 
 internal static class Paths
 {
-    /// <summary>Opens a folder in File Explorer. Throws when Explorer cannot be started; Explorer itself opens its default folder for one that does not exist.</summary>
+    /// <summary>
+    /// Opens a folder in File Explorer. Throws when Explorer cannot be started; Explorer itself opens its default folder for one
+    /// that does not exist. Explorer is started by its full path and not through the shell: by its bare name the shell looks in
+    /// SicTerm's current folder first, where a program of that name could be waiting (security review, December 4, 2026).
+    /// </summary>
     internal static void OpenInExplorer(string folder) =>
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = true });
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "\"" + folder + "\"") { UseShellExecute = false });
 
     /// <summary>The last folder name, or the path itself for a root.</summary>
     internal static string Leaf(string? path)

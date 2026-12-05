@@ -12,7 +12,28 @@ public static class PathPaste
     {
         if (text.Length == 0) return "''";
         var plain = text.All(character => char.IsLetterOrDigit(character) || character is '\\' or '/' or ':' or '.' or '-' or '_' or '~');
-        return plain ? text : "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+        return plain ? text : Literal(text);
+    }
+
+    // PowerShell reads five characters as a single quote: the apostrophe and the four typographic ones (left, right, low and
+    // reversed). Any of them ends a single-quoted literal unless it is doubled.
+    private const char LeftQuote = (char)0x2018, RightQuote = (char)0x2019, LowQuote = (char)0x201A, ReversedQuote = (char)0x201B;
+
+    /// <summary>
+    /// The text as a PowerShell single-quoted literal, every character PowerShell takes for a single quote doubled, as
+    /// PowerShell's own CodeGeneration.EscapeSingleQuotedStringContent has it. Doubling the apostrophe alone, as SicTerm did
+    /// until 0.9.65, let a folder named with a typographic quote end the literal and run the rest of its name as a command
+    /// (security review, December 4, 2026). Every PowerShell literal SicTerm writes is made here.
+    /// </summary>
+    public static string Literal(string text)
+    {
+        var literal = new System.Text.StringBuilder(text.Length + 2).Append('\'');
+        foreach (var character in text)
+        {
+            literal.Append(character);
+            if (character is '\'' or LeftQuote or RightQuote or LowQuote or ReversedQuote) literal.Append(character);
+        }
+        return literal.Append('\'').ToString();
     }
 
     /// <summary>The paths, each quoted as it needs, separated by single spaces. Empty entries are skipped.</summary>

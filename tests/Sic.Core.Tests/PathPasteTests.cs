@@ -76,4 +76,29 @@ public sealed class PathPasteTests
         }
         finally { folder.Delete(recursive: true); }
     }
+
+    // PowerShell ends a single-quoted literal at the apostrophe and at each of the four typographic single quotes, so each
+    // is doubled: a name holding one stays one literal and nothing in it runs.
+    [Theory]
+    [InlineData(0x0027)]
+    [InlineData(0x2018)]
+    [InlineData(0x2019)]
+    [InlineData(0x201A)]
+    [InlineData(0x201B)]
+    public void ALiteralDoublesEveryCharacterPowerShellTakesForASingleQuote(int code)
+    {
+        var quote = (char)code;
+        var name = @"C:\r\a" + quote + ";calc;" + quote + "b";
+        var literal = PathPaste.Literal(name);
+        Assert.Equal("'" + @"C:\r\a" + quote + quote + ";calc;" + quote + quote + "b" + "'", literal);
+        Assert.Equal(literal, PathPaste.Quote(name));
+        // Read back as PowerShell reads it: inside the outer quotes, every quote character comes in pairs.
+        var inner = literal[1..^1];
+        for (var index = 0; index < inner.Length; index++)
+        {
+            if (inner[index] is not ('\'' or (char)0x2018 or (char)0x2019 or (char)0x201A or (char)0x201B)) continue;
+            Assert.True(index + 1 < inner.Length && inner[index + 1] == inner[index], "A lone quote character at " + index + " would end the literal.");
+            index++;
+        }
+    }
 }

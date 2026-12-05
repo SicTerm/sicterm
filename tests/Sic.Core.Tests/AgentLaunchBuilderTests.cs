@@ -354,4 +354,24 @@ public sealed class AgentLaunchBuilderTests
         Assert.DoesNotContain("--last", script);
         Assert.DoesNotContain("-NoProfile", result.Arguments);
     }
+
+    // A folder named with a typographic quote must not end the literal it is written in: the rest of its name would run as
+    // PowerShell before the agent starts (security review, December 4, 2026).
+    [Theory]
+    [InlineData("claude", 0x2019)]
+    [InlineData("codex", 0x2018)]
+    [InlineData("hermes", 0x201B)]
+    [InlineData("opencode", 0x201A)]
+    public void Build_AFolderNamedWithATypographicQuoteStaysOneLiteral(string agentId, int code)
+    {
+        var quote = (char)code;
+        var folder = @"C:\repo\a" + quote + "$(calc)" + quote;
+        // OpenCode's history home has to be a folder named opencode.
+        var agent = new AgentDefinition(agentId, agentId, agentId, [], agentId == "opencode" ? Path.Combine(Path.GetTempPath(), "opencode") : Path.GetTempPath());
+        var script = Encoding.Unicode.GetString(Convert.FromBase64String(AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder).Arguments.Last()));
+        var doubled = @"C:\repo\a" + quote + quote + "$(calc)" + quote + quote;
+        Assert.Contains("Set-Location -LiteralPath '" + doubled + "'", script);
+        // Nowhere in the script does the folder appear with a lone quote character.
+        Assert.DoesNotContain(@"a" + quote + "$(calc)", script);
+    }
 }

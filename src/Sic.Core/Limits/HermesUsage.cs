@@ -65,7 +65,8 @@ public static class HermesUsage
         var shim = executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
         // Hermes's installer puts hermes.exe beside hermes.cmd; the exe needs no cmd.exe between.
         if (shim && File.Exists(Path.ChangeExtension(executable, ".exe"))) { executable = Path.ChangeExtension(executable, ".exe"); shim = false; }
-        var start = shim ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/d", "/c", executable } } : new ProcessStartInfo(executable);
+        // cmd.exe by its full path: a bare name is looked for in the current folder before Windows' own.
+        var start = shim ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe")) { ArgumentList = { "/d", "/c", executable } } : new ProcessStartInfo(executable);
         foreach (var argument in new[] { "usage", "--provider", provider, "--json" }) start.ArgumentList.Add(argument);
         start.RedirectStandardOutput = start.RedirectStandardError = true;
         start.RedirectStandardInput = true;

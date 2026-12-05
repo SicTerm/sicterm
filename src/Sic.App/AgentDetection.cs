@@ -56,7 +56,7 @@ internal static class AgentDetection
 
     internal static async Task<IReadOnlyList<DetectedAgent>> ProbeAsync(IEnumerable<AgentDefinition> agents)
     {
-        static string Quote(string text) => "'" + text.Replace("'", "''", StringComparison.Ordinal) + "'";
+        static string Quote(string text) => Sic.Core.Terminals.PathPaste.Literal(text);
         var definitions = string.Join(",", agents.Select(agent => "@{Id=" + Quote(agent.Id) + ";Command=" + Quote(agent.Executable) + "}"));
         var marker = "SIC_" + Guid.NewGuid().ToString("N") + ":";
         // The command as PowerShell resolves it, with the user's profile loaded, so a tool wrapped in a profile function counts.
