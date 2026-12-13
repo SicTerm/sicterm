@@ -219,9 +219,10 @@ public static class ClaudeStatusLine
     /// or the bash.exe beside git.exe on the PATH), otherwise through PowerShell. Returns its standard output, or null when it
     /// could not run or did not finish within <see cref="UserCommandTimeout"/>.
     /// </summary>
-    public static string? RunUserCommand(string command, string input)
+    public static string? RunUserCommand(string command, string input) => RunUserCommand(command, input, UserCommandTimeout, GitBash());
+
+    internal static ProcessStartInfo UserCommandStartInfo(string command, string? bash)
     {
-        var bash = GitBash();
         var start = bash is not null
             ? new ProcessStartInfo(bash) { ArgumentList = { "-c", command } }
             // By its full path: a bare name is looked for in the current folder first, which here is the agent's.
@@ -230,7 +231,14 @@ public static class ClaudeStatusLine
         start.RedirectStandardError = true;
         start.UseShellExecute = false;
         start.CreateNoWindow = true;
+        start.StandardInputEncoding = new UTF8Encoding(false);
         start.StandardOutputEncoding = Encoding.UTF8;
+        return start;
+    }
+
+    internal static string? RunUserCommand(string command, string input, TimeSpan timeout, string? bash)
+    {
+        var start = UserCommandStartInfo(command, bash);
         try
         {
             using var process = Process.Start(start);
@@ -239,10 +247,16 @@ public static class ClaudeStatusLine
             _ = process.StandardError.ReadToEndAsync();
             process.StandardInput.Write(input);
             process.StandardInput.Close();
-            if (!process.WaitForExit(UserCommandTimeout)) { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } return null; }
+            if (!process.WaitForExit(timeout)) { TryKillTree(() => process.Kill(entireProcessTree: true)); return null; }
             return output.Result;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return null; }
+    }
+
+    internal static void TryKillTree(Action kill)
+    {
+        try { kill(); }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 
     /// <summary>The Git Bash Claude Code runs status lines through, found as it finds it; null when there is none, and PowerShell runs them.</summary>
@@ -266,7 +280,7 @@ public static class ClaudeStatusLine
 
     private static void WriteAtomically(string path, string text)
     {
-        var temporary = path + "." + Environment.ProcessId + ".tmp";
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(temporary, text);
         File.Move(temporary, path, overwrite: true);
     }

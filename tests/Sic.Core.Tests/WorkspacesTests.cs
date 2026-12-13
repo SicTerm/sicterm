@@ -61,6 +61,29 @@ public sealed class WorkspacesTests : IDisposable
         Assert.Throws<InvalidDataException>(() => Workspaces.Read(new WorkspaceLayout { Workspaces = [new(" ", [])] }));
         Assert.Throws<InvalidDataException>(() => Workspaces.Read(new WorkspaceLayout { Workspaces = [new("one", []), new("one", [])] }));
         Assert.Throws<InvalidDataException>(() => Workspaces.Read(new WorkspaceLayout { Workspaces = Enumerable.Range(0, Workspaces.MaxWorkspaces + 1).Select(index => new SavedWorkspace("w" + index, [])).ToList() }));
+        Assert.Throws<InvalidDataException>(() => Workspaces.Read(new WorkspaceLayout
+        {
+            Workspaces = Enumerable.Range(0, Workspaces.MaxWorkspaces + 1).Select(index => new SavedWorkspace("w" + index, [])).Append(new SavedWorkspace(Workspaces.ScratchId, [])).ToList()
+        }));
+    }
+
+    [Fact]
+    public void Read_AllowsMaxWorkspacesFoldersPlusScratchToRoundTrip()
+    {
+        var folders = Enumerable.Range(0, Workspaces.MaxWorkspaces).Select(index => $@"C:\repos\f{index}").ToList();
+        var saved = new List<SavedWorkspace>
+        {
+            new("existing", [Tab("in-folder", folders[0]), Tab("outside", @"E:\elsewhere")], SelectedTabId: "outside")
+        };
+        var (grouped, selectedAfterRegroup) = Workspaces.Regroup(saved, "existing", folders);
+        Assert.Equal(Workspaces.MaxWorkspaces + 1, grouped.Count);
+        Assert.Equal(Workspaces.ScratchId, grouped[^1].Id);
+        Assert.Equal(Workspaces.ScratchId, selectedAfterRegroup);
+
+        var (readBack, selectedAfterRead) = Workspaces.Read(new WorkspaceLayout { Workspaces = grouped, SelectedWorkspaceId = selectedAfterRegroup });
+        Assert.Equal(Workspaces.MaxWorkspaces + 1, readBack.Count);
+        Assert.Equal(grouped.Select(workspace => workspace.Id), readBack.Select(workspace => workspace.Id));
+        Assert.Equal(Workspaces.ScratchId, selectedAfterRead);
     }
 
     [Fact]

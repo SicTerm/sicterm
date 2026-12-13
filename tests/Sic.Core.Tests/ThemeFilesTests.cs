@@ -116,12 +116,38 @@ public sealed class ThemeFilesTests
     [InlineData("""{ "id": "x", "name": "X", "light": false, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF", "hover": "grey" } }""", "chrome.hover 'grey'")]
     [InlineData("""{ "id": "my theme", "name": "X", "light": false, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "id 'my theme'")]
     [InlineData("""{ "id": "x", "name": "X", "light": false, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" }, "terminal": { "background": "#000000" } }""", "terminal.foreground is missing", "terminal.brightWhite is missing")]
+    [InlineData("""{ "id": "x", "name": "X", "light": false, "displayFont": "", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "displayFont is empty")]
+    [InlineData("""{ "id": "x", "name": "X", "light": false, "displayFont": "   ", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "displayFont is empty")]
+    [InlineData("""{ "id": "x", "name": "X", "light": false, "displayFont": "file:///C:/evil.ttf#Font", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "displayFont 'file:///C:/evil.ttf#Font'")]
+    [InlineData("""{ "id": "x", "name": "X", "light": false, "displayFont": "ms-appx:///Assets/font.ttf#Sora", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "displayFont 'ms-appx:///Assets/font.ttf#Sora'")]
+    [InlineData("""{ "id": "x", "name": "X", "light": false, "displayFont": "Sora, Arial", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""", "displayFont 'Sora, Arial'")]
     [InlineData("{ nope", "not valid JSON")]
     [InlineData("null", "holds no theme")]
     public void Parse_NamesEveryFault(string json, params string[] expected)
     {
         Assert.Null(ThemeFiles.Parse(json, out var errors, Fallback));
         foreach (var fault in expected) Assert.Contains(errors, error => error.Contains(fault, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Segoe UI Variable Display")]
+    [InlineData("IBM Plex_Sans-1.0")]
+    [InlineData("  Sora  ")]
+    public void Parse_AcceptsSafeDisplayFontNames(string font)
+    {
+        var json = $$"""{ "id": "x", "name": "X", "light": false, "displayFont": "{{font}}", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""";
+        var theme = ThemeFiles.Parse(json, out var errors, Fallback);
+        Assert.Empty(errors);
+        Assert.Equal(font.Trim(), theme!.DisplayFont);
+    }
+
+    [Fact]
+    public void Parse_RejectsDisplayFontLongerThan64Characters()
+    {
+        var tooLong = new string('A', 65);
+        var json = $$"""{ "id": "x", "name": "X", "light": false, "displayFont": "{{tooLong}}", "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""";
+        Assert.Null(ThemeFiles.Parse(json, out var errors, Fallback));
+        Assert.Contains(errors, error => error.Contains("displayFont", StringComparison.Ordinal));
     }
 
     [Fact]

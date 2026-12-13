@@ -24,9 +24,10 @@ public static class Workspaces
 
     /// <summary>
     /// The saved workspaces as the file gives them, each cleaned, or, for a file from before there were workspaces, one workspace
-    /// holding the file's tabs with its selected tab. Always one at least, and never more than <see cref="MaxWorkspaces"/>: the
-    /// rest are refused as the other corruptions are, rather than dropped. With them, the id of the current one: the saved choice
-    /// when it names a workspace in the list, else the first. What comes back is regrouped by <see cref="Regroup"/> before it is shown.
+    /// holding the file's tabs with its selected tab. Always one at least, and never more than <see cref="MaxWorkspaces"/>
+    /// listed folders plus <see cref="ScratchName"/>: the rest are refused as the other corruptions are, rather than dropped.
+    /// With them, the id of the current one: the saved choice when it names a workspace in the list, else the first. What comes
+    /// back is regrouped by <see cref="Regroup"/> before it is shown.
     /// </summary>
     public static (List<SavedWorkspace> Workspaces, string SelectedId) Read(WorkspaceLayout layout)
     {
@@ -34,7 +35,10 @@ public static class Workspaces
         if (layout.Workspaces is null) workspaces = [new SavedWorkspace(NewId(), layout.Tabs ?? [], SelectedTabId: layout.SelectedTabId)];
         else
         {
-            if (layout.Workspaces.Count > MaxWorkspaces) throw new InvalidDataException($"A layout holds up to {MaxWorkspaces} workspaces. It has not been changed.");
+            var limit = layout.Workspaces.Count <= MaxWorkspaces + 1 && layout.Workspaces.Any(saved => saved?.Id == ScratchId)
+                ? MaxWorkspaces + 1
+                : MaxWorkspaces;
+            if (layout.Workspaces.Count > limit) throw new InvalidDataException($"A layout holds up to {MaxWorkspaces} workspaces plus {ScratchName}. It has not been changed.");
             var seen = new HashSet<string>(StringComparer.Ordinal);
             workspaces = [];
             foreach (var saved in layout.Workspaces)

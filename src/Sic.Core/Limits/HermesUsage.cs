@@ -60,7 +60,9 @@ public static class HermesUsage
     /// Runs the command for <paramref name="provider"/> with the pane's own Hermes and history home, and reads its windows.
     /// A <c>.cmd</c> shim is run through cmd.exe. Null when it cannot run, fails, or takes longer than <see cref="Timeout"/>.
     /// </summary>
-    public static LimitReading? Run(AgentDefinition hermes, string executable, string provider)
+    public static LimitReading? Run(AgentDefinition hermes, string executable, string provider) => Run(hermes, executable, provider, Timeout);
+
+    internal static ProcessStartInfo StartInfo(AgentDefinition hermes, string executable, string provider)
     {
         var shim = executable.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase) || executable.EndsWith(".bat", StringComparison.OrdinalIgnoreCase);
         // Hermes's installer puts hermes.exe beside hermes.cmd; the exe needs no cmd.exe between.
@@ -73,8 +75,19 @@ public static class HermesUsage
         start.UseShellExecute = false;
         start.CreateNoWindow = true;
         start.StandardOutputEncoding = Encoding.UTF8;
+        if (shim)
+        {
+            start.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+            start.WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        }
         var home = AgentLaunchBuilder.HistoryVariable(hermes);
         start.Environment[home.Key] = home.Value;
+        return start;
+    }
+
+    internal static LimitReading? Run(AgentDefinition hermes, string executable, string provider, TimeSpan timeout)
+    {
+        var start = StartInfo(hermes, executable, provider);
         try
         {
             using var process = Process.Start(start);
@@ -82,9 +95,15 @@ public static class HermesUsage
             process.StandardInput.Close();
             var output = process.StandardOutput.ReadToEndAsync();
             _ = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(Timeout)) { try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } return null; }
+            if (!process.WaitForExit(timeout)) { TryKillTree(() => process.Kill(entireProcessTree: true)); return null; }
             return process.ExitCode == 0 ? Parse(output.Result, provider) : null;
         }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { return null; }
+    }
+
+    internal static void TryKillTree(Action kill)
+    {
+        try { kill(); }
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or AggregateException) { }
     }
 }

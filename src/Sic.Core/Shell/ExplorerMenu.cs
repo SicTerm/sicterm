@@ -84,10 +84,12 @@ public static partial class ExplorerMenu
 
     /// <summary>
     /// The command a verb runs. <c>%V</c> is what Explorer replaces with the item's path, and for the space inside a folder, with
-    /// that folder's; <c>%1</c> is empty there, so <c>%V</c> serves all three keys.
+    /// that folder's; <c>%1</c> is empty there, so <c>%V</c> serves all three keys. Appending <c>\.</c> inside the quotes keeps a
+    /// drive root (<c>C:\</c>) from ending in a backslash that escapes the closing quote in <c>CommandLineToArgvW</c> and swallows
+    /// <c>--agent</c>: <c>C:\\.</c> and <c>C:\foo\.</c> both normalize back through <see cref="Path.GetFullPath(string)"/>.
     /// </summary>
     public static string Command(string executablePath, string? agentId = null)
-        => "\"" + executablePath + "\" --open \"%V\"" + (agentId is null ? "" : " --agent " + agentId);
+        => "\"" + executablePath + "\" --open \"%V\\.\"" + (agentId is null ? "" : " --agent " + agentId);
 
     /// <summary>
     /// Where New session's command is under a verb key or <see cref="PackageKey"/>: the value that says which copy of SIC the

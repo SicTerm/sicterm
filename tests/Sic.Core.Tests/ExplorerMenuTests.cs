@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Sic.Core.Shell;
 using Xunit;
 
@@ -27,8 +28,32 @@ public sealed class ExplorerMenuTests
     [Fact]
     public void TheCommandQuotesTheExeAndTheItemAndNamesTheAgent()
     {
-        Assert.Equal("\"" + Exe + "\" --open \"%V\"", ExplorerMenu.Command(Exe));
-        Assert.Equal("\"" + Exe + "\" --open \"%V\" --agent codex", ExplorerMenu.Command(Exe, "codex"));
+        Assert.Equal("\"" + Exe + "\" --open \"%V\\.\"", ExplorerMenu.Command(Exe));
+        Assert.Equal("\"" + Exe + "\" --open \"%V\\.\" --agent codex", ExplorerMenu.Command(Exe, "codex"));
+    }
+
+    [Theory]
+    [InlineData(@"C:\", @"C:\")]
+    [InlineData(@"D:\", @"D:\")]
+    [InlineData(@"C:\Work\Blue Maple", @"C:\Work\Blue Maple")]
+    [InlineData(@"C:\Work\Blue Maple\", @"C:\Work\Blue Maple")]
+    public void ExpandedCommandParsesDriveRootsAndFoldersWithoutSwallowingAgent(string explorerPath, string expectedFolder)
+    {
+        var withAgent = ExplorerMenu.Command(Exe, "claude").Replace("%V", explorerPath, StringComparison.Ordinal);
+        var args = SplitWindowsCommandLine(withAgent);
+        Assert.Equal(5, args.Length);
+        Assert.Equal(Exe, args[0]);
+        Assert.Equal("--open", args[1]);
+        Assert.Equal(expectedFolder, Path.GetFullPath(args[2]));
+        Assert.Equal("--agent", args[3]);
+        Assert.Equal("claude", args[4]);
+
+        var withoutAgent = ExplorerMenu.Command(Exe).Replace("%V", explorerPath, StringComparison.Ordinal);
+        var openArgs = SplitWindowsCommandLine(withoutAgent);
+        Assert.Equal(3, openArgs.Length);
+        Assert.Equal(Exe, openArgs[0]);
+        Assert.Equal("--open", openArgs[1]);
+        Assert.Equal(expectedFolder, Path.GetFullPath(openArgs[2]));
     }
 
     [Fact]
@@ -62,10 +87,10 @@ public sealed class ExplorerMenuTests
         Assert.Equal("New session…", Value(entries, shell + @"\00new", "MUIVerb"));
         Assert.Equal(Exe, Value(entries, shell + @"\00new", "Icon"));
         Assert.Equal(ExplorerMenu.SeparatorAfter, Value(entries, shell + @"\00new", "CommandFlags"));
-        Assert.Equal("\"" + Exe + "\" --open \"%V\"", Value(entries, shell + @"\00new\command", null));
+        Assert.Equal("\"" + Exe + "\" --open \"%V\\.\"", Value(entries, shell + @"\00new\command", null));
         Assert.Equal("Claude Code", Value(entries, shell + @"\02claude", "MUIVerb"));
         Assert.Equal(Items[1].IconPath, Value(entries, shell + @"\02claude", "Icon"));
-        Assert.Equal("\"" + Exe + "\" --open \"%V\" --agent claude", Value(entries, shell + @"\02claude\command", null));
+        Assert.Equal("\"" + Exe + "\" --open \"%V\\.\" --agent claude", Value(entries, shell + @"\02claude\command", null));
         Assert.Equal(Items[2].IconPath, Value(entries, shell + @"\03shell", "Icon"));
     }
 
@@ -82,7 +107,7 @@ public sealed class ExplorerMenuTests
     {
         var commands = ExplorerMenu.Entries(Exe, Items).Where(entry => entry.Key.EndsWith(@"\command", StringComparison.Ordinal)).Select(entry => (string)entry.Value).ToArray();
         Assert.Equal(3 * (1 + Items.Length), commands.Length);
-        Assert.All(commands, command => Assert.Contains("\"%V\"", command));
+        Assert.All(commands, command => Assert.Contains("\"%V\\.\"", command));
     }
 
     [Fact]
@@ -184,4 +209,27 @@ public sealed class ExplorerMenuTests
 
     private static object Value(IEnumerable<RegistryValue> entries, string key, string? name)
         => Assert.Single(entries, entry => entry.Key == key && entry.Name == name).Value;
+
+    private static string[] SplitWindowsCommandLine(string commandLine)
+    {
+        var argv = CommandLineToArgvW(commandLine, out var count);
+        if (argv == IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            var result = new string[count];
+            for (var index = 0; index < count; index++)
+                result[index] = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, index * IntPtr.Size)) ?? "";
+            return result;
+        }
+        finally
+        {
+            LocalFree(argv);
+        }
+    }
+
+    [DllImport("shell32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr CommandLineToArgvW([MarshalAs(UnmanagedType.LPWStr)] string lpCmdLine, out int pNumArgs);
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr LocalFree(IntPtr hMem);
 }

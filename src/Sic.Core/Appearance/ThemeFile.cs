@@ -128,9 +128,15 @@ public static class ThemeFiles
         var family = (file.Family ?? "").Trim();
         if (family.Length == 0) family = name;
         if (family.Length > 80) errors.Add("family is longer than 80 characters");
-        var font = (file.DisplayFont ?? "").Trim();
-        if (font.Length == 0) font = DefaultDisplayFont;
-        if (font.Length > 64) errors.Add("displayFont is longer than 64 characters");
+        var font = DefaultDisplayFont;
+        if (file.DisplayFont is not null)
+        {
+            font = file.DisplayFont.Trim();
+            if (font.Length == 0)
+                errors.Add("displayFont is empty: a font name of letters, digits, spaces, '_', '.' or '-'");
+            else if (font.Length > 64 || !font.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '_' or '.' or '-'))
+                errors.Add("displayFont '" + font + "' must be letters, digits, spaces, '_', '.' or '-', up to 64 of them");
+        }
         var chrome = file.Chrome;
         if (chrome is null) { errors.Add("chrome is missing: at least base, text and accent"); chrome = new ThemeChrome(); }
         var @base = Color(chrome.Base, "chrome.base", errors, required: true);

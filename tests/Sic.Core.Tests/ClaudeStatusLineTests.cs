@@ -137,4 +137,57 @@ public sealed class ClaudeStatusLineTests : IDisposable
         var script = Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments.Last()));
         Assert.Contains("& 'claude' '--verbose' '--settings' 'C:\\data\\limits\\claude-settings-1.json' '--resume' '01234567-89ab-4def-8123-456789abcdef'", script);
     }
+
+    [Fact]
+    public void UserCommandStartInfoUsesUtf8WithoutBomForStandardInput()
+    {
+        foreach (var start in new[] { ClaudeStatusLine.UserCommandStartInfo("cat", @"C:\Git\bin\bash.exe"), ClaudeStatusLine.UserCommandStartInfo("echo hi", null) })
+        {
+            Assert.NotNull(start.StandardInputEncoding);
+            Assert.Equal("utf-8", start.StandardInputEncoding!.WebName);
+            Assert.Empty(start.StandardInputEncoding.GetPreamble());
+        }
+    }
+
+    [Fact]
+    public void RunUserCommandPreservesNonAsciiUtf8Stdin()
+    {
+        const string payload = """{"workspace":{"project_dir":"C:\\Users\\José\\日本語\\проект"}}""";
+        const string command = "[Console]::InputEncoding = [Text.Encoding]::UTF8; [Console]::OutputEncoding = [Text.Encoding]::UTF8; [Console]::Out.Write([Console]::In.ReadToEnd())";
+        var output = ClaudeStatusLine.RunUserCommand(command, payload, ClaudeStatusLine.UserCommandTimeout, bash: null);
+        Assert.Equal(payload, output);
+    }
+
+    [Fact]
+    public void RunUserCommandReturnsNullOnTimeout()
+    {
+        var output = ClaudeStatusLine.RunUserCommand("Start-Sleep -Seconds 10", "", TimeSpan.FromMilliseconds(150), bash: null);
+        Assert.Null(output);
+    }
+
+    [Fact]
+    public void TryKillTreeSwallowsProcessTreeKillErrors()
+    {
+        ClaudeStatusLine.TryKillTree(() => throw new InvalidOperationException("gone"));
+        ClaudeStatusLine.TryKillTree(() => throw new System.ComponentModel.Win32Exception(5));
+        ClaudeStatusLine.TryKillTree(() => throw new AggregateException(new System.ComponentModel.Win32Exception(5), new InvalidOperationException("exited")));
+    }
+
+    [Fact]
+    public async Task ConcurrentWritesDoNotCollideOnTempFileNames()
+    {
+        var data = Path.Combine(_root, "concurrent");
+        var now = new DateTimeOffset(2026, 12, 13, 18, 0, 0, TimeSpan.Zero);
+        var tasks = Enumerable.Range(0, 24).Select(index => Task.Run(() =>
+        {
+            var reading = new LimitReading(new LimitWindow(index % 100, now.AddHours(2), UsageLimits.FiveHours), null, now.AddSeconds(index));
+            // Separate per-thread files ensure zero target-file lock contention while exercising WriteAtomically concurrently in the same process.
+            ClaudeStatusLine.WriteReading(data, $"reading-{index}.json", reading);
+        }));
+        await Task.WhenAll(tasks);
+
+        var limitsFolder = ClaudeStatusLine.LimitsFolder(data);
+        Assert.Empty(Directory.EnumerateFiles(limitsFolder, "*.tmp"));
+        Assert.Equal(24, Directory.EnumerateFiles(limitsFolder, "reading-*.json").Count());
+    }
 }
