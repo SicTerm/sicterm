@@ -33,6 +33,9 @@ if (-not $Setup) {
 $hash = (Get-FileHash -LiteralPath $Setup -Algorithm SHA256).Hash
 $signature = Get-AuthenticodeSignature -LiteralPath $Setup
 if ($signature.Status -ne 'Valid') { throw "$Setup is not validly signed ($($signature.Status)); winget's checks would refuse it." }
+# Signed by the publisher the manifest names, not merely by someone: the hash below goes into a public manifest.
+$signer = $signature.SignerCertificate.GetNameInfo([Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)
+if ($signer -ne $publisher) { throw "$Setup is signed by '$signer', not by $publisher." }
 
 $head = { param($type) "# yaml-language-server: `$schema=https://aka.ms/winget-manifest.$type.$schema.schema.json`n`nPackageIdentifier: $id`nPackageVersion: $Version`n" }
 $files = [ordered]@{

@@ -166,13 +166,30 @@ namespace
         return result;
     }
 
+    // The path as it goes in place of %V. Where a quote follows %V (the template's "%V"), a path ending in backslashes (a drive
+    // root, C:\) would turn the closing quote into a literal one under CommandLineToArgvW and run the rest of the command line
+    // into the path; doubling those backslashes keeps them backslashes and the quote a quote. SicTerm's own template since
+    // 0.9.66 is "%V\." (ExplorerMenu.Command), which needs none of this; an older registration, or one written by hand, does.
+    std::wstring PathFor(const std::wstring& command, size_t at, const std::wstring& path)
+    {
+        if (at + 2 >= command.size() || command[at + 2] != L'"') return path;
+        size_t trailing = 0;
+        while (trailing < path.size() && path[path.size() - 1 - trailing] == L'\\') trailing++;
+        return path + std::wstring(trailing, L'\\');
+    }
+
     // Starts SIC as a plain desktop process. This command runs in the identity package's app container, and a child would
     // inherit it: such a SIC has a named-object namespace of its own and lives by the container's rules (October 7, 2026, a
     // second SIC on the same data folder). The desktop app policy lets the child, and its own children, break away.
     void Start(const std::wstring& commandTemplate, const std::wstring& path)
     {
         std::wstring command = commandTemplate;
-        for (auto at = command.find(L"%V"); at != std::wstring::npos; at = command.find(L"%V", at + path.size())) command.replace(at, 2, path);
+        for (auto at = command.find(L"%V"); at != std::wstring::npos;)
+        {
+            const auto value = PathFor(command, at, path);
+            command.replace(at, 2, value);
+            at = command.find(L"%V", at + value.size());
+        }
         std::vector<wchar_t> mutableCommand(command.begin(), command.end());
         mutableCommand.push_back(L'\0');
         SIZE_T size = 0;

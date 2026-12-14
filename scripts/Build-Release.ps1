@@ -47,7 +47,7 @@ id's packages is refused before the build; move them to a folder of their own, s
 
 -Upload creates the GitHub release v<version> in the repository and attaches those files. It needs a clean working
 tree whose commit is on origin, so the tag names the code the release was built from, and the personal account's login in
-the GitHub CLI (gh auth login as chris-luton); its token goes to vpk and is never printed. After the GitHub release, it
+the GitHub CLI (gh auth login as chris-luton); its token goes to vpk in its environment (VPK_TOKEN), never on a command line, and is never printed. After the GitHub release, it
 publishes the same Setup to https://download.sicterm.app/v<version>/SicTerm-win-Setup.exe with scripts\Publish-Download.ps1, the
 address a Microsoft Store submission takes; that needs the R2 API token Publish-Download.ps1 describes, which R2 is asked to
 accept before the build, when v<version> must also hold no file yet. GitHub comes first because R2 never replaces a file and a
@@ -120,7 +120,11 @@ try {
         # failed GitHub upload. In this order a failed R2 step is finished by publishing this same Setup again.
         $token = gh auth token --hostname github.com --user $account 2>$null
         if ($LASTEXITCODE -ne 0 -or -not $token) { throw "The GitHub CLI has no login for $account. Run gh auth login and sign in as $account, then build again." }
-        dotnet vpk upload github --outputDir $OutputDir --repoUrl $repositoryUrl --token $token --publish --releaseName "SicTerm $Version" --tag "v$Version" --targetCommitish $head | Out-Host
+        # The token reaches vpk through VPK_TOKEN, which vpk reads for --token, not on its command line, where any process on
+        # the PC can read a command line while it runs. It is set for the upload alone.
+        $env:VPK_TOKEN = $token
+        try { dotnet vpk upload github --outputDir $OutputDir --repoUrl $repositoryUrl --publish --releaseName "SicTerm $Version" --tag "v$Version" --targetCommitish $head | Out-Host }
+        finally { Remove-Item Env:VPK_TOKEN -ErrorAction SilentlyContinue; $token = $null }
         if ($LASTEXITCODE -ne 0) { throw "vpk upload failed (exit code $LASTEXITCODE)." }
         "Released SicTerm $Version as $repositoryUrl/releases/tag/v$Version"
         try { $download = & (Join-Path $PSScriptRoot 'Publish-Download.ps1') -Version $Version -Setup $setup | Select-Object -Last 1 }

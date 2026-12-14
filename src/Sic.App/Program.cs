@@ -62,6 +62,8 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
             }
         }
         if (smokeTest && report is null) throw new ArgumentException("The smoke test requires --report.");
+        // A smoke run rewrites the settings, the layout and the catalog it runs on, so it never runs on the account's own.
+        if (smokeTest && !explicitDirectory) throw new ArgumentException("The smoke test requires --data-dir.");
         if (openAgent is not null && openFolder is null) throw new ArgumentException("--agent needs --open <folder>.");
         if (openFolder is not null && (smokeTest || quit)) throw new ArgumentException("--open cannot be combined with --quit or a smoke test.");
         if (measure is not null && (restoreOnly || !explicitDirectory || measure.Kilobytes is < 1 or > 100_000 || measure.HiddenMinutes < 0 || measure.TrayMinutes < 0
