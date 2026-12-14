@@ -189,6 +189,12 @@ public sealed class AppPreferences
     /// </summary>
     public bool CopyOnSelect { get; set; }
     /// <summary>
+    /// When true, a program's own copy (OSC 52) that follows no key or click in its pane goes to the clipboard at once, with a
+    /// notice that stays. Off by default (December 13, 2026, after the December 4 scan): such a copy waits on its notice's Copy
+    /// button, so output alone cannot replace the clipboard. A copy within two seconds of a key or click lands either way.
+    /// </summary>
+    public bool ProgramCopyUnasked { get; set; }
+    /// <summary>
     /// When true, text of several lines pasted into a PowerShell pane, which runs each line as it arrives, is shown first and sent
     /// only on Paste (Settings → Terminal; docs/decisions/clipboard.md). On by default, as Windows Terminal's warning is; agent
     /// panes take a paste into their prompt and are never asked. A file without it, older than the switch, reads as on.

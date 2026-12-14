@@ -204,6 +204,10 @@ internal sealed partial class MainWindow
         var copyOnSelect = new ToggleSwitch { Header = "Copy on select", IsOn = _preferences.CopyOnSelect };
         copyOnSelect.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.CopyOnSelect = copyOnSelect.IsOn);
         stack.Children.Add(copyOnSelect);
+        var programCopy = new ToggleSwitch { Header = "Let programs copy without a click or key", IsOn = _preferences.ProgramCopyUnasked };
+        programCopy.Toggled += (_, _) => { _preferences.ProgramCopyUnasked = programCopy.IsOn; SavePreferences(); };
+        Explain(programCopy, "Off: such a copy waits for Copy on its notice");
+        stack.Children.Add(programCopy);
         var confirmPaste = _confirmPasteSwitch = new ToggleSwitch { Header = "Confirm multi-line pastes into PowerShell", IsOn = _preferences.ConfirmMultiLinePaste };
         confirmPaste.Toggled += (_, _) => SetConfirmMultiLinePaste(confirmPaste.IsOn);
         Explain(confirmPaste, "PowerShell runs each pasted line at once");

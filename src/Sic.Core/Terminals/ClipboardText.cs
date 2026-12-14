@@ -97,5 +97,11 @@ public static class ClipboardText
     /// last action in the pane was, null when there was none.
     /// </summary>
     public static ProgramCopyNotice NoticeForProgramCopy(bool shell, TimeSpan? sinceAction) =>
-        sinceAction is not { } since || since > AskedForWithin ? ProgramCopyNotice.Held : shell ? ProgramCopyNotice.Brief : ProgramCopyNotice.None;
+        Unasked(sinceAction) ? ProgramCopyNotice.Held : shell ? ProgramCopyNotice.Brief : ProgramCopyNotice.None;
+
+    /// <summary>
+    /// Whether a program's copy followed no key or click in its pane within <see cref="AskedForWithin"/> (none at all: null).
+    /// Such a copy waits on its notice's Copy unless Settings → Terminal lets programs copy unasked (AppPreferences.ProgramCopyUnasked).
+    /// </summary>
+    public static bool Unasked(TimeSpan? sinceAction) => sinceAction is not { } since || since > AskedForWithin;
 }

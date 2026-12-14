@@ -210,8 +210,26 @@ internal sealed partial class MainWindow
     /// PowerShell pane gets a brief notice. A copy nobody asked for, which anything a pane prints can make, gets a notice that
     /// stays, with the start of the text, so it is seen before it is pasted (<see cref="ClipboardText.NoticeForProgramCopy"/>).
     /// </summary>
-    private void NoteProgramCopy(SessionPane source, string text, TimeSpan? sinceGesture)
+    private void NoteProgramCopy(SessionPane source, string text, TimeSpan? sinceGesture, bool held)
     {
+        if (held)
+        {
+            // Output alone does not replace the clipboard (Settings → Terminal, Let programs copy without a click or key): the text
+            // waits here until Copy is clicked.
+            var copy = new Button { Content = "Copy" };
+            copy.Click += (_, _) =>
+            {
+                try
+                {
+                    source.CopyHeldProgramText(text);
+                    NotifyBriefly("Copied to the clipboard", Characters(text.Length) + " from " + CopyingProgram(source) + ".");
+                }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
+            };
+            Notify(InfoBarSeverity.Warning, "A program asked to copy", CopyingProgram(source) + " asked to copy " + Characters(text.Length) + " without a click or keypress: “"
+                + ClipboardText.Preview(text) + "”. The clipboard is unchanged until Copy.", copy);
+            return;
+        }
         switch (ClipboardText.NoticeForProgramCopy(source.Descriptor.AgentId == "shell", sinceGesture))
         {
             case ProgramCopyNotice.Brief: NotifyBriefly("Copied to the clipboard", Characters(text.Length) + " from " + CopyingProgram(source) + ": “" + ClipboardText.Preview(text) + "”."); break;

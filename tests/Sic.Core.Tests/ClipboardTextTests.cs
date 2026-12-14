@@ -103,4 +103,17 @@ public sealed class ClipboardTextTests
         var since = sinceMilliseconds is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : (TimeSpan?)null;
         Assert.Equal(expected, ClipboardText.NoticeForProgramCopy(shell, since));
     }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(2000, false)]
+    [InlineData(2001, true)]
+    [InlineData(null, true)]
+    public void ACopyAfterNoKeyOrClickWithinTwoSecondsIsUnasked(int? sinceMilliseconds, bool unasked)
+    {
+        var since = sinceMilliseconds is { } milliseconds ? TimeSpan.FromMilliseconds(milliseconds) : (TimeSpan?)null;
+        Assert.Equal(unasked, ClipboardText.Unasked(since));
+        // Settings off by default: an unasked copy waits on its notice.
+        Assert.False(new Sic.Core.State.AppPreferences().ProgramCopyUnasked);
+    }
 }

@@ -797,15 +797,17 @@ internal sealed partial class MainWindow
             if (!copyOnSelect) throw new InvalidOperationException($"Copy on select did not copy once on release when on, or copied when off: off='{copiedWhenOff}' on='{copiedWhenOn}'.");
             if (!terminalOptionsApplied) throw new InvalidOperationException($"The terminal options did not reach the renderer, were not saved, or were not kept in bounds: applied={rendererOptions} clamped={clampedOptions}.");
 
-            // A program's own copy (OSC 52) lands on the clipboard once; the menu's Copy may take it until the next press of the left
-            // button. One that follows no key or click in the pane is told of in a notice that stays, with the start of the text; in
-            // a PowerShell pane one just after a click gets a brief notice. A read leaves the clipboard alone, and a copy larger than
-            // one message is refused and reported. An agent's copy after a click gets no notice at all (ClipboardTextTests).
+            // A program's own copy (OSC 52); the menu's Copy may take it until the next press of the left button. One that follows
+            // no key or click in the pane waits in a notice that stays, with the start of the text, until its Copy is clicked
+            // (Settings → Terminal, off by default since December 13, 2026); with the setting on it lands at once and the notice
+            // tells of it. In a PowerShell pane one just after a click lands with a brief notice. A read leaves the clipboard alone,
+            // and a copy larger than one message is refused and reported. An agent's copy after a click gets no notice at all
+            // (ClipboardTextTests).
             static string Osc52(string text) => "\x1b]52;c;" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(text)) + "\x07";
             var programText = "SIC program copy ✓ " + nonce;
             var askedText = "SIC asked copy " + nonce;
-            var copies = new List<(string Text, TimeSpan? Since)>(); var refusedLength = -1;
-            void Copied(SessionPane _, string text, TimeSpan? since) => copies.Add((text, since));
+            var copies = new List<(string Text, TimeSpan? Since, bool Held)>(); var refusedLength = -1;
+            void Copied(SessionPane _, string text, TimeSpan? since, bool held) => copies.Add((text, since, held));
             void Refused(SessionPane _, int characters) => refusedLength = characters;
             pane.ProgramCopied += Copied; pane.ProgramCopyRefused += Refused;
             try
@@ -813,9 +815,12 @@ internal sealed partial class MainWindow
                 _notice.IsOpen = false; LastNotice = null;
                 await terminal.ForgetGestureAsync();
                 await terminal.RenderAsync(Osc52(programText));
-                var programCopyLanded = await EventuallyAsync(() => pane.LastCopied == programText && copies.Count == 1);
-                var unaskedHeld = copies is [(_, null)] && LastNotice is { Brief: false, Severity: InfoBarSeverity.Warning, Title: "A program changed the clipboard" } unasked
-                    && unasked.Message.Contains("“" + programText + "”", StringComparison.Ordinal);
+                var unaskedHeld = await EventuallyAsync(() => copies.Count == 1) && copies is [(_, null, true)] && pane.LastCopied != programText
+                    && LastNotice is { Brief: false, Severity: InfoBarSeverity.Warning, Title: "A program asked to copy" } unasked
+                    && unasked.Message.Contains("“" + programText + "”", StringComparison.Ordinal) && _notice.ActionButton is Button { Content: "Copy" };
+                // The notice's Copy puts the held text on the clipboard.
+                if (_notice.ActionButton is Button heldCopy) new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(heldCopy).Invoke();
+                var programCopyLanded = await EventuallyAsync(() => pane.LastCopied == programText) && LastNotice is { Brief: true, Title: "Copied to the clipboard" };
                 var offeredAfterCopy = await terminal.ProgramCopiedAsync();
                 await terminal.PressLeftAsync();
                 var offeredAfterPress = await terminal.ProgramCopiedAsync();
@@ -829,6 +834,18 @@ internal sealed partial class MainWindow
                 var oversizeRefused = await EventuallyAsync(() => refusedLength > 1_000_000);
                 if (!programCopyLanded || !unaskedHeld || !offeredAfterCopy || offeredAfterPress || !askedBrief || !oversizeRefused || pane.LastCopied != askedText || copies.Count != 2)
                     throw new InvalidOperationException($"A program's copy (OSC 52) was not taken or told of as it should be: landed={programCopyLanded} unaskedHeld={unaskedHeld} offered={offeredAfterCopy} afterPress={offeredAfterPress} askedBrief={askedBrief} refused={refusedLength} copies=[{string.Join(", ", copies.Select(copy => copy.Since?.TotalMilliseconds.ToString("0") ?? "none"))}] last='{pane.LastCopied}' notice='{LastNotice?.Title}: {LastNotice?.Message}'.");
+                // With Settings → Terminal letting programs copy unasked, the copy lands at once and the notice that stays tells of it.
+                var allowedText = "SIC allowed copy " + nonce;
+                _preferences.ProgramCopyUnasked = true;
+                try
+                {
+                    await terminal.ForgetGestureAsync();
+                    await terminal.RenderAsync(Osc52(allowedText));
+                    var allowedLanded = await EventuallyAsync(() => pane.LastCopied == allowedText && copies.Count == 3) && copies[2] is (_, null, false)
+                        && LastNotice is { Brief: false, Severity: InfoBarSeverity.Warning, Title: "A program changed the clipboard" } allowed && allowed.Message.Contains("“" + allowedText + "”", StringComparison.Ordinal);
+                    if (!allowedLanded) throw new InvalidOperationException($"With programs let copy unasked, an unasked copy did not land and stay told of: copied='{pane.LastCopied}' copies={copies.Count} notice='{LastNotice?.Title}'.");
+                }
+                finally { _preferences.ProgramCopyUnasked = false; }
                 // Another program holding the clipboard open, as rdpclip does after every change in a Remote Desktop session: a
                 // copy waits it out and lands, where it failed with CLIPBRD_E_CANT_OPEN before November 11, 2026.
                 var heldText = "SIC held copy " + nonce;

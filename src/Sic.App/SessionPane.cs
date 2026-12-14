@@ -164,7 +164,11 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// The program put this text on the clipboard, this long after the user's last key, click or drag in the pane (null when
     /// there was none); the window decides what to say (<see cref="ClipboardText.NoticeForProgramCopy"/>), since anything a pane prints can copy.
     /// </summary>
-    internal event Action<SessionPane, string, TimeSpan?>? ProgramCopied;
+    /// <summary>A program's copy: its text, how long after the last key or click in the pane, and whether it was held rather than copied.</summary>
+    internal event Action<SessionPane, string, TimeSpan?, bool>? ProgramCopied;
+
+    /// <summary>A held program copy, put on the clipboard when its notice's Copy is clicked; throws as a copy does.</summary>
+    internal void CopyHeldProgramText(string text) => CopyToClipboard(text);
     /// <summary>The program asked to put this many characters on the clipboard, too many for SIC to take; nothing was copied.</summary>
     internal event Action<SessionPane, int>? ProgramCopyRefused;
     internal event Action<SessionPane>? Selected;
@@ -905,10 +909,15 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             view.ProgramCopied += (text, sinceGesture) =>
             {
                 if (!ReferenceEquals(Terminal, view)) return;
-                try { CopyToClipboard(text); }
-                catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); return; }
+                // One that followed no key or click waits on its notice's Copy, unless Settings → Terminal lets programs copy unasked.
+                var held = !_preferences.ProgramCopyUnasked && ClipboardText.Unasked(sinceGesture);
+                if (!held)
+                {
+                    try { CopyToClipboard(text); }
+                    catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); return; }
+                }
                 _programCopy = text;
-                ProgramCopied?.Invoke(this, text, sinceGesture);
+                ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
             view.ProgramCopyRefused += length => { if (ReferenceEquals(Terminal, view)) ProgramCopyRefused?.Invoke(this, length); };
             // A drop is pasted as the clipboard is, so a PowerShell pane asks before several lines run here too.
