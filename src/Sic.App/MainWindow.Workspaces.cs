@@ -884,6 +884,7 @@ internal sealed partial class MainWindow
     {
         if (_workspaceList is null || _workspace is null) return;
         if (!_restoring && !_switchingWorkspace) TrimScratch();
+        if (WorkspaceRowsWait()) return;
         var signature = WorkspacePanelSignature();
         if (signature != _workspacePanelSignature)
         {
@@ -904,6 +905,7 @@ internal sealed partial class MainWindow
     private void RefreshWorkspaceStates()
     {
         if (_workspaceList is null || _workspace is null) return;
+        if (WorkspaceRowsWait()) return;
         foreach (var view in _workspaceRows.Values)
         {
             var workspace = view.Workspace;
@@ -980,10 +982,35 @@ internal sealed partial class MainWindow
                 row.Background = current && ReferenceEquals(_tabs.SelectedItem, host.Item) && ReferenceEquals(_activePane, pane) ? _theme.Layer : _theme.Transparent;
             }
         }
+        RefreshWorkspaceIndicators();
+    }
+
+    /// <summary>What shows of the workspaces outside their panel: the indicator, the rail's badge, the switcher and the Folders panel's badges.</summary>
+    private void RefreshWorkspaceIndicators()
+    {
         RefreshWorkspaceChip();
         RefreshWorkspaceBadge();
         RefreshSwitcherStates();
         RefreshFolderStates();
+    }
+
+    /// <summary>Set when the Workspaces panel's rows are behind because the panel was not showing; its opening brings them up to date.</summary>
+    private bool _workspacePanelDirty;
+    /// <summary>Verification: the rows kept current while the panel is not showing, as the smoke reads them under other panels.</summary>
+    internal bool WorkspaceRowsAlwaysFresh;
+    private bool WorkspacePanelShown => _panelOpen && _preferences.ActivePanel == "workspaces";
+
+    /// <summary>
+    /// Whether the rows wait (December 13, 2026): every layout save (a tab switch, a focus change, a rename) and every presence
+    /// change rebuilt or repainted them, panel showing or not. While it is not showing only what shows elsewhere is updated, and
+    /// the rows are marked behind.
+    /// </summary>
+    private bool WorkspaceRowsWait()
+    {
+        if (WorkspacePanelShown || WorkspaceRowsAlwaysFresh) { _workspacePanelDirty = false; return false; }
+        _workspacePanelDirty = true;
+        RefreshWorkspaceIndicators();
+        return true;
     }
 
     private WorkspaceRowView BuildWorkspaceRow(Workspace workspace)

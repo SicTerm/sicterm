@@ -58,7 +58,8 @@ internal sealed partial class MainWindow
     {
         // The way into and out of full screen arrives as size changes at the display's bounds while the presenter still reads as
         // the windowed one; those are not placements (docs/decisions/full-screen.md), and the bounds before F11 are kept as they were.
-        if (_fullScreen || AppWindow.Presenter is not OverlappedPresenter presenter || !_placementTracked) return;
+        // Mid-drag, a move is recorded when the drag ends (MainWindow.SizeMove).
+        if (_fullScreen || _inSizeMove || AppWindow.Presenter is not OverlappedPresenter presenter || !_placementTracked) return;
         WindowPlacement placement;
         switch (presenter.State)
         {

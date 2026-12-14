@@ -85,6 +85,9 @@ internal sealed partial class MainWindow
     {
         try
         {
+            // The checks read the Workspaces panel's rows whichever panel the restore brought back.
+            WorkspaceRowsAlwaysFresh = true;
+            RefreshWorkspacePanel();
             var restoredWithoutProcesses = _tabs.TabItems.Count >= 2 && AllPanes.All(pane => pane.Terminal is null && !pane.IsRunning)
                 && AllPanes.Any(pane => pane.Descriptor.AgentId == "claude" && pane.Descriptor.SessionId == SmokeSessionId
                     && pane.Descriptor.WorkingDirectory == _options.DataDirectory);
@@ -275,6 +278,9 @@ internal sealed partial class MainWindow
         try
         {
             var data = _options.DataDirectory;
+            // The checks read the Workspaces panel's rows under other panels; the rows' waiting is checked on its own below.
+            WorkspaceRowsAlwaysFresh = true;
+            RefreshWorkspacePanel();
             // Always exit cleanly is on for a new install, which the smoke's fresh data folder is; the checks below take the close
             // question's path (answered Force under the smoke) until the setting's own check turns it on and leaves it on.
             _preferences.AlwaysExitCleanly = false;
@@ -3386,6 +3392,20 @@ internal sealed partial class MainWindow
             await dialogShown;
             dragChecks["after-dialog-rail"] = await EventuallyAsync(() => _dialogsOpen == 0 && IsDragPoint(_rail, RailWidth / 2, RailGap()));
             await SetPanelOpen(true);
+            // The Workspaces panel's rows wait while another panel shows (WorkspaceRowsWait): a layout save marks them behind
+            // and leaves them as they were, and opening the panel brings them up to date.
+            WorkspaceRowsAlwaysFresh = false;
+            OpenPanel("sessions", animate: false);
+            var homeRow = _workspaceRows.GetValueOrDefault(_workspace!.Id);
+            var countBefore = homeRow?.Count.Text;
+            homeRow?.Count.ClearValue(TextBlock.TextProperty);
+            SaveLayout();
+            var rowsWaited = _workspacePanelDirty && homeRow is not null && homeRow.Count.Text == "";
+            OpenPanel("workspaces", animate: false);
+            var rowsCaughtUp = !_workspacePanelDirty && _workspaceRows.GetValueOrDefault(_workspace!.Id)?.Count.Text == countBefore;
+            OpenPanel("sessions", animate: false);
+            WorkspaceRowsAlwaysFresh = true;
+            if (!(rowsWaited && rowsCaughtUp)) throw new InvalidOperationException($"The Workspaces panel's rows did not wait while it was hidden, or did not catch up when it opened: waited={rowsWaited} caughtUp={rowsCaughtUp} count='{countBefore}'.");
             var dragRegions = dragChecks.Values.All(passed => passed);
             if (!dragRegions)
                 throw new InvalidOperationException($"The window's drag areas were wrong at: {string.Join(", ", dragChecks.Where(check => !check.Value).Select(check => check.Key))}. Settled after {dragSettledMs} ms. Areas: {DragAreaText(_dragRects)} scale={_root.XamlRoot?.RasterizationScale}.");
@@ -4327,6 +4347,21 @@ internal sealed partial class MainWindow
             AppWindow.MoveAndResize(new Windows.Graphics.RectInt32(SmokePlacement.X, SmokePlacement.Y, SmokePlacement.Width, SmokePlacement.Height));
             await WaitForAsync(() => Task.FromResult(Settled(SmokePlacement)));
             var movedSaved = SavedPreferences(() => new AppPreferences()).Window == SmokePlacement;
+            // A drag, as Windows brackets one (MainWindow.SizeMove): between its enter and exit messages a move records nothing and
+            // the drag areas are not read; the exit records the placement once and reads the areas again.
+            var dragWindow = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            var dragged = SmokePlacement with { X = SmokePlacement.X + 40, Y = SmokePlacement.Y + 20 };
+            SendMessage(dragWindow, 0x0231, 0, 0);
+            var areasBefore = _dragRects;
+            AppWindow.Move(new Windows.Graphics.PointInt32(dragged.X, dragged.Y));
+            await Task.Delay(400);
+            var heldDuringDrag = _inSizeMove && _preferences.Window == SmokePlacement && !_savePreferences.Pending && ReferenceEquals(_dragRects, areasBefore);
+            SendMessage(dragWindow, 0x0232, 0, 0);
+            var recordedAfterDrag = await EventuallyAsync(() => !_inSizeMove && Settled(dragged)) && SavedPreferences(() => new AppPreferences()).Window == dragged;
+            if (!(heldDuringDrag && recordedAfterDrag))
+                throw new InvalidOperationException($"A drag of the window was not held still and recorded once at its end: held={heldDuringDrag} recorded={recordedAfterDrag} placement={_preferences.Window} inDrag={_inSizeMove}.");
+            AppWindow.Move(new Windows.Graphics.PointInt32(SmokePlacement.X, SmokePlacement.Y));
+            await WaitForAsync(() => Task.FromResult(Settled(SmokePlacement)));
             // Full screen and back with the tracking on, as F11 is pressed in a normal launch: the window returns to the bounds it
             // had, and what is saved is those bounds, not the display's, which the size changes of the way in and out arrive with.
             SetFullScreen(true);

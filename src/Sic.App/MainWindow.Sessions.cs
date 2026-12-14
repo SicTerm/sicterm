@@ -99,6 +99,8 @@ internal sealed partial class MainWindow
         content.DimPressed += id => ZoomPressed(host, id);
         host.Paint.Attach(tab);
         tab.Loaded += (_, _) => { AttachStripe(host); FitCloseButton(tab); TrimTabFeet(host); MirrorTab(host); };
+        // A tab's width moves the empty strip after the tabs, which drags the window.
+        tab.SizeChanged += (_, _) => QueueDragRegionsUpdate();
         header.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, args) =>
         {
             if (host.Editor is not null) return;

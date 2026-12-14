@@ -208,6 +208,7 @@ internal sealed partial class MainWindow : Window
         ExtendsContentIntoTitleBar = true;
         ApplyCaptionButtons();
         TrackDragRegions();
+        TrackSizeMove();
         TrackWindowButtons();
         ApplyThemeChrome();
         // The old folder lists (pinned, Workplaces) and the saved workspaces' homes fill the Folders list here too (Workspaces.AdoptFolders), on the first launch that finds them.
@@ -1130,6 +1131,8 @@ internal sealed partial class MainWindow : Window
     private async Task SetPanelOpen(bool open, bool persist = true, bool animate = true)
     {
         _panelOpen = open;
+        // The Workspaces panel's rows wait while it is not showing (WorkspaceRowsWait); it shows now.
+        if (open && _workspacePanelDirty && _preferences.ActivePanel == "workspaces") RefreshWorkspacePanel();
         foreach (var (id, item) in _railItems)
             item.Pill.Visibility = open && id == _preferences.ActivePanel ? Visibility.Visible : Visibility.Collapsed;
         _preferences.PanelOpen = open;
@@ -1396,6 +1399,8 @@ internal sealed partial class MainWindow : Window
             _presenceTimer.Interval = TimeSpan.FromMilliseconds(500);
             _presenceTimer.Tick += (_, _) =>
             {
+                // A drag of the window waits; the read after it lands every change at once.
+                if (_inSizeMove) return;
                 foreach (var host in _open.Values.ToArray()) RefreshPresence(host);
                 if (!AllPanes.Any(pane => pane.IsRunning)) _presenceTimer.Stop();
             };

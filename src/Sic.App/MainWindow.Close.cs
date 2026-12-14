@@ -280,7 +280,7 @@ internal sealed partial class MainWindow
         // ended SicTerm with an access violation (October 19, 2026).
         RestNotice();
         // The blink, the rail's slide and the full-screen pointer watch go too: each touches the window on its own clock.
-        _blinkTimer?.Stop();
+        _blinkTimer?.Stop(); _dragSweep?.Stop(); _dragAfterInput?.Stop();
         StopRailMotion();
         StopPanelMotion();
         WatchSidebar(false);
@@ -292,7 +292,7 @@ internal sealed partial class MainWindow
             // Every pane at once: a teardown waits up to ten seconds for a process that will not end, and twelve in turn would be two minutes.
             await Task.WhenAll(AllPanes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
         }
-        finally { _tray?.Dispose(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
+        finally { _tray?.Dispose(); _sizeMoveWatch?.Dispose(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
     }
 
     /// <summary>

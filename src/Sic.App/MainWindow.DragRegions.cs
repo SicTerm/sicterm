@@ -28,32 +28,73 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// SetTitleBar takes one element and the window needs four areas, so the window owns its whole caption list instead,
-    /// through InputNonClientPointerSource, and rewrites it after any layout pass that moved something: the panel sliding or
-    /// being resized, a tab added, the window resized or maximized. LayoutUpdated fires for every layout pass anywhere in the
-    /// window (a status line's text, a pane header's path), several to a frame while something animates, so the passes of one
-    /// dispatcher turn are answered with one recomputation, once the turn's layout is done. A change of display scale moves
-    /// pixels without moving DIPs, so it is watched on its own. Until the first write nothing drags: the TabView clears
-    /// Windows' default caption band when it loads.
+    /// through InputNonClientPointerSource, and rewrites it when the chrome may have moved. Until December 13, 2026 that was
+    /// every layout pass anywhere in the window (LayoutUpdated: an agent's spinner, a status line's text, several to a frame
+    /// while something animates), each answered with a read of the open popups and the chrome's places. Now it is what moves
+    /// the chrome: a change of size of the window, the rail, the panel and its header, the strip and its head, the workspace
+    /// chip or a tab, a tab added or taken away, a change of display scale (which moves pixels without moving DIPs), a dialog,
+    /// and full screen. A flyout or menu opens from a click or a key, so input asks too, once at once and once after the
+    /// popup's opening has laid out; while one is open the areas are re-read four times a second (WatchPopups). Anything else
+    /// that moves the chrome without changing a size (the strip scrolled by its buttons) is caught by a read once a second,
+    /// which writes nothing when nothing changed. Requests of one dispatcher turn are answered with one recomputation, once
+    /// the turn's layout is done. Until the first write nothing drags: the TabView clears Windows' default caption band when it loads.
     /// </summary>
     private void TrackDragRegions()
     {
-        _root.LayoutUpdated += (_, _) =>
-        {
-            if (_dragUpdateQueued) return;
-            _dragUpdateQueued = true;
-            if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { _dragUpdateQueued = false; UpdateDragRegions(); })) _dragUpdateQueued = false;
-        };
         _root.Loaded += (_, _) =>
         {
-            if (!_dragScaleTracked) { _dragScaleTracked = true; _root.XamlRoot.Changed += (_, _) => UpdateDragRegions(); }
+            if (!_dragScaleTracked)
+            {
+                _dragScaleTracked = true;
+                _root.XamlRoot.Changed += (_, _) => UpdateDragRegions();
+                foreach (var element in new FrameworkElement?[] { _root, _rail, _panel, _panelHeader, _panelBody, _stripHeader, _stripBackdrop, _titleBar, _workspaceChip, _tabs })
+                    if (element is not null) element.SizeChanged += (_, _) => QueueDragRegionsUpdate();
+                _tabs.TabItemsChanged += (_, _) => QueueDragRegionsUpdate();
+                _root.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => DragRegionsAfterInput()), handledEventsToo: true);
+                _root.AddHandler(UIElement.PointerWheelChangedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => DragRegionsAfterInput()), handledEventsToo: true);
+                _root.AddHandler(UIElement.KeyUpEvent, new Microsoft.UI.Xaml.Input.KeyEventHandler((_, _) => DragRegionsAfterInput()), handledEventsToo: true);
+                _dragSweep = DispatcherQueue.CreateTimer();
+                _dragSweep.Interval = TimeSpan.FromSeconds(1);
+                _dragSweep.Tick += (_, _) => { if (AppWindow.IsVisible) UpdateDragRegions(); };
+                _dragSweep.Start();
+            }
             UpdateDragRegions();
         };
     }
 
-    /// <summary>Recomputes the drag areas and hands them to Windows when they changed. A failure leaves the last areas in place rather than take the window down.</summary>
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _dragSweep, _dragAfterInput;
+
+    /// <summary>A click, a wheel turn or a key: the areas now, and again once a popup it opened has laid out.</summary>
+    private void DragRegionsAfterInput()
+    {
+        QueueDragRegionsUpdate();
+        if (_dragAfterInput is null)
+        {
+            _dragAfterInput = DispatcherQueue.CreateTimer();
+            _dragAfterInput.Interval = TimeSpan.FromMilliseconds(300);
+            _dragAfterInput.IsRepeating = false;
+            _dragAfterInput.Tick += (_, _) => UpdateDragRegions();
+        }
+        _dragAfterInput.Stop();
+        _dragAfterInput.Start();
+    }
+
+    /// <summary>One recomputation of the drag areas for every request of this dispatcher turn, once its layout is done.</summary>
+    private void QueueDragRegionsUpdate()
+    {
+        if (_dragUpdateQueued) return;
+        _dragUpdateQueued = true;
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => { _dragUpdateQueued = false; UpdateDragRegions(); })) _dragUpdateQueued = false;
+    }
+
+    /// <summary>
+    /// Recomputes the drag areas and hands them to Windows when they changed. A failure leaves the last areas in place rather
+    /// than take the window down. Not while the window is being dragged or sized: the areas are client pixels a move does not
+    /// change, the mouse is Windows' until the drag ends, and the end reads them once (MainWindow.SizeMove).
+    /// </summary>
     private void UpdateDragRegions()
     {
-        if (_closing || _allowClose || _root.XamlRoot is not { } root || !_root.IsLoaded) return;
+        if (_closing || _allowClose || _inSizeMove || _root.XamlRoot is not { } root || !_root.IsLoaded) return;
         // Minimized, the window's origin is parked off screen; the areas set before still fit the window it restores to.
         if (AppWindow.Presenter is Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized }) return;
         try
