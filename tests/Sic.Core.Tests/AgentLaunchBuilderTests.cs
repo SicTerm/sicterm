@@ -357,6 +357,23 @@ public sealed class AgentLaunchBuilderTests
     }
 
     [Fact]
+    public void Build_ClearsTheProfilesOutputBeforeTheAgentOnlyWhenTheProfileLoads()
+    {
+        var folder = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "profile banner"));
+        foreach (var id in new[] { "agy", "opencode" })
+        {
+            var agent = new AgentDefinition(id, id, id, [], id == "agy" ? BuiltInAgents.AgyHome(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)) : Path.Combine(Path.GetTempPath(), id));
+            var withProfile = Encoding.Unicode.GetString(Convert.FromBase64String(AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder).Arguments.Last()));
+            var clear = withProfile.IndexOf(AgentLaunchBuilder.ClearProfileOutput, StringComparison.Ordinal);
+            Assert.True(clear > withProfile.IndexOf("Set-Location", StringComparison.Ordinal));
+            Assert.True(clear < withProfile.IndexOf("& '" + id + "'", StringComparison.Ordinal));
+            if (id == "opencode") Assert.True(clear < withProfile.IndexOf(AgentLaunchBuilder.OpenCodeVersionCheck(id), StringComparison.Ordinal));
+            var withoutProfile = Encoding.Unicode.GetString(Convert.FromBase64String(AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder, loadProfile: false).Arguments.Last()));
+            Assert.DoesNotContain("[Console]::Clear()", withoutProfile);
+        }
+    }
+
+    [Fact]
     public void Build_ResumesAnAntigravityConversationByItsIdInItsHomeAndNoOther()
     {
         var folder = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "agy project"));

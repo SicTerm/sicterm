@@ -44,8 +44,10 @@ public static class AgentLaunchBuilder
         // use whichever history home it was started with, and one started from a pane dies with that pane's job.
         if (agent.Id == "opencode" && !arguments.Contains("--standalone")) arguments.Add("--standalone");
         var history = HistoryVariable(agent);
+        // A profile's own output (a fastfetch banner, a greeting) is cleared before the agent starts, so an agent that draws
+        // inline, as agy does, begins at the top of an empty pane. A console that cannot be cleared is left as it is.
         var script = "$ErrorActionPreference = 'Stop'; Set-Location -LiteralPath " + Literal(directory) +
-            "; $env:TERMINAL_CWD = (Get-Location).ProviderPath; " + ScriptShimFallback(agent.Executable) + " " +
+            "; $env:TERMINAL_CWD = (Get-Location).ProviderPath; " + (loadProfile ? ClearProfileOutput + " " : "") + ScriptShimFallback(agent.Executable) + " " +
             (agent.Id == "opencode" ? OpenCodeVersionCheck(agent.Executable) + " " : "") +
             "& " + Literal(agent.Executable) + " " +
             string.Join(" ", arguments.Select(Literal)) + "; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }";
@@ -124,6 +126,9 @@ public static class AgentLaunchBuilder
     /// version check, run the program unchanged. The policy is left as it is, and a name already answered by an alias, a
     /// function or an application is left alone.
     /// </summary>
+    /// <summary>What clears the profile's output from the pane before the agent starts; nothing when the console cannot be cleared.</summary>
+    public const string ClearProfileOutput = "try { [Console]::Clear() } catch { };";
+
     public static string ScriptShimFallback(string executable) =>
         "$sicPolicy = ''; try { $sicPolicy = [string](Get-ExecutionPolicy) } catch { }; " +
         "if ($sicPolicy -in '','Restricted','AllSigned','Default','Undefined') { " +
