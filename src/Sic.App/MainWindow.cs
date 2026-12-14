@@ -259,6 +259,8 @@ internal sealed partial class MainWindow : Window
                 // The restored placeholders, resumed at once when Settings says so. A resume that needs the history refreshed
                 // waits for the one under way below, so this runs alongside it rather than after it.
                 ResumeRestoredSessions();
+                // A terminal view made ahead of the next new tab or split (TerminalViewPool); the verification turns it on where it tests it.
+                if (!_options.SmokeTest && _terminalPool is not null) _terminalPool.Enabled = true;
                 // A first run: the film plays over the tab area while detection and the refresh run; its card waits for their facts.
                 WatchSetupNotice();
                 if (_options.SetupGaps is { } standIn) SetupGapsOverride = standIn;
@@ -347,6 +349,10 @@ internal sealed partial class MainWindow : Window
         // The unseen emoji box, for the Emoji… item on a folder's menu in either panel (docs/decisions/folder-emoji.md): under the root, so it is there whichever panel shows.
         _root.Children.Add(BuildFolderEmojiBox());
         var status = BuildStatusBar(); Grid.SetRow(status, 1); _root.Children.Add(status);
+        _terminalPool = new TerminalViewPool(_root, DispatcherQueue, SpareKey, key => new TerminalView(Path.Combine(_options.DataDirectory, "WebView2"))
+        {
+            FontFamily = key.FontFamily, FontSize = key.FontSize, BackgroundOpacity = key.BackgroundOpacity, PetImages = key.PetImages
+        });
         // Where the keyboard went, for a tab switch to read, and the active pane's border faint while it is on the tab strip (MainWindow.Focus.cs).
         FocusManager.GettingFocus += (_, args) => FocusMoving(args);
         FocusManager.GotFocus += (_, _) => FocusMoved();
@@ -1210,6 +1216,7 @@ internal sealed partial class MainWindow : Window
 
     private void ApplyTheme(string id)
     {
+        _terminalPool?.Invalidate();
         var definition = ThemeCatalog.Find(id);
         // A theme change left the Settings panel scrolled to its end (reported October 1, 2026), so the panel goes back to where
         // the theme was chosen: once now, and once more after the re-layout the new theme brings has run.

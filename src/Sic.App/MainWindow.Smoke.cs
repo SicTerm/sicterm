@@ -1875,29 +1875,53 @@ internal sealed partial class MainWindow
                 && unknownNotice.Contains("Link saved conversation", StringComparison.Ordinal) && cardOnWithKeptFolder && folderHealed && folderAdopted;
             if (!unknownFolderHandled) throw new InvalidOperationException($"A conversation without a recorded folder was not handled: card off={cardOffWithoutFolder} notice='{unknownNotice}' card on with kept folder={cardOnWithKeptFolder} healed={folderHealed} ('{folderlessPane.Descriptor.WorkingDirectory}', notice '{keptNotice}') adopted={folderAdopted}.");
 
-            // A resume whose tab is not showing when its terminal is made (the user moved to another tab while the saved
-            // history was checked). TabView holds only the selected tab's content, so the view is not loaded and its page
-            // cannot start; the start used to time out 25 s after its terminal was made. It now waits for the tab. The load budget
-            // is cut to a second during the wait, so a budget that still ran from then would fail inside it.
+            // A resume whose tab is not showing (the user moved to another tab while the saved history was checked, or Resume
+            // all). Since December 13, 2026 its terminal starts at once without its page (TerminalView's headless start), its
+            // output kept; when the tab is shown the page is given that output and the pseudoconsole takes the page's grid,
+            // never the estimate it started at. Until then the start waited for its tab.
             var backgroundSaved = new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · background start", data, "");
             var backgroundHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), backgroundSaved.Title, [backgroundSaved]), select: false);
             var backgroundPane = backgroundHost.Panes[0];
             _notice.IsOpen = false;
-            TerminalView.LoadBudget = TimeSpan.FromSeconds(1);
             var backgroundStart = ResumePaneAsync(backgroundPane, new("the verification's start in a background tab", DateTimeOffset.UtcNow));
-            await Task.Delay(TimeSpan.FromSeconds(3));
-            var waitedForTab = !backgroundStart.IsCompleted && !_notice.IsOpen && backgroundPane.Status == PaneStatus.Starting && backgroundPane.Resuming;
-            TerminalView.LoadBudget = TimeSpan.FromSeconds(25);
-            if (!waitedForTab) throw new InvalidOperationException($"A start in a background tab did not wait for its tab: done={backgroundStart.IsCompleted} status={backgroundPane.Status} notice='{(_notice.IsOpen ? _notice.Message : "")}'.");
+            await Task.WhenAny(backgroundStart, Task.Delay(TimeSpan.FromSeconds(20)));
+            var startedUnseen = backgroundStart.IsCompleted && backgroundPane.IsRunning && backgroundPane.Terminal is { Headless: true }
+                && !ReferenceEquals(_tabs.SelectedItem, backgroundHost.Item) && !_notice.IsOpen;
+            var outputKept = startedUnseen && await EventuallyAsync(() => backgroundPane.Terminal is { HeadlessHeld: > 0 });
+            var estimated = backgroundPane.Terminal?.PtySize ?? default;
             _tabs.SelectedItem = backgroundHost.Item;
             await backgroundStart;
             await WaitForAsync(async () => backgroundPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
-            var backgroundStartWaited = waitedForTab && backgroundPane.IsRunning && !_notice.IsOpen;
-            await backgroundPane.Terminal!.SendFromRendererAsync("EXIT\r");
-            await backgroundPane.Terminal.StopAsync();
+            var shownTerminal = backgroundPane.Terminal!;
+            var sizedToPage = await EventuallyAsync(() => !shownTerminal.Headless && shownTerminal.PtySize == shownTerminal.Grid);
+            var backgroundStartHeadless = startedUnseen && outputKept && shownTerminal.HeadlessFlushed > 0 && sizedToPage && backgroundPane.IsRunning && !_notice.IsOpen;
+            var backgroundParts = $"started={startedUnseen} kept={outputKept} flushed={shownTerminal.HeadlessFlushed} estimated={estimated} pty={shownTerminal.PtySize} page={shownTerminal.Grid} status={backgroundPane.Status} notice='{(_notice.IsOpen ? _notice.Message : "")}'";
+            Diagnostics.Log("smoke: background start " + backgroundParts);
+            await shownTerminal.SendFromRendererAsync("EXIT\r");
+            await shownTerminal.StopAsync();
             await CloseTabAsync(backgroundHost.Item);
             _tabs.SelectedItem = shellHost.Item;
-            if (!backgroundStartWaited) throw new InvalidOperationException($"A start in a background tab did not wait for its tab, or did not start once it was shown: waited={waitedForTab} status={backgroundPane.Status} notice='{(_notice.IsOpen ? _notice.Message : "")}'.");
+            if (!backgroundStartHeadless) throw new InvalidOperationException($"A start in a background tab did not start at once without its page, or its page did not take its output and size when shown: {backgroundParts}.");
+
+            // A view made ahead of need (TerminalViewPool), off for the run until here: it loads out of sight, the next new
+            // session takes it, its page measures the pane before the program starts there, and another is made after.
+            _terminalPool!.Enabled = true;
+            var spareReady = await EventuallyAsync(() => _terminalPool!.Spare is { Ready.IsCompletedSuccessfully: true }, 15000);
+            var spare = _terminalPool!.Spare;
+            var sparePane = await StartNewAsync("shell", data, title: "PowerShell · spare view");
+            var spareTaken = sparePane is { IsRunning: true, Terminal: { } taken } && spare is not null && ReferenceEquals(taken, spare);
+            var spareSized = spareTaken && await EventuallyAsync(() => spare!.PtySize == spare.Grid && spare.Grid.Columns > 2 && spare.Grid.Rows > 2);
+            var spareRefilled = await EventuallyAsync(() => _terminalPool!.Spare is { Ready.IsCompletedSuccessfully: true } next && !ReferenceEquals(next, spare), 15000);
+            var spareParts = $"ready={spareReady} taken={spareTaken} pty={spare?.PtySize} page={spare?.Grid} refilled={spareRefilled}";
+            Diagnostics.Log("smoke: terminal pool " + spareParts);
+            _terminalPool!.Enabled = false;
+            if (sparePane is not null)
+            {
+                if (sparePane.Terminal is { } spareTerminal) await spareTerminal.StopAsync();
+                if (HostOf(sparePane) is { } spareHost) await CloseTabAsync(spareHost.Item);
+            }
+            _tabs.SelectedItem = shellHost.Item;
+            if (!(spareReady && spareTaken && spareSized && spareRefilled)) throw new InvalidOperationException($"The spare terminal view was not made, taken by a new session at its pane's size, or made again: {spareParts}.");
 
             // Resume all. Placeholders in tabs that are not selected (two tabs, one holding two panes), one whose folder is missing,
             // and an agent pane with no saved conversation. Each tab with something to start is shown in turn, since a terminal
@@ -1919,25 +1943,36 @@ internal sealed partial class MainWindow
             void NoteShown(object sender, SelectionChangedEventArgs args) { if (SelectedHost is { } shown) shownDuringResumeAll.Add(shown); }
             _tabs.SelectionChanged += NoteShown;
             _notice.IsOpen = false;
+            Diagnostics.Log("smoke: resume all begins");
             var resumeAllRun = ResumeAllAsync(new("the verification's Resume all", DateTimeOffset.UtcNow));
             var resumeAllHeld = ResumingAll && !ResumeAllAsync(new("the verification's second Resume all", DateTimeOffset.UtcNow)).IsCompleted;
             var resumeAllClean = await resumeAllRun;
+            Diagnostics.Log("smoke: resume all ran: " + string.Join(", ", new[] { resumeAllA, resumeAllB }.SelectMany(host => host.Panes).Select(item => item.Status + (item.Terminal is { Headless: true } ? " headless" : ""))));
             _tabs.SelectionChanged -= NoteShown;
             var resumeAllPanes = new[] { resumeAllA.Panes[0], resumeAllB.Panes[0], resumeAllB.Panes[1] };
-            foreach (var resumed in resumeAllPanes) await WaitForAsync(async () => resumed.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
+            // Nothing was shown for the run (December 13, 2026): the panes started without their pages, which take their output
+            // when each tab is shown below.
             var resumeAllMessage = _notice.IsOpen ? _notice.Message ?? "" : "";
+            var resumeAllStayed = ReferenceEquals(_tabs.SelectedItem, shellHost.Item) && shownDuringResumeAll.Count == 0;
+            var resumeAllUnseen = resumeAllPanes.All(item => item.Terminal is { Headless: true });
+            var resumeAllNotice = _notice.IsOpen && _notice.Severity == InfoBarSeverity.Warning && _notice.Title == "Resumed 3 of 4 sessions" && _notice.ActionButton is null && LastNotice is { Brief: false };
+            foreach (var resumed in resumeAllPanes)
+            {
+                _tabs.SelectedItem = HostOf(resumed)!.Item;
+                Diagnostics.Log("smoke: resume all shows " + HostOf(resumed)!.Saved.Title);
+                await WaitForAsync(async () => resumed.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
+            }
+            _tabs.SelectedItem = shellHost.Item;
             var resumeAll = !resumeAllClean && resumeAllHeld && !ResumingAll && resumeAllPanes.All(item => item.IsRunning)
                 && !resumeAllMissing.Panes[0].IsRunning && resumeAllMissing.Panes[0].Terminal is null && !resumeAllUnlinked.Panes[0].IsRunning && resumeAllUnlinked.Panes[0].Terminal is null
-                && ReferenceEquals(_tabs.SelectedItem, shellHost.Item) && shownDuringResumeAll.Contains(resumeAllA) && shownDuringResumeAll.Contains(resumeAllB)
-                && shownDuringResumeAll.Contains(resumeAllMissing) && !shownDuringResumeAll.Contains(resumeAllUnlinked)
-                && _notice.IsOpen && _notice.Severity == InfoBarSeverity.Warning && _notice.Title == "Resumed 3 of 4 sessions" && _notice.ActionButton is null && LastNotice is { Brief: false }
+                && resumeAllStayed && resumeAllUnseen && resumeAllNotice
                 && resumeAllMessage.Contains("PowerShell in “PowerShell · resume all missing folder” did not start: ", StringComparison.Ordinal) && resumeAllMessage.Contains(missingFolder, StringComparison.Ordinal)
                 && resumeAllMessage.Contains("1 not linked to a saved conversation", StringComparison.Ordinal);
             _notice.IsOpen = false;
             foreach (var resumed in resumeAllPanes) { await resumed.Terminal!.SendFromRendererAsync("EXIT\r"); await resumed.Terminal.StopAsync(); }
             foreach (var closing in new[] { resumeAllA, resumeAllB, resumeAllMissing, resumeAllUnlinked }) await CloseTabAsync(closing.Item);
             _tabs.SelectedItem = shellHost.Item;
-            if (!resumeAll) throw new InvalidOperationException($"Resume all did not start every placeholder tab by tab, return to the selected tab and report the rest in one notice: clean={resumeAllClean} held={resumeAllHeld} shown=[{string.Join(", ", shownDuringResumeAll.Select(shown => shown.Saved.Title))}] selected={SelectedHost?.Saved.Title} title='{_notice.Title}' message='{resumeAllMessage}'.");
+            if (!resumeAll) throw new InvalidOperationException($"Resume all did not start every placeholder without showing its tab, or did not report the rest in one notice: clean={resumeAllClean} unseen={resumeAllUnseen} held={resumeAllHeld} shown=[{string.Join(", ", shownDuringResumeAll.Select(shown => shown.Saved.Title))}] selected={SelectedHost?.Saved.Title} title='{_notice.Title}' message='{resumeAllMessage}'.");
 
             // A new session closed before its first message, and a saved conversation whose history is gone (FreshStart), with a
             // stand-in for Claude Code that prints what it was started with: the smoke launches no real agent. The unsaved one
@@ -2017,7 +2052,7 @@ internal sealed partial class MainWindow
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(railResume).Invoke();
             var greyedForRun = await EventuallyAsync(() => ResumingAll && !railResume.IsEnabled);
             var panelKeptByResumeAll = _panelOpen && _panel.Width > 0 && _preferences.PanelOpen == panelSavedBefore;
-            await WaitForAsync(async () => !ResumingAll && buttonHost.Panes[0].Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
+            await WaitForAsync(() => Task.FromResult(!ResumingAll && buttonHost.Panes[0].IsRunning));
             if (!panelKeptByResumeAll) throw new InvalidOperationException($"The rail's Resume all closed the panel, or changed its saved state: open={_panelOpen} width={_panel.Width} saved={_preferences.PanelOpen} before={panelSavedBefore}.");
             await SetPanelOpen(true, persist: false, animate: false);
             var briefNotice = LastNotice is { Title: "Resumed 1 session", Message: "", Brief: true, Severity: InfoBarSeverity.Informational };
@@ -2025,7 +2060,7 @@ internal sealed partial class MainWindow
             BriefNoticeHold = TimeSpan.FromSeconds(4);
             var resumeAllButton = greyedWhenNothing && litForPlaceholder && greyedForRun && buttonHost.Panes[0].IsRunning && !railResume.IsEnabled
                 && briefNotice && ReferenceEquals(_tabs.SelectedItem, shellHost.Item);
-            await buttonHost.Panes[0].Terminal!.SendFromRendererAsync("EXIT\r"); await buttonHost.Panes[0].Terminal!.StopAsync();
+            if (buttonHost.Panes[0].Terminal is { Headless: false } pagedbuttonHost) await pagedbuttonHost.SendFromRendererAsync("EXIT\r"); await buttonHost.Panes[0].Terminal!.StopAsync();
             await CloseTabAsync(buttonHost.Item);
             _tabs.SelectedItem = shellHost.Item;
             if (!resumeAllButton) throw new InvalidOperationException($"The rail's Resume all button was not greyed with nothing to resume, lit for a placeholder, and greyed for the run it started: nothing={greyedWhenNothing} lit={litForPlaceholder} run={greyedForRun} running={buttonHost.Panes[0].IsRunning} notice='{LastNotice?.Title}' message='{LastNotice?.Message}'.");
@@ -2036,10 +2071,10 @@ internal sealed partial class MainWindow
             _notice.IsOpen = false;
             LastNotice = null;
             var f5Taken = await terminal.PressKeyAsync("F5");
-            await WaitForAsync(async () => !ResumingAll && keyHost.Panes[0].Terminal is { } started && (await started.ReadScreenAsync()).Contains("READY"));
+            await WaitForAsync(() => Task.FromResult(!ResumingAll && keyHost.Panes[0].IsRunning));
             // F5 keeps the panel open as the rail button does, and its saved state with it.
             var f5ResumesAll = f5Taken && keyHost.Panes[0].IsRunning && LastNotice is { Title: "Resumed 1 session" } && _panelOpen && _preferences.PanelOpen;
-            await keyHost.Panes[0].Terminal!.SendFromRendererAsync("EXIT\r"); await keyHost.Panes[0].Terminal!.StopAsync();
+            if (keyHost.Panes[0].Terminal is { Headless: false } pagedkeyHost) await pagedkeyHost.SendFromRendererAsync("EXIT\r"); await keyHost.Panes[0].Terminal!.StopAsync();
             await CloseTabAsync(keyHost.Item);
             _tabs.SelectedItem = shellHost.Item;
             if (!f5ResumesAll) throw new InvalidOperationException($"F5 inside a live terminal did not resume all, or closed the panel: taken={f5Taken} running={keyHost.Panes[0].IsRunning} notice='{LastNotice?.Title}' panelOpen={_panelOpen} saved={_preferences.PanelOpen}.");
@@ -2058,7 +2093,8 @@ internal sealed partial class MainWindow
             _notice.IsOpen = false;
             LastNotice = null;
             var ctrlF5Taken = await terminal.PressKeyAsync("F5", ctrl: true);
-            await WaitForAsync(async () => !ResumingAll && hereHost.Panes[0].Terminal is { } started && (await started.ReadScreenAsync()).Contains("READY"));
+            // Its tab is not showing, so its terminal runs without its page (TerminalView's headless start).
+            await WaitForAsync(() => Task.FromResult(!ResumingAll && hereHost.Panes[0].IsRunning));
             var ctrlF5Parts = $"taken={ctrlF5Taken} here={hereHost.Panes[0].IsRunning} there={thereHost.Panes[0].IsRunning} split={ReferenceEquals(WorkspaceOf(hereHost), homeWorkspace)}/{ReferenceEquals(WorkspaceOf(thereHost), otherWorkspace)} stayed={ReferenceEquals(_workspace, homeWorkspace)} notice='{LastNotice?.Title}'";
             var ctrlF5Resumes = ctrlF5Taken && hereHost.Panes[0].IsRunning && !thereHost.Panes[0].IsRunning && thereHost.Panes[0].Terminal is null
                 && ReferenceEquals(WorkspaceOf(hereHost), homeWorkspace) && ReferenceEquals(WorkspaceOf(thereHost), otherWorkspace)
@@ -2069,7 +2105,11 @@ internal sealed partial class MainWindow
             await WaitForAsync(async () => thereHost.Panes[0].Terminal is { } started && (await started.ReadScreenAsync()).Contains("READY"));
             ctrlF5Parts += $" menu: resumed={thereResumed} there={thereHost.Panes[0].IsRunning} in={WorkspaceName(_workspace!)} notice='{LastNotice?.Title}'";
             var menuResumes = thereResumed && thereHost.Panes[0].IsRunning && ReferenceEquals(_workspace, otherWorkspace) && LastNotice is { Title: "Resumed 1 session" };
-            foreach (var resumed in new[] { hereHost.Panes[0], thereHost.Panes[0] }) { await resumed.Terminal!.SendFromRendererAsync("EXIT\r"); await resumed.Terminal.StopAsync(); }
+            foreach (var resumed in new[] { hereHost.Panes[0], thereHost.Panes[0] })
+            {
+                if (resumed.Terminal is { Headless: false } paged) await paged.SendFromRendererAsync("EXIT\r");
+                await resumed.Terminal!.StopAsync();
+            }
             await CloseTabAsync(thereHost.Item);
             RemoveFolder(otherFolder);
             if (homeWorkspace is not null && !ReferenceEquals(_workspace, homeWorkspace)) SwitchWorkspace(homeWorkspace);
@@ -2167,7 +2207,7 @@ internal sealed partial class MainWindow
             LastNotice = null;
             ResumeRestoredSessions();
             var launchStarted = ResumingAll && !_notice.IsOpen;
-            await WaitForAsync(async () => !ResumingAll && launchHost.Panes[0].Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
+            await WaitForAsync(() => Task.FromResult(!ResumingAll && launchHost.Panes[0].IsRunning));
             var resumeAllOnLaunch = launchStarted && launchHost.Panes[0].IsRunning && LastNotice is { Title: "Resumed 1 session", Brief: true } && ReferenceEquals(_tabs.SelectedItem, shellHost.Item)
                 && SavedPreferences(() => new AppPreferences()).ResumeAllOnLaunch;
             // Resumed in a background tab, the pane works while it draws the conversation it brought back, then settles to running:
@@ -2178,7 +2218,7 @@ internal sealed partial class MainWindow
             await WaitForAsync(() => Task.FromResult(launchHost.Presence != PaneState.Working));
             var resumeSettlesQuiet = launchHost.Presence == PaneState.Idle && ReferenceEquals(launchHost.Dot.Fill, _theme.SuccessDot) && TabStateWord(launchHost) == "Running";
             if (!resumeSettlesQuiet) throw new InvalidOperationException($"A session resumed in a background tab did not settle to running: presence={launchHost.Presence} state='{TabStateWord(launchHost)}'.");
-            await launchHost.Panes[0].Terminal!.SendFromRendererAsync("EXIT\r"); await launchHost.Panes[0].Terminal!.StopAsync();
+            if (launchHost.Panes[0].Terminal is { Headless: false } pagedlaunchHost) await pagedlaunchHost.SendFromRendererAsync("EXIT\r"); await launchHost.Panes[0].Terminal!.StopAsync();
             await CloseTabAsync(launchHost.Item);
             _tabs.SelectedItem = shellHost.Item;
             _notice.IsOpen = false;
@@ -4521,7 +4561,7 @@ internal sealed partial class MainWindow
                 sessionsGrouped, sectionsRuled, pinMarkDrawn, sessionsByFolder, newSessionFoldersListed, workspaceFolders, suggestedWorkspaces, usageLimits, statusLineKept, statusLineMs, limitsImage, contextWindow, folderEmoji, folderColors, sounds, folderExplorer, folderRowsPresented, foldersRelisted, workspaceFromFolder, updatesSection, appIconShipped, themeKeptScroll, userThemes, motionSetting, terminalOptionsApplied, cursorDrawn, copyOnSelect, terminalPaletteFixed,
                 sidebarRight, captionWidth, closeButtonHit = (long)closeButtonHit, rightImage, rightLightImage, rightShutImage,
                 tabBarBottom, tabsBottomImage, tabsBottomWindowImage, tabsBottomNoticeImage, tabsBottomLightImage, tabsBottomSplitImage, tabsBottomRightImage, fullScreen, fullScreenImage, fullScreenWindowImage, readyChime, chimesRung = ChimesRung, fontWidths,
-                findMatched, dropPastesQuotedPath, pasteFilteredAndTrimmed, multiLinePasteAsked, pasteThroughHost, splitCreated, splitRefused, splitTiled, splitSaved, paneFocusMoved, paneRenamed, paneBorder, paneBorderImages, paneBorderPreview, tabDuplicated, tabMoved, workspacesGrouped, paneDragged, movedOut, crossMoved, tabsConsolidated, resumeJoined, failedStartRecovered, backgroundStartWaited, resumeAll, resumeAllButton, noticeToasted, f5ResumesAll, keyboardHelp, resumeAllOnLaunch, hiddenWindowStart, dragRegions, dragSettledMs, dragAreas = DragAreaText(_dragRects), presenceHeuristic, presenceTitle, presenceWorkingAfterMs = workingAfter, presenceQuietForMs = quietFor, activeTabColored, panelCollapsed, panelExpanded, panelSlid, panelResized, workspacesPanel,
+                findMatched, dropPastesQuotedPath, pasteFilteredAndTrimmed, multiLinePasteAsked, pasteThroughHost, splitCreated, splitRefused, splitTiled, splitSaved, paneFocusMoved, paneRenamed, paneBorder, paneBorderImages, paneBorderPreview, tabDuplicated, tabMoved, workspacesGrouped, paneDragged, movedOut, crossMoved, tabsConsolidated, resumeJoined, failedStartRecovered, backgroundStartHeadless, resumeAll, resumeAllButton, noticeToasted, f5ResumesAll, keyboardHelp, resumeAllOnLaunch, hiddenWindowStart, dragRegions, dragSettledMs, dragAreas = DragAreaText(_dragRects), presenceHeuristic, presenceTitle, presenceWorkingAfterMs = workingAfter, presenceQuietForMs = quietFor, activeTabColored, panelCollapsed, panelExpanded, panelSlid, panelResized, workspacesPanel,
                 themesApplied, railAccentReadable, lightThemeApplied, darkThemeApplied, lightStartupApplied, gracefulExit, alwaysExitCleanly, quitDialog, windowPlacementTracked,
                 openFolderReceived, openAgentStarted, openMissingRefused, identitySkipped, explorerCommandBuilt, explorerPackageSigned, explorerMenuOwned, explorerCommandEnumerated, panelKeptByResumeAll,
                 consoleHost, consoleHostVersion = ConsoleHost.PackagedVersion, windowsPtyBuild = windowsPty.BuildNumber, zeroWidth, cursorRowsAgree, queryAnswersHidden,
@@ -4683,9 +4723,11 @@ internal sealed partial class MainWindow
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "OpenClipboard", SetLastError = true)] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool SmokeOpenClipboard(nint owner);
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "CloseClipboard")] [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)] private static extern bool SmokeCloseClipboard();
 
-    private static async Task<bool> EventuallyAsync(Func<bool> condition)
+    private static Task<bool> EventuallyAsync(Func<bool> condition) => EventuallyAsync(condition, 3000);
+
+    private static async Task<bool> EventuallyAsync(Func<bool> condition, int budget)
     {
-        for (var waited = 0; waited < 3000; waited += 75) { if (condition()) return true; await Task.Delay(75); }
+        for (var waited = 0; waited < budget; waited += 75) { if (condition()) return true; await Task.Delay(75); }
         return condition();
     }
 

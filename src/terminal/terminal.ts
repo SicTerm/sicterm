@@ -707,6 +707,10 @@ bridge?.addEventListener('message', event => {
     // (TerminalView's output credits), so a flood cannot queue seconds of writes ahead of a Ctrl+C.
     terminal.write(decodeBase64(message.data), () => post({ type: 'output-ack' }));
     noteActivity();
+  } else if (message.type === 'measure') {
+    // A view made ahead of need has joined a pane: the host asks for the grid there before its program starts.
+    fit.fit();
+    post({ type: 'resize', columns: terminal.cols, rows: terminal.rows });
   } else if (message.type === 'focus') {
     terminal.focus();
   } else if (message.type === 'settings') {

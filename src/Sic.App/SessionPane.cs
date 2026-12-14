@@ -845,7 +845,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// that fails before its process runs takes its empty terminal away again and puts back the saved conversation, with
     /// what went wrong and the button to try again.
     /// </summary>
-    internal async Task StartAsync(TerminalLaunchRequest request, StartRequest origin, Func<bool>? mayStart = null)
+    internal async Task StartAsync(TerminalLaunchRequest request, StartRequest origin, Func<bool>? mayStart = null, (int Columns, int Rows)? headless = null, Func<TerminalView?>? takeSpare = null)
     {
         if (IsRunning || _starting)
             throw new PaneStartedException(CurrentStart ?? new StartRequest("an earlier start", DateTimeOffset.UtcNow), IsRunning, Terminal?.ProcessId, Terminal?.ProcessStartedAt);
@@ -869,7 +869,10 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
                 // The old terminal's teardown can take seconds; the pane may have been closed, or its start called off, meanwhile.
                 if (_disposed || Closing || mayStart?.Invoke() == false) throw new OperationCanceledException("The pane closed before its terminal started.");
             }
-            var view = Terminal = new TerminalView(_browserDirectory)
+            // A view made ahead of need (TerminalViewPool) when one is ready, for a pane that is not on a card; its own parts are set here.
+            var spare = OnCard ? null : takeSpare?.Invoke();
+            if (spare is not null) { spare.Neighbors = _neighbors; spare.FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt"; spare.ProgramOpensLinks = Descriptor.AgentId == "claude"; }
+            var view = Terminal = spare ?? new TerminalView(_browserDirectory)
             {
                 Neighbors = _neighbors, FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt", PetImages = _preferences.PetImages,
                 FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, Card = OnCard, ProgramOpensLinks = Descriptor.AgentId == "claude",
@@ -924,7 +927,13 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             SetStatus(PaneStatus.Starting, "Starting");
             // A cancellation means the pane is being closed, or its close was decided while the page loaded: there is nothing
             // to put back, and the close disposes the unstarted terminal.
-            try { await view.StartAsync(request, mayStart); await ApplyAppearanceAsync(); }
+            try
+            {
+                await view.StartAsync(request, mayStart, headless);
+                // Started before its page (a tab not showing): the settings reach the page when it loads.
+                if (!view.Ready.IsCompleted) _ = AppearanceWhenReadyAsync(view);
+                else await ApplyAppearanceAsync();
+            }
             catch (Exception exception) when (!view.IsRunning && exception is not OperationCanceledException)
             {
                 Terminal = null; CurrentStart = null;
@@ -970,6 +979,27 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         var ended = Presence.TurnsEnded > _turnsHeard;
         _turnsHeard = Presence.TurnsEnded;
         return ended;
+    }
+
+    private async Task AppearanceWhenReadyAsync(TerminalView view)
+    {
+        try { await view.Ready; }
+        catch { return; }
+        if (!ReferenceEquals(Terminal, view) || _disposed) return;
+        try { await ApplyAppearanceAsync(); }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { if (ReferenceEquals(Terminal, view)) SetStatus(Status, "Error: " + exception.Message); }
+    }
+
+    /// <summary>
+    /// A shown terminal's cell (its area over its grid) and the pane's own room around it (header, borders), for the grid a
+    /// terminal started in a hidden tab is given (InitialGridEstimator); null while it has no measured page.
+    /// </summary>
+    internal (double CellWidth, double CellHeight, double ChromeWidth, double ChromeHeight)? Measure()
+    {
+        if (Terminal is not { } view || !view.Ready.IsCompletedSuccessfully || view.Headless) return null;
+        var (columns, rows) = view.Grid;
+        if (columns <= 0 || rows <= 0 || view.ActualWidth <= 0 || view.ActualHeight <= 0) return null;
+        return (view.ActualWidth / columns, view.ActualHeight / rows, Math.Max(0, ActualWidth - view.ActualWidth), Math.Max(0, ActualHeight - view.ActualHeight));
     }
 
     internal async Task ApplyAppearanceAsync()

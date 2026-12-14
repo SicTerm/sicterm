@@ -410,6 +410,9 @@ internal sealed class PaneCanvas : Panel
     private List<(UIElement Child, PaneRect Rect)>? _placements;
     private (double Width, double Height) _placedFor;
 
+    /// <summary>The size the tab's panes were last laid out in: the content area, which every tab shares (for a hidden tab's start, InitialGridEstimator).</summary>
+    internal (double Width, double Height) LaidOutSize => _placedFor;
+
     /// <summary>Each child with its place for this size; the arrangement is kept for the dividers' drags and for verification. The drop mark takes its area while it shows and nothing otherwise.</summary>
     private List<(UIElement Child, PaneRect Rect)> Placements(double width, double height)
     {

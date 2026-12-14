@@ -292,7 +292,7 @@ internal sealed partial class MainWindow
             // Every pane at once: a teardown waits up to ten seconds for a process that will not end, and twelve in turn would be two minutes.
             await Task.WhenAll(AllPanes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
         }
-        finally { _tray?.Dispose(); _sizeMoveWatch?.Dispose(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
+        finally { _tray?.Dispose(); _sizeMoveWatch?.Dispose(); _terminalPool?.Close(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
     }
 
     /// <summary>

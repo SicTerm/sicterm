@@ -6,10 +6,11 @@ using Microsoft.UI.Xaml.Controls;
 namespace Sic.App;
 
 /// <summary>
-/// Resume all: every placeholder in every tab of every workspace from one request. A terminal loads only while its tab is
-/// showing (TabView holds the selected tab's content alone, and a start in another tab waits for it), so the run shows each
-/// workspace that has something to start, the current one first, and each of its tabs in turn for as long as its panes take
-/// to start; it then comes back to the workspace and the tab it began on. One notice at the end says what started and what
+/// Resume all: every placeholder in every tab of every workspace from one request. Since December 13, 2026 nothing is shown
+/// for it: a pane in a tab that is not showing starts without its page (TerminalView's headless start) and its page catches
+/// up when the tab is shown, so the run starts up to <see cref="ResumeAllParallel"/> panes at a time, the current workspace
+/// and its selected tab first, and leaves the strip as it was. Until then it showed each workspace and each of its tabs in
+/// turn, for as long as its panes took to start, and came back to where it began. One notice at the end says what started and what
 /// did not, in place of a notice per pane: brief when everything started, held when anything fell short. Until November 9,
 /// 2026 it took the current workspace only, while the rail's button was lit for a placeholder in any (Chris: "resume all for
 /// all folders"). Since November 26, 2026 a run can take one workspace alone: Resume workspace tabs, on the workspace's
@@ -21,6 +22,9 @@ internal sealed partial class MainWindow
     private readonly SingleFlight<bool> _resumeAll = new();
 
     internal bool ResumingAll => _resumeAll.Running;
+
+    /// <summary>Panes a Resume all starts at once: each start's history checks and console host overlap, within what the PC takes in one go.</summary>
+    private const int ResumeAllParallel = 6;
 
     /// <summary>
     /// What a launch does with the placeholders it restored: resumes them when Settings → Resume all sessions on launch is on.
@@ -96,34 +100,28 @@ internal sealed partial class MainWindow
         var failures = new List<string>();
         var started = 0; var done = 0; var stopped = false;
         _notice.IsOpen = false;
-        foreach (var (workspace, hosts, panesOf, plan) in runs.Where(run => run.Plan.Steps.Count > 0))
+        // The variables are read once for the run; the starts that follow find them fresh (EnvironmentRefresh.ApplyIfStale).
+        await Task.Run(EnvironmentRefresh.Apply);
+        using var slots = new SemaphoreSlim(ResumeAllParallel);
+        async Task ResumeOneAsync(TabHost host, SessionPane pane)
         {
-            // A Quit decided meanwhile has asked the running agents to exit; one started now would be stopped unasked.
-            if (_closing || _exitDecided) { stopped = true; break; }
-            if (!_workspaces.Contains(workspace)) continue;
-            // The workspace takes the strip for its turn, and gets back the tab it had selected when the turn is over.
-            SwitchWorkspace(workspace, chosen: false);
-            var selected = _tabs.SelectedItem as TabViewItem;
-            foreach (var step in plan.Steps)
+            await slots.WaitAsync();
+            try
             {
-                if (_closing || _exitDecided) { stopped = true; break; }
-                var host = hosts[step.Tab];
-                var panes = step.Panes.Select(index => panesOf[step.Tab][index]).Where(host.Panes.Contains).ToList();
-                if (panes.Count == 0 || !_open.ContainsKey(host.Item) || host.Closing || _closingTabs.Contains(host.Item)) continue;
-                // A tab moved to another workspace meanwhile (or a switch made by hand) is followed there.
-                if (!_tabs.TabItems.Contains(host.Item) && WorkspaceOf(host) is { } now) SwitchWorkspace(now, chosen: false);
-                UpdateStatus($"Resuming {done + 1}{(panes.Count > 1 ? "–" + (done + panes.Count) : "")} of {requested} · {DisplayTitle(host.Saved)}");
-                if (!ReferenceEquals(_tabs.SelectedItem, host.Item)) _tabs.SelectedItem = host.Item;
-                var running = await Task.WhenAll(panes.Select(pane => ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)))));
-                started += running.Count(runs => runs);
-                done += panes.Count;
+                // A Quit decided meanwhile has asked the running agents to exit; one started now would be stopped unasked.
+                if (_closing || _exitDecided) { stopped = true; return; }
+                // A pane or tab closed during the run is passed over when its turn comes.
+                if (!host.Panes.Contains(pane) || !_open.ContainsKey(host.Item) || host.Closing || _closingTabs.Contains(host.Item)) return;
+                UpdateStatus($"Resuming {++done} of {requested} · {DisplayTitle(host.Saved)}");
+                if (await ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)))) started++;
             }
-            if (selected is not null && _open.ContainsKey(selected) && _tabs.TabItems.Contains(selected) && !ReferenceEquals(_tabs.SelectedItem, selected)) _tabs.SelectedItem = selected;
-            if (stopped) break;
+            finally { slots.Release(); }
         }
+        // In the plans' order: the current workspace's selected tab, then its other tabs, then the other workspaces'. All on
+        // the UI thread, so the counts need no lock.
+        await Task.WhenAll(runs.SelectMany(run => run.Plan.Steps.SelectMany(step => step.Panes.Select(index => (Host: run.Hosts[step.Tab], Pane: run.Panes[step.Tab][index]))))
+            .Select(item => ResumeOneAsync(item.Host, item.Pane)).ToList());
         if (_closing) return false;
-        if (home is not null && _workspaces.Contains(home)) SwitchWorkspace(home, chosen: false);
-        if (origin is not null && _open.ContainsKey(origin) && _tabs.TabItems.Contains(origin) && !ReferenceEquals(_tabs.SelectedItem, origin)) _tabs.SelectedItem = origin;
         var (title, message, trouble) = ResumeAll.Summarize(new(requested, started, failures, runs.Sum(run => run.Plan.Running), runs.Sum(run => run.Plan.Unlinked),
             runs.Sum(run => run.Plan.LeftOver), stopped, runs.Sum(run => run.Plan.AgentOff)));
         // A clean run's notice confirms what the tabs already show, so it passes; one that fell short stays until read.

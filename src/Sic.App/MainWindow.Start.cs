@@ -218,7 +218,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task StartTerminalAsync(SessionPane pane, TerminalLaunchRequest launch, StartRequest request)
     {
-        try { await pane.StartAsync(launch, request, () => !CloseDecided(pane)); }
+        try { await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane)); }
         catch (Exception exception) when (exception is not (PaneStartedException or OperationCanceledException))
         {
             var host = HostOf(pane);
@@ -228,12 +228,36 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
+    /// The grid for a pane whose tab is not showing, so its terminal starts now rather than when the tab is shown
+    /// (TerminalView.StartAsync's headless start, December 13, 2026): its share of the content area the shown tab measures, at
+    /// the cell a shown terminal measures, or the font's when none has. Null for a pane in the shown tab, which starts with its
+    /// page at the page's own measure.
+    /// </summary>
+    private (int Columns, int Rows)? HeadlessGrid(SessionPane pane)
+    {
+        if (HostOf(pane) is not { } host || ReferenceEquals(SelectedHost, host)) return null;
+        var shown = SelectedHost;
+        // Every tab has the same content area; one laid out gives it when the shown one has not been yet.
+        var laidOut = shown is { Content.LaidOutSize.Width: > 0 } ? shown : _open.Values.FirstOrDefault(item => item.Content.LaidOutSize is { Width: > 0, Height: > 0 });
+        var (areaWidth, areaHeight) = laidOut is null ? (0d, 0d) : laidOut.Content.LaidOutSize;
+        var measured = shown?.Panes.Select(item => item.Measure()).FirstOrDefault(item => item is not null);
+        (double, double)? cell = measured is { } known ? (known.CellWidth, known.CellHeight) : null;
+        // Before any tab has been laid out (a Resume all on launch) there is nothing to measure: the old default stands, and the
+        // page's own measure replaces it when the tab is shown.
+        var grid = InitialGridEstimator.ForPane(host.Content.Tree, pane.Descriptor.Id, areaWidth, areaHeight, PaneSplitter.GrabSize,
+            measured?.ChromeWidth ?? 2, measured?.ChromeHeight ?? 26, _preferences.FontSize, cell) ?? (120, 30);
+        Diagnostics.Log($"terminal: headless start at {grid.Columns}x{grid.Rows} (area {areaWidth:0}x{areaHeight:0}, cell {(cell is { } known2 ? $"{known2.Item1:0.0}x{known2.Item2:0.0}" : "font")})");
+        return grid;
+    }
+
+    /// <summary>
     /// Panes that hold a terminal or are getting one, for the running limit, counted over the current workspace's tabs since
-    /// November 7, 2026 (docs/decisions/workspaces.md). A start that waits for its tab to be shown holds no process yet, but
-    /// will, so it counts; <paramref name="except"/> is the pane asking.
+    /// November 7, 2026 (docs/decisions/workspaces.md). A start under way holds no process yet, but will, so it counts;
+    /// <paramref name="except"/> is the pane asking, counted over its own workspace's tabs, which since Resume all stopped
+    /// showing each workspace in turn (December 13, 2026) need not be the current one.
     /// </summary>
     private int LiveOrStarting(SessionPane? except = null) =>
-        StripHosts.SelectMany(host => host.Panes).Count(item => item != except && (item.IsRunning || item.Status == PaneStatus.Starting || item.Resuming));
+        (except is not null && HostOf(except) is { } asking && WorkspaceOf(asking) is { } workspace ? HostsOf(workspace) : StripHosts).SelectMany(host => host.Panes).Count(item => item != except && (item.IsRunning || item.Status == PaneStatus.Starting || item.Resuming));
 
     /// <summary>Whether the pane is gone, or its close or its tab's has begun.</summary>
     private bool Leaving(SessionPane pane) => HostOf(pane) is not { } host || host.Closing || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane);
@@ -294,7 +318,7 @@ internal sealed partial class MainWindow
             var request = agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) : await NewSessionLaunchAsync(definition!, saved);
             var launchedAt = DateTimeOffset.UtcNow;
             if (turn is not null) _hermesTurns.Launched(turn, launchedAt);
-            try { await pane.StartAsync(request, new("a new session", launchedAt), () => !CloseDecided(pane)); }
+            try { await pane.StartAsync(request, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take()); }
             // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.
             catch (OperationCanceledException) when (Leaving(pane) || CloseDecided(pane)) { return null; }
             // Nothing began, so there is no conversation to come back to: a placeholder left behind would offer a Resume that

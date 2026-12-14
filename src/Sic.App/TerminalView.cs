@@ -90,7 +90,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// The drag caption for files and folders. SIC only types their paths, but what the program does with them is its own
     /// affair: Claude Code attaches a dropped image, so an agent pane says Add to prompt where PowerShell says Paste path.
     /// </summary>
-    internal string FileDropCaption { get; init; } = "Paste path";
+    internal string FileDropCaption { get; set; } = "Paste path";
 
     /// <summary>
     /// Settings → Pet images as the view starts; a change later comes with the appearance (<see cref="ApplyAppearanceAsync"/>).
@@ -102,7 +102,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// Whether the program in the view opens a link itself when it has the mouse, as Claude Code does in its fullscreen mode:
     /// the page then leaves Ctrl+click on a link to it, which would otherwise open the link a second time (terminal.ts, openLink).
     /// </summary>
-    internal bool ProgramOpensLinks { get; init; }
+    internal bool ProgramOpensLinks { get; set; }
 
     /// <summary>
     /// The font and size the page opens with (Settings → Terminal), carried in the page's address so the terminal is built in
@@ -334,6 +334,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     _rows = message.GetProperty("rows").GetInt32();
                     _pageHidden = message.TryGetProperty("hidden", out var readyHidden) && readyHidden.ValueKind == JsonValueKind.True;
                     ResetOutputCredits();
+                    // A terminal started before its page (StartAsync's headless start) hands its output over now.
+                    if (_session is { } started && _headless is { } held) AttachHeadless(started, held);
                     _webView.Opacity = 1;
                     _ready.TrySetResult();
                     SendNeighbors();
@@ -359,7 +361,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 case "resize":
                     _columns = message.GetProperty("columns").GetInt32();
                     _rows = message.GetProperty("rows").GetInt32();
-                    if (IsRunning && _columns > 0 && _rows > 0) _session!.Resize(_columns, _rows);
+                    if (IsRunning && _columns > 0 && _rows > 0) ResizePty(_session!, _columns, _rows);
+                    _measured?.TrySetResult();
                     break;
                 case "link":
                     // Web addresses only, and none longer than the page sends (terminal.ts, MAX_LINK).
@@ -456,9 +459,13 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// since the wait can be long: a close decided meanwhile (a tab, a pane, a Quit) has already asked the running agents to
     /// exit, and one started after that would be stopped by the teardown without being asked.
     /// </summary>
-    internal async Task StartAsync(TerminalLaunchRequest request, Func<bool>? mayStart = null)
+    internal async Task StartAsync(TerminalLaunchRequest request, Func<bool>? mayStart = null, (int Columns, int Rows)? headless = null)
     {
+        if (headless is { } grid && !Ready.IsCompleted) { await StartHeadlessAsync(request, mayStart, grid); return; }
+        // A page ready before its start was asked for was made elsewhere (TerminalViewPool's spare) and measured that place.
+        var prewarmed = Ready.IsCompletedSuccessfully;
         await WaitForPageAsync();
+        if (prewarmed) await RemeasureAsync();
         // The page can report ready and the view be closed before this continuation runs; nothing may start in a closed view.
         if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
         if (IsRunning || _starting) throw new InvalidOperationException("This pane already owns a running terminal.");
@@ -479,7 +486,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         _session = session;
         // The page can have changed size while the console host started: the pseudoconsole takes the page's size now, never the
         // one it was started with.
-        if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) session.Resize(_columns, _rows);
+        _ptySize = (columns, rows);
+        if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) ResizePty(session, _columns, _rows);
         ProcessStartedAt = DateTimeOffset.UtcNow;
         SendPty(_session.Host);
         // The settings follow the start (SessionPane); this one must be in place before the first output, or with pet images
@@ -488,6 +496,97 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         _outputPump = PumpOutputAsync(_session);
         await FocusInputAsync();
     }
+
+    /// <summary>
+    /// Starts <paramref name="request"/> now, at <paramref name="grid"/>, without waiting for the page (December 13, 2026): a pane
+    /// in a tab that is not showing has no page until the tab is shown (TabView holds the selected tab's content alone), and
+    /// Resume all used to show every tab in turn to start its panes. The output pump runs at once, so the program's questions
+    /// (OSC 7501) are answered and its title, bell and status reach the tab, while its output is kept for the page
+    /// (<see cref="HeadlessOutputBuffer"/>). When the page reports ready it is told the console host, given the output, and
+    /// the pseudoconsole is resized once to the page's own measure, never to anything older (<see cref="AttachHeadless"/>).
+    /// </summary>
+    private async Task StartHeadlessAsync(TerminalLaunchRequest request, Func<bool>? mayStart, (int Columns, int Rows) grid)
+    {
+        if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
+        if (IsRunning || _starting) throw new InvalidOperationException("This pane already owns a running terminal.");
+        _starting = true;
+        ConPtySession session;
+        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); return ConPtySession.Start(request with { Columns = grid.Columns, Rows = grid.Rows }); }); }
+        finally { _starting = false; }
+        if (_disposal is not null || mayStart?.Invoke() == false)
+        {
+            await session.DisposeAsync();
+            throw new OperationCanceledException("The terminal was closed while it started.");
+        }
+        _session = session;
+        _ptySize = grid;
+        ProcessStartedAt = DateTimeOffset.UtcNow;
+        // The page may have loaded while the console host started (its tab shown meanwhile): it takes the output as a page would.
+        if (Ready.IsCompletedSuccessfully && _webView.CoreWebView2 is not null) AttachHeadless(session, null);
+        else _headless = new HeadlessOutputBuffer();
+        _outputPump = PumpOutputAsync(session);
+    }
+
+    /// <summary>
+    /// The page of a terminal started headless is ready: the console host goes to it before any output, then the output kept
+    /// meanwhile, then the pseudoconsole takes the page's grid if it was started at another. On the UI thread, as the pump's
+    /// hand-overs are, so nothing kept arrives after newer output.
+    /// </summary>
+    private void AttachHeadless(ConPtySession session, HeadlessOutputBuffer? held)
+    {
+        var core = _webView.CoreWebView2;
+        SendPty(session.Host);
+        core.PostWebMessageAsJson(_petImages ? """{"type":"pet-images","on":true}""" : """{"type":"pet-images","on":false}""");
+        if (held is not null)
+        {
+            var (chunks, dropped) = held.Drain();
+            foreach (var chunk in chunks) core.PostWebMessageAsJson(chunk);
+            if (dropped > 0) Diagnostics.Log($"terminal: {dropped} characters of output kept before the page loaded were let go (process {session.ProcessId})");
+            HeadlessFlushed = chunks.Count;
+        }
+        _headless = null;
+        if (!session.Completion.IsCompleted && _columns > 0 && _rows > 0 && (_columns, _rows) != _ptySize) ResizePty(session, _columns, _rows);
+    }
+
+    // Set while a spare's start waits for its page to measure the pane it has joined (RemeasureAsync).
+    private TaskCompletionSource? _measured;
+
+    /// <summary>
+    /// The grid of the pane a spare view has joined, before its program starts there: the page's own report once the pane's
+    /// size reaches it, waited for briefly, then asked for. The pseudoconsole never starts at the collapsed corner's measure.
+    /// </summary>
+    private async Task RemeasureAsync()
+    {
+        var measured = _measured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            if (await Task.WhenAny(measured.Task, Task.Delay(TimeSpan.FromSeconds(1))) == measured.Task) return;
+            measured = _measured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _webView.CoreWebView2.PostWebMessageAsJson("""{"type":"measure"}""");
+            if (await Task.WhenAny(measured.Task, Task.Delay(TimeSpan.FromSeconds(1))) != measured.Task) Diagnostics.Log("terminal: a spare's page did not measure its pane; it starts at " + _columns + "x" + _rows);
+        }
+        finally { _measured = null; }
+    }
+
+    private void ResizePty(ConPtySession session, int columns, int rows)
+    {
+        session.Resize(columns, rows);
+        _ptySize = (columns, rows);
+    }
+
+    // Output kept for a page not loaded yet (StartHeadlessAsync); null once the page has it, and for a terminal started with its page.
+    private volatile HeadlessOutputBuffer? _headless;
+    private (int Columns, int Rows) _ptySize;
+
+    /// <summary>Whether the terminal runs without its page yet: started headless, its tab not shown since.</summary>
+    internal bool Headless => _headless is not null;
+    /// <summary>Verification: characters of output kept for the page while it has not loaded.</summary>
+    internal long HeadlessHeld => _headless?.Length ?? 0;
+    /// <summary>The grid the pseudoconsole was last given, and the page's own; for verification.</summary>
+    internal (int Columns, int Rows) PtySize => _ptySize;
+    internal (int Columns, int Rows) Grid => (_columns, _rows);
+    /// <summary>Verification: how many kept messages the page was given when it loaded.</summary>
+    internal int HeadlessFlushed { get; private set; }
 
     /// <summary>The console host the terminal's pseudoconsole runs in (<see cref="ConsoleHost"/>), null before it starts.</summary>
     internal string? PseudoconsoleHost => _session?.Host;
@@ -577,7 +676,14 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
                 await DispatchAsync(() =>
                 {
-                    if (_webView.CoreWebView2 is { } core) foreach (var message in batch) core.PostWebMessageAsJson(message);
+                    if (_headless is { } held)
+                    {
+                        foreach (var message in batch) held.Add(message);
+                        // The page reports output as activity once it writes it (terminal.ts, noteActivity); with no page yet the
+                        // host does, so a tab not shown still says its agent works.
+                        if (outputs > 0 && !_disposed) Activity?.Invoke(TimeSpan.Zero);
+                    }
+                    else if (_webView.CoreWebView2 is { } core) foreach (var message in batch) core.PostWebMessageAsJson(message);
                     else if (batch.Length > 0 && !droppedLogged && _disposal is null)
                     {
                         droppedLogged = true;
@@ -626,6 +732,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     private async Task TakeOutputCreditsAsync(int count)
     {
         var deadline = System.Diagnostics.Stopwatch.GetTimestamp();
+        // Output kept for a page not loaded yet is not the page's to acknowledge.
+        if (_headless is not null) return;
         while (!_pageHidden && !_disposed && Volatile.Read(ref _outputInFlight) >= OutputCredits)
         {
             var left = OutputCreditWait - System.Diagnostics.Stopwatch.GetElapsedTime(deadline);

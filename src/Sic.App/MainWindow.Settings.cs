@@ -763,6 +763,8 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task ApplyAppearanceToAllAsync()
     {
+        // The spare view opened with the settings before this change.
+        _terminalPool?.Invalidate();
         foreach (var pane in AllPanes.ToArray())
         {
             try { await pane.ApplyAppearanceAsync(); }
