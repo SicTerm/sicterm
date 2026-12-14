@@ -2243,9 +2243,28 @@ internal sealed partial class MainWindow
             // under an idle title. Blocked is Needs you, in the danger hue, blinking out of view and steady in view, where the pane
             // header says it too. Done is an unseen result in Your turn's hue, seen at once in view and otherwise until a look;
             // error is Failed in the danger hue, cleared by a look as well. Clear hands the pane back to its titles.
+            // Read by the host from the output (TerminalOscScanner), each report once, a hidden tab's at once although its page may
+            // run late, and a program's query answered by the host. The answer lands in the fixture's input as a line of its own,
+            // which a lone Enter ends and the fixture ignores.
             _tabs.SelectedItem = presenceHost.Item;
+            var reportsHeard = 0;
+            var answersSent = 0;
+            void CountReport(string body) => reportsHeard++;
+            void CountAnswer(string sent) { if (sent == TerminalOscScanner.ProgramStatusQueryResponse) answersSent++; }
+            agentTerminal.StatusReported += CountReport;
+            agentTerminal.Input += CountAnswer;
+            await agentTerminal.SendFromRendererAsync("STATUS:?\r");
+            var queryAnswered = await EventuallyAsync(() => answersSent == 1);
+            await agentTerminal.SendFromRendererAsync("\r");
+            var hiddenReport = System.Diagnostics.Stopwatch.StartNew();
             await agentTerminal.SendFromRendererAsync("STATUS:state=working:app=fixture\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working));
+            var hiddenReportMs = hiddenReport.ElapsedMilliseconds;
+            await Task.Delay(300);
+            agentTerminal.StatusReported -= CountReport;
+            agentTerminal.Input -= CountAnswer;
+            if (!queryAnswered || answersSent != 1 || reportsHeard != 1 || hiddenReportMs >= 1000)
+                throw new InvalidOperationException($"OSC 7501 was not read by the host once and at once: query answered={queryAnswered} answers={answersSent} reports={reportsHeard} hidden tab's report in {hiddenReportMs} ms.");
             await agentTerminal.SendFromRendererAsync("TITLE:\\u2733 Fixture turn\r");
             await Task.Delay(PresenceTracker.QuietAfter + TimeSpan.FromMilliseconds(600));
             var reportHoldsWorking = claudeHost.Presence == PaneState.Working && SpinnerShown(claudeHost) && agentPane.Presence.Reporting;

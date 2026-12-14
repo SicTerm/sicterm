@@ -64,4 +64,11 @@ public sealed class ProgramStatusTests
     [InlineData("state=idle:averyveryverylongkeyname=1")]
     [InlineData("state=idle:msg=SGVsbG8gd29ybGQ=:title=UmV2aWV3")]
     public void UnknownAndMalformedPairsAreSkippedAndFreeTextIsNotRead(string body) => Assert.Equal(new ProgramStatus(ProgramState.Idle), ProgramStatus.Parse(body));
+
+    // Antigravity CLI 1.5.30's reports, as seen on December 13, 2026: its name, and a base64 message with its padding.
+    [Theory]
+    [InlineData("state=working:app=antigravity", ProgramState.Working)]
+    [InlineData("state=done:app=antigravity:msg=VGhlIGNoYW5nZSBpcyBpbi4=", ProgramState.Done)]
+    [InlineData("state=idle:app=antigravity:msg=Pz8+Lw==", ProgramState.Idle)]
+    public void AntigravitysReportsAreRead(string body, ProgramState state) => Assert.Equal(new ProgramStatus(state, App: "antigravity"), ProgramStatus.Parse(body));
 }

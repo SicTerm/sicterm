@@ -280,8 +280,8 @@ matchScreen();
 const images = new KittyImages(terminal, post);
 terminal.onData(data => post({ type: 'input', data }));
 terminal.onResize(({ cols, rows }) => post({ type: 'resize', columns: cols, rows }));
-terminal.onBell(() => post({ type: 'bell' }));
-terminal.onTitleChange(title => post({ type: 'title', title: title.slice(0, 200) }));
+// The bell and the title are read by the host from the output before it gets here (TerminalOscScanner), so a hidden tab's
+// are not late; the page reports neither.
 search.onDidChangeResults(({ resultIndex, resultCount }) => post({ type: 'search-results', index: resultIndex, count: resultCount }));
 
 // Output tells the host the agent may be working (docs/decisions/agent-presence.md); throttled so a burst posts once. Output
@@ -443,17 +443,10 @@ window.addEventListener('mousedown', event => { if (event.button === 0) programC
 
 // A program's own state (OSC 7501, the Program Status Protocol: "ESC ] 7501 ; key=value:key=value ST"), which Claude Code,
 // Codex and OpenCode report, working, blocked, done, idle or error, in place of the titles and the output the host otherwise
-// judges them by (docs/decisions/program-status.md). The body goes to the host as it came, within the protocol's limit, and the
-// host reads and checks it (ProgramStatus.Parse); nothing in it is shown as text. A program may first ask whether the terminal
-// listens ("?") and report only when answered, as Claude Code does: the answer is the same body back, through the input channel,
-// which the host tells from typing by its ESC. Answered for every pane, so an agent started by hand in a PowerShell pane is
-// heard too. Claude Code, once answered, leaves its status glyph off its title, so the answer and the reading go together.
-const PROGRAM_STATUS_LIMIT = 4096;
-terminal.parser.registerOscHandler(7501, data => {
-  if (data === '?') post({ type: 'input', data: '\u001b]7501;?\u001b\\' });
-  else if (data.length > 0 && data.length <= PROGRAM_STATUS_LIMIT) post({ type: 'program-status', body: data });
-  return true;
-});
+// judges them by (docs/decisions/program-status.md). The host reads the reports, and answers a program's query ("?"), from the
+// output before it reaches the page (TerminalOscScanner), so a hidden tab's are neither late nor lost; here they are only taken
+// so nothing of them is drawn.
+terminal.parser.registerOscHandler(7501, () => true);
 
 // Every paste goes through the host, which takes control characters out as Windows Terminal does and, in a PowerShell pane,
 // asks before sending several lines (docs/decisions/clipboard.md). A paste the browser makes itself would reach xterm, which

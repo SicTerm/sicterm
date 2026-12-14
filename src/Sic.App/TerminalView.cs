@@ -54,11 +54,14 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal event Action<int>? Exited;
     /// <summary>The terminal showed output, the latest that long ago: the page posts at most one report a burst, at its start and once at its end.</summary>
     internal event Action<TimeSpan>? Activity;
+    // The bell, the title and the program's own reports are read from the output here, as it leaves the pseudoconsole
+    // (TerminalOscScanner), not by the page: a hidden tab's page runs late, and a program asking whether the terminal reads
+    // OSC 7501 waits for the answer. Raised on the UI thread, once each, after the output that carried them is handed over.
     internal event Action? Bell;
     internal event Action<string>? TitleChanged;
     /// <summary>The program reported its state over OSC 7501 (docs/decisions/program-status.md): the report's body as sent, for <see cref="Sic.Core.Agents.ProgramStatus.Parse"/>.</summary>
     internal event Action<string>? StatusReported;
-    /// <summary>What the page sends the process: keystrokes and pastes, and xterm's own answers to the process's queries.</summary>
+    /// <summary>What the terminal sends the process: keystrokes and pastes, xterm's own answers to the process's queries, and the host's answer to an OSC 7501 query.</summary>
     internal event Action<string>? Input;
     internal event Action<TerminalContextMenuRequest>? ContextMenuRequested;
     internal event Action<string, string?>? Shortcut;
@@ -354,11 +357,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 case "activity":
                     Activity?.Invoke(TimeSpan.FromMilliseconds(message.TryGetProperty("age", out var age) && age.TryGetDouble(out var ago) ? Math.Max(0, ago) : 0));
                     break;
-                case "bell": Bell?.Invoke(); break;
-                case "title": TitleChanged?.Invoke(message.GetProperty("title").GetString() ?? ""); break;
-                case "program-status":
-                    if (message.GetProperty("body").GetString() is { Length: > 0 and <= Sic.Core.Agents.ProgramStatus.BodyLimit } body) StatusReported?.Invoke(body);
-                    break;
                 case "contextmenu":
                     ContextMenuRequested?.Invoke(new TerminalContextMenuRequest(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble(),
                         message.TryGetProperty("hasSelection", out var selected) && selected.ValueKind == JsonValueKind.True,
@@ -501,6 +499,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             messages.Add(OutputMessage(text.WrittenMemory));
             text.ResetWrittenCount();
         }
+        // The bell, titles and OSC 7501 (see Bell above), read without changing the stream; the page no longer reports them.
+        var scanner = new TerminalOscScanner();
+        var found = new List<TerminalOscEvent>();
         var droppedLogged = false;
         try
         {
@@ -511,6 +512,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 while (taken < OutputBatchLimit && output.TryRead(out var chunk))
                 {
                     taken += chunk.Length;
+                    scanner.Scan(chunk, found);
                     var bytes = chunk;
                     if (_petImages) graphics ??= new KittyGraphicsSplitter();
                     if (graphics is not null)
@@ -525,7 +527,19 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     if (bytes.Length > 0) text.Write(bytes);
                 }
                 FlushText();
-                if (messages.Count == 0) continue;
+                // A program asking whether the terminal reads OSC 7501 (Claude Code, Antigravity) reports only once answered: the
+                // same body back, written here at once rather than by a page that may be hidden and throttled.
+                var asked = false;
+                foreach (var item in found)
+                    if (item.Kind == TerminalOscEventKind.ProgramStatusQuery)
+                    {
+                        // A program that asked and ended at once has no input left to answer into.
+                        try { await session.WriteInputAsync(TerminalOscScanner.ProgramStatusQueryResponse).ConfigureAwait(false); asked = true; }
+                        catch (Exception exception) when (exception is ObjectDisposedException or IOException) { }
+                    }
+                var events = found.Count == 0 ? Array.Empty<TerminalOscEvent>() : found.Where(item => item.Kind != TerminalOscEventKind.ProgramStatusQuery).ToArray();
+                found.Clear();
+                if (messages.Count == 0 && events.Length == 0 && !asked) continue;
                 var batch = messages.ToArray();
                 messages.Clear();
                 // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
@@ -533,10 +547,22 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
                 await DispatchAsync(() =>
                 {
-                    if (_webView.CoreWebView2 is { } core) { foreach (var message in batch) core.PostWebMessageAsJson(message); return; }
-                    if (droppedLogged || _disposal is not null) return;
-                    droppedLogged = true;
-                    Diagnostics.Log("terminal: output dropped, the view has no browser (process " + session.ProcessId + ")");
+                    if (_webView.CoreWebView2 is { } core) foreach (var message in batch) core.PostWebMessageAsJson(message);
+                    else if (batch.Length > 0 && !droppedLogged && _disposal is null)
+                    {
+                        droppedLogged = true;
+                        Diagnostics.Log("terminal: output dropped, the view has no browser (process " + session.ProcessId + ")");
+                    }
+                    if (_disposed) return;
+                    // The answer is recorded as sent, like xterm's own, so the redraw it brings is not taken for work.
+                    if (asked) Input?.Invoke(TerminalOscScanner.ProgramStatusQueryResponse);
+                    foreach (var item in events)
+                        switch (item.Kind)
+                        {
+                            case TerminalOscEventKind.Bell: Bell?.Invoke(); break;
+                            case TerminalOscEventKind.TitleChanged: TitleChanged?.Invoke(item.Value); break;
+                            case TerminalOscEventKind.ProgramStatusReport: StatusReported?.Invoke(item.Value); break;
+                        }
                 }).ConfigureAwait(false);
             }
             var exitCode = await session.Completion.ConfigureAwait(false);
