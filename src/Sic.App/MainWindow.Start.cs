@@ -111,7 +111,7 @@ internal sealed partial class MainWindow
                     SaveLayout();
                 }
             }
-            if (!Path.IsPathFullyQualified(saved.WorkingDirectory) || !Directory.Exists(saved.WorkingDirectory)) throw new DirectoryNotFoundException(FolderTrouble(saved));
+            if (!Path.IsPathFullyQualified(saved.WorkingDirectory) || !await Task.Run(() => Directory.Exists(saved.WorkingDirectory))) throw new DirectoryNotFoundException(FolderTrouble(saved));
             if (saved.AgentId == "shell")
             {
                 launching = true;
@@ -247,7 +247,7 @@ internal sealed partial class MainWindow
 
     private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null)
     {
-        if (!Path.IsPathFullyQualified(directory) || !Directory.Exists(directory)) throw new DirectoryNotFoundException("The working folder must be an existing full path.");
+        if (!Path.IsPathFullyQualified(directory) || !await Task.Run(() => Directory.Exists(directory))) throw new DirectoryNotFoundException("The working folder must be an existing full path.");
         var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId);
         if (definition is null && agentId != "shell") throw new InvalidOperationException(Theme.AgentName(agentId) + " is not set up in Settings.");
         if (!AgentOn(agentId)) throw new InvalidOperationException(Theme.AgentName(agentId) + " is off in Settings → Agents.");

@@ -205,11 +205,19 @@ internal sealed partial class MainWindow
     /// <summary>winget's absence in place of the real answer, for the smoke and a preview; null in use.</summary>
     internal bool? SetupWingetOverride { get; set; }
 
-    private bool SetupWinget => SetupWingetOverride ?? PathList.Find("winget.exe") is not null;
+    private bool SetupWinget => SetupWingetOverride ?? _setupTools.Winget;
+
+    // Whether winget and npm are on Path, as last looked up off the UI thread (<see cref="LookUpSetupToolsAsync"/>): a Path
+    // entry on a share that has gone away can hold each lookup for seconds (review of November 28, 2026, P1). Not found until looked.
+    private (bool Winget, bool Npm) _setupTools;
+
+    /// <summary>Looks winget and npm up on Path off the UI thread: with each detection, and after an install changes Path.</summary>
+    private async Task LookUpSetupToolsAsync() =>
+        _setupTools = await Task.Run(() => (PathList.Find("winget.exe") is not null, PathList.Find("npm.cmd") is not null));
 
     /// <summary>The items found by their own check rather than by agent detection: PowerShell 7, Node.js and winget.</summary>
     private static bool SetupTool(string id) => id is SetupCatalog.PowerShell or "node" or "winget";
-    private static bool SetupNpm => PathList.Find("npm.cmd") is not null;
+    private bool SetupNpm => _setupTools.Npm;
 
     /// <summary>
     /// A row: the tile, the name with whether it was found, one line under it, and at the right Install (which opens the
@@ -564,10 +572,13 @@ internal sealed partial class MainWindow
             var detect = false;
             // Node.js's installer changes the PC's Path, and winget's alias lands in a folder Path may have gained with it; SicTerm's
             // own Path follows here as well as on Windows' word.
-            if (_installs.Any(install => install.Item.Id is "node" or "winget")) EnvironmentRefresh.Apply();
+            if (_installs.Any(install => install.Item.Id is "node" or "winget")) { EnvironmentRefresh.Apply(); await LookUpSetupToolsAsync(); }
+            if (_closing) return;
             foreach (var install in _installs.ToList())
             {
                 var open = AllPanes.Contains(install.Pane);
+                // An install watched past its time is let go, found or not, so the list cannot grow with installs left open.
+                if (DateTimeOffset.UtcNow - install.Started > InstallWatch) { _installs.Remove(install); continue; }
                 install.Ticks++;
                 if (!SetupFound(install.Item))
                 {

@@ -46,10 +46,15 @@ $numbers = ($Version -split '-')[0] -split '\.'
 while ($numbers.Count -lt 4) { $numbers += '0' }
 $packageVersion = ($numbers | Select-Object -First 4) -join '.'
 
-$tools = Get-ChildItem (Join-Path $env:USERPROFILE '.nuget\packages\microsoft.windows.sdk.buildtools') -Directory | Sort-Object Name -Descending | ForEach-Object {
-    Get-ChildItem (Join-Path $_.FullName 'bin') -Directory | Sort-Object Name -Descending | Select-Object -First 1
-} | Select-Object -First 1
-if (-not $tools) { throw 'The Windows SDK build tools (Microsoft.Windows.SDK.BuildTools) are not in the NuGet cache; restore the app first.' }
+# MakeAppx from the build tools version Directory.Packages.props pins, not whichever is newest in the cache: a package anything
+# else put there would otherwise pack SicTerm's identity.
+$pinned = ([xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\Directory.Packages.props') -Raw)).Project.ItemGroup.PackageVersion |
+    Where-Object { $_.Include -eq 'Microsoft.Windows.SDK.BuildTools' } | Select-Object -ExpandProperty Version -First 1
+if (-not $pinned) { throw 'Directory.Packages.props pins no version of Microsoft.Windows.SDK.BuildTools.' }
+$cache = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget\packages' }
+$pinnedFolder = Join-Path $cache "microsoft.windows.sdk.buildtools\$pinned\bin"
+$tools = if (Test-Path -LiteralPath $pinnedFolder) { Get-ChildItem -LiteralPath $pinnedFolder -Directory | Sort-Object Name -Descending | Select-Object -First 1 }
+if (-not $tools) { throw "The Windows SDK build tools $pinned (Microsoft.Windows.SDK.BuildTools) are not in the NuGet cache; restore the app first." }
 $makeappx = Join-Path $tools.FullName 'x64\makeappx.exe'
 
 $work = Join-Path ([IO.Path]::GetTempPath()) ('sic-identity-' + [guid]::NewGuid().ToString('N'))
@@ -63,7 +68,9 @@ try {
     $arguments = $signing.Arguments + $package
     & $signing.SignTool @arguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "SignTool failed (exit code $LASTEXITCODE)." }
-    $signer = (Get-AuthenticodeSignature -LiteralPath $package).SignerCertificate
+    $signature = Get-AuthenticodeSignature -LiteralPath $package
+    if ($signature.Status -ne 'Valid') { throw "SicTerm.Identity.msix's signature is not valid: $($signature.Status) $($signature.StatusMessage)" }
+    $signer = $signature.SignerCertificate
     if ($signer.Subject -cne $Subject) { throw "SicTerm.Identity.msix was signed by '$($signer.Subject)', not '$Subject'." }
     $package
 }

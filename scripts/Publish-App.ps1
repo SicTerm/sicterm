@@ -8,7 +8,11 @@ param(
     [switch]$PassThru,
     # Leave out SicExplorerCommand.dll and SicTerm.Identity.msix (Open in SIC on Windows 11's own menu): a build on a PC without the
     # C++ tools or an Azure CLI signed in to sign. Such a copy puts the entry under Show more options instead.
-    [switch]$SkipIdentity
+    [switch]$SkipIdentity,
+    # Restore strictly from the committed lock files (RestoreLockedMode), failing on any difference: Build-Release.ps1 passes it.
+    # Not the default, since a dotnet test or a Debug build rewrites src\Sic.Core\packages.lock.json without its win-x64 section
+    # until it is checked out again, and a locked publish then refuses to restore.
+    [switch]$LockedRestore
 )
 <#
 Publishes SIC to the one place it runs from, and optionally smoke-tests that build.
@@ -63,7 +67,10 @@ if ($bundleStale) {
 
 # Always an array: an if that yields one string would make it a string, and splatting a string passes it one character at a time.
 $versionArguments = @(if ($Version) { "-p:Version=$Version" })
-dotnet publish (Join-Path $repo 'src\Sic.App\Sic.App.csproj') -c Release -r win-x64 --self-contained true -o $target @versionArguments
+# With -LockedRestore, restored from the lock files as committed: a package that resolves differently fails the publish rather
+# than shipping in a release unreviewed.
+$restoreArguments = @(if ($LockedRestore) { '-p:RestoreLockedMode=true' })
+dotnet publish (Join-Path $repo 'src\Sic.App\Sic.App.csproj') -c Release -r win-x64 --self-contained true -o $target @restoreArguments @versionArguments
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit code $LASTEXITCODE)." }
 
 if (-not $SkipIdentity) {

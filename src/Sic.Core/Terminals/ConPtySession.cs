@@ -60,7 +60,7 @@ public sealed class ConPtySession : IAsyncDisposable
         await _inputGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || Completion.IsCompleted, this);
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || _inputClosed || Completion.IsCompleted, this);
             await _input.WriteAsync(Encoding.UTF8.GetBytes(input), cancellationToken).ConfigureAwait(false);
             await _input.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -311,9 +311,16 @@ public sealed class ConPtySession : IAsyncDisposable
         }
         finally
         {
-            _input.Dispose();
+            // Under the input gate, so a write under way finishes before its stream goes: a write that has not begun finds the
+            // stream closed and is refused. A write stuck on the pipe holds the gate only so long before the stream goes anyway.
+            var held = await _inputGate.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            try { _inputClosed = true; _input.Dispose(); }
+            finally { if (held) _inputGate.Release(); }
         }
     }
+
+    // Set under the input gate as the input stream is disposed, once the process has ended.
+    private bool _inputClosed;
 
     private void CloseConsole()
     {
@@ -343,8 +350,13 @@ public sealed class ConPtySession : IAsyncDisposable
         finally
         {
             _job.Dispose();
-            _process.Dispose();
-            _discardOutput.Dispose();
+            // The reader and the exit observer use the process and the discard token until they finish; after a teardown that
+            // timed out they may still be running, and these are left to the collector rather than disposed under them.
+            if (Completion.IsCompleted && _readTask.IsCompleted)
+            {
+                _process.Dispose();
+                _discardOutput.Dispose();
+            }
         }
     }
 }

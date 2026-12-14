@@ -397,7 +397,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         actions.Children.Add(_pinButton);
         RenderPin();
         _folderButton = _theme.IconButton("", "Open the working folder in File Explorer (Ctrl+Shift+E)", 22, 11, chrome.HeaderInk);
-        _folderButton.Click += (_, _) => OpenFolder();
+        _folderButton.Click += async (_, _) => await OpenFolderAsync();
         UpdateFolderButton();
         var find = _theme.IconButton("", "Find in terminal (Ctrl+Shift+F)", 22, 11, chrome.HeaderInk);
         find.Click += (_, _) => OpenFind();
@@ -863,7 +863,12 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         };
         try
         {
-            if (Terminal is not null) await Terminal.DisposeAsync();
+            if (Terminal is not null)
+            {
+                await Terminal.DisposeAsync();
+                // The old terminal's teardown can take seconds; the pane may have been closed, or its start called off, meanwhile.
+                if (_disposed || Closing || mayStart?.Invoke() == false) throw new OperationCanceledException("The pane closed before its terminal started.");
+            }
             var view = Terminal = new TerminalView(_browserDirectory)
             {
                 Neighbors = _neighbors, FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt", PetImages = _preferences.PetImages,
@@ -880,18 +885,20 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             // is recorded too, so the redraw it may bring is not taken for work.
             view.Input += data =>
             {
+                if (!ReferenceEquals(Terminal, view)) return;
                 if (PresenceTracker.IsUserInput(data)) { Presence.Input(DateTimeOffset.UtcNow); if (!TypedInto) { TypedInto = true; RenderPin(); } }
                 else Presence.Sent(DateTimeOffset.UtcNow);
             };
             // A terminal taken away after a failed start still reports its own closing; the pane has moved on.
             view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); };
             view.Failed += exception => { if (ReferenceEquals(Terminal, view)) SetStatus(PaneStatus.Failed, "Error: " + exception.Message); };
-            view.Activity += age => Feed((tracker, now) => tracker.Output(now, age));
-            view.Bell += () => Feed((tracker, now) => tracker.Bell(now));
-            view.TitleChanged += title => Feed((tracker, now) => tracker.Title(title, now));
-            view.StatusReported += body => { if (ProgramStatus.Parse(body) is { } status) Feed((tracker, now) => tracker.Report(status, now)); };
-            view.ContextMenuRequested += ShowContextMenu;
-            view.Shortcut += HandleShortcut;
+            // Every report of a terminal the pane has since replaced is dropped: it would land on the new process's record.
+            view.Activity += age => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Output(now, age)); };
+            view.Bell += () => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Bell(now)); };
+            view.TitleChanged += title => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Title(title, now)); };
+            view.StatusReported += body => { if (ReferenceEquals(Terminal, view) && ProgramStatus.Parse(body) is { } status) Feed((tracker, now) => tracker.Report(status, now)); };
+            view.ContextMenuRequested += request => { if (ReferenceEquals(Terminal, view)) ShowContextMenu(request); };
+            view.Shortcut += (name, text) => { if (ReferenceEquals(Terminal, view)) HandleShortcut(name, text); };
             view.ProgramCopied += (text, sinceGesture) =>
             {
                 if (!ReferenceEquals(Terminal, view)) return;
@@ -908,10 +915,10 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
                 try { await PasteTextAsync(dropped); }
                 catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); }
             };
-            view.SearchResults += (index, count) => _find.SetResults(index, count);
+            view.SearchResults += (index, count) => { if (ReferenceEquals(Terminal, view)) _find.SetResults(index, count); };
             _find.SetAlternateScreen(false);
-            view.ScreenChanged += _find.SetAlternateScreen;
-            view.FindPaused += _find.SetPaused;
+            view.ScreenChanged += alternate => { if (ReferenceEquals(Terminal, view)) _find.SetAlternateScreen(alternate); };
+            view.FindPaused += () => { if (ReferenceEquals(Terminal, view)) _find.SetPaused(); };
             _viewport.Content = view; PreviewWarning = null;
             RefreshLinkButton();
             SetStatus(PaneStatus.Starting, "Starting");
@@ -1067,9 +1074,12 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     }
 
     /// <summary>Opens the working folder in File Explorer, so an agent's output files are one click away.</summary>
-    internal void OpenFolder()
+    internal async Task OpenFolderAsync()
     {
-        if (FolderToOpen is not { } folder) { SetStatus(Status, "Folder not found: " + Descriptor.WorkingDirectory); return; }
+        // Off the UI thread: a folder on a share that has gone away can hold Directory.Exists for many seconds.
+        var directory = Descriptor.WorkingDirectory;
+        var folder = directory.Length > 0 && await Task.Run(() => Directory.Exists(directory)) ? directory : null;
+        if (folder is null) { SetStatus(Status, "Folder not found: " + directory); return; }
         try { Paths.OpenInExplorer(folder); }
         catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException) { SetStatus(Status, "Error: " + exception.Message); }
     }
@@ -1130,10 +1140,19 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         menu.Items.Add(new MenuFlyoutSeparator());
         AddItem(menu, "Find…", "", true, () => { OpenFind(); return Task.CompletedTask; });
         AddItem(menu, "Clear scrollback", "", true, async () => { await terminal.ClearAsync(); await terminal.FocusInputAsync(); });
-        AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, () => { OpenFolder(); return Task.CompletedTask; }, "Ctrl+Shift+E");
+        AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, OpenFolderAsync, "Ctrl+Shift+E");
         menu.Items.Add(new MenuFlyoutSeparator());
         AddPaneItems(menu);
-        menu.Closed += async (_, _) => { if (IsRunning && Editor is null) await terminal.FocusInputAsync(); };
+        // The terminal the menu was opened over, still this pane's and running, takes the keyboard back, unless the rename editor
+        // or the find bar (Find… on this menu) has it. An event handler, so nothing it throws may reach the dispatcher.
+        menu.Closed += async (_, _) =>
+        {
+            try
+            {
+                if (ReferenceEquals(Terminal, terminal) && terminal.IsRunning && Editor is null && !_find.IsOpen) await terminal.FocusInputAsync();
+            }
+            catch (Exception exception) { Diagnostics.Log("pane menu closed: " + exception.Message); }
+        };
         menu.ShowAt(terminal, new FlyoutShowOptions { Position = new Windows.Foundation.Point(request.X, request.Y) });
     }
 
@@ -1146,7 +1165,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     {
         if (Editor is not null) return;
         var menu = new MenuFlyout();
-        AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, () => { OpenFolder(); return Task.CompletedTask; }, "Ctrl+Shift+E");
+        AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, OpenFolderAsync, "Ctrl+Shift+E");
         menu.Items.Add(new MenuFlyoutSeparator());
         AddPaneItems(menu);
         menu.ShowAt(at, position is { } point ? new FlyoutShowOptions { Position = point } : new FlyoutShowOptions());
@@ -1229,7 +1248,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         }
         // The dialog may have been open while the pane's terminal was replaced; a paste is for the terminal it was asked of.
         if (paste.Length > 0 && ReferenceEquals(Terminal, terminal)) await terminal.PasteAsync(paste);
-        await terminal.FocusInputAsync();
+        if (ReferenceEquals(Terminal, terminal)) await terminal.FocusInputAsync();
     }
 
     /// <summary>
@@ -1265,5 +1284,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         StatusChanged?.Invoke();
     }
 
-    public async ValueTask DisposeAsync() { if (Terminal is not null) await Terminal.DisposeAsync(); }
+    private bool _disposed;
+
+    public async ValueTask DisposeAsync() { _disposed = true; if (Terminal is not null) await Terminal.DisposeAsync(); }
 }

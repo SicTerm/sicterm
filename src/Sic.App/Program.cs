@@ -137,6 +137,12 @@ internal static class Program
             // The smoke holds its data folder too, so that a second SicTerm.exe --open for that folder reaches it the way one reaches a real SIC.
             if (!SingleInstance.TryAcquire(options.DataDirectory, options.Open)) { Diagnostics.Log("handed to the running SIC; exiting"); return; }
             if (!options.SmokeTest && Updates.ApplyPendingAndRestart(arguments)) { Diagnostics.Log("applying a pending update and restarting"); return; }
+            // SicTerm's own folder as the current one from here on, once the relative paths of the command line are read (Parse made
+            // them full) and a restart for an update has taken the arguments as they came: Windows looks for a program started by its
+            // bare name in the current folder first, and the folder SicTerm was started from (a download folder, a repository) could
+            // hold one of that name (security review, December 4, 2026).
+            try { Environment.CurrentDirectory = AppContext.BaseDirectory; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException) { Diagnostics.Log("current folder not changed: " + exception.Message); }
             if (options.MigrateLegacyState)
             {
                 try { StartupOptions.CopyLegacyState(options.DataDirectory); }

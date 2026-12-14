@@ -301,6 +301,8 @@ internal sealed partial class MainWindow
     private void BeginRename(TabHost host)
     {
         if (host.Editor is { } open) { open.Focus(FocusState.Programmatic); return; }
+        // Only a tab in the strip has a header to edit in; a parked one is shown first by the caller.
+        if (!_open.ContainsKey(host.Item) || !_tabs.TabItems.Contains(host.Item)) return;
         // Exactly the tab's content row, so renaming does not change the tab's height.
         var editor = InlineRename.Editor(_theme, TabLabel(host.Saved), TabContentHeight, 13, 280, "Tab name", (commit, refocus) => EndRenameAsync(host, commit, refocus));
         // Set before selecting: selecting a tab normally hands focus to its terminal, and OnTabSelected skips that while a rename is open.
@@ -337,7 +339,8 @@ internal sealed partial class MainWindow
     /// <summary>The swatch grid: eight presets in the shade the strip will show, recent custom colors, No color, and Custom….</summary>
     private void ShowColorFlyout(TabHost host)
     {
-        if (!_open.ContainsKey(host.Item)) return;
+        // Anchored to the tab in the strip: a parked tab (in another workspace) has no place on screen to anchor to.
+        if (!_open.ContainsKey(host.Item) || !_tabs.TabItems.Contains(host.Item) || host.Item.XamlRoot is null) return;
         // Towards the panes, which with the tabs at the bottom is upwards.
         var flyout = new Flyout { Placement = TabsBottom ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.BottomEdgeAlignedLeft };
         var current = TabColors.Normalize(EffectiveColor(host.Saved));

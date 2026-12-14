@@ -229,7 +229,12 @@ internal sealed partial class MainWindow
         var refresh = Theme.IconTextButton("", "Refresh history");
         refresh.Click += async (_, _) => await RefreshHistoryAsync();
         var openFolder = Theme.IconTextButton("", "Open data folder");
-        openFolder.Click += (_, _) => Paths.OpenInExplorer(_options.DataDirectory);
+        openFolder.Click += (_, _) =>
+        {
+            if (_options.SmokeTest) return;
+            try { Paths.OpenInExplorer(_options.DataDirectory); }
+            catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException) { ShowError(exception.Message); }
+        };
         dataButtons.Children.Add(refresh); dataButtons.Children.Add(openFolder);
         stack.Children.Add(dataButtons);
 
@@ -334,6 +339,7 @@ internal sealed partial class MainWindow
         try { registered = ExplorerMenuRegistration.RegisteredExecutable(); mode = ExplorerMenuRegistration.Mode(); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { problem = exception.Message; }
         var toggle = new ToggleSwitch { Header = "Open in SicTerm Explorer Context Menu", OnContent = "On", OffContent = "Off", IsOn = OwnsExplorerMenu(registered), IsEnabled = !_options.Isolated && problem is null };
+        var changing = false;
         // On and Off, with the facts that are not: where the entry is, and another copy holding it.
         void Describe(string? pointsAt, ExplorerMenuMode current) => Explain(toggle,
             pointsAt is not null ? "Points at another copy: " + pointsAt
@@ -342,6 +348,10 @@ internal sealed partial class MainWindow
         toggle.Toggled += async (_, _) =>
         {
             if (_syncingExplorerMenuSwitch) return;
+            // One change at a time: the switch rests while Windows registers or removes the entry, which can take seconds.
+            if (changing) return;
+            changing = true;
+            toggle.IsEnabled = false;
             try
             {
                 if (toggle.IsOn)
@@ -372,6 +382,7 @@ internal sealed partial class MainWindow
                 _syncingExplorerMenuSwitch = true;
                 try { toggle.IsOn = !toggle.IsOn; } finally { _syncingExplorerMenuSwitch = false; }
             }
+            finally { changing = false; toggle.IsEnabled = true; }
         };
         stack.Children.Add(toggle);
         // A disabled switch shows no tooltip, so the two reasons it can be disabled are said on the page.
@@ -578,17 +589,21 @@ internal sealed partial class MainWindow
         try
         {
             Directory.CreateDirectory(ThemesFolder);
-            var id = theme.Id + "-copy";
-            var name = theme.Name + " Copy";
+            // The id is cut before its suffix so the copy's id stays within a theme file's 64 characters (its name within 80), or the file is refused.
+            static string Within(string stem, string suffix, int limit = 64) => stem[..Math.Min(stem.Length, limit - suffix.Length)] + suffix;
+            var id = Within(theme.Id, "-copy");
+            var name = Within(theme.Name, " Copy", 80);
             for (var number = 2; ThemeCatalog.All.Any(item => item.Id == id) || File.Exists(Path.Combine(ThemesFolder, id + ThemeFiles.Extension)); number++)
             {
-                id = theme.Id + "-copy-" + number;
-                name = theme.Name + " Copy " + number;
+                id = Within(theme.Id, "-copy-" + number);
+                name = Within(theme.Name, " Copy " + number, 80);
             }
             var path = Path.Combine(ThemesFolder, id + ThemeFiles.Extension);
             File.WriteAllText(path, ThemeFiles.Write(theme with { Id = id, Name = name }));
             ReloadThemes(notify: false, apply: id);
-            NotifyBriefly("Themes", Path.GetFileName(path) + " created and applied. Edits apply on Reload.");
+            // Said applied only when the copy loaded and is the theme now; a refused file is told by the reload's own notice.
+            if (_theme.Definition.Id == id) NotifyBriefly("Themes", Path.GetFileName(path) + " created and applied. Edits apply on Reload.");
+            else ShowError(Path.GetFileName(path) + " was written but did not load. Details are in sic.log.");
             if (!_options.SmokeTest) Paths.OpenInExplorer(ThemesFolder);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)

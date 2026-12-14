@@ -51,7 +51,7 @@ internal sealed partial class MainWindow
         {
             _blinkTimer = DispatcherQueue.CreateTimer();
             _blinkTimer.Interval = StateDots.BlinkHalf;
-            _blinkTimer.Tick += (_, _) => { _blinkOffBeat = !_blinkOffBeat; ApplyBlink(); };
+            _blinkTimer.Tick += (_, _) => { if (_closing) { _blinkTimer?.Stop(); return; } _blinkOffBeat = !_blinkOffBeat; ApplyBlink(); };
         }
         if (!_blinkTimer.IsRunning) _blinkTimer.Start();
         ApplyBlink();
@@ -164,6 +164,8 @@ internal sealed partial class MainWindow
     /// <summary>Tells every pane whether it is in view (its tab selected in a window in view), and repaints what changed.</summary>
     private void RefreshInView()
     {
+        // Activation and visibility changes still arrive while the window closes, after the panes have gone.
+        if (_closing) return;
         var host = SelectedHost;
         var inView = WindowInView;
         var now = DateTimeOffset.UtcNow;

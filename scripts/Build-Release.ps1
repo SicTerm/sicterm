@@ -96,7 +96,8 @@ if ($Upload) {
 }
 
 $published = $null
-& (Join-Path $PSScriptRoot 'Publish-App.ps1') -Smoke:(-not $SkipSmoke) -ScratchRoot $ScratchRoot -Version $Version -PassThru | ForEach-Object {
+# An unsigned trial has no signing sign-in, which the identity package needs, so it is left out with the rest of the signing.
+& (Join-Path $PSScriptRoot 'Publish-App.ps1') -Smoke:(-not $SkipSmoke) -SkipIdentity:$Unsigned -LockedRestore -ScratchRoot $ScratchRoot -Version $Version -PassThru | ForEach-Object {
     if ($_ -is [pscustomobject] -and $_.PSObject.Properties.Name -contains 'PublishedTo') { $published = $_.PublishedTo } else { $_ | Out-Host }
 }
 if (-not $published) { throw 'Publish-App.ps1 did not say where it published.' }

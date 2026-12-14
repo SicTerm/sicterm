@@ -31,7 +31,7 @@ internal sealed partial class MainWindow
                 case "find-next": _activePane?.FindStep(backward: false); break;
                 case "find-previous": _activePane?.FindStep(backward: true); break;
                 case "pin-close-tab": await PinAndCloseSelectedTabAsync(); break;
-                case "open-folder": OpenChosenFolder(); break;
+                case "open-folder": await OpenChosenFolderAsync(); break;
                 case "split": await SplitAsync(SelectedHost, SelectedHost is { } splitting ? FocusedPane(splitting) : null, PaneSplit.Columns); break;
                 case "split-down": await SplitAsync(SelectedHost, SelectedHost is { } stacking ? FocusedPane(stacking) : null, PaneSplit.Rows); break;
                 case "duplicate-tab": if (SelectedHost is { } duplicating) await DuplicateAsync(FocusedPane(duplicating)); break;

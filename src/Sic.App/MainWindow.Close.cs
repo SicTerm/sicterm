@@ -279,11 +279,16 @@ internal sealed partial class MainWindow
         // A notice's slide or hold under way ends here: a continuation that reached its storyboard after the window closed
         // ended SicTerm with an access violation (October 19, 2026).
         RestNotice();
+        // The blink, the rail's slide and the full-screen pointer watch go too: each touches the window on its own clock.
+        _blinkTimer?.Stop();
+        StopRailMotion();
+        StopPanelMotion();
+        WatchSidebar(false);
         StopLimits();
         try
         {
             // The layout is written here, before the panes go, with any save still waiting its turn.
-            SaveLayout(); FlushState(); _lifetime.Cancel(); _searchCancellation?.Cancel(); _presenceTimer?.Stop(); _updateTimer?.Stop();
+            SaveLayout(); FlushState(); _lifetime.Cancel(); _searchCancellation?.Cancel(); _previewCancellation?.Cancel(); _presenceTimer?.Stop(); _updateTimer?.Stop();
             // Every pane at once: a teardown waits up to ten seconds for a process that will not end, and twelve in turn would be two minutes.
             await Task.WhenAll(AllPanes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
         }

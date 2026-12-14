@@ -325,12 +325,16 @@ internal sealed partial class MainWindow
         var key = Workspaces.NormalizeHome(folder) ?? throw new ArgumentException("A folder is needed.");
         if (WorkspaceOfFolder(key) is { } listed) return listed;
         if (Folders.Count >= Workspaces.MaxWorkspaces) throw new InvalidOperationException($"The limit is {Workspaces.MaxWorkspaces} folders.");
-        _preferences.Folders = PinnedFolders.Clean(Folders.Append(key));
+        // The tabs that will move, found and checked before anything changes, so a refusal leaves the list, the workspaces and
+        // the settings file as they were. A closing tab stays where it is, on its way out.
+        var folders = PinnedFolders.Clean(Folders.Append(key));
+        var moving = _open.Values.Where(host => !TabClosing(host) && Workspaces.RootFor(folders, Workspaces.FolderOf(host.Saved)) is { } root && PinnedFolders.Same(root, key)).ToArray();
+        if (moving.Length > Workspaces.MaxTabs) throw new InvalidOperationException($"A workspace holds up to {Workspaces.MaxTabs} tabs, and {moving.Length} are open in that folder.");
+        _preferences.Folders = folders;
         SavePreferences();
         var workspace = new Workspace { Id = Workspaces.IdFor(key), Home = key };
         _workspaces.Insert(Scratch is { } scratch ? _workspaces.IndexOf(scratch) : _workspaces.Count, workspace);
-        foreach (var host in _open.Values.Where(host => !host.Closing && ReferenceEquals(WorkspaceFor(Workspaces.FolderOf(host.Saved)), workspace) && !ReferenceEquals(WorkspaceOf(host), workspace)).ToArray())
-            MoveTabToWorkspace(host, workspace);
+        foreach (var host in moving) MoveTabToWorkspace(host, workspace);
         Diagnostics.Log("folders: added " + key + ", " + HostsOf(workspace).Count() + " tabs");
         FoldersChanged();
         return workspace;
@@ -345,7 +349,18 @@ internal sealed partial class MainWindow
     {
         if (WorkspaceOfFolder(folder) is not { } workspace) return;
         var name = WorkspaceName(workspace);
-        _preferences.Folders = Folders.Where(listed => !PinnedFolders.Same(listed, folder)).ToList();
+        // Where each tab will go, checked before anything changes: a closing tab cannot move, and no workspace may pass its tab
+        // limit, so a refusal leaves the list, the workspaces and the settings file as they were.
+        var remaining = Folders.Where(listed => !PinnedFolders.Same(listed, folder)).ToList();
+        var leaving = HostsOf(workspace).ToArray();
+        if (leaving.Any(TabClosing)) throw new InvalidOperationException("A tab of that folder is closing. The folder stays listed.");
+        foreach (var group in leaving.GroupBy(host => Workspaces.RootFor(remaining, Workspaces.FolderOf(host.Saved)) is { } root ? PinnedFolders.Normalize(root) : ""))
+        {
+            var already = group.Key.Length > 0 ? WorkspaceOfFolder(group.Key) is { } listed ? ItemsOf(listed).Count() : 0 : Scratch is { } scratch ? ItemsOf(scratch).Count() : 0;
+            if (already + group.Count() > Workspaces.MaxTabs)
+                throw new InvalidOperationException($"A workspace holds up to {Workspaces.MaxTabs} tabs; {(group.Key.Length > 0 ? Workspaces.Leaf(group.Key) : Workspaces.ScratchName)} would have {already + group.Count()}. The folder stays listed.");
+        }
+        _preferences.Folders = remaining;
         _preferences.FoldedSections = SectionFolds.Prune(_preferences.FoldedSections, Folders);
         SavePreferences();
         var hosts = HostsOf(workspace).ToArray();
@@ -419,6 +434,9 @@ internal sealed partial class MainWindow
     /// moved to its own workspace is only shown. Refused for a closing tab and past <see cref="Workspaces.MaxTabs"/> tabs.
     /// The rule's own plumbing (<see cref="PlaceTab"/>, <see cref="AddFolder"/>, <see cref="RemoveFolder"/>): nothing offers it by hand.
     /// </summary>
+    /// <summary>Whether the tab, or any pane of it, is on its way out.</summary>
+    private bool TabClosing(TabHost host) => host.Closing || _closingTabs.Contains(host.Item) || host.Panes.Any(pane => pane.Closing || _closingPanes.Contains(pane));
+
     private void MoveTabToWorkspace(TabHost host, Workspace target, int? at = null, bool follow = false)
     {
         if (!_open.ContainsKey(host.Item)) throw new InvalidOperationException("That tab is no longer open.");
@@ -1102,7 +1120,7 @@ internal sealed partial class MainWindow
         sound.Click += (_, _) => ShowFolderSoundFlyout(anchor, folder);
         menu.Items.Add(sound);
         var explorer = new MenuFlyoutItem { Text = "Open in File Explorer", Icon = new FontIcon { Glyph = ExplorerGlyph, FontFamily = Theme.Icons } };
-        explorer.Click += (_, _) => OpenInExplorer(folder);
+        explorer.Click += async (_, _) => await OpenInExplorerAsync(folder);
         menu.Items.Add(explorer);
     }
 

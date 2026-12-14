@@ -116,10 +116,20 @@ internal sealed partial class MainWindow
         ApplyZoom(host);
         var menu = new MenuFlyout();
         var rename = new MenuFlyoutItem { Text = "Rename tab", KeyboardAcceleratorTextOverride = "Ctrl+F2", Icon = new FontIcon { Glyph = "\uE8AC", FontFamily = Theme.Icons } };
-        rename.Click += (_, _) => BeginRename(host);
+        // The menu also opens on the tab's rows in the Workspaces panel, where the tab may be parked in another workspace: the
+        // strip switches to it first, since the editor and the swatches belong to the tab in the strip.
+        rename.Click += (_, _) => { ShowHost(host); BeginRename(host); };
         var color = new MenuFlyoutItem { Text = "Tab color…", Icon = new FontIcon { Glyph = "\uE790", FontFamily = Theme.Icons } };
         // Opened after the menu has closed, so the two light-dismiss popups do not fight.
-        color.Click += (_, _) => DispatcherQueue.TryEnqueue(() => ShowColorFlyout(host));
+        color.Click += (_, _) =>
+        {
+            ShowHost(host);
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                try { ShowColorFlyout(host); }
+                catch (Exception exception) { Diagnostics.Log("tab color flyout: " + exception.Message); }
+            });
+        };
         // The splits act on the tab's focused pane, the one a shortcut would split.
         MenuFlyoutItem SplitItem(PaneSplit direction)
         {
@@ -148,11 +158,16 @@ internal sealed partial class MainWindow
         resumeHere.Click += async (_, _) => await ResumeWorkspaceFromUserAsync(WorkspaceOf(host), new("Resume workspace tabs on the tab's right-click menu", DateTimeOffset.UtcNow));
         menu.Opening += (_, _) => resumeHere.IsEnabled = !ResumingAll && WorkspaceOf(host) is { } own && HasResumable(own);
         var consolidate = new MenuFlyoutItem { Text = "Consolidate tabs by folder", KeyboardAcceleratorTextOverride = "F6", Icon = new FontIcon { Glyph = ConsolidateGlyph, FontFamily = Theme.Icons } };
-        consolidate.Click += (_, _) => ConsolidateTabsFromUser();
-        menu.Opening += (_, _) => consolidate.IsEnabled = ConsolidationGroups().Count > 0;
-        // The other tabs of this workspace; another workspace's tabs are out of view and out of reach here.
+        // The tab's own workspace's tabs, shown first when the menu opened on a parked tab's row in the Workspaces panel.
+        consolidate.Click += (_, _) => { ShowHost(host); ConsolidateTabsFromUser(); };
+        menu.Opening += (_, _) => consolidate.IsEnabled = ConsolidationGroups(workspace: WorkspaceOf(host)).Count > 0;
+        // The other tabs of this tab's workspace; another workspace's tabs are out of view and out of reach here.
         var closeOthers = new MenuFlyoutItem { Text = "Close other tabs" };
-        closeOthers.Click += async (_, _) => await CloseTabsAsync(_tabs.TabItems.OfType<TabViewItem>().Where(item => item != tab && _open.ContainsKey(item)).ToArray());
+        closeOthers.Click += async (_, _) =>
+        {
+            if (WorkspaceOf(host) is not { } own) return;
+            await CloseTabsAsync(ItemsOf(own).Where(item => item != tab && _open.ContainsKey(item)).ToArray());
+        };
         // Pin: the tab goes to the top of Sessions, so a tab closed to make room in the strip is a click away: a split tab whole, as
         // a group (MainWindow.Groups.cs), a tab of one pane through its conversation. Pin tab keeps the tab open and reads Unpin tab
         // while the tab is pinned; Pin and close tab closes it too. Both are greyed for a tab of one pane with nothing saved to pin

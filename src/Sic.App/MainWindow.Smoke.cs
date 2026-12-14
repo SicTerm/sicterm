@@ -472,9 +472,11 @@ internal sealed partial class MainWindow
             ToggleFold(folderKey);
             var unfolded = _history.Items[3] is ListViewItem { Visibility: Visibility.Visible } && !_preferences.FoldedSections.Contains(folderKey);
             // A search by workspace lists its match under a section header, open whatever the whole list has folded.
+            // Waited for rather than read once: a history refresh finishing meanwhile starts a search of its own, which cancels this
+            // one before it lists anything, and lists the same query a moment later (the intermittent failure here before 0.9.66).
             _search.Text = "synthetic integration"; await SearchAsync();
-            var searchSections = _history.Items.Count == 2 && _history.Items[0] is ListViewItem { Tag: ConversationSection } && _history.Items[1] is ListViewItem { Visibility: Visibility.Visible }
-                && RowConversation(_history, 1).SessionId == SmokeSessionId;
+            var searchSections = await EventuallyAsync(() => _history.Items.Count == 2 && _history.Items[0] is ListViewItem { Tag: ConversationSection } && _history.Items[1] is ListViewItem { Visibility: Visibility.Visible }
+                && RowConversation(_history, 1).SessionId == SmokeSessionId);
             _search.Text = ""; await SearchAsync();
             await SetSortAsync(ConversationListing.Newest);
             await SetGroupingAsync(ConversationListing.ByDate);
@@ -1782,10 +1784,12 @@ internal sealed partial class MainWindow
             var conflictPane = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), conflictSaved.Title, [conflictSaved])).Panes[0];
             _notice.IsOpen = false;
             var firstStart = ResumePaneAsync(conflictPane, new("the verification's first start", DateTimeOffset.UtcNow));
-            var startingTerminal = conflictPane.Terminal;
             var heldFromRequest = conflictPane.Resuming;
             var secondStart = ResumePaneAsync(conflictPane, new("the verification's second start", DateTimeOffset.UtcNow));
             var secondWaited = !secondStart.IsCompleted;
+            // The first start's terminal, once it has one: the folder is checked off the UI thread before the terminal is made.
+            await EventuallyAsync(() => conflictPane.Terminal is not null);
+            var startingTerminal = conflictPane.Terminal;
             await Task.WhenAll(firstStart, secondStart);
             var joinNotice = _notice.IsOpen ? _notice.Message ?? "" : "";
             await WaitForAsync(async () => (await conflictPane.Terminal!.ReadScreenAsync()).Contains("READY"));
@@ -2734,10 +2738,10 @@ internal sealed partial class MainWindow
                 && LastExplorerFolder == (SelectedHost is { } chosenKeyHost ? FocusedPane(chosenKeyHost).FolderToOpen : _workspace?.Home);
             void Press(Button button) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
             LastExplorerFolder = null;
-            OpenInExplorer(data);
+            await OpenInExplorerAsync(data);
             var explorerFromCard = LastExplorerFolder == data;
             LastExplorerFolder = null;
-            OpenInExplorer(Path.Combine(data, "gone-" + Guid.NewGuid().ToString("N")));
+            await OpenInExplorerAsync(Path.Combine(data, "gone-" + Guid.NewGuid().ToString("N")));
             var explorerGoneRefused = LastExplorerFolder is null && LastNotice is { Severity: InfoBarSeverity.Error };
             _notice.IsOpen = false;
             var folderExplorer = explorerPlaced && explorerFromRow && explorerFromCard && explorerGoneRefused;

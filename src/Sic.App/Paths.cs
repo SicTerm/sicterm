@@ -7,9 +7,14 @@ internal static class Paths
     /// that does not exist. Explorer is started by its full path and not through the shell: by its bare name the shell looks in
     /// SicTerm's current folder first, where a program of that name could be waiting (security review, December 4, 2026).
     /// </summary>
-    internal static void OpenInExplorer(string folder) =>
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
-            System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe"), "\"" + folder + "\"") { UseShellExecute = false });
+    internal static void OpenInExplorer(string folder)
+    {
+        // The folder as one argument, quoted by .NET: a folder ending in a backslash (a drive root, C:\) quoted by hand ended in
+        // \", which reads as an escaped quote.
+        var start = new System.Diagnostics.ProcessStartInfo(System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe")) { UseShellExecute = false };
+        start.ArgumentList.Add(folder);
+        System.Diagnostics.Process.Start(start)?.Dispose();
+    }
 
     /// <summary>The last folder name, or the path itself for a root.</summary>
     internal static string Leaf(string? path)

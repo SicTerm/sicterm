@@ -38,9 +38,22 @@ internal sealed class Updates
 
     private static IUpdateSource Source()
     {
-        if (Origin == Repository) return new GithubSource(Repository, "", prerelease: false);
-        return Uri.TryCreate(Origin, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
+        // A plain http:// source stands as GitHub here, where nothing is fetched (the installed copy's own facts); the check refuses it.
+        if (Origin == Repository || Cleartext) return new GithubSource(Repository, "", prerelease: false);
+        return Uri.TryCreate(Origin, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps
             ? new SimpleWebSource(uri) : new SimpleFileSource(new DirectoryInfo(Origin));
+    }
+
+    /// <summary>Whether <see cref="SourceVariable"/> names a plain http:// address.</summary>
+    private static bool Cleartext => Uri.TryCreate(Origin, UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttp;
+
+    /// <summary>
+    /// Refuses a plain http:// source before anything is fetched: a release read over http could be swapped on the way, and it
+    /// runs as SicTerm. https:// and a folder are read.
+    /// </summary>
+    private static void RequireSecureSource()
+    {
+        if (Cleartext) throw new InvalidOperationException(SourceVariable + " names an http:// address. Updates are read only over https:// or from a folder.");
     }
 
     /// <summary>
@@ -49,6 +62,7 @@ internal sealed class Updates
     /// </summary>
     internal async Task<string?> CheckAsync(CancellationToken cancellation)
     {
+        RequireSecureSource();
         var manager = new UpdateManager(Source());
         var update = await manager.CheckForUpdatesAsync();
         if (update is null) return null;
@@ -78,6 +92,7 @@ internal sealed class Updates
     {
         try
         {
+            RequireSecureSource();
             var manager = new UpdateManager(Source());
             if (!manager.IsInstalled || manager.UpdatePendingRestart is not { } pending || !InstallFolder.IsWritable(InstallRoot)) return false;
             manager.ApplyUpdatesAndRestart(pending, arguments);

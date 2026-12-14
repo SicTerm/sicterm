@@ -18,10 +18,14 @@ internal sealed partial class MainWindow
 {
     internal const string ConsolidateGlyph = "";
 
-    /// <summary>The open tabs in strip order that are not closing (only those <paramref name="among"/> when given, for verification), by the folder of their first pane, in groups of two or more.</summary>
-    private IReadOnlyList<IReadOnlyList<TabHost>> ConsolidationGroups(IReadOnlyCollection<TabHost>? among = null)
+    /// <summary>
+    /// The open tabs in strip order that are not closing (only those <paramref name="among"/> when given, for verification), by
+    /// the folder of their first pane, in groups of two or more: the strip's, or <paramref name="workspace"/>'s when given.
+    /// </summary>
+    private IReadOnlyList<IReadOnlyList<TabHost>> ConsolidationGroups(IReadOnlyCollection<TabHost>? among = null, Workspace? workspace = null)
     {
-        var tabs = _tabs.TabItems.OfType<TabViewItem>().Where(item => _open.TryGetValue(item, out var host) && !host.Closing && !_closingTabs.Contains(item) && (among is null || among.Contains(host))).Select(item => _open[item]);
+        var items = workspace is null ? _tabs.TabItems.OfType<TabViewItem>() : ItemsOf(workspace);
+        var tabs = items.Where(item => _open.TryGetValue(item, out var host) && !host.Closing && !_closingTabs.Contains(item) && (among is null || among.Contains(host))).Select(item => _open[item]);
         return TabConsolidation.Groups(tabs, host => host.Panes.Count > 0 ? host.Panes[0].Descriptor.WorkingDirectory : null);
     }
 

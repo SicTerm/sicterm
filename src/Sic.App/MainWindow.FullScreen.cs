@@ -181,7 +181,10 @@ internal sealed partial class MainWindow
             if (slides) _ = SlidePanelAsync(true, animate: true);
             else
             {
-                if (_panelMotion is null) _panel.Width = _panelWidth;
+                // A hide's slide still under way (leaving full screen part-way through it) would rest the panel at nothing when
+                // it finished, after the panel was meant to be back: it stops here, and the panel takes its width.
+                StopPanelMotion();
+                _panel.Width = _panelWidth;
                 _panel.Visibility = _panelEdge.Visibility = Visibility.Visible;
             }
         }
@@ -268,7 +271,8 @@ internal sealed partial class MainWindow
         motion.Begin();
         // The compositor does not tick while the window is hidden; a slide that never completes must not leave the rail half-way.
         await Task.WhenAny(completed.Task, Task.Delay(duration + TimeSpan.FromSeconds(1)));
-        if (!ReferenceEquals(_railMotion, motion)) return;
+        // A storyboard touched after the window closed ended SicTerm with an access violation (see RestNotice).
+        if (_closing || !ReferenceEquals(_railMotion, motion)) return;
         _railMotion = null;
         motion.Stop();
         _railShift.X = _backingShift.X = target;

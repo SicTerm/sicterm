@@ -555,9 +555,10 @@ internal sealed partial class MainWindow
     /// Opens a folder of a workspace's tree, or a workspace's home, in File Explorer. A folder gone since it was listed says so, where Explorer would
     /// quietly open its default folder instead.
     /// </summary>
-    private void OpenInExplorer(string folder)
+    private async Task OpenInExplorerAsync(string folder)
     {
-        if (!Directory.Exists(folder)) { ShowError("That folder no longer exists: " + folder); return; }
+        // Off the UI thread: a folder on a share that has gone away can hold Directory.Exists for many seconds.
+        if (!await Task.Run(() => Directory.Exists(folder))) { ShowError("That folder no longer exists: " + folder); return; }
         LastExplorerFolder = folder;
         if (_options.SmokeTest) return;
         try { Paths.OpenInExplorer(folder); }
@@ -568,18 +569,18 @@ internal sealed partial class MainWindow
     /// Ctrl+Shift+E: the folder chosen in a panel (<see cref="_explorerFolder"/>), else the focused pane's working folder, else the
     /// current workspace's own folder, in File Explorer.
     /// </summary>
-    private void OpenChosenFolder()
+    private async Task OpenChosenFolderAsync()
     {
-        if (_explorerFolder is { } chosen) OpenInExplorer(chosen);
-        else if (SelectedHost is { } host) OpenPaneFolder(FocusedPane(host));
-        else if (_workspace?.Home is { } home) OpenInExplorer(home);
+        if (_explorerFolder is { } chosen) await OpenInExplorerAsync(chosen);
+        else if (SelectedHost is { } host) await OpenPaneFolderAsync(FocusedPane(host));
+        else if (_workspace?.Home is { } home) await OpenInExplorerAsync(home);
     }
 
     /// <summary>The pane's working folder in File Explorer, as its header's folder button opens it. The smoke records it instead.</summary>
-    private void OpenPaneFolder(SessionPane pane)
+    private async Task OpenPaneFolderAsync(SessionPane pane)
     {
         if (_options.SmokeTest) { LastExplorerFolder = pane.FolderToOpen; return; }
-        pane.OpenFolder();
+        await pane.OpenFolderAsync();
     }
 
     private async Task SetScopeAsync(string? folder)
@@ -639,6 +640,8 @@ internal sealed partial class MainWindow
             // The probe inherits SicTerm's variables, which may predate an install (EnvironmentRefresh).
             EnvironmentRefresh.Apply();
             var detected = await AgentDetection.ProbeAsync(_preferences.Agents);
+            await LookUpSetupToolsAsync();
+            if (_closing) return false;
             _detectionFailed = false;
             // What each command resolved to, for a PC where a tool is "detected" that was never installed.
             Diagnostics.Log("agent detection: " + string.Join("; ", detected.Select(result => result.Summary())));
@@ -648,6 +651,7 @@ internal sealed partial class MainWindow
                 _detection[result.Id] = result;
             }
             await RefreshAgentIconsAsync();
+            if (_closing) return false;
             // An undecided agent (every agent on a first run, one added since the settings were saved, one not installed until
             // now) is turned on once it is found.
             if (BuiltInAgents.Decide(_preferences.Agents, id => detected.FirstOrDefault(result => result.Id == id)?.Available) is { } decided)
@@ -674,9 +678,7 @@ internal sealed partial class MainWindow
         {
             _detecting = false;
             _detectedAt = DateTimeOffset.UtcNow;
-            RefreshAgentRows();
-            SendWelcomeContext();
-            RefreshSetupAdvice();
+            if (!_closing) { RefreshAgentRows(); SendWelcomeContext(); RefreshSetupAdvice(); }
         }
     }
 
@@ -1107,7 +1109,8 @@ internal sealed partial class MainWindow
             _previewExcerpt.Text = excerpt;
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { _previewExcerpt.Text = "Transcript unavailable: " + exception.Message; }
+        catch (Exception exception) when (!cancellation.IsCancellationRequested && !_closing) { _previewExcerpt.Text = "Transcript unavailable: " + exception.Message; }
+        catch (Exception) { }
     }
 
     /// <summary>
@@ -1239,7 +1242,7 @@ internal sealed partial class MainWindow
     private async Task<string?> PickFolderAsync(string? start = null)
     {
         var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(AppWindow.Id);
-        if (NearestFolder(start) is { } from) picker.SuggestedFolder = from;
+        if (await Task.Run(() => NearestFolder(start)) is { } from) picker.SuggestedFolder = from;
         return (await picker.PickSingleFolderAsync())?.Path;
     }
 
@@ -1258,7 +1261,7 @@ internal sealed partial class MainWindow
 
     private void Forget(TreeViewNode node)
     {
-        _folderPaths.Remove(node); _folderMarks.Remove(node);
+        _folderPaths.Remove(node); _folderMarks.Remove(node); _relists.Remove(node);
         foreach (var child in node.Children) Forget(child);
     }
 
@@ -1292,6 +1295,8 @@ internal sealed partial class MainWindow
         if (_options.SmokeTest) return;
         // The panel attaches to the control focused when the chord arrives; a moment lets the focus settle.
         await Task.Delay(80);
+        // The chord goes to whatever has the keyboard: not sent when the box lost it meanwhile, or the window is closing.
+        if (_closing || !ReferenceEquals(FocusManager.GetFocusedElement(_folderEmojiBox.XamlRoot), _folderEmojiBox)) return;
         if (!EmojiPanel.Open()) NotifyBriefly("Folder emoji", "The emoji panel did not open. Win + . opens it.");
     }
 
@@ -1448,7 +1453,7 @@ internal sealed partial class MainWindow
             menu.Items.Add(conversations);
             menu.Items.Add(new MenuFlyoutSeparator());
             var open = new MenuFlyoutItem { Text = "Open in File Explorer", Icon = new FontIcon { Glyph = ExplorerGlyph, FontFamily = Theme.Icons } };
-            open.Click += (_, _) => OpenInExplorer(path);
+            open.Click += async (_, _) => await OpenInExplorerAsync(path);
             menu.Items.Add(open);
         };
         return menu;
@@ -1470,6 +1475,9 @@ internal sealed partial class MainWindow
     /// deleted goes, without a restart. Up to October 14, 2026 a folder was listed on its first expand only, and kept that list
     /// for the rest of the run.
     /// </summary>
+    /// <summary>The number of each folder node's latest listing (<see cref="RelistFolderAsync"/>).</summary>
+    private readonly Dictionary<TreeViewNode, int> _relists = [];
+
     private void FolderExpanding(TreeView sender, TreeViewExpandingEventArgs args) => _ = RelistFolderAsync(args.Node, quiet: false);
 
     /// <summary>
@@ -1481,18 +1489,20 @@ internal sealed partial class MainWindow
     private async Task RelistFolderAsync(TreeViewNode node, bool quiet)
     {
         if (!_folderPaths.TryGetValue(node, out var path)) return;
+        // Each listing of a node numbered: one that finishes after a later one began (a slow share, expanded twice) is dropped.
+        var generation = _relists[node] = _relists.GetValueOrDefault(node) + 1;
         string[]? folders;
         try { folders = await Task.Run(() => ChildFolders(path)); }
         catch (DirectoryNotFoundException) { folders = null; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            if (quiet || !_folderPaths.ContainsKey(node)) return;
+            if (quiet || _closing || !_folderPaths.ContainsKey(node) || _relists.GetValueOrDefault(node) != generation) return;
             if (node.Children.Count == 0) node.HasUnrealizedChildren = false;
             ShowError(exception.Message);
             return;
         }
-        // The tree was emptied, its folder taken off the list, while the folder was read.
-        if (!_folderPaths.ContainsKey(node)) return;
+        // The tree was emptied, its folder taken off the list, while the folder was read; or a later listing took over; or the window closes.
+        if (_closing || !_folderPaths.ContainsKey(node) || _relists.GetValueOrDefault(node) != generation) return;
         var first = node.Children.Count == 0;
         ReconcileFolderRows(node, folders is null ? [] : folders.Take(MaxChildFolders).ToArray());
         node.HasUnrealizedChildren = false;
