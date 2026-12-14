@@ -13,7 +13,7 @@ namespace Sic.Core.Appearance;
 public static partial class TabLabels
 {
     /// <summary>The harness names as the app spells them in the titles it generates.</summary>
-    public static IReadOnlyList<string> AgentNames { get; } = ["Claude Code", "Hermes", "Codex", "OpenCode", "PowerShell"];
+    public static IReadOnlyList<string> AgentNames { get; } = ["Claude Code", "Antigravity", "Hermes", "Codex", "OpenCode", "PowerShell"];
 
     [GeneratedRegex(@"^(SIC|CommandCentral)-[a-f0-9]{32}$")]
     private static partial Regex CreationToken();

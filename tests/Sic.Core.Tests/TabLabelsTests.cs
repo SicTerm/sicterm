@@ -11,6 +11,8 @@ public sealed class TabLabelsTests
     [InlineData("Hermes · DEVBOX01", "DEVBOX01")]
     [InlineData("Codex · super-intelligent-chat", "super-intelligent-chat")]
     [InlineData("OpenCode · super-intelligent-chat", "super-intelligent-chat")]
+    [InlineData("Antigravity · sicterm", "sicterm")]
+    [InlineData("Untitled Antigravity session", "Untitled session")]
     [InlineData("PowerShell · integration check", "integration check")]
     [InlineData("Untitled Hermes session", "Untitled session")]
     public void DropsTheHarnessNameTheTileAlreadyShows(string title, string expected) =>
