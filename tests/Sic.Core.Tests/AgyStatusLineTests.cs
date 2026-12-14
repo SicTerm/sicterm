@@ -142,4 +142,72 @@ public sealed class AgyStatusLineTests : IDisposable
         Assert.Equal("gemini-4-hydrogen-low", reading.Model);
         Assert.Null(AgyContext.Read(Conversation, Path.Combine(_root, "missing.jsonl"), Now));
     }
+
+    /// <summary>What agy usage --json printed on December 13, 2026, cut to its groups and their buckets.</summary>
+    private const string Usage = """{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t83%\n","command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit and a 5-hour limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Carbon), Orchestrator (Argon)","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.8252689838409424,"reset_time":"2026-12-20T22:02:12Z"},{"id":"gemini-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.32712265849113464,"reset_time":"2026-12-14T03:02:12Z"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9955522418022156},{"id":"3p-5h","name":"Five Hour Limit Remaining","window":"5h","remaining_fraction":0.9911044239997864}]}]}}}""";
+
+    [Fact]
+    public void UsageNamesEachPoolAndListsItsModels()
+    {
+        var groups = AgyStatusLine.ParseUsage(Usage, Now)!;
+        Assert.Equal(Now, groups.ReadAt);
+        Assert.Equal(["Gemini Models", "Claude and GPT models"], groups.Groups.Select(group => group.Name));
+        Assert.Equal(["gemini"], groups.Groups[0].Pools);
+        Assert.Equal(["3p"], groups.Groups[1].Pools);
+        Assert.Equal("Claude Opus 5.5, Claude Sonnet 5.5", groups.Groups[1].Models);
+        Assert.Equal(6, groups.Groups[0].ModelNames.Count());
+        Assert.Null(AgyStatusLine.ParseUsage("""{"status":"SUCCESS","response":"text only"}""", Now));
+        Assert.Null(AgyStatusLine.ParseUsage("not json", Now));
+        // A group without buckets names nothing; one whose description lists no models keeps its name alone.
+        var odd = AgyStatusLine.ParseUsage("""{"command":{"data":{"groups":[{"name":"Empty"},{"name":"Plain","description":"Something else","buckets":[{"id":"plain-5h"}]}]}}}""", Now)!;
+        Assert.Equal(new AgyQuotaGroup("Plain", "", ["plain"]).Name, Assert.Single(odd.Groups).Name);
+        Assert.Equal("", odd.Groups[0].Models);
+        Assert.Equal("gemini", AgyQuotaGroups.PoolOfBucket("gemini-weekly"));
+        Assert.Null(AgyQuotaGroups.PoolOfBucket("gemini"));
+    }
+
+    [Fact]
+    public void TheGroupsNameThePoolsAndPickTheOneTheModelDrawsOn()
+    {
+        var groups = AgyStatusLine.ParseUsage(Usage, Now)!;
+        var gemini = UsageLimits.FromAgyStatusLine(Payload(), Now, groups)!;
+        Assert.Equal(["Gemini Models", "Claude and GPT models"], gemini.Pools!.Select(pool => pool.DisplayName));
+        Assert.Equal("Claude Opus 5.5, Claude Sonnet 5.5", gemini.Pools![1].Models);
+        Assert.Equal(gemini.Pools![0].Short, gemini.Short);
+        // A Claude model draws on the other group, which the bar then shows, though its name holds no pool's key.
+        var claude = UsageLimits.FromAgyStatusLine(Payload(model: "Claude Opus 5.5 (Thinking)"), Now, groups)!;
+        Assert.Equal("3p", claude.Pools![0].Id);
+        Assert.Equal("Claude and GPT models", claude.Pools![0].DisplayName);
+        // Without the groups: the keys' own names, Other models for 3p.
+        var plain = UsageLimits.FromAgyStatusLine(Payload(), Now)!;
+        Assert.Equal(["Gemini", "Other models"], plain.Pools!.Select(pool => pool.DisplayName));
+        Assert.Null(plain.Pools![1].Models);
+    }
+
+    [Fact]
+    public void TheGroupsAreKeptBesideTheReadingAndAskedForAgainWhenOldOrShort()
+    {
+        var data = Path.Combine(_root, "data");
+        var groups = AgyStatusLine.ParseUsage(Usage, Now)!;
+        Assert.True(AgyStatusLine.GroupsWanted(null, null, Now));
+        // Kept before any reading: the file has no reading.
+        AgyStatusLine.WriteGroups(data, groups);
+        Assert.Null(AgyStatusLine.Read(data));
+        Assert.Equal(groups.Groups.Select(group => group.Name), AgyStatusLine.ReadGroups(data)!.Groups.Select(group => group.Name));
+        // The helper keeps them as it writes the reading, which is named by them.
+        AgyStatusLine.Handle(Payload(), data, Now, Path.Combine(_root, "home"), (_, _, _) => null);
+        var read = AgyStatusLine.Read(data)!;
+        Assert.Equal(["Gemini Models", "Claude and GPT models"], read.Pools!.Select(pool => pool.DisplayName));
+        Assert.Equal(Now, AgyStatusLine.ReadGroups(data)!.ReadAt);
+        Assert.DoesNotContain(Email, File.ReadAllText(Path.Combine(ClaudeStatusLine.LimitsFolder(data), AgyStatusLine.ReadingFile)));
+        // Writing the groups again keeps the reading.
+        AgyStatusLine.WriteGroups(data, groups with { ReadAt = Now.AddHours(1) });
+        Assert.Equal(read.Short, AgyStatusLine.Read(data)!.Short);
+        Assert.False(AgyStatusLine.GroupsWanted(AgyStatusLine.ReadGroups(data), read, Now.AddHours(2)));
+        Assert.True(AgyStatusLine.GroupsWanted(AgyStatusLine.ReadGroups(data), read, Now.AddDays(1).AddHours(2)));
+        // A pool no group names asks again.
+        var gemini = groups with { Groups = [groups.Groups[0]] };
+        Assert.True(AgyStatusLine.GroupsWanted(gemini, read, Now));
+        Assert.Equal(["Gemini Models", "Other models"], gemini.Name(UsageLimits.FromAgyStatusLine(Payload(), Now)!).Pools!.Select(pool => pool.DisplayName));
+    }
 }

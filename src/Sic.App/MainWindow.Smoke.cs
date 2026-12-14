@@ -2532,6 +2532,20 @@ internal sealed partial class MainWindow
                 new Sic.Core.Limits.LimitWindow(8, limitsNow + Sic.Core.Limits.UsageLimits.SevenDays * 0.7, Sic.Core.Limits.UsageLimits.SevenDays), limitsNow);
             RenderLimits([("claude", ["claude"]), ("chatgpt", ["codex", "hermes"])]);
             var limitGroups = _limitsPanel.Children.OfType<StackPanel>().ToArray();
+            // A group is click-only: no tooltip, and the flyout its click opens says when each window resets (its words, in order).
+            List<string> FlyoutWords(StackPanel group)
+            {
+                var flyout = ShowLimitFlyout(group, (string)group.Tag);
+                var words = new List<string>();
+                void Gather(DependencyObject node)
+                {
+                    if (node is TextBlock text) words.Add(text.Text);
+                    if (node is Panel panel) foreach (var child in panel.Children) Gather(child);
+                }
+                if (flyout.Content is Panel content) Gather(content);
+                flyout.Hide();
+                return words;
+            }
             Microsoft.UI.Xaml.Media.Brush? MeterFill(StackPanel group, int window) =>
                 group.Children.OfType<StackPanel>().Skip(1).ElementAtOrDefault(window)?.Children.OfType<Grid>().FirstOrDefault()?.Children.OfType<Border>().Skip(1).FirstOrDefault()?.Background;
             var usageLimits = limitGroups.Length == 2 && _limitsPanel.Children.Count == 4
@@ -2539,17 +2553,19 @@ internal sealed partial class MainWindow
                 && limitGroups.Select(group => (group.Children[0] as StackPanel)?.Children.Count).SequenceEqual([1, 2])
                 && ReferenceEquals(MeterFill(limitGroups[0], 0), _theme.LimitOnPace) && ReferenceEquals(MeterFill(limitGroups[0], 1), _theme.LimitNear)
                 && ReferenceEquals(MeterFill(limitGroups[1], 0), _theme.LimitAhead) && ReferenceEquals(MeterFill(limitGroups[1], 1), _theme.LimitOnPace)
-                && ToolTipService.GetToolTip(limitGroups[0]) is string claudeTip && claudeTip.StartsWith("5h: Resets ", StringComparison.Ordinal) && claudeTip.Contains(Environment.NewLine + "7d: Resets ", StringComparison.Ordinal) && !claudeTip.Contains("%", StringComparison.Ordinal)
-                && ToolTipService.GetToolTip(limitGroups[1]) is string codexTip && codexTip.StartsWith("5h: Resets ", StringComparison.Ordinal) && codexTip.Contains(" @ ", StringComparison.Ordinal) && !codexTip.Contains("@ @", StringComparison.Ordinal);
+                && limitGroups.All(group => ToolTipService.GetToolTip(group) is null)
+                && FlyoutWords(limitGroups[0]) is var claudeWords && claudeWords.Count(word => word.StartsWith("Resets ", StringComparison.Ordinal)) == 2 && claudeWords.Contains("5h") && claudeWords.Contains("7d")
+                && FlyoutWords(limitGroups[1]) is var codexWords && codexWords.Any(word => word.StartsWith("Resets ", StringComparison.Ordinal) && word.Contains(" @ ", StringComparison.Ordinal)) && !codexWords.Any(word => word.Contains("@ @", StringComparison.Ordinal));
             var limitsImage = await CaptureShellAsync(Path.Combine(data, "usage-limits.png"), terminal);
-            if (!usageLimits) throw new InvalidOperationException($"The usage limits were not drawn as expected: groups={limitGroups.Length} children={_limitsPanel.Children.Count} tips=[{string.Join(" | ", limitGroups.Select(group => ToolTipService.GetToolTip(group)))}].");
+            if (!usageLimits) throw new InvalidOperationException($"The usage limits were not drawn as expected: groups={limitGroups.Length} children={_limitsPanel.Children.Count} flyouts=[{string.Join(" | ", limitGroups.Select(group => string.Join("/", FlyoutWords(group))))}].");
             // A reading kept from before this run is drawn grey, its number dimmed and never bold, until the plan is read again.
             _limitReadings["claude"] = claudeKept! with { ReadAt = _limitsSince.AddHours(-1) };
             RenderLimits([("claude", ["claude"])]);
             var earlierGroup = _limitsPanel.Children.OfType<StackPanel>().FirstOrDefault();
             var limitsEarlier = earlierGroup is not null && ReferenceEquals(MeterFill(earlierGroup, 0), _theme.LimitUnknown) && ReferenceEquals(MeterFill(earlierGroup, 1), _theme.LimitUnknown)
-                && ToolTipService.GetToolTip(earlierGroup) is string earlierTip && earlierTip.StartsWith("Last reading ", StringComparison.Ordinal) && earlierTip.Contains(Environment.NewLine + "5h: Resets ", StringComparison.Ordinal);
-            if (!limitsEarlier) throw new InvalidOperationException($"A reading from before this run was not drawn grey: tip='{(earlierGroup is null ? "none" : ToolTipService.GetToolTip(earlierGroup))}'.");
+                && FlyoutWords(earlierGroup) is var earlierWords && earlierWords.LastOrDefault() is { } readLine && readLine.StartsWith("Read ", StringComparison.Ordinal) && readLine.EndsWith(", before SicTerm started", StringComparison.Ordinal)
+                && earlierWords.Any(word => word.StartsWith("Resets ", StringComparison.Ordinal));
+            if (!limitsEarlier) throw new InvalidOperationException($"A reading from before this run was not drawn grey: flyout='{(earlierGroup is null ? "none" : string.Join("/", FlyoutWords(earlierGroup)))}'.");
             _limitReadings.Clear();
             RenderLimits();
             // The context window (docs/decisions/context-window.md): the helper kept the session's reading in its own file, and a
@@ -2667,6 +2683,10 @@ internal sealed partial class MainWindow
                 },
                 ["email"] = agyEmail, ["plan_tier"] = "fixture plan"
             });
+            // The pools' names as agy usage lists them, kept beside the reading as the window keeps them (it never asks agy here: the
+            // fixture home is not agy's own).
+            const string agyUsage = """{"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen, Gemini 4 Neon","buckets":[{"id":"gemini-weekly"},{"id":"gemini-5h"}]},{"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5, Claude Sonnet 5.5","buckets":[{"id":"3p-weekly"},{"id":"3p-5h"}]}]}}}""";
+            Sic.Core.Limits.AgyStatusLine.WriteGroups(data, Sic.Core.Limits.AgyStatusLine.ParseUsage(agyUsage, DateTimeOffset.UtcNow)!);
             await Task.Run(() => Sic.Core.Limits.AgyStatusLine.Handle(agyPayload, data, DateTimeOffset.UtcNow, agyHome, (_, _, _) => null, (agyPane.Descriptor.Id, agyTerminal.ProcessId)));
             var agyLinked = await EventuallyAsync(() => agyPane.Descriptor.SessionId == agyConversation);
             await RefreshContextAsync(agyConversation);
@@ -2679,10 +2699,11 @@ internal sealed partial class MainWindow
             var geminiGroup = _limitsPanel.Children.OfType<StackPanel>().FirstOrDefault(group => group.Tag as string == GeminiPlan);
             var agyFlyout = geminiGroup is null ? null : ShowLimitFlyout(geminiGroup, GeminiPlan);
             var flyoutRows = agyFlyout?.Content is StackPanel flyoutStack ? flyoutStack.Children.OfType<StackPanel>().Select(row => row.Children.OfType<TextBlock>().FirstOrDefault()?.Text).ToList() : [];
+            var flyoutModels = agyFlyout?.Content is StackPanel modelStack ? modelStack.Children.OfType<StackPanel>().Select(row => row.Children.OfType<TextBlock>().Skip(1).FirstOrDefault()?.Text).ToList() : [];
             agyFlyout?.Hide();
             var agyGroup = geminiGroup is not null && geminiGroup.Children.OfType<TextBlock>().Any(text => text.Text == "Gemini") && geminiGroup.Children.OfType<TextBlock>().Any(text => text.Text == "▾")
-                && ToolTipService.GetToolTip(geminiGroup) is string geminiTip && geminiTip.Contains("Other models · 5h 25%, 7d 0%", StringComparison.Ordinal)
-                && flyoutRows.SequenceEqual(["Gemini", "Other models"]);
+                && ToolTipService.GetToolTip(geminiGroup) is null
+                && flyoutRows.SequenceEqual(["Gemini Models", "Claude and GPT models"]) && flyoutModels.SequenceEqual(["Gemini 4 Hydrogen, Gemini 4 Neon", "Claude Opus 5.5, Claude Sonnet 5.5"]);
             await agyTerminal.SendFromRendererAsync("EXIT\r");
             await agyTerminal.StopAsync();
             agyPane.UpdateIdentity(agyPane.Descriptor with { SessionId = null });
@@ -2691,7 +2712,7 @@ internal sealed partial class MainWindow
             _limitReadings.Remove(GeminiPlan);
             RenderLimits();
             if (!(agyHistory && agyLinked && agyMeter && agyNoEmail && agyPlan && agyGroup))
-                throw new InvalidOperationException($"Antigravity was not read as expected: history={agyHistory} (imported={agyIndexed.Imported} title='{agyHeader?.Title}' folder='{agyHeader?.WorkingDirectory}') linked={agyLinked} meter={agyMeter} (text='{agyPane.ContextText}' model='{agyPane.ContextModelText}' words='{agyPane.ContextWords}') noEmail={agyNoEmail} plan={agyPlan} group={agyGroup} (rows={string.Join("|", flyoutRows)} tip='{(geminiGroup is null ? "none" : ToolTipService.GetToolTip(geminiGroup))}').");
+                throw new InvalidOperationException($"Antigravity was not read as expected: history={agyHistory} (imported={agyIndexed.Imported} title='{agyHeader?.Title}' folder='{agyHeader?.WorkingDirectory}') linked={agyLinked} meter={agyMeter} (text='{agyPane.ContextText}' model='{agyPane.ContextModelText}' words='{agyPane.ContextWords}') noEmail={agyNoEmail} plan={agyPlan} group={agyGroup} (rows={string.Join("|", flyoutRows)} models={string.Join("|", flyoutModels)}).");
             // An emoji for the data folder (docs/decisions/folder-emoji.md), set through the menu's code path: it shows on the workspace's
             // row and the folder's row in place of the folder glyph, and on the indicator while that workspace shows, and not on the tab or
             // the pane of the live terminal working in the folder (they lost theirs on November 8, 2026); it is saved; two characters are

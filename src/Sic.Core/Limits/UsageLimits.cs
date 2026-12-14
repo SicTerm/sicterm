@@ -22,9 +22,10 @@ public sealed record LimitWindow(double UsedPercent, DateTimeOffset ResetsAt, Ti
 /// <summary>
 /// One of the quota pools a plan reports, each with windows of its own: Antigravity's Gemini models and its other models, or a
 /// model's own week beside Claude's plan-wide windows. <see cref="Id"/> is the agent's own key and <see cref="DisplayName"/>
-/// is made from it, so a pool an agent adds or renames shows without a change to SicTerm.
+/// is made from it, so a pool an agent adds or renames shows without a change to SicTerm, or is the name the agent gives it
+/// elsewhere (<see cref="AgyQuotaGroups"/>), with <see cref="Models"/>, the models that draw on it, when it lists them.
 /// </summary>
-public sealed record QuotaPool(string Id, string DisplayName, LimitWindow? Short, LimitWindow? Long)
+public sealed record QuotaPool(string Id, string DisplayName, LimitWindow? Short, LimitWindow? Long, string? Models = null)
 {
     [JsonIgnore]
     public IEnumerable<LimitWindow> Windows => new[] { Short, Long }.OfType<LimitWindow>();
@@ -128,12 +129,13 @@ public static class UsageLimits
     /// The windows in the JSON Antigravity's agy hands its status line command (agy 1.5.30, December 13, 2026): <c>quota</c>, an
     /// object of windows keyed pool and window (<c>gemini-5h</c>, <c>gemini-weekly</c>, <c>3p-5h</c>, <c>3p-weekly</c>), each a
     /// <c>remaining_fraction</c> and, once the window is in use, a <c>reset_time</c> (ISO) and <c>reset_in_seconds</c>. Every pool
-    /// is kept in <see cref="LimitReading.Pools"/>, in the order agy gives them; the one the session's model is named after
-    /// ("Gemini 4 Hydrogen" for gemini) is shown in the bar, else the first. A window agy reports without its share is left out,
+    /// is kept in <see cref="LimitReading.Pools"/>, in the order agy gives them. The one shown in the bar is the pool whose
+    /// group in <paramref name="groups"/> lists the session's model, else the one the model is named after ("Gemini 4 Hydrogen"
+    /// for gemini), else the first; the groups name the pools. A window agy reports without its share is left out,
     /// and one not yet in use resets a whole window after the reading. Null with no window at all. Nothing else in the JSON is
     /// kept: its account's email is never read.
     /// </summary>
-    public static LimitReading? FromAgyStatusLine(string json, DateTimeOffset readAt)
+    public static LimitReading? FromAgyStatusLine(string json, DateTimeOffset readAt, AgyQuotaGroups? groups = null)
     {
         try
         {
@@ -159,9 +161,10 @@ public static class UsageLimits
             if (pools.Count == 0) return null;
             var model = root.TryGetProperty("model", out var modelElement) && modelElement.ValueKind == JsonValueKind.Object
                 && modelElement.TryGetProperty("display_name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() ?? "" : "";
-            var primary = pools.FirstOrDefault(pool => model.Contains(pool.Id, StringComparison.OrdinalIgnoreCase)) ?? pools[0];
+            var primary = groups?.PoolOf(model, pools) ?? pools.FirstOrDefault(pool => model.Contains(pool.Id, StringComparison.OrdinalIgnoreCase)) ?? pools[0];
             IReadOnlyList<QuotaPool> ordered = [primary, .. pools.Where(pool => pool != primary)];
-            return new LimitReading(primary.Short, primary.Long, readAt, ordered.Count > 1 ? ordered : null);
+            var reading = new LimitReading(primary.Short, primary.Long, readAt, ordered.Count > 1 ? ordered : null);
+            return groups?.Name(reading) ?? reading;
         }
         catch (JsonException) { return null; }
     }

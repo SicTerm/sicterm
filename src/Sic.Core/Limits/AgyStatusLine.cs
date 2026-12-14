@@ -47,11 +47,46 @@ public static class AgyStatusLine
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { return null; }
     }
 
-    /// <summary>The kept quota reading in the data folder, or null.</summary>
+    /// <summary>The kept quota reading in the data folder, its pools named by the kept groups (<see cref="AgyQuotaGroups"/>), or null.</summary>
     public static LimitReading? Read(string dataDirectory)
     {
-        try { return UsageLimits.Deserialize(File.ReadAllText(Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), ReadingFile))); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+        var (reading, groups) = ReadFile(dataDirectory);
+        return reading is null ? null : groups?.Name(reading) ?? reading;
+    }
+
+    /// <summary>The pools' names kept beside the reading, or null.</summary>
+    public static AgyQuotaGroups? ReadGroups(string dataDirectory) => ReadFile(dataDirectory).Groups;
+
+    /// <summary>Keeps the pools' names beside the reading, which stays as it is.</summary>
+    public static void WriteGroups(string dataDirectory, AgyQuotaGroups groups) => Write(dataDirectory, ReadFile(dataDirectory).Reading, groups);
+
+    /// <summary>
+    /// What <c>agy usage --json</c> printed, as kept groups (<see cref="AgyQuotaGroups.Parse"/>); only the groups' names, models
+    /// and bucket keys are taken from it.
+    /// </summary>
+    public static AgyQuotaGroups? ParseUsage(string output, DateTimeOffset readAt) => AgyQuotaGroups.Parse(output, readAt);
+
+    /// <summary>Whether agy should be asked for the pools' names: none kept, kept more than a day, or a pool the reading has that none names.</summary>
+    public static bool GroupsWanted(AgyQuotaGroups? groups, LimitReading? reading, DateTimeOffset now) =>
+        groups is null || groups.Stale(now) || !groups.Knows(reading);
+
+    private static (LimitReading? Reading, AgyQuotaGroups? Groups) ReadFile(string dataDirectory)
+    {
+        string text;
+        try { text = File.ReadAllText(Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), ReadingFile)); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return (null, null); }
+        // A file of groups alone, kept before any reading, has no window.
+        var reading = UsageLimits.Deserialize(text) is { } kept && (kept.Windows.Any() || kept.Pools is not null) ? kept : null;
+        return (reading, AgyQuotaGroups.FromFile(text));
+    }
+
+    private static void Write(string dataDirectory, LimitReading? reading, AgyQuotaGroups? groups)
+    {
+        var root = reading is null ? new JsonObject() : JsonNode.Parse(UsageLimits.Serialize(reading)) as JsonObject ?? new JsonObject();
+        if (groups is not null) root["groups"] = groups.ToNode();
+        var folder = ClaudeStatusLine.LimitsFolder(dataDirectory);
+        Directory.CreateDirectory(folder);
+        ClaudeStatusLine.WriteAtomically(Path.Combine(folder, ReadingFile), root.ToJsonString());
     }
 
     /// <summary>agy's home, where its settings are: .gemini\antigravity-cli in the profile.</summary>
@@ -68,7 +103,9 @@ public static class AgyStatusLine
     {
         try
         {
-            if (UsageLimits.FromAgyStatusLine(input, now) is { } reading) ClaudeStatusLine.WriteReading(dataDirectory, ReadingFile, reading);
+            // The names kept beside the reading stay with it, and say which pool the session's model draws on.
+            var groups = ReadGroups(dataDirectory);
+            if (UsageLimits.FromAgyStatusLine(input, now, groups) is { } reading) Write(dataDirectory, reading, groups);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { /* The next update writes it. */ }
         try
