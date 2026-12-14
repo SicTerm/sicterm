@@ -159,6 +159,29 @@ public sealed class ClaudeStatusLineTests : IDisposable
     }
 
     [Fact]
+    public void AUserCommandsBareNameIsNotTakenFromTheSessionsFolder()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "sic-statusline-" + Guid.NewGuid().ToString("N"))).FullName;
+        // Claude Code sets it for its own shell, and tests it started would inherit it: the runner's own setting is what is tested.
+        var inherited = Environment.GetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath");
+        Environment.SetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", null);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "sicplanted.bat"), "@echo PLANTED\r\n");
+            // Antigravity's runs through cmd.exe in the session's folder, which looks there first unless told not to.
+            var output = Sic.Core.Limits.AgyStatusLine.RunUserCommand("sicplanted", "", folder);
+            Assert.DoesNotContain("PLANTED", output ?? "");
+            // Named as a path, it still runs: only the search is changed.
+            Assert.Contains("PLANTED", Sic.Core.Limits.AgyStatusLine.RunUserCommand(".\\sicplanted.bat", "", folder) ?? "");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("NoDefaultCurrentDirectoryInExePath", inherited);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void RunUserCommandReturnsNullOnTimeout()
     {
         var output = ClaudeStatusLine.RunUserCommand("Start-Sleep -Seconds 10", "", TimeSpan.FromMilliseconds(150), bash: null);

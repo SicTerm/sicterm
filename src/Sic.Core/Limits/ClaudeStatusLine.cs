@@ -245,6 +245,10 @@ public static class ClaudeStatusLine
     /// <summary>Runs a status line command as <paramref name="start"/> describes it, input in and output out; null when it could not run or did not finish in time.</summary>
     internal static string? RunUserCommand(ProcessStartInfo start, string input, TimeSpan timeout)
     {
+        // The command runs in the session's folder, which may be anyone's repository: a bare name in it (node, python) is not
+        // looked for there first, by cmd.exe or by Windows starting a program, so a node.exe or node.bat left in that folder is
+        // not what runs.
+        start.Environment["NoDefaultCurrentDirectoryInExePath"] = "1";
         try
         {
             using var process = Process.Start(start);

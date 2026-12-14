@@ -34,6 +34,9 @@ public static class BuiltInAgents
             Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } data ? data : Path.Combine(userHome, ".local", "share"), "opencode"), null)
     ];
 
+    /// <summary>Whether an agent id is a word of lower-case letters and digits, as every built-in's is.</summary>
+    public static bool IsWellFormedId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 32 && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');
+
     /// <summary>Antigravity's home: .gemini\antigravity-cli in the profile, where agy keeps its settings, history.jsonl and its conversations' transcripts.</summary>
     public static string AgyHome(string userHome) => Path.Combine(userHome, ".gemini", "antigravity-cli");
 
@@ -45,7 +48,9 @@ public static class BuiltInAgents
     /// </summary>
     public static List<AgentDefinition> Merge(IEnumerable<AgentDefinition> saved, IEnumerable<AgentDefinition> builtIn)
     {
-        var kept = saved.ToList();
+        // An id goes into file names (the icon cache) and a registry command (File Explorer's menu): one from a settings file
+        // edited by hand that is not a word of lower-case letters and digits is dropped here, before either sees it.
+        var kept = saved.Where(agent => IsWellFormedId(agent.Id)).ToList();
         var builtIns = builtIn.ToList();
         var merged = builtIns.Select(agent => kept.FirstOrDefault(existing => existing.Id == agent.Id) ?? agent).ToList();
         merged.AddRange(kept.Where(existing => !builtIns.Any(agent => agent.Id == existing.Id)));

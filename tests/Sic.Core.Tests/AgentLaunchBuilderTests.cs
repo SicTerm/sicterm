@@ -13,14 +13,15 @@ public sealed class AgentLaunchBuilderTests
         var folder = Path.GetTempPath();
         var request = AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder);
         var script = Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments.Last()));
-        Assert.Contains("& 'hermes' 'chat' '--in' '" + folder + "';", script);
+        Assert.Contains("Set-Location -LiteralPath '" + folder + "';", script);
+        Assert.Contains("& 'hermes' 'chat' '--in' '.';", script);
         Assert.DoesNotContain("--continue", script);
         Assert.DoesNotContain("--create-if-missing", script);
         Assert.Equal(agent.HistoryDirectory, request.Environment!["HERMES_HOME"]);
         // A resume names its session, and nothing that would begin another.
         var id = "local-" + new string('a', 64);
         var resumed = Encoding.Unicode.GetString(Convert.FromBase64String(AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder, resumeId: id).Arguments.Last()));
-        Assert.Contains("& 'hermes' '--resume' '" + id + "' '--in' '" + folder + "';", resumed);
+        Assert.Contains("& 'hermes' '--resume' '" + id + "' '--in' '.';", resumed);
         Assert.DoesNotContain("'chat'", resumed);
     }
 
@@ -108,7 +109,7 @@ public sealed class AgentLaunchBuilderTests
         var request = AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, Path.GetTempPath(), resumeId: resumeId);
         var script = Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments.Last()));
         Assert.EndsWith("'--no-daemon'; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }", script);
-        if (resumeId is not null) Assert.Contains("'resume' '" + resumeId + "' '--cd'", script);
+        if (resumeId is not null) Assert.Contains("'resume' '" + resumeId + "' '--cd' '.'", script);
         Assert.Equal(agent.HistoryDirectory, request.Environment!["CODEX_HOME"]);
         var explicitly = AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent with { Arguments = ["--no-daemon"] }, Path.GetTempPath(), resumeId: resumeId);
         var once = Encoding.Unicode.GetString(Convert.FromBase64String(explicitly.Arguments.Last()));
@@ -215,7 +216,7 @@ public sealed class AgentLaunchBuilderTests
         {
             File.WriteAllText(Path.Combine(folder, "opencode"), "#!/bin/sh\necho SH-STARTED\n");
             File.WriteAllText(Path.Combine(folder, "opencode.cmd"),
-                "@echo off\r\nif \"%~1\"==\"--version\" (echo noise 1>&2& echo " + answer + "& exit /b 0)\r\necho CMD-STARTED %*\r\nexit /b 7\r\n");
+                "@echo off\r\nif \"%~1\"==\"--version\" (echo noise 1>&2& echo " + answer + "& exit /b 0)\r\necho CMD-STARTED %* NDC=%NoDefaultCurrentDirectoryInExePath%\r\nexit /b 7\r\n");
             File.WriteAllText(Path.Combine(folder, "opencode.ps1"),
                 "if ($args -contains '--version') { '" + answer + "'; exit 0 }\n'PS1-STARTED ' + ($args -join ' '); exit 7\n");
             var agent = new AgentDefinition("opencode", "OpenCode", "opencode", [], Path.Combine(folder, "share", "opencode"));
@@ -233,6 +234,8 @@ public sealed class AgentLaunchBuilderTests
             start.Environment["PATH"] = folder + ";" + Environment.GetEnvironmentVariable("PATH");
             // Inherited from a PowerShell 7 that started the tests, its module path points 5.1 at 7's modules.
             start.Environment.Remove("PSModulePath");
+            // Claude Code sets it for its own shell, and tests it started would inherit it: the pane's own setting is what is tested.
+            start.Environment.Remove("NoDefaultCurrentDirectoryInExePath");
             foreach (var (key, value) in request.Environment!) if (value is not null) start.Environment[key] = value;
             using var process = System.Diagnostics.Process.Start(start)!;
             var errors = process.StandardError.ReadToEndAsync();
@@ -250,6 +253,9 @@ public sealed class AgentLaunchBuilderTests
             }
             Assert.True(output.Contains(runs + "-STARTED --session ses_", StringComparison.Ordinal), "Output: " + output + "\nErrors: " + await errors);
             Assert.Contains("--standalone", output);
+            // The .cmd reached through the alias runs with the current folder off cmd.exe's search, so a node.exe planted in
+            // the session's folder is not found ahead of the real one.
+            if (runs == "CMD") Assert.Contains("NDC=1", output);
             Assert.DoesNotContain("SicTerm needs OpenCode", output);
             Assert.Equal(7, process.ExitCode);
         }
@@ -298,6 +304,19 @@ public sealed class AgentLaunchBuilderTests
         Assert.Equal(@"C:\Users\someone\.gemini\antigravity-cli", merged[0].HistoryDirectory);
         Assert.All(builtIn, agent => Assert.Null(agent.Enabled));
         Assert.Null(merged[4].Enabled);
+    }
+
+    [Theory]
+    [InlineData(@"..\..\x")]
+    [InlineData("a b --open C:\\")]
+    [InlineData("Copilot")]
+    [InlineData("")]
+    public void BuiltInAgents_MergeDropsASavedAgentWhoseIdIsNotAWord(string id)
+    {
+        var builtIn = BuiltInAgents.Create(@"C:\Users\someone", @"C:\hermes");
+        var merged = BuiltInAgents.Merge([new(id, "Other", "other", [], @"C:\other", true)], builtIn);
+        Assert.Equal(["agy", "claude", "codex", "hermes", "opencode"], merged.Select(agent => agent.Id));
+        Assert.False(BuiltInAgents.IsWellFormedId(id));
     }
 
     [Fact]

@@ -17,17 +17,19 @@ public static class AgentLaunchBuilder
         // Options SIC adds of its own, as Claude Code's --settings for the usage-limit status line (ClaudeStatusLine).
         if (extraArguments is not null) arguments.AddRange(extraArguments);
         // A new Hermes session starts untitled, so Hermes names it and records its folder, and the pane finds it by that
-        // folder and its start (HermesHistoryReader.FindCreated; docs/decisions/hermes-session-names.md).
-        if (agent.Id == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", directory]);
+        // folder and its start (HermesHistoryReader.FindCreated; docs/decisions/hermes-session-names.md). The folder is given as
+        // ".", the one the script has already changed into: a path reaching a .cmd shim through cmd.exe would split at an
+        // ampersand. Hermes resolves it to the full path before it records it (os.path.abspath), as Codex does its --cd.
+        if (agent.Id == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", "."]);
         // OpenCode's --session continues that session, or creates it under that ID when it does not exist.
         if (newSessionId is not null) arguments.AddRange([agent.Id == "opencode" ? "--session" : "--session-id", newSessionId]);
         if (resumeId is not null)
         {
             arguments.AddRange(agent.Id switch
             {
-                "hermes" => new[] { "--resume", resumeId, "--in", directory },
+                "hermes" => new[] { "--resume", resumeId, "--in", "." },
                 "claude" => new[] { "--resume", resumeId },
-                "codex" => new[] { "resume", resumeId, "--cd", directory },
+                "codex" => new[] { "resume", resumeId, "--cd", "." },
                 "opencode" => new[] { "--session", resumeId },
                 // agy also takes -r and --resume; --conversation is the name its own exit message gives (agy --conversation=<id>).
                 "agy" => new[] { "--conversation", resumeId },
@@ -124,11 +126,11 @@ public static class AgentLaunchBuilder
     /// mean Restricted on Windows 11), or when the policy cannot be read, a name that resolves to a script whose .cmd or .exe is
     /// also on PATH gets an alias to that program: an alias comes before a script, so the agent's own invocation, and OpenCode's
     /// version check, run the program unchanged. The policy is left as it is, and a name already answered by an alias, a
-    /// function or an application is left alone.
+    /// function or an application is left alone. An alias to a .cmd or .bat also sets NoDefaultCurrentDirectoryInExePath for
+    /// the session, since cmd.exe runs the shim from the session's folder and would otherwise find a node.exe planted there
+    /// before the real one (the December 4, 2026 scan); a program the agent then runs through cmd.exe by a bare name is found
+    /// on PATH only, as PowerShell itself finds one.
     /// </summary>
-    /// <summary>What clears the profile's output from the pane before the agent starts; nothing when the console cannot be cleared.</summary>
-    public const string ClearProfileOutput = "try { [Console]::Clear() } catch { };";
-
     public static string ScriptShimFallback(string executable) =>
         "$sicPolicy = ''; try { $sicPolicy = [string](Get-ExecutionPolicy) } catch { }; " +
         "if ($sicPolicy -in '','Restricted','AllSigned','Default','Undefined') { " +
@@ -136,7 +138,11 @@ public static class AgentLaunchBuilder
         "if ($sicFound -is [System.Management.Automation.ExternalScriptInfo]) { " +
         "$sicProgram = Get-Command -Name " + Literal(executable) + " -CommandType Application -ErrorAction SilentlyContinue | " +
         "Where-Object { $_.Extension -and ($_.Extension -in ($env:PATHEXT -split ';')) } | Select-Object -First 1; " +
-        "if ($null -ne $sicProgram) { Set-Alias -Name " + Literal(executable) + " -Value $sicProgram.Path } } };";
+        "if ($null -ne $sicProgram) { if ($sicProgram.Extension -in '.cmd','.bat') { $env:NoDefaultCurrentDirectoryInExePath = '1' }; " +
+        "Set-Alias -Name " + Literal(executable) + " -Value $sicProgram.Path } } };";
+
+    /// <summary>What clears the profile's output from the pane before the agent starts; nothing when the console cannot be cleared.</summary>
+    public const string ClearProfileOutput = "try { [Console]::Clear() } catch { };";
 
     /// <summary>
     /// The PowerShell that runs before OpenCode, so a version before 2.0 ends the pane with a plain explanation. Only 2.0 has
