@@ -291,7 +291,7 @@ internal sealed partial class MainWindow
             // folder's cache at 32 and 48 px, or the agent's letter on its hue where none was. Claude Code found as an exe is its icon.
             var iconRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "icons");
             static int PngWidth(string path) { var bytes = File.ReadAllBytes(path); return bytes.Length > 24 ? bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19] : 0; }
-            var tileIds = new[] { "hermes", "claude", "codex", "opencode" };
+            var tileIds = new[] { "agy", "hermes", "claude", "codex", "opencode" };
             var agentIcons = Directory.EnumerateFiles(iconRoot, "*.png").Select(Path.GetFileName).SequenceEqual([AgentIcons.OpenCodeLogo]) && tileIds.All(id =>
                 File.Exists(Path.Combine(iconRoot, id + ".ico")) && _agentIconSources.ContainsKey(id) && ShowsAgentIcon(_theme.AgentTile(id), id, 24)
                 && (_agentIconSources[id] is null || AgentIconCache.Frames.All(frame => _theme.AgentIcons?.FramePath(id, frame == 32 ? 16 : 48) is { } cached && PngWidth(cached) == frame)));
@@ -307,6 +307,13 @@ internal sealed partial class MainWindow
                 ? _agentIconSources["codex"] is null
                 : _agentIconSources["codex"] is { } codexSource && string.Equals(codexSource.Path, codexExpected.Path, StringComparison.OrdinalIgnoreCase)
                     && codexSource.Plate == codexExpected.Plate && _theme.AgentTile("codex", 16).Background is not null == (codexSource.Plate is not null);
+            // Antigravity's is its desktop app's, installed for the user or for the PC, read from the exe's own icon (agy.exe 1.5.30
+            // carries none); its letter without the app.
+            var antigravityApp = new[] { Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolder.ProgramFiles }
+                .Select(folder => Path.Combine(Environment.GetFolderPath(folder), folder == Environment.SpecialFolder.ProgramFiles ? "" : "Programs", AgentIcons.AntigravityApp)).FirstOrDefault(File.Exists);
+            agentIcons &= antigravityApp is null
+                ? _agentIconSources["agy"] is null || ExeIcons.HasIcon(_agentIconSources["agy"]!.Path)
+                : string.Equals(_agentIconSources["agy"]?.Path, antigravityApp, StringComparison.OrdinalIgnoreCase) && AgentIconCache.Frames.All(frame => ExeIcons.Read(antigravityApp, frame) is { Length: var agyLength } && agyLength == frame * frame * 4);
             agentIcons &= _agentIconSources["opencode"] is { Plate: AgentIcons.OpenCodePlate } openCodeSource
                 && string.Equals(openCodeSource.Path, Path.Combine(iconRoot, AgentIcons.OpenCodeLogo), StringComparison.OrdinalIgnoreCase);
             if (!agentIcons) throw new InvalidOperationException("An agent's tile is not the tool's own icon where one was found, or its letter where none was, or a logo is still published: "
@@ -4424,8 +4431,8 @@ internal sealed partial class MainWindow
                     && command.SubCommands[0].Flags == ExplorerCommandProbe.SeparatorAfter && command.SubCommands[0].Icon == markResource && command.SubCommands.Skip(1).All(item => item.Flags == 0)
                     && command.SubCommands.Skip(1).Zip(menuItems).All(pair => pair.First.Icon == ExpectedIcon(pair.Second.IconPath))
                     // Each agent's item: the tool's exe where its icon is in one, otherwise SIC's letter tile, which the DLL answers from its resources.
-                    && menuItems.Take(4).All(item => item.IconPath == AgentIcons.MenuIcon(IconSourceFor(item.Id), Path.Combine(exeDirectory, "Assets", "icons", item.Id + ".ico"), LibraryIconFor(item.Id)))
-                    && command.SubCommands.Skip(1).Take(4).Zip(menuItems).All(pair => pair.Second.IconPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || pair.Second.IconPath == LibraryIconFor(pair.Second.Id)
+                    && menuItems.Take(_preferences.Agents.Count).All(item => item.IconPath == AgentIcons.MenuIcon(IconSourceFor(item.Id), Path.Combine(exeDirectory, "Assets", "icons", item.Id + ".ico"), LibraryIconFor(item.Id)))
+                    && command.SubCommands.Skip(1).Take(_preferences.Agents.Count).Zip(menuItems).All(pair => pair.Second.IconPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || pair.Second.IconPath == LibraryIconFor(pair.Second.Id)
                         || pair.First.Icon!.StartsWith(commandDll + ",-10", StringComparison.OrdinalIgnoreCase))
                     && command.SubCommands.All(item => item.State == ExplorerCommandProbe.Enabled)
                     && hiddenWithoutMenu.State == ExplorerCommandProbe.Hidden && hiddenWithoutMenu.SubCommands.Count == 0;

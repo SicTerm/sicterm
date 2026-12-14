@@ -236,10 +236,11 @@ internal static class ExplorerMenuRegistration
 
     /// <summary>
     /// The tiles' sources outside a running SIC (Setup and the updater): what the default data folder's icon cache last read, or
-    /// what can be found without detection, as Hermes's icon and OpenCode's can.
+    /// what can be found without detection, as Hermes's icon, OpenCode's and the Antigravity desktop app's can.
     /// </summary>
     private static Func<string, AgentIconSource?> InstalledIconSource(IReadOnlyList<AgentDefinition> agents, AgentIconCache cache)
-        => id => cache.CachedSource(id) ?? (agents.FirstOrDefault(agent => agent.Id == id) is { } agent ? AgentIcons.Source(agent, null, File.Exists, bundledIcons: MainWindow.BundledIcons) : null);
+        => id => cache.CachedSource(id) ?? (agents.FirstOrDefault(agent => agent.Id == id) is { } agent ? AgentIcons.Source(agent, null, File.Exists, bundledIcons: MainWindow.BundledIcons,
+            localAppData: Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), programFiles: Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)) : null);
 
     private static AgentIconCache InstalledIconCache()
         => new(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), StartupOptions.DataFolderName, "agent-icons"));

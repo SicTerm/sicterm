@@ -30,6 +30,9 @@ public static partial class AgentIcons
     /// <summary>The tile under the Codex app's white knot: black, as ChatGPT's own icon is, which reads on light and dark surfaces alike.</summary>
     public const string CodexPlate = "000000";
 
+    /// <summary>The Antigravity desktop app's exe, under %LOCALAPPDATA%\Programs for a user install or %ProgramFiles% for a machine one.</summary>
+    public static readonly string AntigravityApp = Path.Combine("Antigravity", "Antigravity.exe");
+
     /// <summary>OpenCode's logo, shipped in SIC's Assets\icons (scripts\Build-AgentIcons.ps1), and the light tile it sits on.</summary>
     public const string OpenCodeLogo = "opencode.png", OpenCodePlate = "F1F1F1";
 
@@ -56,15 +59,18 @@ public static partial class AgentIcons
     /// desktop app, when the Store package <see cref="CodexPackage"/> is installed, has the white OpenAI knot, which sits on a black
     /// tile (<see cref="CodexPlate"/>), or failing that the Start-tile logo on the colour its manifest names. codex.exe itself
     /// carries no icon. opencode.exe carries Bun's, the runtime it is built with, so OpenCode's is the logo SIC ships, in
-    /// <paramref name="bundledIcons"/>, SIC's Assets\icons.
+    /// <paramref name="bundledIcons"/>, SIC's Assets\icons. Antigravity's agy.exe carries no icon (1.5.30), so its tile is the
+    /// Antigravity desktop app's (<see cref="AntigravityApp"/>), installed for the user under <paramref name="localAppData"/>'s
+    /// Programs or for the PC under <paramref name="programFiles"/>, then agy.exe's own should a later release carry one
+    /// (<paramref name="hasExeIcon"/> says so; without it agy.exe is not tried, since an exe with no icon shows Windows' generic one).
     /// <paramref name="detectedPath"/> is where detection found the agent's command, null when it was not found or not yet
     /// probed; <paramref name="packagedApp"/> finds an installed Store package's logo by the package's name.
     /// </summary>
     public static AgentIconSource? Source(AgentDefinition agent, string? detectedPath, Func<string, bool> fileExists, Func<string, PackagedAppLogo?>? packagedApp = null,
-        string? bundledIcons = null)
+        string? bundledIcons = null, string? localAppData = null, string? programFiles = null, Func<string, bool>? hasExeIcon = null)
     {
         if (Usable(agent.Icon) && fileExists(agent.Icon!)) return new(agent.Icon!);
-        foreach (var candidate in Candidates(agent, detectedPath, packagedApp, bundledIcons))
+        foreach (var candidate in Candidates(agent, detectedPath, packagedApp, bundledIcons, localAppData, programFiles, hasExeIcon))
             if (fileExists(candidate.Path)) return candidate;
         return null;
     }
@@ -83,7 +89,8 @@ public static partial class AgentIcons
     public static string MenuIcon(AgentIconSource? source, string letterTile, string? libraryIcon = null)
         => source is not null && source.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? source.Path : source is not null && libraryIcon is not null ? libraryIcon : letterTile;
 
-    private static IEnumerable<AgentIconSource> Candidates(AgentDefinition agent, string? detectedPath, Func<string, PackagedAppLogo?>? packagedApp, string? bundledIcons)
+    private static IEnumerable<AgentIconSource> Candidates(AgentDefinition agent, string? detectedPath, Func<string, PackagedAppLogo?>? packagedApp, string? bundledIcons,
+        string? localAppData, string? programFiles, Func<string, bool>? hasExeIcon)
     {
         var detected = Usable(detectedPath) ? detectedPath! : null;
         switch (agent.Id)
@@ -103,6 +110,11 @@ public static partial class AgentIcons
                     if (Usable(app.Unplated)) yield return new(app.Unplated!, CodexPlate);
                     if (Usable(app.Logo)) yield return new(app.Logo, PlateColor(app.BackgroundColor));
                 }
+                break;
+            case "agy":
+                if (localAppData is not null && Path.IsPathFullyQualified(localAppData)) yield return new(Path.Combine(localAppData, "Programs", AntigravityApp));
+                if (programFiles is not null && Path.IsPathFullyQualified(programFiles)) yield return new(Path.Combine(programFiles, AntigravityApp));
+                if (detected is not null && detected.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && hasExeIcon?.Invoke(detected) == true) yield return new(detected);
                 break;
             case "opencode":
                 if (bundledIcons is not null && Path.IsPathFullyQualified(bundledIcons)) yield return new(Path.Combine(bundledIcons, OpenCodeLogo), OpenCodePlate);

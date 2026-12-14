@@ -23,6 +23,9 @@ internal static class ExeIcons
         finally { DestroyIcon(icons[0]); }
     }
 
+    /// <summary>Whether the exe carries an icon of its own; false when it has none or cannot be read.</summary>
+    internal static bool HasIcon(string path) => FullestGroup(path) >= 0;
+
     /// <summary>
     /// The icon an icon string names (<c>path,-id</c>, as File Explorer's menu takes it) at <paramref name="size"/> px, read the
     /// way the shell reads it; null when the file or the resource is not there. For verification.

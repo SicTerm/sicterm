@@ -177,7 +177,8 @@ internal sealed partial class MainWindow
         var codexApp = await Task.Run(() => StoreAppLogos.Find(AgentIcons.CodexPackage));
         foreach (var agent in _preferences.Agents)
         {
-            var source = AgentIcons.Source(agent, _detection.GetValueOrDefault(agent.Id)?.Path, File.Exists, name => name == AgentIcons.CodexPackage ? codexApp : null, BundledIcons);
+            var source = AgentIcons.Source(agent, _detection.GetValueOrDefault(agent.Id)?.Path, File.Exists, name => name == AgentIcons.CodexPackage ? codexApp : null, BundledIcons,
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), ExeIcons.HasIcon);
             _agentIconSources[agent.Id] = source;
             try { if (await cache.UpdateAsync(agent.Id, source)) changed.Add(agent.Id); }
             catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("agent icon " + agent.Id + ": " + exception.Message); }

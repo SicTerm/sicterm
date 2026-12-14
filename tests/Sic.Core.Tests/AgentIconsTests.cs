@@ -30,6 +30,27 @@ public sealed class AgentIconsTests
     }
 
     [Fact]
+    public void AntigravitysIconIsItsDesktopAppsForTheUserThenForThePcThenAgysOwnOnlyWhenItCarriesOne()
+    {
+        const string local = @"C:\Users\me\AppData\Local", programs = @"C:\Program Files";
+        const string userApp = @"C:\Users\me\AppData\Local\Programs\Antigravity\Antigravity.exe";
+        const string machineApp = @"C:\Program Files\Antigravity\Antigravity.exe";
+        const string agy = @"C:\Users\me\AppData\Local\agy\bin\agy.exe";
+        AgentIconSource? Source(Func<string, bool> exists, Func<string, bool>? hasIcon = null)
+            => AgentIcons.Source(Agent("agy"), agy, exists, localAppData: local, programFiles: programs, hasExeIcon: hasIcon);
+        Assert.Equal(new AgentIconSource(userApp), Source(Existing(userApp, machineApp, agy), _ => true));
+        Assert.Equal(new AgentIconSource(machineApp), Source(Existing(machineApp, agy), _ => true));
+        // agy.exe 1.5.30 carries no icon: the letter tile, not Windows' generic exe icon; one a later release carries is its tile.
+        Assert.Null(Source(Existing(agy), _ => false));
+        Assert.Null(Source(Existing(agy)));
+        Assert.Equal(new AgentIconSource(agy), Source(Existing(agy), path => path == agy));
+        // Without the folders (as before detection outside SIC) nothing is looked for under them.
+        Assert.Null(AgentIcons.Source(Agent("agy"), null, _ => true));
+        // The menu names the desktop app's exe, so Windows 11's menu shows its icon too.
+        Assert.Equal(userApp, AgentIcons.MenuIcon(Source(Existing(userApp)), @"C:\SicTerm\icons\agy.ico"));
+    }
+
+    [Fact]
     public void HermesIconIsItsDesktopAppsBesideTheBinFolder()
     {
         const string exe = @"C:\Users\me\AppData\Local\hermes\bin\hermes.exe";
