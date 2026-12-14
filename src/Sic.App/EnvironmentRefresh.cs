@@ -7,15 +7,45 @@ namespace Sic.App;
 /// Keeps SicTerm's own variables in step with the ones Windows keeps for the user and the PC (<see cref="PersistentEnvironment"/>),
 /// so a terminal started, or a detection run, after an installer changed them sees the change. Run before each detection and
 /// each terminal start, and when Windows says the environment changed (WM_SETTINGCHANGE "Environment", MainWindow.cs); a read
-/// of the registry is a few milliseconds. Not thread-safe: SicTerm calls it from the UI thread only.
+/// of the registry is a few milliseconds. One read at a time, from any thread: a terminal starts off the UI thread.
 /// </summary>
 internal static class EnvironmentRefresh
 {
+    private static readonly Lock Gate = new();
     private static Dictionary<string, string>? _lastRead;
+    private static long _readAt;
+    private static bool _read, _changed;
+
+    /// <summary>How long a read stands for terminal starts (<see cref="ApplyIfStale"/>), unless Windows says the variables changed.</summary>
+    internal static readonly TimeSpan Fresh = TimeSpan.FromSeconds(2);
+
+    /// <summary>Windows said the user's or the PC's variables changed: the next start reads them again, however recent the last read.</summary>
+    internal static void Invalidate() { lock (Gate) _changed = true; }
+
+    /// <summary>
+    /// <see cref="Apply"/> unless a read was made in the last <see cref="Fresh"/> and Windows has said nothing since: a Resume
+    /// all starting a dozen terminals reads the registry once, not a dozen times.
+    /// </summary>
+    internal static void ApplyIfStale()
+    {
+        lock (Gate)
+        {
+            if (_read && !_changed && System.Diagnostics.Stopwatch.GetElapsedTime(_readAt) < Fresh) return;
+            Apply();
+        }
+    }
 
     /// <summary>Applies what changed since the last read, or on the first, what the process lacks. Never throws: a failed read is logged and changes nothing.</summary>
     internal static void Apply()
     {
+        lock (Gate) ApplyLocked();
+    }
+
+    private static void ApplyLocked()
+    {
+        _changed = false;
+        _read = true;
+        _readAt = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
             var now = PersistentEnvironment.Combine(Read(EnvironmentVariableTarget.Machine), Read(EnvironmentVariableTarget.User));

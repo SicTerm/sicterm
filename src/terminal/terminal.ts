@@ -227,6 +227,9 @@ const showLinkAddress = (event: MouseEvent, uri: string): void => {
 // link, and xterm says so only as it comes onto one, so the strip would not come back.
 const hideLinkAddress = (): void => linkAddress.classList.remove('shown');
 document.addEventListener('visibilitychange', hideLinkAddress);
+// Whether Chromium has hidden the page (a tab not showing, the window minimized): the host never holds a hidden page's output
+// for acknowledgements, which a hidden page's throttled timers would make late.
+document.addEventListener('visibilitychange', () => post({ type: 'visibility', hidden: document.hidden }));
 
 const terminal = new Terminal({
   linkHandler: { activate: openHyperlink, hover: showLinkAddress, leave: hideLinkAddress },
@@ -700,7 +703,9 @@ const setAppearance = (settings: Appearance): void => {
 bridge?.addEventListener('message', event => {
   const message = event.data as { type?: string; data?: string; buildNumber?: number } & Appearance & Partial<Neighbors>;
   if (message.type === 'output' && typeof message.data === 'string') {
-    terminal.write(decodeBase64(message.data));
+    // Acknowledged once xterm has parsed it: the host keeps a shown pane's output at most a few messages ahead of the parser
+    // (TerminalView's output credits), so a flood cannot queue seconds of writes ahead of a Ctrl+C.
+    terminal.write(decodeBase64(message.data), () => post({ type: 'output-ack' }));
     noteActivity();
   } else if (message.type === 'focus') {
     terminal.focus();
@@ -940,7 +945,7 @@ const reportReady = (): void => {
   reported = true;
   if (document.documentElement.clientWidth > 0 && document.documentElement.clientHeight > 0) fit.fit();
   terminal.focus();
-  post({ type: 'ready', columns: terminal.cols, rows: terminal.rows });
+  post({ type: 'ready', columns: terminal.cols, rows: terminal.rows, hidden: document.hidden });
 };
 requestAnimationFrame(reportReady);
 window.setTimeout(reportReady, 100);

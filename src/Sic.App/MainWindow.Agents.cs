@@ -215,6 +215,8 @@ internal sealed partial class MainWindow
     private void EnvironmentChanged()
     {
         if (_closing) return;
+        // A terminal started from now on reads the variables again (EnvironmentRefresh.ApplyIfStale).
+        EnvironmentRefresh.Invalidate();
         if (_environmentSettle is null)
         {
             _environmentSettle = DispatcherQueue.CreateTimer();

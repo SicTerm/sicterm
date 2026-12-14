@@ -3406,6 +3406,9 @@ internal sealed partial class MainWindow
             OpenPanel("sessions", animate: false);
             WorkspaceRowsAlwaysFresh = true;
             if (!(rowsWaited && rowsCaughtUp)) throw new InvalidOperationException($"The Workspaces panel's rows did not wait while it was hidden, or did not catch up when it opened: waited={rowsWaited} caughtUp={rowsCaughtUp} count='{countBefore}'.");
+            // The shown pane's page acknowledges what xterm has parsed (TerminalView's output credits): without it a flood would
+            // wait out every credit and the count would start again each time.
+            if (terminal.OutputAcks == 0) throw new InvalidOperationException($"The shown pane's page did not acknowledge its output: acks={terminal.OutputAcks} timeouts={terminal.OutputCreditTimeouts}.");
             var dragRegions = dragChecks.Values.All(passed => passed);
             if (!dragRegions)
                 throw new InvalidOperationException($"The window's drag areas were wrong at: {string.Join(", ", dragChecks.Where(check => !check.Value).Select(check => check.Key))}. Settled after {dragSettledMs} ms. Areas: {DragAreaText(_dragRects)} scale={_root.XamlRoot?.RasterizationScale}.");

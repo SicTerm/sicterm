@@ -147,7 +147,7 @@ internal sealed partial class MainWindow
         SavePreferences();
         RefreshPinMarks();
         await SearchAsync();
-        if (refresh && !_closing && keys.Any(key => _catalog.GetHeader(key) is null)) _ = RefreshHistoryAfterCurrentAsync();
+        if (refresh && !_closing && await Task.Run(() => keys.Any(key => _catalog.GetHeader(key) is null)) && !_closing) _ = RefreshHistoryAfterCurrentAsync();
     }
 
     private async Task UnpinKeysAsync(IReadOnlyList<string> keys)

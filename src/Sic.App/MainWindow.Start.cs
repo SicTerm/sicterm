@@ -95,13 +95,14 @@ internal sealed partial class MainWindow
             if (saved.WorkingDirectory.Length == 0 && saved.SessionId is { } recordedId)
             {
                 var recordedKey = TabLabels.Key(saved.AgentId, recordedId);
-                var found = KnownFolder(_catalog.GetHeader(recordedKey)?.WorkingDirectory, recordedKey);
+                // The catalog is read off the UI thread: a read can wait on a history refresh's write (up to half a second).
+                var found = KnownFolder((await Task.Run(() => _catalog.GetHeader(recordedKey)))?.WorkingDirectory, recordedKey);
                 if (found is null)
                 {
                     var refreshing = System.Diagnostics.Stopwatch.StartNew();
                     await RefreshHistoryAsync();
                     refresh = refreshing.Elapsed;
-                    found = KnownFolder(_catalog.GetHeader(recordedKey)?.WorkingDirectory, recordedKey);
+                    found = KnownFolder((await Task.Run(() => _catalog.GetHeader(recordedKey)))?.WorkingDirectory, recordedKey);
                 }
                 if (found is not null)
                 {
@@ -169,7 +170,12 @@ internal sealed partial class MainWindow
             if (Leaving(pane) || CloseDecided(pane)) return false;
             // Saved once the agent keeps a conversation in it. A Hermes session's row is there from its start, and Hermes deletes
             // an untitled one that ends with no messages, so a Hermes pane is saved once the catalog holds its conversation.
-            if (saved.Unsaved && (saved.AgentId != "hermes" || _catalog.GetHeader(key) is not null)) { saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved); }
+            if (saved.Unsaved && (saved.AgentId != "hermes" || await Task.Run(() => _catalog.GetHeader(key)) is not null))
+            {
+                // The read above awaited: a close decided meanwhile still keeps the agent from starting.
+                if (Leaving(pane) || CloseDecided(pane)) return false;
+                saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved);
+            }
             launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
             var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
@@ -537,7 +543,8 @@ internal sealed partial class MainWindow
                 var spoken = created[0].Body.Length > 0;
                 pane.UpdateIdentity(pane.Descriptor with { SessionId = created[0].SessionId, Unsaved = pane.Descriptor.Unsaved && !spoken });
                 if (HostOf(pane) is { } named) AdoptIdentity(named, pane, TabLabels.Key(agent.Id, created[0].SessionId));
-                if (spoken) _catalog.Upsert(created[0]);
+                // Off the UI thread: the write can wait on a history refresh's commit.
+                if (spoken) { var conversation = created[0]; await Task.Run(() => _catalog.Upsert(conversation)); }
                 SaveLayout(); return;
             }
         }

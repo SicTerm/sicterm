@@ -36,6 +36,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     private int _columns = 120, _rows = 30;
     private bool _disposed;
     private Task? _disposal;
+    // Set while the console host starts off the UI thread (StartAsync), when there is no session yet to say the pane is taken.
+    private bool _starting;
     private PaneNeighbors _neighbors;
     private bool _dropOutlined;
     // Settings → Pet images: whether kitty graphics leave the output for the page (docs/decisions/pet-images.md). Read by the
@@ -330,6 +332,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 case "ready":
                     _columns = message.GetProperty("columns").GetInt32();
                     _rows = message.GetProperty("rows").GetInt32();
+                    _pageHidden = message.TryGetProperty("hidden", out var readyHidden) && readyHidden.ValueKind == JsonValueKind.True;
+                    ResetOutputCredits();
                     _webView.Opacity = 1;
                     _ready.TrySetResult();
                     SendNeighbors();
@@ -343,6 +347,14 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     var input = message.GetProperty("data").GetString() ?? "";
                     Input?.Invoke(input);
                     await _session!.WriteInputAsync(input);
+                    break;
+                case "output-ack":
+                    OutputAcknowledged();
+                    break;
+                case "visibility":
+                    _pageHidden = message.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True;
+                    // Shown again: whatever it had not acknowledged while hidden no longer holds its output back.
+                    if (!_pageHidden) ResetOutputCredits();
                     break;
                 case "resize":
                     _columns = message.GetProperty("columns").GetInt32();
@@ -449,10 +461,25 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         await WaitForPageAsync();
         // The page can report ready and the view be closed before this continuation runs; nothing may start in a closed view.
         if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
-        if (IsRunning) throw new InvalidOperationException("This pane already owns a running terminal.");
-        // The terminal inherits SicTerm's variables: brought in line first with any an installer changed since SicTerm started.
-        EnvironmentRefresh.Apply();
-        _session = ConPtySession.Start(request with { Columns = _columns, Rows = _rows });
+        if (IsRunning || _starting) throw new InvalidOperationException("This pane already owns a running terminal.");
+        // Off the UI thread (December 13, 2026): the pipes, the console host and the process take tens of milliseconds, more
+        // under an antivirus, which held every frame of the window while a Resume all started its panes. The terminal inherits
+        // SicTerm's variables, brought in line first with any an installer changed (read once for a burst of starts).
+        _starting = true;
+        var (columns, rows) = (_columns, _rows);
+        ConPtySession session;
+        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); return ConPtySession.Start(request with { Columns = columns, Rows = rows }); }); }
+        finally { _starting = false; }
+        // A close decided while it started ends it here, as one decided before would have kept it from starting.
+        if (_disposal is not null || mayStart?.Invoke() == false || _webView.CoreWebView2 is null)
+        {
+            await session.DisposeAsync();
+            throw new OperationCanceledException("The terminal was closed while it started.");
+        }
+        _session = session;
+        // The page can have changed size while the console host started: the pseudoconsole takes the page's size now, never the
+        // one it was started with.
+        if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) session.Resize(_columns, _rows);
         ProcessStartedAt = DateTimeOffset.UtcNow;
         SendPty(_session.Host);
         // The settings follow the start (SessionPane); this one must be in place before the first output, or with pet images
@@ -542,6 +569,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 if (messages.Count == 0 && events.Length == 0 && !asked) continue;
                 var batch = messages.ToArray();
                 messages.Clear();
+                // A shown page is kept at most OutputCredits messages ahead of xterm's parsing; a hidden one is never waited for.
+                var outputs = batch.Count(message => message.StartsWith(OutputPrefix, StringComparison.Ordinal));
+                if (outputs > 0) await TakeOutputCreditsAsync(outputs).ConfigureAwait(false);
                 // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
                 // October 7, 2026, as a null reference from here); output with nowhere to go is dropped rather than failing the pane,
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
@@ -575,6 +605,52 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     private const string OutputPrefix = "{\"type\":\"output\",\"data\":\"", OutputSuffix = "\"}";
+
+    /// <summary>
+    /// Output messages a shown page may hold unparsed (December 13, 2026). The page acknowledges each once xterm has parsed it
+    /// (output-ack); while this many are out the pump waits, so a flood fills the pseudoconsole's pipe and slows the program
+    /// rather than queuing seconds of writes in the browser ahead of a Ctrl+C. The wait is bounded: a hidden page (Chromium
+    /// throttles its timers, and xterm parses in them) is never waited for, which is what made the October 16 attempt hold up
+    /// agents in background tabs, and a page that has not acknowledged in <see cref="OutputCreditWait"/> is taken to have
+    /// lost the count, which starts again. The host's OSC scanner reads every chunk before the wait, so a tab's presence never
+    /// waits on its page.
+    /// </summary>
+    private const int OutputCredits = 4;
+    private static readonly TimeSpan OutputCreditWait = TimeSpan.FromMilliseconds(250);
+    private int _outputInFlight;
+    private volatile bool _pageHidden;
+    private readonly SemaphoreSlim _outputAcked = new(0);
+    /// <summary>Verification: acknowledgements received, and waits that ran out, since the view was made.</summary>
+    internal int OutputAcks, OutputCreditTimeouts;
+
+    private async Task TakeOutputCreditsAsync(int count)
+    {
+        var deadline = System.Diagnostics.Stopwatch.GetTimestamp();
+        while (!_pageHidden && !_disposed && Volatile.Read(ref _outputInFlight) >= OutputCredits)
+        {
+            var left = OutputCreditWait - System.Diagnostics.Stopwatch.GetElapsedTime(deadline);
+            if (left <= TimeSpan.Zero || !await _outputAcked.WaitAsync(left).ConfigureAwait(false))
+            {
+                Interlocked.Increment(ref OutputCreditTimeouts);
+                ResetOutputCredits();
+                break;
+            }
+        }
+        Interlocked.Add(ref _outputInFlight, count);
+    }
+
+    private void OutputAcknowledged()
+    {
+        Interlocked.Increment(ref OutputAcks);
+        if (Interlocked.Decrement(ref _outputInFlight) < 0) Interlocked.Exchange(ref _outputInFlight, 0);
+        if (_outputAcked.CurrentCount == 0) _outputAcked.Release();
+    }
+
+    private void ResetOutputCredits()
+    {
+        Interlocked.Exchange(ref _outputInFlight, 0);
+        if (_outputAcked.CurrentCount == 0) _outputAcked.Release();
+    }
 
     /// <summary>
     /// The page's output message, written by hand into one string of the exact length: base64 needs no escaping, the serializer's
