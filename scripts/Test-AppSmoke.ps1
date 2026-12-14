@@ -30,11 +30,11 @@ foreach ($argument in @('--terminal-smoke-test', '--data-dir', $runDirectory, '-
 $process = [Diagnostics.Process]::Start($start)
 try {
     # About 75 s since the ready chime's check, which waits out real turns past PresenceTracker.MinimumTurn (September 30, 2026);
-    # 180 since December 2, 2026, when a clean run took 142 s and the F3 checks took it past 150.
-    if (-not $process.WaitForExit(180000)) {
+    # 360 since December 13, 2026, when runs on a busy build PC took 200 to 280 s (180 from December 2, when a clean run took 142 s).
+    if (-not $process.WaitForExit(360000)) {
         $process.Kill($true)
         $process.WaitForExit()
-        throw 'The isolated application smoke test exceeded 180 seconds.'
+        throw 'The isolated application smoke test exceeded 360 seconds.'
     }
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "The app exited with code $($process.ExitCode) without producing its test report."
