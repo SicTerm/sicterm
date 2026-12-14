@@ -71,6 +71,36 @@ public static class ContextWindow
         catch (JsonException) { return null; }
     }
 
+    /// <summary>
+    /// The reading in the JSON agy hands its status line command (agy 1.5.30, December 13, 2026), or null when there is none:
+    /// <c>conversation_id</c>, empty until the first prompt, and <c>context_window</c>'s <c>used_percentage</c> (agy's own share,
+    /// against its compaction ceiling) and <c>context_window_size</c>, with the tokens in use from <c>current_usage</c> and the
+    /// model's display name.
+    /// </summary>
+    public static ContextReading? FromAgyStatusLine(string json, DateTimeOffset readAt)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("conversation_id", out var conversation) || conversation.ValueKind != JsonValueKind.String
+                || conversation.GetString() is not { Length: > 0 } id || !Agents.AgentLaunchBuilder.IsExactSessionId("agy", id)) return null;
+            var model = root.TryGetProperty("model", out var modelElement) && modelElement.ValueKind == JsonValueKind.Object
+                && modelElement.TryGetProperty("display_name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
+            if (!root.TryGetProperty("context_window", out var window) || window.ValueKind != JsonValueKind.Object)
+                return model is null ? null : new ContextReading(id, null, null, null, model, readAt);
+            long? used = null;
+            if (window.TryGetProperty("current_usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
+            {
+                var parts = new[] { Integer(usage, "input_tokens"), Integer(usage, "cache_creation_input_tokens"), Integer(usage, "cache_read_input_tokens") };
+                if (parts.Any(part => part is not null)) used = parts.Sum(part => part ?? 0);
+            }
+            var percent = Number(window, "used_percentage");
+            return new ContextReading(id, percent is { } share ? Math.Clamp(share, 0, 100) : null, Integer(window, "context_window_size"), used, model, readAt);
+        }
+        catch (JsonException) { return null; }
+    }
+
     private static double? Number(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out var number) ? number : null;
 

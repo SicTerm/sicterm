@@ -76,7 +76,7 @@ public static partial class ExplorerMenu
     /// </summary>
     public static readonly IReadOnlyDictionary<string, int> CommandIconIds = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
     {
-        ["sic.ico"] = 1, ["sic-light.ico"] = 2, ["claude.ico"] = 101, ["codex.ico"] = 102, ["hermes.ico"] = 103, ["opencode.ico"] = 104
+        ["sic.ico"] = 1, ["sic-light.ico"] = 2, ["claude.ico"] = 101, ["codex.ico"] = 102, ["hermes.ico"] = 103, ["opencode.ico"] = 104, ["agy.ico"] = 105
     };
 
     /// <summary>The .ico of SIC's mark for a menu of this tone: the near-black set on light menus, the white set on dark ones.</summary>

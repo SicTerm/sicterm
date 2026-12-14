@@ -36,6 +36,7 @@ public static partial class AgentIcons
     /// <summary>The letter on an agent's drawn tile. Codex takes X, since Claude Code has the C.</summary>
     public static string Letter(string agentId) => agentId switch
     {
+        "agy" => "A",
         "hermes" => "H",
         "claude" => "C",
         "codex" => "X",

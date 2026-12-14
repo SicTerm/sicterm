@@ -22,11 +22,14 @@ public static class ResumeSource
     /// Checks <paramref name="entry"/>, the catalog's record of <paramref name="sessionId"/> (null when it has none), against
     /// the source it names. A transcript that cannot be read, or that has no usable session ID, throws as it does on import.
     /// A Hermes session is checked by its row alone, entry or none: every Hermes session is in its home's state.db, and one
-    /// with no message yet is not in the catalog (docs/decisions/hermes-session-names.md).
+    /// with no message yet is not in the catalog (docs/decisions/hermes-session-names.md). An Antigravity conversation is
+    /// checked by its transcript, which agy keeps under the conversation's ID (<see cref="AgyHistoryReader.Exists"/>).
     /// </summary>
     public static ResumeVerdict Check(AgentDefinition agent, Conversation? entry, string sessionId)
     {
         if (agent.Id == "hermes") return HermesHistoryReader.Exists(agent, sessionId) ? ResumeVerdict.Ready : ResumeVerdict.SessionMissing;
+        // An agy conversation is its brain folder's transcript, named by the ID; a new one is linked before the catalog holds it.
+        if (agent.Id == "agy") return AgyHistoryReader.Exists(agent, sessionId) ? ResumeVerdict.Ready : ResumeVerdict.SessionMissing;
         if (entry is null || !File.Exists(entry.SourcePath)) return ResumeVerdict.SourceMissing;
         if (agent.Id == "opencode") return OpenCodeHistoryReader.Exists(agent, sessionId) ? ResumeVerdict.Ready : ResumeVerdict.SessionMissing;
         return TranscriptReader.ReadSessionId(agent, entry.SourcePath) == sessionId ? ResumeVerdict.Ready : ResumeVerdict.IdentityChanged;

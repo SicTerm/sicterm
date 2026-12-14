@@ -155,6 +155,10 @@ public static class SetupCatalog
             "Windows comes with PowerShell 5.1, which dates from 2016. PowerShell 7 is the current version from Microsoft and installs beside it. " +
             "In 5.1, npm and some commands written for 7 fail.",
             new("https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-windows")),
+        new("agy", "Antigravity",
+            "From Google. Signs in with a Google account.",
+            "Google's coding agent, the command line of Antigravity.",
+            new("https://antigravity.google/")),
         new("claude", "Claude Code",
             "From Anthropic. Needs a paid Claude plan or a Console account.",
             "Anthropic's coding agent.",
@@ -185,6 +189,7 @@ public static class SetupCatalog
     public static string? Command(string id, bool winget, bool npm) => id switch
     {
         PowerShell => winget ? "winget install --id Microsoft.PowerShell --source winget" : null,
+        "agy" => "irm https://antigravity.google/cli/install.ps1 | iex",
         "claude" => "irm https://claude.ai/install.ps1 | iex",
         "codex" => "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
         "opencode" => npm ? "npm.cmd install -g --allow-scripts=@opencode/cli @opencode/cli@latest" : null,
@@ -206,13 +211,14 @@ public static class SetupCatalog
 
     /// <summary>
     /// Where an installer is known to put its program, for noticing an install that says nothing to Windows: Claude Code's
-    /// under the profile's .local\bin (not added to Path), Codex's under Programs\OpenAI. Null for the others, which are found
+    /// under the profile's .local\bin (not added to Path), Codex's under Programs\OpenAI, Antigravity's agy under agy\bin. Null for the others, which are found
     /// when their installers change Path.
     /// </summary>
     public static string? KnownProgram(string id, string userProfile, string localAppData) => id switch
     {
         "claude" => Path.Combine(ClaudeFolder(userProfile), "claude.exe"),
         "codex" => Path.Combine(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
+        "agy" => Path.Combine(localAppData, "agy", "bin", "agy.exe"),
         _ => null
     };
 

@@ -360,7 +360,7 @@ internal sealed class Theme
         return brush;
     }
 
-    internal static string AgentName(string id) => id switch { "hermes" => "Hermes", "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", _ => "PowerShell" };
+    internal static string AgentName(string id) => id switch { "agy" => "Antigravity", "hermes" => "Hermes", "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", _ => "PowerShell" };
 
     /// <summary>Where the agents' own icons are cached (docs/decisions/agent-icons.md); none, and every agent has its letter tile.</summary>
     internal AgentIconCache? AgentIcons { get; set; }

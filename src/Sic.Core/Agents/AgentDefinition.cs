@@ -24,6 +24,8 @@ public static class BuiltInAgents
     /// </summary>
     public static IReadOnlyList<AgentDefinition> Create(string userHome, string hermesHome) =>
     [
+        // Antigravity's command line, agy, keeps its home under the profile, and no variable moves it (agy 1.5.30, December 13, 2026).
+        new("agy", "Antigravity", "agy", [], AgyHome(userHome), null),
         new("claude", "Claude Code", "claude", [], Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") ?? Path.Combine(userHome, ".claude"), null),
         new("codex", "Codex", "codex", [], Environment.GetEnvironmentVariable("CODEX_HOME") ?? Path.Combine(userHome, ".codex"), null),
         new("hermes", "Hermes", "hermes", [], hermesHome, null),
@@ -31,6 +33,9 @@ public static class BuiltInAgents
         new("opencode", "OpenCode", "opencode", [], Path.Combine(
             Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } data ? data : Path.Combine(userHome, ".local", "share"), "opencode"), null)
     ];
+
+    /// <summary>Antigravity's home: .gemini\antigravity-cli in the profile, where agy keeps its settings, history.jsonl and its conversations' transcripts.</summary>
+    public static string AgyHome(string userHome) => Path.Combine(userHome, ".gemini", "antigravity-cli");
 
     /// <summary>
     /// The built-in agents in <see cref="Create"/>'s order, each as saved where it was, then any other saved agent in its saved

@@ -142,7 +142,7 @@ namespace
     // anything else stands as it is.
     std::wstring IconReference(const std::wstring& icon)
     {
-        static const struct { PCWSTR file; int id; } agents[] = { { L"\\claude.ico", 101 }, { L"\\codex.ico", 102 }, { L"\\hermes.ico", 103 }, { L"\\opencode.ico", 104 } };
+        static const struct { PCWSTR file; int id; } agents[] = { { L"\\claude.ico", 101 }, { L"\\codex.ico", 102 }, { L"\\hermes.ico", 103 }, { L"\\opencode.ico", 104 }, { L"\\agy.ico", 105 } };
         const auto module = ThisModulePath();
         if (!module.empty())
         {

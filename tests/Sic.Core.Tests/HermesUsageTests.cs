@@ -80,4 +80,15 @@ public sealed class HermesUsageTests : IDisposable
         HermesUsage.TryKillTree(() => throw new System.ComponentModel.Win32Exception(5));
         HermesUsage.TryKillTree(() => throw new AggregateException(new System.ComponentModel.Win32Exception(5), new InvalidOperationException("exited")));
     }
+
+    [Fact]
+    public void AnotherWindowHermesReportsIsAPoolOfItsOwn()
+    {
+        const string json = """{"provider":"anthropic","fetched_at":"2026-12-13T23:00:00Z","windows":[{"label":"Current session","used_percent":10,"resets_at":"2026-12-14T02:00:00Z"},{"label":"Current week","used_percent":30,"resets_at":"2026-12-18T00:00:00Z"},{"label":"Opus week","used_percent":60,"resets_at":"2026-12-18T00:00:00Z"},{"label":"Credits","used_percent":5,"resets_at":"2026-12-31T00:00:00Z"}],"details":[]}""";
+        var reading = HermesUsage.Parse(json, HermesUsage.ClaudeProvider)!;
+        Assert.Equal(10, reading.Short!.UsedPercent);
+        Assert.Equal(["All models", "Opus week"], reading.Pools!.Select(pool => pool.DisplayName));
+        Assert.Equal(60, reading.Pools![1].Long!.UsedPercent);
+        Assert.Null(reading.Pools![1].Short);
+    }
 }

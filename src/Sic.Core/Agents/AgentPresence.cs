@@ -45,6 +45,8 @@ public static class AgentTitles
             // "OpenCode", then "OC | Topic", working or not (OpenCode 2.0.23, October 5, 2026), so output decides: OpenCode is
             // silent at rest and redraws many times a second while it works.
             "opencode" => null,
+            // Antigravity's agy sets no title of its own and reports its state over OSC 7501 instead (agy 1.5.30, December 13, 2026).
+            "agy" => null,
             _ => null
         };
     }

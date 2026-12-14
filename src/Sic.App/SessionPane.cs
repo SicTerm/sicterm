@@ -852,13 +852,13 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _starting = true;
         CurrentStart = origin;
         AgentProcess = null;
-        // A Claude Code pane's ID reaches the status line helper, so a reading names the pane it came from (PaneOrigin); any
-        // other pane takes the variable away, should SicTerm itself have been started from a pane.
+        // A Claude Code or Antigravity pane's ID reaches the status line helper, so a reading names the pane it came from
+        // (PaneOrigin); any other pane takes the variable away, should SicTerm itself have been started from a pane.
         request = request with
         {
             Environment = new Dictionary<string, string?>(request.Environment ?? new Dictionary<string, string?>())
             {
-                [PaneOrigin.PaneVariable] = Descriptor.AgentId == "claude" ? Descriptor.Id : null
+                [PaneOrigin.PaneVariable] = Descriptor.AgentId is "claude" or "agy" ? Descriptor.Id : null
             }
         };
         try

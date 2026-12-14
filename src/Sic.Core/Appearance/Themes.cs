@@ -26,6 +26,7 @@ public sealed record ThemeDefinition(
     /// <summary>Identity hue for an agent; restrained per the visual direction and only used in tiles and accents.</summary>
     public string AgentHue(string agentId) => agentId switch
     {
+        "agy" => Light ? "A3366B" : "F29AC0",
         "hermes" => Light ? "9A6700" : "E3B341",
         "claude" => Light ? "B5502A" : "F0A47E",
         "codex" => Light ? "0F7A6B" : "5FD1B2",

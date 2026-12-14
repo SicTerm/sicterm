@@ -25,6 +25,8 @@ public sealed record AgentExit(string ClearLine, string Command)
     /// <summary>Null when the agent has no known exit command.</summary>
     public static AgentExit? For(string agentId) => agentId switch
     {
+        // Ends in under a second, with code 0 (agy 1.5.30, December 13, 2026).
+        "agy" => new(EmacsClear, "/exit"),
         "hermes" => new(EmacsClear, "/exit"),
         "claude" => new(EmacsClear, "/exit"),
         "codex" => new(EmacsClear, "/quit"),

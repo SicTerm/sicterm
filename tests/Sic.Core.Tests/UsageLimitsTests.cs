@@ -180,4 +180,35 @@ public sealed class UsageLimitsTests
         }
         Assert.True(LimitColors.For(baseTheme with { Warning = "B02519", Danger = "B02519" }).Standard);
     }
+
+    // Claude Code 2.1.346 reports five_hour and seven_day alone; a window it adds is a pool of its own, named from its key.
+    [Fact]
+    public void ClaudesOtherWindowsArePoolsOfTheirOwn()
+    {
+        var now = DateTimeOffset.FromUnixTimeSeconds(1797200000);
+        const string json = """{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1797210000},"seven_day":{"used_percentage":40,"resets_at":1797600000},"seven_day_opus":{"used_percentage":55,"resets_at":1797600000},"fable":{"five_hour":{"used_percentage":3,"resets_at":1797210000}},"note":{"text":"x"}}}""";
+        var reading = UsageLimits.FromClaudeStatusLine(json, now)!;
+        Assert.Equal(12, reading.Short!.UsedPercent);
+        Assert.Equal(["all", "opus", "fable"], reading.Pools!.Select(pool => pool.Id));
+        Assert.Equal(["All models", "Opus", "Fable"], reading.Pools!.Select(pool => pool.DisplayName));
+        Assert.Equal(55, reading.Pools![1].Long!.UsedPercent);
+        Assert.Null(reading.Pools![1].Short);
+        Assert.Equal(3, reading.Pools![2].Short!.UsedPercent);
+        // The two windows alone: no pools, as Claude Code reports today.
+        Assert.Null(UsageLimits.FromClaudeStatusLine("""{"rate_limits":{"five_hour":{"used_percentage":12,"resets_at":1797210000}}}""", now)!.Pools);
+    }
+
+    [Fact]
+    public void AReadingKeptBeforePoolsStillLoadsAndPoolsCompareByContent()
+    {
+        var kept = UsageLimits.Deserialize("""{"Short":{"UsedPercent":12,"ResetsAt":"2026-12-14T03:00:00+00:00","Length":"05:00:00"},"ReadAt":"2026-12-13T23:00:00+00:00"}""")!;
+        Assert.Equal(12, kept.Short!.UsedPercent);
+        Assert.Null(kept.Pools);
+        var window = new LimitWindow(5, kept.ReadAt.AddHours(1), UsageLimits.FiveHours);
+        var a = kept with { Pools = [new QuotaPool("gemini", "Gemini", window, null), new QuotaPool("3p", "Other models", null, null)] };
+        var b = UsageLimits.Deserialize(UsageLimits.Serialize(a))!;
+        Assert.Equal(a, b);
+        Assert.NotEqual(a, kept);
+        Assert.NotEqual(a, b with { Pools = [.. b.Pools!.Take(1)] });
+    }
 }

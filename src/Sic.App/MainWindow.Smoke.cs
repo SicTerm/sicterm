@@ -2614,6 +2614,77 @@ internal sealed partial class MainWindow
             _tabs.SelectedItem = shellHost.Item;
             var contextWindow = contextKept && contextMeter && contextHidden && contextBack && contextGoneWithThePane && codexMeter && codexWatched && codexLimitsWatched;
             if (!contextWindow) throw new InvalidOperationException($"The context window was not kept or shown as expected: kept={contextKept} meter={contextMeter} (shown={contextPane.ContextShown} text='{contextPane.ContextText}' words='{contextPane.ContextWords}') hidden={contextHidden} back={contextBack} gone={contextGoneWithThePane} codex={codexMeter} (shown={codexPane.ContextShown} text='{codexPane.ContextText}' model='{codexPane.ContextModelText}' words='{codexPane.ContextWords}') watched={codexWatched} limitsWatched={codexLimitsWatched} (chatgpt={(_limitReadings.GetValueOrDefault("chatgpt") is { } chatGpt ? Sic.Core.Limits.UsageLimits.Serialize(chatGpt) : "none")}).");
+            // Antigravity (agy, December 13, 2026). Its history: a fixture home with history.jsonl and a transcript, indexed into a
+            // catalog of its own (so the Sessions rows the checks above and below count are not changed), resumable by its ID and
+            // not by another. Its status line: what agy hands the helper, written as the helper writes it for a pane SicTerm started
+            // and has not linked yet, links that pane to the conversation, shows the model and the window in its header, keeps no
+            // email, and brings the Gemini group to the bar with both pools, the second in its flyout.
+            var agyHome = Directory.CreateDirectory(Path.Combine(data, "agy-fixture")).FullName;
+            var agyFixture = new Sic.Core.Agents.AgentDefinition("agy", "Antigravity", "agy", [], agyHome, true);
+            var agyConversation = Guid.NewGuid().ToString();
+            var agyAt = DateTimeOffset.UtcNow.AddMinutes(-5);
+            File.WriteAllLines(Path.Combine(agyHome, AgyHistoryReader.HistoryFile), [
+                JsonSerializer.Serialize(new { display = "Antigravity fixture request", timestamp = agyAt.ToUnixTimeMilliseconds(), workspace = data }),
+                JsonSerializer.Serialize(new { display = "Antigravity fixture request", timestamp = agyAt.ToUnixTimeMilliseconds(), workspace = data, conversationId = agyConversation })]);
+            var agyTranscript = AgyHistoryReader.TranscriptPath(agyFixture, agyConversation);
+            Directory.CreateDirectory(Path.GetDirectoryName(agyTranscript)!);
+            File.WriteAllLines(agyTranscript, [
+                JsonSerializer.Serialize(new { step_index = 0, source = "USER_EXPLICIT", type = "USER_INPUT", status = "DONE", created_at = agyAt.ToString("yyyy-MM-ddTHH:mm:ssZ"), content = "<USER_REQUEST>\nAntigravity fixture request\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>" }),
+                JsonSerializer.Serialize(new { step_index = 1, source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE", created_at = agyAt.ToString("yyyy-MM-ddTHH:mm:ssZ"), model = "gemini-4-hydrogen-low", input_tokens = 2302, cache_read_tokens = 8762, output_tokens = 28, content = "Antigravity fixture reply" })]);
+            var agyCatalog = new ConversationCatalog(Path.Combine(data, "agy-catalog.db"));
+            var agyIndexed = await Task.Run(() => new HistoryIndexer(agyCatalog).Refresh([agyFixture]));
+            var agyHeader = agyCatalog.GetHeader("agy:" + agyConversation);
+            var agyHistory = agyIndexed.Imported == 1 && agyHeader is { Title: "Antigravity fixture request" } && string.Equals(agyHeader.WorkingDirectory, data, StringComparison.OrdinalIgnoreCase)
+                && ResumeSource.Check(agyFixture, agyHeader, agyConversation) == ResumeVerdict.Ready
+                && ResumeSource.Check(agyFixture, null, Guid.NewGuid().ToString()) == ResumeVerdict.SessionMissing
+                && Sic.Core.Limits.AgyContext.Read(agyConversation, agyTranscript, DateTimeOffset.UtcNow) is { UsedTokens: 11064, Model: "gemini-4-hydrogen-low", UsedPercent: null };
+            var agyHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "Antigravity · fixture", [new SavedPane(Guid.NewGuid().ToString("N"), "agy", "Antigravity · fixture", data, agyHome, null)]));
+            var agyPane = agyHost.Panes[0];
+            await agyPane.StartAsync(CreateShellRequest(SmokeShellArguments, data), SmokeStart);
+            var agyTerminal = agyPane.Terminal!;
+            await WaitForAsync(async () => (await agyTerminal.ReadScreenAsync()).Contains("READY"));
+            FollowLimits();
+            const string agyEmail = "fixture-account@example.com";
+            var agyPayload = JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["conversation_id"] = agyConversation, ["session_id"] = agyConversation,
+                ["model"] = new { id = "Gemini 4 Hydrogen (Low)", display_name = "Gemini 4 Hydrogen (Low)", effort = "low" },
+                ["workspace"] = new { current_dir = data, project_dir = data },
+                ["context_window"] = new { context_window_size = 1048576, used_percentage = 3.0791015625, current_usage = new { input_tokens = 10963, cache_creation_input_tokens = 0, cache_read_input_tokens = 0 } },
+                ["quota"] = new Dictionary<string, object>
+                {
+                    ["3p-5h"] = new { remaining_fraction = 0.75, reset_time = DateTimeOffset.UtcNow.AddHours(2).ToString("yyyy-MM-ddTHH:mm:ssZ") },
+                    ["3p-weekly"] = new { remaining_fraction = 1 },
+                    ["gemini-5h"] = new { remaining_fraction = 0.5, reset_time = DateTimeOffset.UtcNow.AddHours(3).ToString("yyyy-MM-ddTHH:mm:ssZ") },
+                    ["gemini-weekly"] = new { remaining_fraction = 0.875, reset_time = DateTimeOffset.UtcNow.AddDays(6).ToString("yyyy-MM-ddTHH:mm:ssZ") }
+                },
+                ["email"] = agyEmail, ["plan_tier"] = "fixture plan"
+            });
+            await Task.Run(() => Sic.Core.Limits.AgyStatusLine.Handle(agyPayload, data, DateTimeOffset.UtcNow, agyHome, (_, _, _) => null, (agyPane.Descriptor.Id, agyTerminal.ProcessId)));
+            var agyLinked = await EventuallyAsync(() => agyPane.Descriptor.SessionId == agyConversation);
+            await RefreshContextAsync(agyConversation);
+            var agyMeter = agyPane.ContextShown && agyPane.ContextText == "3%" && agyPane.ContextModelText == "Gemini 4 Hydrogen (Low)"
+                && agyPane.ContextWords == "Context window · 11k of 1M tokens · Gemini 4 Hydrogen (Low)";
+            var agyNoEmail = !Directory.EnumerateFiles(Sic.Core.Limits.ClaudeStatusLine.LimitsFolder(data), "*.json", SearchOption.AllDirectories)
+                .Any(file => File.ReadAllText(file).Contains(agyEmail, StringComparison.Ordinal));
+            var agyPlan = await EventuallyAsync(() => _limitReadings.GetValueOrDefault(GeminiPlan) is { Short.UsedPercent: 50, Pools.Count: 2 });
+            RenderLimits();
+            var geminiGroup = _limitsPanel.Children.OfType<StackPanel>().FirstOrDefault(group => group.Tag as string == GeminiPlan);
+            var agyFlyout = geminiGroup is null ? null : ShowLimitFlyout(geminiGroup, GeminiPlan);
+            var flyoutRows = agyFlyout?.Content is StackPanel flyoutStack ? flyoutStack.Children.OfType<StackPanel>().Select(row => row.Children.OfType<TextBlock>().FirstOrDefault()?.Text).ToList() : [];
+            agyFlyout?.Hide();
+            var agyGroup = geminiGroup is not null && geminiGroup.Children.OfType<TextBlock>().Any(text => text.Text == "Gemini") && geminiGroup.Children.OfType<TextBlock>().Any(text => text.Text == "▾")
+                && ToolTipService.GetToolTip(geminiGroup) is string geminiTip && geminiTip.Contains("Other models · 5h 25%, 7d 0%", StringComparison.Ordinal)
+                && flyoutRows.SequenceEqual(["Gemini", "Other models"]);
+            await agyTerminal.SendFromRendererAsync("EXIT\r");
+            await agyTerminal.StopAsync();
+            agyPane.UpdateIdentity(agyPane.Descriptor with { SessionId = null });
+            await CloseTabAsync(agyHost.Item);
+            _tabs.SelectedItem = shellHost.Item;
+            _limitReadings.Remove(GeminiPlan);
+            RenderLimits();
+            if (!(agyHistory && agyLinked && agyMeter && agyNoEmail && agyPlan && agyGroup))
+                throw new InvalidOperationException($"Antigravity was not read as expected: history={agyHistory} (imported={agyIndexed.Imported} title='{agyHeader?.Title}' folder='{agyHeader?.WorkingDirectory}') linked={agyLinked} meter={agyMeter} (text='{agyPane.ContextText}' model='{agyPane.ContextModelText}' words='{agyPane.ContextWords}') noEmail={agyNoEmail} plan={agyPlan} group={agyGroup} (rows={string.Join("|", flyoutRows)} tip='{(geminiGroup is null ? "none" : ToolTipService.GetToolTip(geminiGroup))}').");
             // An emoji for the data folder (docs/decisions/folder-emoji.md), set through the menu's code path: it shows on the workspace's
             // row and the folder's row in place of the folder glyph, and on the indicator while that workspace shows, and not on the tab or
             // the pane of the live terminal working in the folder (they lost theirs on November 8, 2026); it is saved; two characters are
@@ -2951,8 +3022,8 @@ internal sealed partial class MainWindow
                 ShowSettingsTab(SettingsTabs.Agents);
                 RefreshSetupAdvice();
                 // The home panel is built for the same gaps, though a tab covers it here: every row with Install alone.
-                var setupRowsBoth = SetupRowFacts() is { Count: 5 } rows && rows.All(row => row.Visible && row.Status == "Not found" && row.Buttons.SequenceEqual(["Install"]))
-                    && rows.Select(row => row.Id).SequenceEqual(["powershell", "claude", "codex", "hermes", "opencode"]) && !SetupHomeShown;
+                var setupRowsBoth = SetupRowFacts() is { Count: 6 } rows && rows.All(row => row.Visible && row.Status == "Not found" && row.Buttons.SequenceEqual(["Install"]))
+                    && rows.Select(row => row.Id).SequenceEqual(["powershell", "agy", "claude", "codex", "hermes", "opencode"]) && !SetupHomeShown;
                 // Settings: Install on every agent card, and the PowerShell card on 5.1 with Install.
                 var setupCards = await EventuallyAsync(() => _agentRows.Values.All(row => row.Install.Visibility == Visibility.Visible && row.AddPath.Visibility == Visibility.Collapsed)
                     && ShellCardFacts is { Install: true, Status: "Windows PowerShell 5.1" } shellCard && shellCard.Arguments == JsonSerializer.Serialize(_preferences.ShellArguments));
@@ -3029,7 +3100,7 @@ internal sealed partial class MainWindow
                 {
                     ClaudeOffPathOverride = true;
                     RefreshSetupAdvice();
-                    var offPathRow = SetupRowFacts()[1];
+                    var offPathRow = SetupRowFacts().Single(row => row.Id == "claude");
                     setupOffPath = offPathRow is { Status: "Detected" } && offPathRow.Line == SetupCatalog.ClaudeOffPath && offPathRow.Buttons.SequenceEqual(["Start a session", "Add to PATH"])
                         && _agentRows["claude"].AddPath.Visibility == Visibility.Visible;
                     using (var scratch = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(setupScratchKey))

@@ -19,11 +19,32 @@ public sealed record LimitWindow(double UsedPercent, DateTimeOffset ResetsAt, Ti
     public string Label => Length.TotalHours < 24 ? Math.Round(Length.TotalHours) + "h" : Math.Round(Length.TotalDays) + "d";
 }
 
-/// <summary>An agent's last report of its plan's windows, and when it was read. A window the agent did not report is null.</summary>
-public sealed record LimitReading(LimitWindow? Short, LimitWindow? Long, DateTimeOffset ReadAt)
+/// <summary>
+/// One of the quota pools a plan reports, each with windows of its own: Antigravity's Gemini models and its other models, or a
+/// model's own week beside Claude's plan-wide windows. <see cref="Id"/> is the agent's own key and <see cref="DisplayName"/>
+/// is made from it, so a pool an agent adds or renames shows without a change to SicTerm.
+/// </summary>
+public sealed record QuotaPool(string Id, string DisplayName, LimitWindow? Short, LimitWindow? Long)
 {
     [JsonIgnore]
     public IEnumerable<LimitWindow> Windows => new[] { Short, Long }.OfType<LimitWindow>();
+}
+
+/// <summary>
+/// An agent's last report of its plan's windows, and when it was read. A window the agent did not report is null.
+/// <see cref="Pools"/> holds every pool when the agent reported more than one, the one <see cref="Short"/> and
+/// <see cref="Long"/> show first; null otherwise, and in a file kept before pools were read. Readings compare their pools
+/// item by item.
+/// </summary>
+public sealed record LimitReading(LimitWindow? Short, LimitWindow? Long, DateTimeOffset ReadAt, IReadOnlyList<QuotaPool>? Pools = null)
+{
+    [JsonIgnore]
+    public IEnumerable<LimitWindow> Windows => new[] { Short, Long }.OfType<LimitWindow>();
+
+    public bool Equals(LimitReading? other) => other is not null && Short == other.Short && Long == other.Long && ReadAt == other.ReadAt
+        && UsageLimits.SamePools(Pools, other.Pools);
+
+    public override int GetHashCode() => HashCode.Combine(Short, Long, ReadAt, Pools?.Count ?? -1);
 }
 
 /// <summary>
@@ -59,7 +80,9 @@ public static class UsageLimits
     /// <summary>
     /// The windows in the JSON Claude Code hands its status line command on standard input: <c>rate_limits.five_hour</c> and
     /// <c>rate_limits.seven_day</c>, each a <c>used_percentage</c> and a <c>resets_at</c> in Unix seconds. Null when there are none,
-    /// as before a session's first reply or on a plan without them.
+    /// as before a session's first reply or on a plan without them. Claude Code 2.1.346 reports those two alone, the same on
+    /// every model (December 13, 2026); any other window it adds is kept as a pool of its own, named from its key: a window key
+    /// with a suffix (<c>seven_day_opus</c>) or an object of windows (<c>opus: { seven_day }</c>), the plan-wide windows first.
     /// </summary>
     public static LimitReading? FromClaudeStatusLine(string json, DateTimeOffset readAt)
     {
@@ -70,10 +93,113 @@ public static class UsageLimits
                 || limits.ValueKind != JsonValueKind.Object) return null;
             var shortWindow = ClaudeWindow(limits, "five_hour", FiveHours);
             var longWindow = ClaudeWindow(limits, "seven_day", SevenDays);
-            return shortWindow is null && longWindow is null ? null : new LimitReading(shortWindow, longWindow, readAt);
+            var extra = new List<QuotaPool>();
+            foreach (var property in limits.EnumerateObject())
+            {
+                if (property.Value.ValueKind != JsonValueKind.Object || property.Name is "five_hour" or "seven_day") continue;
+                if (ClaudePoolWindow(property.Name) is { } keyed)
+                {
+                    if (ClaudeWindow(limits, property.Name, keyed.Length) is not { } window) continue;
+                    var pool = extra.FindIndex(item => item.Id == keyed.Pool);
+                    var known = pool >= 0 ? extra[pool] : new QuotaPool(keyed.Pool, PoolName(keyed.Pool), null, null);
+                    known = keyed.Length < ShortestLong ? known with { Short = known.Short ?? window } : known with { Long = known.Long ?? window };
+                    if (pool >= 0) extra[pool] = known; else extra.Add(known);
+                }
+                else if (ClaudeWindow(property.Value, "five_hour", FiveHours) is var nestedShort && ClaudeWindow(property.Value, "seven_day", SevenDays) is var nestedLong
+                    && (nestedShort is not null || nestedLong is not null) && extra.All(item => item.Id != property.Name))
+                    extra.Add(new QuotaPool(property.Name, PoolName(property.Name), nestedShort, nestedLong));
+            }
+            if (shortWindow is null && longWindow is null && extra.Count == 0) return null;
+            IReadOnlyList<QuotaPool>? pools = extra.Count == 0 ? null : [new QuotaPool("all", "All models", shortWindow, longWindow), .. extra];
+            return new LimitReading(shortWindow, longWindow, readAt, pools);
         }
         catch (JsonException) { return null; }
     }
+
+    /// <summary>A Claude window key with a pool after it, such as seven_day_opus: the pool and the window's length; null for any other key.</summary>
+    private static (string Pool, TimeSpan Length)? ClaudePoolWindow(string key)
+    {
+        foreach (var (prefix, length) in new[] { ("five_hour_", FiveHours), ("seven_day_", SevenDays) })
+            if (key.StartsWith(prefix, StringComparison.Ordinal) && key.Length > prefix.Length) return (key[prefix.Length..], length);
+        return null;
+    }
+
+    /// <summary>
+    /// The windows in the JSON Antigravity's agy hands its status line command (agy 1.5.30, December 13, 2026): <c>quota</c>, an
+    /// object of windows keyed pool and window (<c>gemini-5h</c>, <c>gemini-weekly</c>, <c>3p-5h</c>, <c>3p-weekly</c>), each a
+    /// <c>remaining_fraction</c> and, once the window is in use, a <c>reset_time</c> (ISO) and <c>reset_in_seconds</c>. Every pool
+    /// is kept in <see cref="LimitReading.Pools"/>, in the order agy gives them; the one the session's model is named after
+    /// ("Gemini 4 Hydrogen" for gemini) is shown in the bar, else the first. A window agy reports without its share is left out,
+    /// and one not yet in use resets a whole window after the reading. Null with no window at all. Nothing else in the JSON is
+    /// kept: its account's email is never read.
+    /// </summary>
+    public static LimitReading? FromAgyStatusLine(string json, DateTimeOffset readAt)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("quota", out var quota) || quota.ValueKind != JsonValueKind.Object) return null;
+            var pools = new List<QuotaPool>();
+            foreach (var property in quota.EnumerateObject())
+            {
+                var dash = property.Name.LastIndexOf('-');
+                if (dash <= 0 || property.Value.ValueKind != JsonValueKind.Object || WindowLength(property.Name[(dash + 1)..]) is not { } length) continue;
+                if (Number(property.Value, "remaining_fraction") is not { } remaining) continue;
+                var resets = DateTimeOffset.TryParse(property.Value.TryGetProperty("reset_time", out var time) && time.ValueKind == JsonValueKind.String ? time.GetString() : null,
+                    System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsed) ? parsed
+                    : Number(property.Value, "reset_in_seconds") is { } seconds ? readAt.AddSeconds(seconds) : readAt + length;
+                var window = new LimitWindow(Math.Clamp(100 * (1 - remaining), 0, 100), resets, length);
+                var id = property.Name[..dash];
+                var index = pools.FindIndex(pool => pool.Id == id);
+                var pool = index >= 0 ? pools[index] : new QuotaPool(id, PoolName(id), null, null);
+                pool = length < ShortestLong ? pool with { Short = pool.Short ?? window } : pool with { Long = pool.Long ?? window };
+                if (index >= 0) pools[index] = pool; else pools.Add(pool);
+            }
+            if (pools.Count == 0) return null;
+            var model = root.TryGetProperty("model", out var modelElement) && modelElement.ValueKind == JsonValueKind.Object
+                && modelElement.TryGetProperty("display_name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() ?? "" : "";
+            var primary = pools.FirstOrDefault(pool => model.Contains(pool.Id, StringComparison.OrdinalIgnoreCase)) ?? pools[0];
+            IReadOnlyList<QuotaPool> ordered = [primary, .. pools.Where(pool => pool != primary)];
+            return new LimitReading(primary.Short, primary.Long, readAt, ordered.Count > 1 ? ordered : null);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    /// <summary>A window's length from agy's name for it: 5h, 30m, 7d, daily, weekly; null for a name not of those forms.</summary>
+    public static TimeSpan? WindowLength(string name)
+    {
+        switch (name.ToLowerInvariant())
+        {
+            case "daily": return TimeSpan.FromDays(1);
+            case "weekly": return SevenDays;
+            case "monthly": return TimeSpan.FromDays(30);
+        }
+        if (name.Length < 2 || !int.TryParse(name[..^1], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var count) || count <= 0) return null;
+        return char.ToLowerInvariant(name[^1]) switch
+        {
+            'm' => TimeSpan.FromMinutes(count),
+            'h' => TimeSpan.FromHours(count),
+            'd' => TimeSpan.FromDays(count),
+            'w' => TimeSpan.FromDays(7 * count),
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// A pool's name from the agent's key for it: its words capitalized (gemini: Gemini, opus: Opus, sonnet_4: Sonnet 4).
+    /// "3p", agy's short form for the models of other makers, reads as Other models.
+    /// </summary>
+    public static string PoolName(string id)
+    {
+        if (id.Equals("3p", StringComparison.OrdinalIgnoreCase)) return "Other models";
+        var words = id.Split(['_', '-', ' '], StringSplitOptions.RemoveEmptyEntries);
+        return words.Length == 0 ? id : string.Join(' ', words.Select(word => char.ToUpperInvariant(word[0]) + word[1..]));
+    }
+
+    /// <summary>Whether two readings' pools are the same, item by item; null and null are.</summary>
+    public static bool SamePools(IReadOnlyList<QuotaPool>? a, IReadOnlyList<QuotaPool>? b) =>
+        a is null ? b is null : b is not null && a.SequenceEqual(b);
 
     private static LimitWindow? ClaudeWindow(JsonElement limits, string name, TimeSpan length) =>
         limits.TryGetProperty(name, out var window) && window.ValueKind == JsonValueKind.Object

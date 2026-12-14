@@ -21,7 +21,7 @@ public static class FreshStart
 {
     /// <summary>
     /// The identity a new session of <paramref name="agentId"/> is started under: the ID SIC assigns (Claude Code, OpenCode);
-    /// none for Codex, linked on its first message, for Hermes, linked once it has written the session it names itself
+    /// none for Codex and Antigravity, linked on the first message, for Hermes, linked once it has written the session it names itself
     /// (docs/decisions/hermes-session-names.md), or for a shell. No new session gets a creation name since November 2026: that
     /// was the title SIC gave a new Hermes session, which kept Hermes from naming it, and a pane saved with one still finds
     /// its session by it.

@@ -517,3 +517,50 @@ public static class HermesContext
                 && models.TryGetProperty(modelId, out var model) && model.TryGetProperty("limit", out var limits) ? CodexContext.Integer(limits, "context") : null;
     }
 }
+
+/// <summary>
+/// An Antigravity conversation's model and context from its transcript, for a pane whose status line SicTerm does not run (the
+/// usage-limits setting off when it started): the last <c>PLANNER_RESPONSE</c> names the model as agy's slug
+/// (gemini-4-hydrogen-low) and its prompt's tokens, <c>input_tokens</c> and <c>cache_read_tokens</c> (agy 1.5.30, December 13,
+/// 2026). The transcript does not give the window's size, so the reading is the tokens in use and the model, never a share.
+/// The status line's reading (<see cref="ContextWindow.FromAgyStatusLine"/>) comes first wherever there is one.
+/// </summary>
+public static class AgyContext
+{
+    private const int TailBytes = 256 * 1024;
+
+    /// <summary>The conversation's reading from its transcript at <paramref name="path"/>, or null when no response in its tail says.</summary>
+    public static ContextReading? Read(string sessionId, string path, DateTimeOffset readAt)
+    {
+        string tail;
+        try
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var start = Math.Max(0, stream.Length - TailBytes);
+            stream.Seek(start, SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            tail = reader.ReadToEnd();
+            if (start > 0 && tail.IndexOf('\n') is var first and >= 0) tail = tail[(first + 1)..];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+        foreach (var line in tail.Split('\n').Reverse())
+        {
+            if (!line.Contains("\"PLANNER_RESPONSE\"", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var document = JsonDocument.Parse(line);
+                var row = document.RootElement;
+                if (row.ValueKind != JsonValueKind.Object || TranscriptReader.Text(row, "type") != "PLANNER_RESPONSE") continue;
+                var model = TranscriptReader.Text(row, "model");
+                long? Tokens(string name) => TranscriptReader.Property(row, name) is { ValueKind: JsonValueKind.Number } value && value.TryGetInt64(out var count) ? count : null;
+                var input = Tokens("input_tokens");
+                var cached = Tokens("cache_read_tokens");
+                long? used = input is null && cached is null ? null : (input ?? 0) + (cached ?? 0);
+                if (model is null && used is null) continue;
+                return new ContextReading(sessionId, null, null, used, model, readAt);
+            }
+            catch (JsonException) { }
+        }
+        return null;
+    }
+}

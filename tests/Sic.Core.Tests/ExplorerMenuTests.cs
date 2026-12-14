@@ -148,7 +148,7 @@ public sealed class ExplorerMenuTests
         // The DLL's resources: the mark in both sets, and one per agent tile.
         Assert.Equal(1, ExplorerMenu.CommandIconIds["sic.ico"]);
         Assert.Equal(2, ExplorerMenu.CommandIconIds["SIC-LIGHT.ICO"]);
-        Assert.Equal(4, ExplorerMenu.CommandIconIds.Count(pair => pair.Value >= 101));
+        Assert.Equal(5, ExplorerMenu.CommandIconIds.Count(pair => pair.Value >= 101));
     }
 
     [Fact]

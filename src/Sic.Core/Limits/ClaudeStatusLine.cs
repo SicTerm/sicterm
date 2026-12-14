@@ -77,18 +77,22 @@ public static class ClaudeStatusLine
 
     /// <summary>
     /// The helper's whole run: <c>--data-dir &lt;folder&gt;</c> or <paramref name="defaultDataDirectory"/>, the session's JSON read
-    /// from <paramref name="input"/>, and the user's own line written to <paramref name="output"/>. Nothing here may fail Claude
+    /// from <paramref name="input"/>, and the user's own line written to <paramref name="output"/>. With <c>--agent antigravity</c>
+    /// the JSON is agy's (<see cref="AgyStatusLine"/>), else Claude Code's. Nothing here may fail Claude
     /// Code's interface, so any error ends it with nothing printed; the next update tries again.
     /// </summary>
     public static int Run(string[] arguments, Stream input, Stream output, string defaultDataDirectory)
     {
         try
         {
-            var data = arguments.Length >= 2 && arguments[0] == "--data-dir" ? Path.GetFullPath(arguments[1]) : defaultDataDirectory;
+            string? Option(string name) => Array.IndexOf(arguments, name) is var at and >= 0 && at + 1 < arguments.Length ? arguments[at + 1] : null;
+            var data = Option("--data-dir") is { } named ? Path.GetFullPath(named) : defaultDataDirectory;
             var utf8 = new UTF8Encoding(false);
             string text;
             using (var reader = new StreamReader(input, utf8)) text = reader.ReadToEnd();
-            var printed = Handle(text, data, DateTimeOffset.UtcNow, RunUserCommand, PaneOrigin.Current());
+            var printed = Option("--agent") == AgyStatusLine.AgentArgument
+                ? AgyStatusLine.Handle(text, data, DateTimeOffset.UtcNow, AgyStatusLine.Home(), AgyStatusLine.RunUserCommand, PaneOrigin.Current())
+                : Handle(text, data, DateTimeOffset.UtcNow, RunUserCommand, PaneOrigin.Current());
             if (printed.Length > 0) { output.Write(utf8.GetBytes(printed)); output.Flush(); }
             return 0;
         }
@@ -114,11 +118,11 @@ public static class ClaudeStatusLine
     /// Writes <see cref="SettingsJson"/> to the limits folder under a name taken from its content, so panes with the same
     /// settings share a file and none is rewritten under a running Claude Code. Returns the file's path.
     /// </summary>
-    public static string WriteSettings(string dataDirectory, string json)
+    public static string WriteSettings(string dataDirectory, string json, string prefix = "claude-settings-")
     {
         var folder = LimitsFolder(dataDirectory);
         Directory.CreateDirectory(folder);
-        var name = "claude-settings-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16].ToLowerInvariant() + ".json";
+        var name = prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)))[..16].ToLowerInvariant() + ".json";
         var path = Path.Combine(folder, name);
         if (!File.Exists(path)) WriteAtomically(path, json);
         return path;
@@ -151,7 +155,7 @@ public static class ClaudeStatusLine
         return found is not null && CommandOf(found) is { } command && !IsSicsOwn(command) ? found : null;
     }
 
-    private static bool IsSicsOwn(string command) => new[] { ExecutableName, FormerExecutableName }
+    internal static bool IsSicsOwn(string command) => new[] { ExecutableName, FormerExecutableName }
         .Any(name => command.Contains(Path.GetFileNameWithoutExtension(name), StringComparison.OrdinalIgnoreCase));
 
     private static string? CommandOf(JsonObject line) => line["command"] is JsonValue value && value.TryGetValue<string>(out var command) ? command : null;
@@ -236,9 +240,11 @@ public static class ClaudeStatusLine
         return start;
     }
 
-    internal static string? RunUserCommand(string command, string input, TimeSpan timeout, string? bash)
+    internal static string? RunUserCommand(string command, string input, TimeSpan timeout, string? bash) => RunUserCommand(UserCommandStartInfo(command, bash), input, timeout);
+
+    /// <summary>Runs a status line command as <paramref name="start"/> describes it, input in and output out; null when it could not run or did not finish in time.</summary>
+    internal static string? RunUserCommand(ProcessStartInfo start, string input, TimeSpan timeout)
     {
-        var start = UserCommandStartInfo(command, bash);
         try
         {
             using var process = Process.Start(start);
@@ -278,7 +284,7 @@ public static class ClaudeStatusLine
         return null;
     }
 
-    private static void WriteAtomically(string path, string text)
+    internal static void WriteAtomically(string path, string text)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         File.WriteAllText(temporary, text);

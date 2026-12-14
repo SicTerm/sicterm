@@ -80,6 +80,27 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
                     pending.Add((source, fingerprint));
                     if (++written >= CommitEvery || open.Elapsed >= CommitAfter) Commit();
                 }
+                // Antigravity's conversations: its history.jsonl names each one's folder, and its transcript is read again only when
+                // the conversation's fingerprint moved (AgyHistoryReader). There is no whole-source fingerprint to skip on, since a
+                // reply changes the transcript and not history.jsonl; listing them costs one look at each transcript's size and time.
+                if (agent.Id == "agy")
+                {
+                    var history = Path.Combine(agent.HistoryDirectory, AgyHistoryReader.HistoryFile);
+                    if (!File.Exists(history)) continue;
+                    var source = agent.Id + "|" + history;
+                    var conversations = AgyHistoryReader.Read(agent, id => KnownSession(fingerprints, source, id), _fullTextLimit);
+                    foreach (var (conversation, sessionFingerprint) in conversations.Imported)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        batch.Upsert(conversation);
+                        Wrote(source + "#" + conversation.SessionId, ImportVersion + ":" + sessionFingerprint);
+                        if (conversation.TextIndexed) imported++; else metadataOnly++;
+                    }
+                    unchanged += conversations.Unchanged;
+                    foreach (var id in conversations.Unlisted ?? []) unlisted.Add((agent, id));
+                    Commit();
+                    continue;
+                }
                 if (agent.Id is "hermes" or "opencode")
                 {
                     var hermes = agent.Id == "hermes";
@@ -91,8 +112,7 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
                     var fingerprint = Fingerprint(database) + "|" + Fingerprint(database + "-wal");
                     var source = agent.Id + "|" + database;
                     if (fingerprints.GetValueOrDefault(source) == fingerprint) { unchanged++; continue; }
-                    string? Known(string sessionId) =>
-                        fingerprints.GetValueOrDefault(source + "#" + sessionId) is { } kept && kept.StartsWith(ImportVersion + ":", StringComparison.Ordinal) ? kept[(ImportVersion.ToString().Length + 1)..] : null;
+                    string? Known(string sessionId) => KnownSession(fingerprints, source, sessionId);
                     var sessions = hermes ? HermesHistoryReader.Read(agent, Known) : OpenCodeHistoryReader.Read(agent, Known);
                     foreach (var (conversation, sessionFingerprint) in sessions.Imported)
                     {
@@ -226,6 +246,10 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
             catch (Exception exception) when (IsSourceError(exception)) { return new Failed(file.FullName, exception); }
         }
     }
+
+    /// <summary>The fingerprint a session of a whole-folder or database source was last imported under, when it was by this <see cref="ImportVersion"/>.</summary>
+    private static string? KnownSession(IReadOnlyDictionary<string, string> fingerprints, string source, string sessionId) =>
+        fingerprints.GetValueOrDefault(source + "#" + sessionId) is { } kept && kept.StartsWith(ImportVersion + ":", StringComparison.Ordinal) ? kept[(ImportVersion.ToString().Length + 1)..] : null;
 
     private static bool IsSourceError(Exception exception) => exception is IOException or InvalidDataException or UnauthorizedAccessException
         or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException or ArgumentException or OverflowException;

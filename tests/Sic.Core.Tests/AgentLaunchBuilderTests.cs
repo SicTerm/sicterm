@@ -290,13 +290,14 @@ public sealed class AgentLaunchBuilderTests
     {
         var builtIn = BuiltInAgents.Create(@"C:\Users\someone", @"C:\hermes");
         // Saved in the old order, Hermes first, with an agent of the user's own: the built-ins come in Create's order, settings kept.
-        AgentDefinition[] saved = [builtIn[2], builtIn[0] with { Executable = "claude-custom" }, new("copilot", "Copilot", "copilot", [], @"C:\copilot", true)];
+        AgentDefinition[] saved = [builtIn[3], builtIn[1] with { Executable = "claude-custom" }, new("copilot", "Copilot", "copilot", [], @"C:\copilot", true)];
         var merged = BuiltInAgents.Merge(saved, builtIn);
-        Assert.Equal(["claude", "codex", "hermes", "opencode", "copilot"], merged.Select(agent => agent.Id));
-        Assert.Equal("claude-custom", merged[0].Executable);
-        Assert.Equal("opencode", Path.GetFileName(merged[3].HistoryDirectory));
+        Assert.Equal(["agy", "claude", "codex", "hermes", "opencode", "copilot"], merged.Select(agent => agent.Id));
+        Assert.Equal("claude-custom", merged[1].Executable);
+        Assert.Equal("opencode", Path.GetFileName(merged[4].HistoryDirectory));
+        Assert.Equal(@"C:\Users\someone\.gemini\antigravity-cli", merged[0].HistoryDirectory);
         Assert.All(builtIn, agent => Assert.Null(agent.Enabled));
-        Assert.Null(merged[3].Enabled);
+        Assert.Null(merged[4].Enabled);
     }
 
     [Fact]
@@ -353,6 +354,26 @@ public sealed class AgentLaunchBuilderTests
         Assert.DoesNotContain("bypass", script, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("--last", script);
         Assert.DoesNotContain("-NoProfile", result.Arguments);
+    }
+
+    [Fact]
+    public void Build_ResumesAnAntigravityConversationByItsIdInItsHomeAndNoOther()
+    {
+        var folder = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "agy project"));
+        var home = BuiltInAgents.AgyHome(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        var agent = new AgentDefinition("agy", "Antigravity", "agy", [], home);
+        const string id = "3eeb1467-edc4-4b22-a29d-c4e4ae8f5809";
+        var resumed = AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder, resumeId: id, extraArguments: ["--settings", @"C:\data\limits\agy-settings.json"]);
+        var script = Encoding.Unicode.GetString(Convert.FromBase64String(resumed.Arguments.Last()));
+        Assert.Contains("& 'agy' '--settings' 'C:\\data\\limits\\agy-settings.json' '--conversation' '" + id + "'", script);
+        // No variable points agy at its home, and a new conversation is started bare: agy takes no ID for one.
+        Assert.DoesNotContain("", resumed.Environment!.Keys);
+        var fresh = Encoding.Unicode.GetString(Convert.FromBase64String(AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder).Arguments.Last()));
+        Assert.Contains("& 'agy' ; if", fresh);
+        Assert.Throws<ArgumentException>(() => AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder, newSessionId: id));
+        Assert.Throws<ArgumentException>(() => AgentLaunchBuilder.Build(@"C:\pwsh.exe", agent, folder, resumeId: "latest"));
+        Assert.Throws<InvalidDataException>(() => AgentLaunchBuilder.HistoryVariable(agent with { HistoryDirectory = @"C:\elsewhere\antigravity-cli" }));
+        Assert.True(AgentExit.For("agy") is { Command: "/exit" });
     }
 
     // A folder named with a typographic quote must not end the literal it is written in: the rest of its name would run as

@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Sic.Core.Appearance;
 using Sic.Core.Limits;
@@ -15,14 +16,17 @@ namespace Sic.App;
 /// draws on the Claude plan, and so does a Hermes pane whose session is on Claude with Claude Code's login (HermesUsage); Codex
 /// on the ChatGPT plan, and so do Hermes and OpenCode when set to it (ChatGptPlan). The readings are the agents' own: Claude
 /// Code's status line, which SIC is for the panes it starts (ClaudeStatusLine), Codex's session logs, and Hermes's own
-/// <c>hermes usage</c> for either plan.
+/// <c>hermes usage</c> for either plan. Antigravity's agy draws on its Google plan's Gemini group, read from agy's status line as
+/// Claude Code's is (AgyStatusLine). A plan that reports more than one pool (Antigravity's Gemini and other models; any window
+/// Claude Code or Hermes reports beyond the plan-wide two) shows the pool in use on the bar, and every pool in a flyout opened by
+/// clicking the group, with a summary in its tooltip.
 /// </summary>
 internal sealed partial class MainWindow
 {
-    private const string ClaudePlan = "claude", ChatGptPlanId = "chatgpt";
+    private const string ClaudePlan = "claude", ChatGptPlanId = "chatgpt", GeminiPlan = "gemini";
     /// <summary>The agents that can draw on a plan's limits; a pane of another agent never starts the timer.</summary>
-    private static readonly string[] LimitAgents = ["claude", "codex", "hermes", "opencode"];
-    private static readonly Dictionary<string, string> LimitNames = new() { [ClaudePlan] = "Claude", [ChatGptPlanId] = "ChatGPT" };
+    private static readonly string[] LimitAgents = ["agy", "claude", "codex", "hermes", "opencode"];
+    private static readonly Dictionary<string, string> LimitNames = new() { [ClaudePlan] = "Claude", [ChatGptPlanId] = "ChatGPT", [GeminiPlan] = "Gemini" };
     /// <summary>The meter's width; the fill and the tick are placed on it.</summary>
     private const double MeterWidth = 30;
     /// <summary>How often the readings are read again and the meters redrawn: the time passed moves the tick, and Codex says nothing when it writes.</summary>
@@ -85,6 +89,7 @@ internal sealed partial class MainWindow
         if (_chatGptSeen && running.Any(pane => pane.AgentId == "opencode" && pane.SessionId is { } id
             && _openCodeProviders.GetValueOrDefault(id) == ChatGptPlan.OpenCodeProvider)) chatGpt.Add("opencode");
         if (chatGpt.Count > 0) plans.Add((ChatGptPlanId, chatGpt));
+        if (Runs("agy")) plans.Add((GeminiPlan, ["agy"]));
         return plans;
     }
 
@@ -161,8 +166,14 @@ internal sealed partial class MainWindow
             {
                 var folder = ClaudeStatusLine.LimitsFolder(_options.DataDirectory);
                 Directory.CreateDirectory(folder);
-                _limitsWatcher = new FileSystemWatcher(folder, ClaudeStatusLine.ReadingFile) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
-                void Changed(object? sender, FileSystemEventArgs args) => DispatcherQueue.TryEnqueue(async () => await RefreshClaudeReadingAsync());
+                // Claude's reading and Antigravity's, each a file of its own; the settings files beside them are not readings.
+                _limitsWatcher = new FileSystemWatcher(folder, "*.json") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
+                void Changed(object? sender, FileSystemEventArgs args)
+                {
+                    var name = Path.GetFileName(args.FullPath);
+                    if (string.Equals(name, ClaudeStatusLine.ReadingFile, StringComparison.OrdinalIgnoreCase)) DispatcherQueue.TryEnqueue(async () => await RefreshPlanReadingAsync(ClaudePlan));
+                    else if (string.Equals(name, AgyStatusLine.ReadingFile, StringComparison.OrdinalIgnoreCase)) DispatcherQueue.TryEnqueue(async () => await RefreshPlanReadingAsync(GeminiPlan));
+                }
                 _limitsWatcher.Changed += Changed; _limitsWatcher.Created += Changed; _limitsWatcher.Renamed += (sender, args) => Changed(sender, args);
                 _limitsWatcher.EnableRaisingEvents = true;
             }
@@ -185,18 +196,19 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Claude's kept reading alone, as its status line wrote it: kept when newer, drawn only when its windows changed, since the
-    /// line runs with every message update and most of its writes repeat the windows with a later time. Nothing else is read.
+    /// One plan's kept reading alone, Claude's or Antigravity's, as its status line wrote it: kept when newer, drawn only when its
+    /// windows changed, since the line runs with every message update and most of its writes repeat the windows with a later time.
+    /// Nothing else is read.
     /// </summary>
-    private async Task RefreshClaudeReadingAsync()
+    private async Task RefreshPlanReadingAsync(string plan)
     {
         if (_closing || !_preferences.ShowUsageLimits) return;
         var data = _options.DataDirectory;
-        var reading = await Task.Run(() => ClaudeStatusLine.Read(data));
+        var reading = await Task.Run(() => plan == GeminiPlan ? AgyStatusLine.Read(data) : ClaudeStatusLine.Read(data));
         if (_closing || reading is null) return;
-        var kept = _limitReadings.GetValueOrDefault(ClaudePlan);
+        var kept = _limitReadings.GetValueOrDefault(plan);
         var latest = UsageLimits.Latest(kept, reading)!;
-        _limitReadings[ClaudePlan] = latest;
+        _limitReadings[plan] = latest;
         // The first reading also lets a Hermes pane on Claude join the group.
         if (kept is null || !SameBar(kept, latest)) RenderLimits();
     }
@@ -206,7 +218,7 @@ internal sealed partial class MainWindow
     /// otherwise left out, since it alone changes nothing on the bar.
     /// </summary>
     private bool SameBar(LimitReading? a, LimitReading? b) =>
-        a?.Short == b?.Short && a?.Long == b?.Long && (a?.ReadAt < _limitsSince) == (b?.ReadAt < _limitsSince);
+        a?.Short == b?.Short && a?.Long == b?.Long && UsageLimits.SamePools(a?.Pools, b?.Pools) && (a?.ReadAt < _limitsSince) == (b?.ReadAt < _limitsSince);
 
     private FileSystemWatcher? _codexWatcher;
     private string? _codexWatchedFolder;
@@ -356,9 +368,16 @@ internal sealed partial class MainWindow
         var reading = await Task.Run(() => ClaudeStatusLine.ReadContext(data, session));
         if (_closing) return;
         if (_preferences.ShowUsageLimits && reading is { Pane: { } paneId, AgentProcess: { } process }
-            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.AgentId == "claude" && pane.IsRunning) is { } pane)
+            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.AgentId is "claude" or "agy" && pane.IsRunning) is { } pane)
         {
             if (string.Equals(pane.Descriptor.SessionId, reading.SessionId, StringComparison.OrdinalIgnoreCase)) pane.AgentProcess ??= process;
+            // A new Antigravity pane learns its conversation here, from agy's first report of one (BindCreatedAgyAsync is the fallback).
+            else if (pane.Descriptor is { AgentId: "agy", SessionId: null } && _preferences.Agents.FirstOrDefault(agent => agent.Id == "agy") is { } agy)
+            {
+                pane.AgentProcess = process;
+                LinkCreated(pane, agy, reading.SessionId);
+                _ = RefreshHistoryAsync();
+            }
             else if (PaneOrigin.Moves(pane.Descriptor.SessionId, pane.AgentProcess, reading))
             {
                 pane.AgentProcess = process;
@@ -388,7 +407,7 @@ internal sealed partial class MainWindow
         pane.UpdateIdentity(was with { SessionId = sessionId, Title = header?.Title ?? NewTitle(was.AgentId, was.WorkingDirectory), CreationName = null, Unsaved = header is null });
         host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList() };
         host.Item.Tag = host.Saved;
-        Diagnostics.Log("context window: pane " + was.Id + " followed its Claude Code process from " + (was.SessionId ?? "no session") + " to " + sessionId);
+        Diagnostics.Log("context window: pane " + was.Id + " followed its " + Theme.AgentName(was.AgentId) + " process from " + (was.SessionId ?? "no session") + " to " + sessionId);
         RefreshTabStatus(host);
         PaintTab(host);
         SavePreferences();
@@ -428,6 +447,9 @@ internal sealed partial class MainWindow
             switch (agentId)
             {
                 case "claude": return ClaudeStatusLine.ReadContext(data, sessionId);
+                // The status line's reading, which has the share; else the transcript's model and tokens.
+                case "agy": return ClaudeStatusLine.ReadContext(data, sessionId)
+                    ?? (definition is null ? null : AgyContext.Read(sessionId, Sic.Core.Sessions.AgyHistoryReader.TranscriptPath(definition, sessionId), now));
                 case "codex":
                     // The rollout the catalog recorded for the session; a new session's is known once its first message has bound it.
                     return _catalog.GetHeader(Sic.Core.Appearance.TabLabels.Key(agentId, sessionId))?.SourcePath is { } rollout && File.Exists(rollout) ? CodexContext.Read(sessionId, rollout, now) : null;
@@ -493,6 +515,7 @@ internal sealed partial class MainWindow
                     // The Claude plan: the status line's file, and Hermes's own figures when no reading is younger than the
                     // interval, since a Claude Code pane's come with each reply and the plan is the same account's.
                     var claude = Runs("claude") || hermesOnClaude ? ClaudeStatusLine.Read(data) : null;
+                    var gemini = Runs("agy") ? AgyStatusLine.Read(data) : null;
                     var askedClaude = false;
                     if (hermesOnClaude && askClaude && hermesExecutable is not null && hermesAgent is not null
                         && !((UsageLimits.Latest(claudeKept, claude)?.ReadAt ?? DateTimeOffset.MinValue) > now - HermesUsageInterval))
@@ -505,7 +528,7 @@ internal sealed partial class MainWindow
                         }
                     }
                     // No pane draws on the ChatGPT plan: nothing of it is read, and what was known of it stays.
-                    if (!chatGptWanted) return (claude, configured, hermesProviders, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, askedChatGpt: false, askedClaude);
+                    if (!chatGptWanted) return (claude, gemini, configured, hermesProviders, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, askedChatGpt: false, askedClaude);
                     var providers = new Dictionary<string, string?>(StringComparer.Ordinal);
                     if (agents.GetValueOrDefault("opencode") is { } openCode)
                         foreach (var id in openCodeSessions)
@@ -517,9 +540,10 @@ internal sealed partial class MainWindow
                     var fromHermesChatGpt = askedChatGpt ? HermesUsage.Run(hermesAgent!, hermesExecutable!, HermesUsage.ChatGptProvider) : null;
                     var chatGpt = UsageLimits.Latest(UsageLimits.Latest(kept, codex), fromHermesChatGpt);
                     if (chatGpt is not null && chatGpt != kept) ChatGptPlan.Write(data, chatGpt);
-                    return (claude, configured, hermesProviders, providers, chatGpt, seen: chatGpt is not null || hermesOnChatGpt, askedChatGpt, askedClaude);
+                    return (claude, gemini, configured, hermesProviders, providers, chatGpt, seen: chatGpt is not null || hermesOnChatGpt, askedChatGpt, askedClaude);
                 });
                 if (result.claude is not null) _limitReadings[ClaudePlan] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(ClaudePlan), result.claude)!;
+                if (result.gemini is not null) _limitReadings[GeminiPlan] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(GeminiPlan), result.gemini)!;
                 if (result.chatGpt is not null) _limitReadings[ChatGptPlanId] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(ChatGptPlanId), result.chatGpt)!;
                 _hermesConfigured = result.configured;
                 _hermesProviders.Clear();
@@ -577,17 +601,64 @@ internal sealed partial class MainWindow
         // A reading kept from before this run may be another account's, or the plan may have moved or been reset since.
         var earlier = reading is not null && reading.ReadAt < _limitsSince;
         foreach (var window in windows) group.Children.Add(LimitWindowView(window, now, earlier));
+        // More pools than the bar shows: a mark says so, and the flyout lists them all.
+        if (reading?.Pools is { Count: > 1 })
+        {
+            var more = BarText("\u25BE"); more.Opacity = 0.72; more.Margin = new Thickness(-2, 0, 0, 0);
+            group.Children.Add(more);
+        }
         ToolTipService.SetToolTip(group, LimitTooltip(reading, now, earlier));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(group, LimitNames[id] + " usage limits");
+        group.Tapped += (_, args) => { args.Handled = true; ShowLimitFlyout(group, id); };
         return group;
     }
 
+    /// <summary>
+    /// The flyout a plan's group opens: each pool the plan reports, the one in use first, with its windows as the bar draws
+    /// them and when each resets, then when the reading was made. A plan of one pool lists its own windows.
+    /// </summary>
+    internal Flyout ShowLimitFlyout(FrameworkElement anchor, string plan)
+    {
+        var reading = _limitReadings.GetValueOrDefault(plan);
+        var now = DateTimeOffset.Now;
+        var earlier = reading is not null && reading.ReadAt < _limitsSince;
+        var stack = new StackPanel { Spacing = 10, MinWidth = 220 };
+        stack.Children.Add(_theme.Eyebrow(LimitNames[plan] + " usage limits"));
+        var rows = reading is null ? new List<(string Name, List<LimitWindow> Windows)>() : LimitRows(reading, LimitNames[plan]);
+        if (rows.Count == 0) stack.Children.Add(_theme.Tertiary("No reading yet"));
+        foreach (var (name, windows) in rows)
+        {
+            var row = new StackPanel { Spacing = 4 };
+            var title = BarText(name, _theme.Text);
+            title.FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 };
+            row.Children.Add(title);
+            foreach (var window in windows)
+            {
+                var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                line.Children.Add(LimitWindowView(window, now, earlier, _theme.Text));
+                line.Children.Add(_theme.Tertiary((window.ResetsAt <= now ? "Reset " : "Resets ") + When(window.ResetsAt, now)));
+                row.Children.Add(line);
+            }
+            stack.Children.Add(row);
+        }
+        if (reading is not null) stack.Children.Add(_theme.Tertiary("Read " + When(reading.ReadAt, now) + (earlier ? ", before SicTerm started" : "")));
+        var flyout = new Flyout { Content = stack, Placement = FlyoutPlacementMode.Top };
+        flyout.ShowAt(anchor);
+        return flyout;
+    }
+
+    /// <summary>The flyout's rows: each pool by its name with its windows, or the plan's own windows under its name when it reports one pool.</summary>
+    internal static List<(string Name, List<LimitWindow> Windows)> LimitRows(LimitReading reading, string planName) =>
+        reading.Pools is { Count: > 0 } pools
+            ? pools.Select(pool => (pool.DisplayName, pool.Windows.ToList())).Where(row => row.Item2.Count > 0).ToList()
+            : reading.Windows.Any() ? [(planName, reading.Windows.ToList())] : [];
+
     /// <summary>One window's label, meter and number; <paramref name="earlier"/>, a reading from before this run, is drawn grey and dimmed, never bold.</summary>
-    private StackPanel LimitWindowView(LimitWindow window, DateTimeOffset now, bool earlier = false)
+    private StackPanel LimitWindowView(LimitWindow window, DateTimeOffset now, bool earlier = false, Brush? ink = null)
     {
         var state = UsageLimits.State(window, now);
         var view = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
-        var label = BarText(window.Label); label.Opacity = 0.72;
+        var label = BarText(window.Label, ink); label.Opacity = 0.72;
         view.Children.Add(label);
         var meter = new Grid { Width = MeterWidth, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         meter.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = _theme.LimitTrack, VerticalAlignment = VerticalAlignment.Center });
@@ -602,7 +673,7 @@ internal sealed partial class MainWindow
         if (state != LimitState.Unknown)
             meter.Children.Add(new Border
             {
-                Width = 1, Height = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = _theme.BarInk,
+                Width = 1, Height = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = ink ?? _theme.BarInk,
                 Margin = new Thickness(Math.Clamp(MeterWidth * window.ElapsedPercent(now) / 100 - 0.5, 0, MeterWidth - 1), 0, 0, 0)
             });
         view.Children.Add(meter);
@@ -611,7 +682,7 @@ internal sealed partial class MainWindow
             LimitState.Unknown => "—",
             LimitState.Reached => window.ResetsAt.ToLocalTime().ToString("t"),
             _ => Math.Round(window.UsedPercent) + "%"
-        });
+        }, ink);
         number.MinWidth = 26; number.TextAlignment = TextAlignment.Right;
         if (earlier) number.Opacity = 0.72;
         else if (state is LimitState.Near or LimitState.Reached) number.FontWeight = new Windows.UI.Text.FontWeight { Weight = 700 };
@@ -627,20 +698,23 @@ internal sealed partial class MainWindow
         _ => _theme.LimitUnknown
     };
 
-    private TextBlock BarText(string text) => new()
+    private TextBlock BarText(string text, Brush? ink = null) => new()
     {
-        Text = text, FontSize = 12, FontFamily = Theme.Body, Foreground = _theme.BarInk, VerticalAlignment = VerticalAlignment.Center
+        Text = text, FontSize = 12, FontFamily = Theme.Body, Foreground = ink ?? _theme.BarInk, VerticalAlignment = VerticalAlignment.Center
     };
 
     /// <summary>
     /// The group's words: only what the bar does not show, which is when each window resets ("5h: Resets @ 6:01pm"), or that
     /// there is no reading yet; for a reading from before this run (<paramref name="earlier"/>), when it was made, first.
-    /// The plan, its agents and the share used are on the bar itself.
+    /// The plan, its agents and the share used are on the bar itself. Each other pool the plan reports follows, with the share
+    /// used of each window, which the bar does not show ("Other models · 5h 0%, 7d 0%").
     /// </summary>
     internal static string LimitTooltip(LimitReading? reading, DateTimeOffset now, bool earlier = false)
         => reading is null || !reading.Windows.Any() ? "No reading yet"
             : (earlier ? "Last reading " + When(reading.ReadAt, now) + ", before SicTerm started" + Environment.NewLine : "")
-              + string.Join(Environment.NewLine, reading.Windows.Select(window => window.Label + ": " + (window.ResetsAt <= now ? "Reset " : "Resets ") + When(window.ResetsAt, now)));
+              + string.Join(Environment.NewLine, reading.Windows.Select(window => window.Label + ": " + (window.ResetsAt <= now ? "Reset " : "Resets ") + When(window.ResetsAt, now)))
+              + string.Concat((reading.Pools ?? []).Skip(1).Where(pool => pool.Windows.Any()).Select(pool => Environment.NewLine + pool.DisplayName + " · "
+                  + string.Join(", ", pool.Windows.Select(window => window.Label + " " + (UsageLimits.State(window, now) == LimitState.Unknown ? "—" : Math.Round(window.UsedPercent) + "%")))));
 
     /// <summary>A time today as @ 6:01pm, another day with its weekday: Sun @ 7:02am.</summary>
     private static string When(DateTimeOffset time, DateTimeOffset now)
@@ -682,6 +756,33 @@ internal sealed partial class MainWindow
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             Diagnostics.Log("usage limits: Claude Code's settings could not be written: " + exception.Message);
+            return null;
+        }
+    }
+
+    /// <summary>The arguments that make SicTerm the agent's status line, for the agents it reads one from: Claude Code and Antigravity.</summary>
+    private string[]? LimitArguments(Sic.Core.Agents.AgentDefinition agent, string directory) =>
+        agent.Id == "agy" ? AgyLimitArguments(agent) : ClaudeLimitArguments(agent, directory);
+
+    /// <summary>
+    /// The arguments that make SicTerm Antigravity's status line for a pane it starts (AgyStatusLine): <c>--settings</c> and a file
+    /// in the data folder keeping the user's own agy status line's fields and naming SicTermStatusLine.exe <c>--agent
+    /// antigravity</c> as its command; agy applies it to that session alone and saves nothing of it. None when the setting is
+    /// off, when the agent's own arguments already give settings, when the helper is missing, or when the file cannot be written.
+    /// </summary>
+    private string[]? AgyLimitArguments(Sic.Core.Agents.AgentDefinition agent)
+    {
+        var executable = Path.Combine(AppContext.BaseDirectory, ClaudeStatusLine.ExecutableName);
+        if (agent.Id != "agy" || !_preferences.ShowUsageLimits || agent.Arguments.Contains("--settings") || !File.Exists(executable)) return null;
+        try
+        {
+            var command = AgyStatusLine.Command(executable, _options.Isolated ? _options.DataDirectory : null, ShortPath);
+            var settings = AgyStatusLine.SettingsJson(command, AgyStatusLine.UserStatusLine(agent.HistoryDirectory));
+            return ["--settings", AgyStatusLine.WriteSettings(_options.DataDirectory, settings)];
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Diagnostics.Log("usage limits: Antigravity's settings could not be written: " + exception.Message);
             return null;
         }
     }

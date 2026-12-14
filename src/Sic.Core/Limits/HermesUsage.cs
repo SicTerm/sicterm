@@ -22,8 +22,10 @@ public static class HermesUsage
 
     /// <summary>
     /// The windows in the command's document for <paramref name="provider"/>: the ChatGPT plan's are labelled "Session" and
-    /// "Weekly", the Claude plan's "Current session" and "Current week" (its "Opus week" is not shown); each a <c>used_percent</c>
-    /// and a <c>resets_at</c>, read as of its <c>fetched_at</c>. Null for another provider, an unavailable account (an API key,
+    /// "Weekly", the Claude plan's "Current session" and "Current week"; each a <c>used_percent</c> and a <c>resets_at</c>, read as of
+    /// its <c>fetched_at</c>. Any other window it reports (an "Opus week") is a pool of its own, named by its label, a week long when
+    /// the label says week and five hours when it says session; one whose length the label does not tell is left out. Hermes
+    /// reported the two plan-wide windows alone on December 13, 2026. Null for another provider, an unavailable account (an API key,
     /// no login), or anything else.
     /// </summary>
     public static LimitReading? Parse(string json, string provider)
@@ -37,6 +39,7 @@ public static class HermesUsage
             if (!DateTimeOffset.TryParse(Text(root, "fetched_at"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var fetched))
                 return null;
             LimitWindow? shortWindow = null, longWindow = null;
+            var extra = new List<QuotaPool>();
             foreach (var window in windows.EnumerateArray())
             {
                 if (window.ValueKind != JsonValueKind.Object || !window.TryGetProperty("used_percent", out var used) || !used.TryGetDouble(out var percent)
@@ -46,9 +49,17 @@ public static class HermesUsage
                 {
                     case "Session" or "Current session": shortWindow ??= new LimitWindow(Math.Clamp(percent, 0, 100), resets, UsageLimits.FiveHours); break;
                     case "Weekly" or "Current week": longWindow ??= new LimitWindow(Math.Clamp(percent, 0, 100), resets, UsageLimits.SevenDays); break;
+                    case { Length: > 0 } label:
+                        var weekly = label.Contains("week", StringComparison.OrdinalIgnoreCase);
+                        if (!weekly && !label.Contains("session", StringComparison.OrdinalIgnoreCase)) break;
+                        var extraWindow = new LimitWindow(Math.Clamp(percent, 0, 100), resets, weekly ? UsageLimits.SevenDays : UsageLimits.FiveHours);
+                        if (extra.All(pool => pool.Id != label)) extra.Add(new QuotaPool(label, label, weekly ? null : extraWindow, weekly ? extraWindow : null));
+                        break;
                 }
             }
-            return shortWindow is null && longWindow is null ? null : new LimitReading(shortWindow, longWindow, fetched);
+            if (shortWindow is null && longWindow is null) return null;
+            IReadOnlyList<QuotaPool>? pools = extra.Count == 0 ? null : [new QuotaPool("all", "All models", shortWindow, longWindow), .. extra];
+            return new LimitReading(shortWindow, longWindow, fetched, pools);
         }
         catch (JsonException) { return null; }
     }

@@ -19,6 +19,7 @@ $IconsDir = (Resolve-Path -LiteralPath $IconsDir).Path
 
 # id = hue, letter. Keep in step with ThemeDefinition.AgentHue (its light shade) and AgentIcons.Letter.
 $Agents = [ordered]@{
+    agy      = @('A3366B', 'A')
     hermes   = @('9A6700', 'H')
     claude   = @('B5502A', 'C')
     codex    = @('0F7A6B', 'X')

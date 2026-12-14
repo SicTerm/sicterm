@@ -29,6 +29,8 @@ public static class AgentLaunchBuilder
                 "claude" => new[] { "--resume", resumeId },
                 "codex" => new[] { "resume", resumeId, "--cd", directory },
                 "opencode" => new[] { "--session", resumeId },
+                // agy also takes -r and --resume; --conversation is the name its own exit message gives (agy --conversation=<id>).
+                "agy" => new[] { "--conversation", resumeId },
                 _ => throw new ArgumentException("Unknown agent identity.", nameof(agent))
             });
         }
@@ -50,12 +52,13 @@ public static class AgentLaunchBuilder
         var shellArguments = new List<string> { "-NoLogo" };
         if (!loadProfile) shellArguments.Add("-NoProfile");
         shellArguments.AddRange(["-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script))]);
-        return new TerminalLaunchRequest(powerShell, shellArguments, directory, Environment: new Dictionary<string, string?>
+        var environment = new Dictionary<string, string?>
         {
             ["TERM"] = "xterm-256color", ["COLORTERM"] = "truecolor", ["TERM_PROGRAM"] = "SIC",
-            ["TERMINAL_CWD"] = directory,
-            [history.Key] = history.Value
-        });
+            ["TERMINAL_CWD"] = directory
+        };
+        if (history.Key.Length > 0) environment[history.Key] = history.Value;
+        return new TerminalLaunchRequest(powerShell, shellArguments, directory, Environment: environment);
     }
 
     /// <summary>
@@ -68,6 +71,8 @@ public static class AgentLaunchBuilder
     /// Codex's default home, %USERPROFILE%\.codex, gets a null value too: set, CODEX_HOME must name a folder that exists, and on a
     /// PC where Codex has never run it does not, so Codex stopped at "Error finding codex home" instead of creating it (a Windows
     /// Sandbox run, November 27, 2026).
+    /// Antigravity's agy has none: its home is .gemini\antigravity-cli in the profile, which only USERPROFILE moves, and that
+    /// would move its sign-in and everything else of the account's too. Its key is empty, and a home anywhere else is refused.
     /// </summary>
     public static KeyValuePair<string, string?> HistoryVariable(AgentDefinition agent)
     {
@@ -77,6 +82,10 @@ public static class AgentLaunchBuilder
             // Null removes it from what the pane inherits too: a SIC started from an older SIC's pane has it set to the default.
             case "claude": return new("CLAUDE_CONFIG_DIR", IsDefaultHome(agent.HistoryDirectory, ".claude") ? null : agent.HistoryDirectory);
             case "codex": return new("CODEX_HOME", IsDefaultHome(agent.HistoryDirectory, ".codex") ? null : agent.HistoryDirectory);
+            case "agy":
+                if (!IsDefaultHome(agent.HistoryDirectory, Path.Combine(".gemini", "antigravity-cli")))
+                    throw new InvalidDataException("Antigravity keeps its history in .gemini\\antigravity-cli in the user's profile, and it cannot be given another.");
+                return new("", null);
             case "opencode":
                 var home = Path.TrimEndingDirectorySeparator(agent.HistoryDirectory);
                 if (!Path.GetFileName(home).Equals("opencode", StringComparison.OrdinalIgnoreCase) || Path.GetDirectoryName(home) is not { Length: > 0 } parent)
@@ -99,7 +108,7 @@ public static class AgentLaunchBuilder
         // A timestamped id, a GUID, or the "local-" + SHA-256 id Hermes derives for a local session since its unified runtime
         // (hermes_state_keys.local_identity, seen October 20, 2026).
         "hermes" => System.Text.RegularExpressions.Regex.IsMatch(id, @"\A(?:[0-9]{8}_[0-9]{6}_[a-zA-Z0-9]{6,32}|local-[0-9a-f]{64})\z") || Guid.TryParseExact(id, "D", out _),
-        "claude" or "codex" => Guid.TryParseExact(id, "D", out _),
+        "claude" or "codex" or "agy" => Guid.TryParseExact(id, "D", out _),
         "opencode" => OpenCodeSessionIds.IsValid(id),
         _ => false
     };

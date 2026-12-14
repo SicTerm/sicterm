@@ -172,7 +172,7 @@ internal sealed partial class MainWindow
             if (saved.Unsaved && (saved.AgentId != "hermes" || _catalog.GetHeader(key) is not null)) { saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved); }
             launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
-            var limitArguments = await Task.Run(() => ClaudeLimitArguments(definition, saved.WorkingDirectory));
+            var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
             await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: limitArguments), request);
             SaveLayout();
             RefreshConversationRows();
@@ -330,13 +330,13 @@ internal sealed partial class MainWindow
     private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved)
     {
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
-        var limitArguments = await Task.Run(() => ClaudeLimitArguments(definition, saved.WorkingDirectory));
+        var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
             newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: limitArguments);
     }
 
     /// <summary>
-    /// Links a new Codex or Hermes session to its saved conversation once the agent has written it. A Hermes session comes with
+    /// Links a new Codex, Antigravity or Hermes session to its saved conversation once the agent has written it. A Hermes session comes with
     /// its turn in its folder (<see cref="CreationTurns"/>), which ends with its linking.
     /// </summary>
     private void BindCreated(SessionPane pane, AgentDefinition definition, DateTimeOffset launchedAt, CreationTurn? turn = null)
@@ -346,6 +346,11 @@ internal sealed partial class MainWindow
         {
             UpdateStatus("New Codex session · it is linked to its saved conversation once the first message is sent");
             _ = BindCreatedCodexAsync(pane, definition, launchedAt);
+        }
+        if (pane.Descriptor.AgentId == "agy")
+        {
+            UpdateStatus("New Antigravity session · it is linked to its saved conversation once the first message is sent");
+            _ = BindCreatedAgyAsync(pane, definition, launchedAt);
         }
     }
 
@@ -389,7 +394,7 @@ internal sealed partial class MainWindow
         SaveLayout();
         RefreshConversationRows();
         if (pane.IsRunning && unsaved) UpdateStatus(Theme.AgentName(saved.AgentId) + " resumed in " + Paths.Leaf(saved.WorkingDirectory) + " · no session history to restore");
-        else if (pane.IsRunning && saved.AgentId != "codex") UpdateStatus("New " + Theme.AgentName(saved.AgentId) + " session in " + Paths.Leaf(saved.WorkingDirectory));
+        else if (pane.IsRunning && saved.AgentId is not ("codex" or "agy")) UpdateStatus("New " + Theme.AgentName(saved.AgentId) + " session in " + Paths.Leaf(saved.WorkingDirectory));
         return pane.IsRunning;
     }
 
@@ -452,6 +457,46 @@ internal sealed partial class MainWindow
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { if (!_closing) ShowError("The new Codex session was not linked: " + exception.Message); }
+    }
+
+    /// <summary>
+    /// agy names nothing at launch either: it makes the conversation, and its ID, with the first prompt. Its status line, which
+    /// SicTerm runs for the panes it starts, reports the ID with the pane's own (<see cref="ContextWrittenAsync"/>), and that
+    /// links the pane at once; this is the fallback for a pane started with the usage-limits setting off, or a status line that
+    /// did not run: every two seconds, history.jsonl for a conversation begun in the pane's folder since the launch
+    /// (<see cref="AgyHistoryReader.FindCreated"/>), for as long as the pane runs unlinked.
+    /// </summary>
+    private async Task BindCreatedAgyAsync(SessionPane pane, AgentDefinition agent, DateTimeOffset launchedAt)
+    {
+        try
+        {
+            while (pane.IsRunning && pane.Descriptor.SessionId is null && !_lifetime.IsCancellationRequested)
+            {
+                await Task.Delay(2000, _lifetime.Token);
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
+                var directory = pane.Descriptor.WorkingDirectory;
+                var bound = AllPanes.Select(item => item.Descriptor.SessionId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var found = await Task.Run(() => AgyHistoryReader.FindCreated(agent, directory, launchedAt, bound));
+                if (found.Count == 0) continue;
+                if (found.Count > 1) throw new InvalidDataException("More than one Antigravity session started in this folder. Link on the pane picks the right one.");
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
+                LinkCreated(pane, agent, found[0]);
+                await RefreshHistoryAsync();
+                RefreshConversationRows();
+                return;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { if (!_closing) ShowError("The new Antigravity session was not linked: " + exception.Message); }
+    }
+
+    /// <summary>Links a running pane that has no conversation yet to the one its agent has just made, so its tab follows it and it can be resumed.</summary>
+    private void LinkCreated(SessionPane pane, AgentDefinition agent, string sessionId)
+    {
+        pane.UpdateIdentity(pane.Descriptor with { SessionId = sessionId, HistoryDirectory = agent.HistoryDirectory });
+        if (HostOf(pane) is { } host) { AdoptIdentity(host, pane, TabLabels.Key(agent.Id, sessionId)); RefreshTabStatus(host); PaintTab(host); }
+        SaveLayout();
+        UpdateStatus(agent.Name + " session linked · " + sessionId);
     }
 
     /// <summary>

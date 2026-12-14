@@ -129,7 +129,7 @@ internal sealed partial class MainWindow
         // context window are read again then, rather than at the timer's next tick. Claude Code's comes by its own file, and
         // Codex's rollout is watched too (WatchCodexRollouts); this is the fallback for a day folder the watcher had not found.
         for (var index = 0; index < host.Panes.Count; index++)
-            if (before[index] == PaneState.Working && after[index] != PaneState.Working && host.Panes[index].Descriptor is { AgentId: "codex" or "opencode" or "hermes", SessionId: { } session })
+            if (before[index] == PaneState.Working && after[index] != PaneState.Working && host.Panes[index].Descriptor is { AgentId: "codex" or "opencode" or "hermes" or "agy", SessionId: { } session })
                 _ = RefreshContextAsync(session);
         // The tab shows its most urgent pane (PaneState rises in urgency).
         var presence = after.Length == 0 ? PaneState.Idle : after.Max();
