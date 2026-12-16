@@ -271,6 +271,8 @@ internal sealed partial class MainWindow
         pane.CloseRequested += async closing => { if (HostOf(closing) is { } owner) await ClosePaneAsync(owner, closing); };
         pane.Shortcut += async name => await HandleShortcutAsync(name);
         pane.ProgramCopied += NoteProgramCopy;
+        // Agent teams (MainWindow.Teams.cs): a sub-agent's reports, typing, exit and header controls, a lead's Direct switch.
+        WireTeam(pane);
         pane.ProgramCopyRefused += (source, characters) => Notify(InfoBarSeverity.Warning, "Not copied",
             CopyingProgram(source) + " tried to copy " + Characters(characters) + ", over the 1 MB limit. Shift+drag selects the text for copying instead.");
         // The placeholder page, once: with the saved conversation when the pane has one, else the page for a shell or an unlinked pane.
@@ -423,5 +425,6 @@ internal sealed partial class MainWindow
     private IReadOnlyList<string> NewShellArguments => _options.SmokeTest ? SmokeShellArguments : Sic.Core.Shell.ShellStatus.Arguments(_preferences.ShellArguments);
 
     private static TerminalLaunchRequest CreateShellRequest(IReadOnlyList<string> arguments, string directory) => new(AgentDetection.PowerShellPath, arguments, directory,
-        Environment: new Dictionary<string, string?> { ["TERM"] = "xterm-256color", ["COLORTERM"] = "truecolor", ["TERM_PROGRAM"] = "SIC", ["TERMINAL_CWD"] = directory });
+        Environment: new Dictionary<string, string?> { ["TERM"] = "xterm-256color", ["COLORTERM"] = "truecolor", ["TERM_PROGRAM"] = "SIC", ["TERMINAL_CWD"] = directory },
+        PathPrepend: File.Exists(CliPath) ? [CliFolder] : null);
 }

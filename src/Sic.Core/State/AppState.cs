@@ -301,6 +301,17 @@ public sealed class AppPreferences
     /// </summary>
     public bool ShowUsageLimits { get; set; } = true;
     /// <summary>
+    /// Settings → Agents → Let agents direct other panes: Claude Code and Codex panes started while it is on get SicTerm's tools,
+    /// and a pane whose header's Direct switch is also on may start and direct sub-agents (<see cref="Teams.TeamPolicy"/>). Off by default.
+    /// </summary>
+    public bool AllowAgentTeams { get; set; }
+    /// <summary>
+    /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
+    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null in a file from before agent teams, which reads as the defaults.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Teams.TeamProfile>? TeamProfiles { get; set; }
+    /// <summary>
     /// An emoji per folder, keyed as <see cref="State.PinnedFolders"/> keys a folder and shown, for a folder in <see cref="Folders"/>,
     /// on its rows and on its workspace's indicator at the head of the tab strip; cleaned by <see cref="FolderMarks.Clean"/> on load,
     /// which also restores the case-insensitive keys. Given to pinned folders until November 8, 2026; the key stays with the folder.

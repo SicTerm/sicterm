@@ -170,7 +170,7 @@ public sealed class ConPtySession : IAsyncDisposable
             };
             var arguments = new[] { request.Executable }.Concat(request.Arguments).Select(WindowsCommandLine.QuoteArgument);
             var commandLine = new StringBuilder(string.Join(" ", arguments));
-            environment = CreateEnvironmentBlock(request.Environment);
+            environment = CreateEnvironmentBlock(request.Environment, request.PathPrepend);
             ConPtyNative.Check(ConPtyNative.CreateProcessW(request.Executable, commandLine, IntPtr.Zero, IntPtr.Zero, false,
                 ConPtyNative.ExtendedStartupInfoPresent | ConPtyNative.CreateSuspended | ConPtyNative.CreateUnicodeEnvironment, environment,
                 request.WorkingDirectory, ref startup, out processInformation), "CreateProcessW");
@@ -233,15 +233,15 @@ public sealed class ConPtySession : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(rows, short.MaxValue);
     }
 
-    private static IntPtr CreateEnvironmentBlock(IReadOnlyDictionary<string, string?>? overrides)
+    private static IntPtr CreateEnvironmentBlock(IReadOnlyDictionary<string, string?>? overrides, IReadOnlyList<string>? pathPrepend)
     {
-        if (overrides is null || overrides.Count == 0) return IntPtr.Zero;
+        if ((overrides is null || overrides.Count == 0) && (pathPrepend is null || pathPrepend.Count == 0)) return IntPtr.Zero;
         var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
         {
             environment[(string)entry.Key] = (string)entry.Value!;
         }
-        foreach (var (name, value) in overrides)
+        foreach (var (name, value) in overrides ?? new Dictionary<string, string?>())
         {
             if (string.IsNullOrEmpty(name) || name.Contains('=') || name.Contains('\0') || value is not null && value.Contains('\0'))
             {
@@ -251,8 +251,22 @@ public sealed class ConPtySession : IAsyncDisposable
             if (value is null) environment.Remove(name);
             else environment[name] = value;
         }
+        if (pathPrepend is { Count: > 0 }) environment["PATH"] = PrependPath(pathPrepend, environment.GetValueOrDefault("PATH"));
         var block = string.Join('\0', environment.Select(entry => entry.Key + "=" + entry.Value)) + '\0';
         return Marshal.StringToHGlobalUni(block);
+    }
+
+    /// <summary>
+    /// <paramref name="folders"/> first, then <paramref name="path"/> without them: a folder already on it moves to the front rather
+    /// than appearing twice. Folders compare without case or a trailing separator.
+    /// </summary>
+    internal static string PrependPath(IReadOnlyList<string> folders, string? path)
+    {
+        static string Key(string folder) => folder.Trim().TrimEnd('\\', '/');
+        var first = folders.Where(folder => folder.Trim().Length > 0).ToList();
+        var rest = (path ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Where(entry => !first.Any(folder => string.Equals(Key(folder), Key(entry), StringComparison.OrdinalIgnoreCase)));
+        return string.Join(';', first.Concat(rest));
     }
 
     /// <summary>The output pipe's buffer, and the size of each read from it (<see cref="ReadOutput"/>).</summary>

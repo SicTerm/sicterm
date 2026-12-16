@@ -32,6 +32,9 @@
     <ProjectReference Include="../Sic.Core/Sic.Core.csproj" />
     <!-- SicTermStatusLine.exe, copied beside SicTerm.exe: Claude Code's status line in the panes SIC starts (Sic.Core.Limits.ClaudeStatusLine). -->
     <ProjectReference Include="../Sic.StatusLine/Sic.StatusLine.csproj" />
+    <!-- sic.exe, built with the app but not beside it: PublishSicCli publishes it into cli\, the one folder SicTerm puts first on its
+         panes' PATH (MainWindow.Teams.cs). Referenced only so it is restored and built in order. -->
+    <ProjectReference Include="../Sic.Cli/Sic.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" />
     <Content Update="Assets/terminal/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- The first-run film and card (docs/decisions/first-run.md), one page served to a WebView2 over the tab area. -->
     <Content Update="Assets/welcome/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -48,6 +51,10 @@
     <Content Remove="Package/**" />
     <None Include="Package/**" />
   </ItemGroup>
+  <!-- sic.exe into cli\ beside SicTerm.exe, one self-contained file at the app's version. -->
+  <Target Name="PublishSicCli" AfterTargets="Publish">
+    <MSBuild Projects="../Sic.Cli/Sic.Cli.csproj" Targets="Publish" Properties="Configuration=$(Configuration);PublishDir=$(PublishDir)cli\;Version=$(Version)" />
+  </Target>
   <Target Name="PublishApplicationResources" AfterTargets="ComputeFilesToPublish">
     <Error Condition="!Exists('$(ProjectPriFullPath)')" Text="The application resource index was not generated." />
     <ItemGroup>

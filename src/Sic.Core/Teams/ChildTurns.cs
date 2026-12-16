@@ -181,8 +181,11 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         lock (_gate)
         {
             var now = _clock();
+            // Before the sub-agent has reported anything of its first turn it is still starting, and what the user types answers
+            // its own startup questions (a folder's trust, an update): help, as with a prompt.
+            var starting = _reported is null && _turns.Count == 1 && _turns[0].Status == TurnStatus.Working && !_workedSinceTurnBegan;
             if (Control == ChildControl.User) outcome = InputOutcome.AlreadyUser;
-            else if (!_exited && (_reported == ProgramState.Blocked || now < _assistUntil))
+            else if (!_exited && (_reported == ProgramState.Blocked || starting || now < _assistUntil))
             {
                 outcome = InputOutcome.BlockedAssist;
                 _assistUntil = now + AssistGrace;

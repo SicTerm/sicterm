@@ -42,6 +42,8 @@ internal sealed partial class MainWindow
         usageLimits.Toggled += (_, _) => SetShowUsageLimits(usageLimits.IsOn);
         Explain(usageLimits, "Claude and ChatGPT plan limits in the status bar, and each pane's model and context window in its header. Replaces Claude Code's status line.");
         page.Children.Add(usageLimits);
+        // Agent teams (MainWindow.Teams.cs).
+        BuildTeamsSection(page);
     }
 
     private Border BuildAgentCard(AgentDefinition definition)

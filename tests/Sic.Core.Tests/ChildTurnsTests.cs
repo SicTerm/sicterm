@@ -106,6 +106,19 @@ public sealed class ChildTurnsTests
     }
 
     [Fact]
+    public void TypingBeforeTheFirstReport_AnswersAStartupQuestion()
+    {
+        var child = New(TurnSignal.StatusAndTranscript);
+        var turn = child.Begin();
+        Assert.Equal(InputOutcome.BlockedAssist, child.UserInput());
+        Assert.Equal(ChildControl.Lead, child.Control);
+        child.Reported(ProgramState.Working);
+        _now += ChildTurns.AssistGrace + TimeSpan.FromSeconds(1);
+        Assert.Equal(InputOutcome.TakeOver, child.UserInput());
+        Assert.Equal(WaitAnswer.TakenOver, child.Answer(turn).Status);
+    }
+
+    [Fact]
     public void TypingIntoAWorkingChild_TakesItOver_AndTheLeadsTurnIsInterrupted()
     {
         var child = New();

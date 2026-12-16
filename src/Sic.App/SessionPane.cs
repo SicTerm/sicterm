@@ -79,6 +79,12 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     private readonly MenuFlyoutItem _splitRight, _splitDown;
     private readonly Button _folderButton;
     private readonly StackPanel _actions;
+    // Agent teams (MainWindow.Teams.cs): a lead's Direct switch; a sub-agent's role, permission mode and model, and its Take over
+    // or Hand back. Collapsed on every other pane.
+    private readonly StackPanel _team = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly ToggleButton _direct;
+    private readonly Border _teamRole, _teamMode, _teamModel;
+    private readonly Button _teamControl;
     private readonly Grid _header;
     private readonly FindBar _find;
     private readonly Microsoft.UI.Xaml.Media.SolidColorBrush _ring = new(Microsoft.UI.Colors.Transparent);
@@ -385,6 +391,24 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _contextText = _theme.Tertiary("");
         _contextText.FontSize = 11; _contextText.Foreground = chrome.HeaderInkMuted;
         _context.Children.Add(_contextModel); _context.Children.Add(_contextMeter); _context.Children.Add(_contextText);
+        Border Badge(string tip)
+        {
+            var text = _theme.Tertiary(""); text.FontSize = 10; text.Foreground = chrome.HeaderInk; text.MaxWidth = 150; text.TextTrimming = TextTrimming.CharacterEllipsis;
+            var badge = new Border { Child = text, BorderBrush = chrome.HeaderInkMuted, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Padding = new Thickness(4, 0, 4, 1), VerticalAlignment = VerticalAlignment.Center };
+            ToolTipService.SetToolTip(badge, tip);
+            return badge;
+        }
+        _teamRole = Badge("The role its lead gave this sub-agent");
+        _teamMode = Badge("The permission mode of the profile it started with");
+        _teamModel = Badge("The model");
+        _direct = new ToggleButton { Content = "Direct", FontSize = 10, Padding = new Thickness(6, 0, 6, 1), MinHeight = 18, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
+        ToolTipService.SetToolTip(_direct, "Let this pane's agent start sub-agents beside it and direct them");
+        _direct.Click += (_, _) => DirectToggled?.Invoke(this, _direct.IsChecked == true);
+        _teamControl = Theme.TextButton("Take over", "Work with this sub-agent directly; its lead cannot send to it or close it until it is handed back");
+        _teamControl.Padding = new Thickness(6, 0, 6, 1); _teamControl.MinHeight = 18; _teamControl.FontSize = 10;
+        _teamControl.Click += (_, _) => TeamControlRequested?.Invoke(this);
+        _team.Children.Add(_teamRole); _team.Children.Add(_teamMode); _team.Children.Add(_teamModel); _team.Children.Add(_teamControl); _team.Children.Add(_direct);
+        status.Children.Add(_team);
         status.Children.Add(_context); status.Children.Add(_dot); status.Children.Add(_state);
         SetColumn(status, 3); header.Children.Add(status);
         _linkButton = Theme.TextButton("Link", "Associate this pane with an exact saved conversation");
@@ -450,6 +474,49 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         // The placeholder page is the window's to show (ShowPreview), with the saved conversation when the pane has one: built
         // here as well, every restored pane's page was made twice.
     }
+
+    /// <summary>What the header shows of agent teams; null shows nothing (MainWindow.Teams.cs).</summary>
+    internal sealed record TeamBadges(bool DirectShown, bool DirectOn, string? Role, string? Mode, string? Model, bool ModelVerified, bool? UserHasControl);
+
+    /// <summary>The header's Direct switch was clicked: on or off.</summary>
+    internal event Action<SessionPane, bool>? DirectToggled;
+    /// <summary>A sub-agent's Take over, or its Hand back, was clicked.</summary>
+    internal event Action<SessionPane>? TeamControlRequested;
+    /// <summary>The user typed into the terminal (keys and pastes; not focus or mouse reports).</summary>
+    internal event Action<SessionPane>? UserTyped;
+    /// <summary>The program reported its state (OSC 7501).</summary>
+    internal event Action<SessionPane, ProgramStatus>? ProgramReported;
+    /// <summary>The pane's process ended.</summary>
+    internal event Action<SessionPane>? ProcessExited;
+    /// <summary>The pane was disposed: closed, or its tab closed.</summary>
+    internal event Action<SessionPane>? Disposed;
+
+    /// <summary>Variables SicTerm's team tools need in this pane's next start (the pipe, the pane's token, the data folder); null for none.</summary>
+    internal IReadOnlyDictionary<string, string?>? TeamEnvironment { get; set; }
+
+    /// <summary>Folders put first on the PATH of the pane's next start: SicTerm's cli folder, for <c>sic</c>.</summary>
+    internal IReadOnlyList<string>? PathPrepend { get; set; }
+
+    /// <summary>Shows <paramref name="badges"/> in the header, or nothing of agent teams.</summary>
+    internal void ShowTeam(TeamBadges? badges)
+    {
+        static void Set(Border badge, string? text) { badge.Visibility = text is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed; ((TextBlock)badge.Child).Text = text ?? ""; }
+        _team.Visibility = badges is null ? Visibility.Collapsed : Visibility.Visible;
+        if (badges is null) return;
+        Set(_teamRole, badges.Role);
+        Set(_teamMode, badges.Mode);
+        Set(_teamModel, badges.Model is null ? null : (badges.ModelVerified ? "✓ " : "") + badges.Model);
+        ToolTipService.SetToolTip(_teamModel, badges.ModelVerified ? "The model the session reports it runs" : "The model the profile asks for; not yet reported by the session");
+        _direct.Visibility = badges.DirectShown ? Visibility.Visible : Visibility.Collapsed;
+        _direct.IsChecked = badges.DirectOn;
+        _teamControl.Visibility = badges.UserHasControl is null ? Visibility.Collapsed : Visibility.Visible;
+        _teamControl.Content = badges.UserHasControl == true ? "You have control · Hand back" : "Take over";
+    }
+
+    /// <summary>The badges shown, for verification.</summary>
+    internal (bool Shown, bool DirectShown, bool DirectOn, string Role, string Model, string Control) TeamShown =>
+        (_team.Visibility == Visibility.Visible, _direct.Visibility == Visibility.Visible, _direct.IsChecked == true,
+         ((TextBlock)_teamRole.Child).Text, ((TextBlock)_teamModel.Child).Text, _teamControl.Visibility == Visibility.Visible ? _teamControl.Content as string ?? "" : "");
 
     /// <summary>The name the pane goes by: its conversation's local name, its own, or its conversation's title (<see cref="TabLabels.PaneTitle"/>).</summary>
     internal string DisplayName => TabLabels.PaneTitle(Descriptor, _preferences.ConversationNames);
@@ -858,13 +925,13 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         AgentProcess = null;
         // A Claude Code or Antigravity pane's ID reaches the status line helper, so a reading names the pane it came from
         // (PaneOrigin); any other pane takes the variable away, should SicTerm itself have been started from a pane.
-        request = request with
+        // A pane given SicTerm's team tools gets its ID whatever its agent, with the pipe and its token (MainWindow.Teams.cs).
+        var environment = new Dictionary<string, string?>(request.Environment ?? new Dictionary<string, string?>())
         {
-            Environment = new Dictionary<string, string?>(request.Environment ?? new Dictionary<string, string?>())
-            {
-                [PaneOrigin.PaneVariable] = Descriptor.AgentId is "claude" or "agy" ? Descriptor.Id : null
-            }
+            [PaneOrigin.PaneVariable] = Descriptor.AgentId is "claude" or "agy" || TeamEnvironment is not null ? Descriptor.Id : null
         };
+        foreach (var (name, value) in TeamEnvironment ?? new Dictionary<string, string?>()) environment[name] = value;
+        request = request with { Environment = environment, PathPrepend = PathPrepend ?? request.PathPrepend };
         try
         {
             if (Terminal is not null)
@@ -893,17 +960,17 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             view.Input += data =>
             {
                 if (!ReferenceEquals(Terminal, view)) return;
-                if (PresenceTracker.IsUserInput(data)) { Presence.Input(DateTimeOffset.UtcNow); if (!TypedInto) { TypedInto = true; RenderPin(); } }
+                if (PresenceTracker.IsUserInput(data)) { Presence.Input(DateTimeOffset.UtcNow); if (!TypedInto) { TypedInto = true; RenderPin(); } UserTyped?.Invoke(this); }
                 else Presence.Sent(DateTimeOffset.UtcNow);
             };
             // A terminal taken away after a failed start still reports its own closing; the pane has moved on.
-            view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); };
+            view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); ProcessExited?.Invoke(this); };
             view.Failed += exception => { if (ReferenceEquals(Terminal, view)) SetStatus(PaneStatus.Failed, "Error: " + exception.Message); };
             // Every report of a terminal the pane has since replaced is dropped: it would land on the new process's record.
             view.Activity += age => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Output(now, age)); };
             view.Bell += () => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Bell(now)); };
             view.TitleChanged += title => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Title(title, now)); };
-            view.StatusReported += body => { if (ReferenceEquals(Terminal, view) && ProgramStatus.Parse(body) is { } status) Feed((tracker, now) => tracker.Report(status, now)); };
+            view.StatusReported += body => { if (ReferenceEquals(Terminal, view) && ProgramStatus.Parse(body) is { } status) { Feed((tracker, now) => tracker.Report(status, now)); ProgramReported?.Invoke(this, status); } };
             view.ContextMenuRequested += request => { if (ReferenceEquals(Terminal, view)) ShowContextMenu(request); };
             view.Shortcut += (name, text) => { if (ReferenceEquals(Terminal, view)) HandleShortcut(name, text); };
             view.ProgramCopied += (text, sinceGesture) =>
@@ -1325,5 +1392,11 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
 
     private bool _disposed;
 
-    public async ValueTask DisposeAsync() { _disposed = true; if (Terminal is not null) await Terminal.DisposeAsync(); }
+    public async ValueTask DisposeAsync()
+    {
+        var first = !_disposed;
+        _disposed = true;
+        if (Terminal is not null) await Terminal.DisposeAsync();
+        if (first) Disposed?.Invoke(this);
+    }
 }

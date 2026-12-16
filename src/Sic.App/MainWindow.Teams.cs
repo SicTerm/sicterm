@@ -1,0 +1,609 @@
+using System.IO.Pipes;
+using System.Reflection;
+using System.Text.Json.Nodes;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Sic.Core.Agents;
+using Sic.Core.Limits;
+using Sic.Core.Sessions;
+using Sic.Core.State;
+using Sic.Core.Teams;
+using Path = System.IO.Path;
+
+namespace Sic.App;
+
+/// <summary>
+/// Agent teams: a lead pane's agent starts sub-agents in panes beside it and works with them, over SicTerm's control pipe
+/// (Sic.Core.Teams). Claude Code and Codex panes started while Settings → Agents → Let agents direct other panes is on get
+/// SicTerm's tools as an MCP server for that session alone, and the pane variables the server needs; a pane directs only once
+/// its header's Direct switch is on and the user has said yes to its first sub-agent. A sub-agent opens beside its lead, or in
+/// a tab of its own past a tab's room, and stays open when it finishes; its lead's close leaves it an ordinary pane. Typing into
+/// a sub-agent waiting on a prompt answers the prompt and leaves its lead in control; typing into one otherwise, or Take over,
+/// hands it to the user until Hand back. Every rule is TeamPolicy's; this file gathers the facts and carries out the answer.
+/// Nothing of a team is saved: when SicTerm quits, the panes are ordinary ones when they come back.
+/// </summary>
+internal sealed partial class MainWindow
+{
+    /// <summary>What SicTerm knows of one pane's part in agent teams.</summary>
+    private sealed class PaneTeam
+    {
+        public required string Token { get; init; }
+        public required string Tool { get; init; }
+        /// <summary>Started with SicTerm's tools, so it may direct sub-agents once Direct is on.</summary>
+        public bool Equipped { get; init; }
+        public bool DirectOn { get; set; }
+        /// <summary>The user said yes to this pane's first sub-agent.</summary>
+        public bool Confirmed { get; set; }
+        /// <summary>For a sub-agent, the pane that started it; null once that pane is gone.</summary>
+        public string? LeadId { get; set; }
+        public TeamProfile? Profile { get; init; }
+        public string? Role { get; init; }
+        public ChildTurns? Turns { get; init; }
+        public string? Nonce { get; set; }
+        public DateTimeOffset LaunchedAt { get; init; }
+        /// <summary>The sub-agent's own transcript, once known (a Stop hook names it, or it is found by the task's nonce).</summary>
+        public string? Transcript { get; set; }
+        /// <summary>When this pane started each of its sub-agents, for the hourly cap.</summary>
+        public List<DateTimeOffset> Spawns { get; } = [];
+        public int Checking;
+    }
+
+    private readonly Dictionary<string, PaneTeam> _paneTeams = new(StringComparer.Ordinal);
+    private readonly TeamLimits _teamLimits = new();
+    private string? _teamPipe;
+
+    private static readonly string TeamVersion = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0";
+
+    /// <summary>sic.exe in its own folder beside SicTerm.exe, the folder put first on the PATH of SicTerm's panes.</summary>
+    private static string CliFolder => Path.Combine(AppContext.BaseDirectory, "cli");
+    private static string CliPath => Path.Combine(CliFolder, "sic.exe");
+
+    private List<TeamProfile> Profiles => TeamProfiles.Merge(_preferences.TeamProfiles);
+
+    /// <summary>Opens the control pipe for this data folder; it closes with the window. A pipe already held (another copy) is logged and left.</summary>
+    private void StartTeamServer()
+    {
+        var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
+        _teamPipe = TeamPipe.Name(_options.DataDirectory, sid);
+        var host = new TeamBridge(this);
+        _ = Task.Run(() => ServeTeamPipeAsync(_teamPipe, host, _lifetime.Token));
+    }
+
+    private static async Task ServeTeamPipeAsync(string name, ITeamHost host, CancellationToken stop)
+    {
+        var first = true;
+        while (!stop.IsCancellationRequested)
+        {
+            NamedPipeServerStream server;
+            try
+            {
+                server = new NamedPipeServerStream(name, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte,
+                    PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None));
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                Diagnostics.Log("teams: the control pipe could not be opened: " + exception.Message);
+                return;
+            }
+            first = false;
+            try { await server.WaitForConnectionAsync(stop).ConfigureAwait(false); }
+            catch (OperationCanceledException) { await server.DisposeAsync().ConfigureAwait(false); return; }
+            catch (IOException) { await server.DisposeAsync().ConfigureAwait(false); continue; }
+            _ = Task.Run(async () =>
+            {
+                await using (server)
+                {
+                    try { await TeamServer.ServeAsync(server, host, stop).ConfigureAwait(false); }
+                    catch (Exception exception) when (exception is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException) { }
+                }
+            });
+        }
+    }
+
+    /// <summary>The pipe's calls, carried to the UI thread, where SicTerm's panes are.</summary>
+    private sealed class TeamBridge(MainWindow window) : ITeamHost
+    {
+        public string ServerName => "SicTerm " + TeamVersion;
+        public Task<TeamCaller?> AuthenticateAsync(string pane, string token) => window.OnUi(() => window.TeamCallerOf(pane, token));
+        public Task<JsonNode?> CallAsync(TeamCaller caller, string method, JsonObject parameters, CancellationToken cancellationToken) =>
+            window.TeamCallAsync(caller.PaneId, method, parameters, cancellationToken);
+    }
+
+    private Task<T> OnUi<T>(Func<T> work) => OnUi(() => Task.FromResult(work()));
+
+    private Task<T> OnUi<T>(Func<Task<T>> work)
+    {
+        var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(async () =>
+            {
+                try { done.SetResult(await work()); }
+                catch (Exception exception) { done.SetException(exception); }
+            }))
+            done.SetException(new TeamRefusal(TeamRefusal.Unavailable, "SicTerm is closing."));
+        return done.Task;
+    }
+
+    private SessionPane? PaneById(string id) => AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == id);
+
+    /// <summary>The caller a pane and token stand for, its Direct and its first-spawn answer as they are now; null for no such pane.</summary>
+    private TeamCaller? TeamCallerOf(string paneId, string? token = null)
+    {
+        if (!_paneTeams.TryGetValue(paneId, out var team) || (token is not null && !string.Equals(team.Token, token, StringComparison.Ordinal))) return null;
+        if (PaneById(paneId) is not { IsRunning: true }) return null;
+        return new TeamCaller(paneId, team.Tool, IsChild: team.LeadId is not null, DirectOn: team.DirectOn && team.Equipped, Confirmed: team.Confirmed);
+    }
+
+    private async Task<JsonNode?> TeamCallAsync(string paneId, string method, JsonObject parameters, CancellationToken cancellationToken)
+    {
+        if (method == TeamProtocol.Wait)
+        {
+            // The checks on the UI thread; the wait itself off it, so a long wait holds nothing up.
+            var (turns, turn, seconds) = await OnUi(() =>
+            {
+                var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
+                var id = Text(parameters, "turn") ?? throw new TeamRefusal(TeamRefusal.BadRequest, "wait needs the turn spawn or send returned.");
+                var hold = parameters["timeout_sec"] is JsonValue value && value.TryGetValue<int>(out var asked) ? asked : TeamLaunch.DefaultWaitSeconds;
+                return (child.Turns!, id, Math.Clamp(hold, 1, TeamLaunch.MaxWaitSeconds));
+            });
+            var answer = await turns.WaitAsync(turn, TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
+            return WaitJson(answer, turns.Control);
+        }
+        if (method == TeamProtocol.Read)
+        {
+            var (tool, transcript, count) = await OnUi(() =>
+            {
+                var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
+                var turns = parameters["turns"] is JsonValue value && value.TryGetValue<int>(out var asked) ? asked : 4;
+                return (child.Tool, child.Transcript ?? FindTranscript(child), Math.Clamp(turns, 1, 20));
+            });
+            if (transcript is null) return new JsonObject { ["messages"] = new JsonArray(), ["note"] = "The sub-agent has not written its transcript yet." };
+            var messages = await Task.Run(() => TranscriptTail.Messages(tool, transcript), cancellationToken).ConfigureAwait(false);
+            return new JsonObject
+            {
+                ["messages"] = new JsonArray([.. messages.TakeLast(count).Select(message => (JsonNode)new JsonObject
+                {
+                    ["role"] = message.Role, ["text"] = message.Text, ["at"] = message.At?.ToString("o"), ["model"] = message.Model
+                })])
+            };
+        }
+        return await OnUi(async () => method switch
+        {
+            TeamProtocol.List => List(paneId),
+            TeamProtocol.Spawn => await SpawnAsync(paneId, parameters),
+            TeamProtocol.Send => await SendAsync(paneId, parameters),
+            TeamProtocol.Close => await CloseChildAsync(paneId, parameters),
+            TeamProtocol.HookStop => HookStop(paneId, parameters),
+            _ => throw new TeamRefusal(TeamRefusal.BadRequest, "No method " + method + ".")
+        });
+    }
+
+    private static string? Text(JsonObject parameters, string name) =>
+        parameters[name]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? parameters[name]!.GetValue<string>() : null;
+
+    /// <summary>The caller and the sub-agent it names, once <paramref name="rule"/> allows; refused otherwise.</summary>
+    private (TeamCaller Caller, PaneTeam Child) OwnChild(string paneId, string? target, Func<bool, TeamCaller, ChildFacts?, TeamDecision> rule)
+    {
+        var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
+        if (!TeamIds.TryParsePane(target, out _, out var childId)) throw new TeamRefusal(TeamRefusal.BadRequest, "Name the sub-agent's pane, as spawn or ls gave it.");
+        var child = _paneTeams.GetValueOrDefault(childId);
+        DetachIfLeadGone(childId, child);
+        var facts = child?.Turns is { } turns ? new ChildFacts(childId, child.LeadId, turns.State, turns.Control) : null;
+        var decision = rule(_preferences.AllowAgentTeams, caller, facts);
+        if (!decision.Allowed) throw decision.ToRefusal();
+        return (caller, child!);
+    }
+
+    private JsonNode List(string paneId)
+    {
+        var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
+        var lead = TeamPolicy.Lead(_preferences.AllowAgentTeams, caller);
+        var children = _paneTeams.Where(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is not null).Select(entry =>
+        {
+            var (id, child) = entry;
+            var pane = PaneById(id)!;
+            return (JsonNode)new JsonObject
+            {
+                ["pane"] = TeamIds.Pane(id), ["role"] = child.Role, ["profile"] = child.Profile?.Id, ["agent"] = pane.Descriptor.AgentId,
+                ["state"] = child.Turns!.State.ToString().ToLowerInvariant(), ["control"] = child.Turns.Control == ChildControl.User ? "user" : "lead",
+                ["model"] = child.Turns.Model ?? child.Profile?.Model, ["model_verified"] = child.Turns.Model is not null,
+                ["turns"] = child.Turns.Turns.Count, ["folder"] = pane.Descriptor.WorkingDirectory
+            };
+        });
+        return new JsonObject
+        {
+            ["pane"] = TeamIds.Pane(paneId), ["direct"] = caller.DirectOn, ["may_direct"] = lead.Allowed, ["why_not"] = lead.Allowed ? null : lead.Message,
+            ["children"] = new JsonArray([.. children]),
+            ["profiles"] = new JsonArray([.. Profiles.Select(profile => (JsonNode)new JsonObject
+            {
+                ["id"] = profile.Id, ["name"] = profile.Name, ["agent"] = profile.Agent, ["permission_mode"] = profile.PermissionMode,
+                ["model"] = profile.Model ?? "the agent's default", ["agents_may_start"] = profile.AllowSpawn
+            })])
+        };
+    }
+
+    private async Task<JsonNode?> SpawnAsync(string paneId, JsonObject parameters)
+    {
+        var lead = PaneById(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
+        var team = _paneTeams[paneId];
+        var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
+        var role = TeamText.OneLine(Text(parameters, "role"), 60);
+        var task = TeamText.Clean(Text(parameters, "task"));
+        if (role.Length == 0 || task.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "spawn needs a role and a task.");
+        var profile = Profiles.FirstOrDefault(item => item.Id == Text(parameters, "profile"));
+        var definition = profile is null ? null : _preferences.Agents.FirstOrDefault(agent => agent.Id == profile.Agent);
+        var folder = Text(parameters, "folder") is { Length: > 0 } asked ? asked : lead.Descriptor.WorkingDirectory;
+        var allowed = new List<string> { lead.Descriptor.WorkingDirectory };
+        if (RootFor(lead.Descriptor.WorkingDirectory) is { } root) allowed.Add(root);
+        var now = DateTimeOffset.UtcNow;
+        var running = _paneTeams.Count(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is { IsRunning: true } && entry.Value.Turns?.State != ChildState.Exited);
+        var facts = new SpawnFacts(profile, definition is not null && AgentOn(definition.Id), folder, allowed, running,
+            team.Spawns.Count(at => now - at < TimeSpan.FromHours(1)), LiveOrStarting(lead), definition?.ToolId);
+        var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, _teamLimits, caller, facts);
+        if (!decision.Allowed) throw decision.ToRefusal();
+        if (!Directory.Exists(folder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + folder);
+        if (decision.NeedsConfirmation)
+        {
+            if (!await ConfirmFirstSpawnAsync(lead, profile!, definition!, role, folder, task))
+                throw new TeamRefusal(TeamRefusal.Declined, "The user said no to this pane starting sub-agents. Ask the user before trying again.");
+            team.Confirmed = true;
+        }
+        team.Spawns.Add(now);
+        var (pane, turn) = await StartChildAsync(lead, profile!, definition!, role, folder, task);
+        Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile!.Id}, {role})");
+        return new JsonObject
+        {
+            ["pane"] = TeamIds.Pane(pane.Descriptor.Id), ["turn"] = turn, ["profile"] = profile.Id, ["agent"] = definition!.Id, ["role"] = role,
+            ["permission_mode"] = profile.PermissionMode, ["model"] = profile.Model ?? "the agent's default", ["folder"] = folder
+        };
+    }
+
+    /// <summary>
+    /// The question before a pane's first sub-agent: what will start, as what, where, and with what task; Allow or Deny. Asked once
+    /// per pane; its later sub-agents follow Settings. With another dialog up, SicTerm cannot ask, and the spawn is refused.
+    /// </summary>
+    private async Task<bool> ConfirmFirstSpawnAsync(SessionPane lead, TeamProfile profile, AgentDefinition definition, string role, string folder, string task)
+    {
+        if (_dialogsOpen > 0) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm is showing another question; ask again in a moment.");
+        var content = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 520 };
+        var intro = _theme.Caption(Theme.AgentName(lead.Descriptor.AgentId) + " in “" + lead.Label + "” asks to start a sub-agent beside it. SicTerm asks once for each directing pane; later sub-agents follow Settings → Agents.");
+        intro.TextWrapping = TextWrapping.Wrap; intro.TextTrimming = TextTrimming.None;
+        content.Children.Add(intro);
+        var rows = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
+        rows.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        rows.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        void Row(string label, string value, bool mono = false)
+        {
+            rows.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var name = _theme.Tertiary(label); Grid.SetRow(name, rows.RowDefinitions.Count - 1); rows.Children.Add(name);
+            var text = mono ? _theme.MonoText(value) : _theme.BodyText(value, 13);
+            text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None;
+            Grid.SetRow(text, rows.RowDefinitions.Count - 1); Grid.SetColumn(text, 1); rows.Children.Add(text);
+        }
+        Row("Profile", profile.Name + " (" + definition.Name + ")");
+        Row("Model", profile.Model ?? "The agent's default; the pane header shows the model the session reports");
+        Row("Role", role);
+        Row("Permission mode", profile.PermissionMode + " · its prompts are answered by the user only");
+        Row("Folder", folder, mono: true);
+        content.Children.Add(rows);
+        var preview = _theme.MonoText(task.Length > 1200 ? task[..1200] + "…" : task);
+        preview.TextWrapping = TextWrapping.Wrap; preview.TextTrimming = TextTrimming.None;
+        content.Children.Add(new ScrollViewer { Content = preview, MaxHeight = 200, Padding = new Thickness(0, 0, 12, 0) });
+        var dialog = Dialog("Let " + Theme.AgentName(lead.Descriptor.AgentId) + " start " + profile.Name + "?", content, "Allow");
+        dialog.CloseButtonText = "Deny";
+        dialog.DefaultButton = ContentDialogButton.Close;
+        dialog.Resources["ContentDialogMaxWidth"] = 640.0;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+
+    /// <summary>
+    /// Opens the sub-agent beside its lead: to the lead's right for the first, below the last one after, while the tab has room
+    /// (four panes); else in a tab of its own. The task goes in a file the agent can read, and the agent starts with one line
+    /// pointing at it, its profile's options, and, for Claude Code, a Stop hook that reports each turn's end.
+    /// </summary>
+    private async Task<(SessionPane Pane, string Turn)> StartChildAsync(SessionPane lead, TeamProfile profile, AgentDefinition definition, string role, string folder, string task)
+    {
+        const int TabRoom = 4;
+        var tool = definition.ToolId;
+        var adapter = AgentAdapters.Of(tool);
+        var now = DateTimeOffset.UtcNow;
+        var (sessionId, creationName) = FreshStart.NewIdentity(tool, now);
+        var saved = new SavedPane(Guid.NewGuid().ToString("N"), definition.Id, role, folder, definition.HistoryDirectory, sessionId, creationName, Unsaved: true);
+        var host = HostOf(lead) ?? throw new TeamRefusal(TeamRefusal.Unavailable, "The directing pane's tab has closed.");
+        var siblings = host.Panes.Where(pane => _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadId == lead.Descriptor.Id).ToList();
+        var target = siblings.LastOrDefault() ?? lead;
+        var direction = siblings.Count == 0 ? PaneSplit.Columns : PaneSplit.Rows;
+        if (!target.FitsSplit(direction)) direction = direction == PaneSplit.Columns ? PaneSplit.Rows : PaneSplit.Columns;
+        SessionPane pane;
+        if (host.Panes.Count < TabRoom && !host.Closing && target.FitsSplit(direction)) pane = AddPane(host, saved, target, direction);
+        else
+        {
+            var made = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), role, [saved]), select: false);
+            pane = made.Panes[0];
+            PlaceTab(made, follow: false);
+        }
+        SaveLayout();
+        var turns = new ChildTurns(adapter.TurnSignal);
+        var child = new PaneTeam { Token = TeamIds.NewToken(), Tool = tool, LeadId = lead.Descriptor.Id, Profile = profile, Role = role, Turns = turns, LaunchedAt = now };
+        _paneTeams[saved.Id] = child;
+        turns.Changed += () => DispatcherQueue.TryEnqueue(() => { if (PaneById(saved.Id) is { } shown) ShowTeamBadges(shown); });
+        var turn = turns.Begin();
+        try
+        {
+            var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), Theme.AgentName(lead.Descriptor.AgentId) + " (lead)", role, task);
+            child.Nonce = file.Nonce;
+            var arguments = new List<string>(profile.Arguments);
+            if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder)));
+            else if (tool == "agy" && await Task.Run(() => LimitArguments(definition, folder)) is { } agyArguments) arguments.AddRange(agyArguments);
+            arguments.AddRange(AgentAdapters.FirstPromptArguments(tool, file.Pointer) ?? throw new TeamRefusal(TeamRefusal.ToolUnsupported, definition.Name + " takes no first message at launch."));
+            var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments);
+            pane.TeamEnvironment = TeamEnvironment(saved.Id, child.Token);
+            pane.PathPrepend = File.Exists(CliPath) ? [CliFolder] : null;
+            ShowTeamBadges(pane);
+            await pane.StartAsync(request, new("a sub-agent started by " + lead.Label, now), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take());
+            BindCreated(pane, definition, now);
+            return (pane, turn);
+        }
+        catch (Exception exception) when (exception is not TeamRefusal && !pane.IsRunning)
+        {
+            _paneTeams.Remove(saved.Id);
+            if (HostOf(pane) is { } failed) await ClosePaneAsync(failed, pane, decided: true);
+            throw new TeamRefusal(TeamRefusal.Unavailable, definition.Name + " did not start: " + exception.Message);
+        }
+    }
+
+    /// <summary>The settings file for a Claude Code sub-agent: the status line, when on, and the Stop hook that reports each turn's end.</summary>
+    private string[] ClaudeChildArguments(AgentDefinition agent, string directory)
+    {
+        if (agent.Arguments.Contains("--settings"))
+        {
+            Diagnostics.Log("teams: Claude Code's own arguments give --settings, so its sub-agent has no Stop hook and its turns cannot be told to end");
+            return [];
+        }
+        string? statusLine = null;
+        var helper = Path.Combine(AppContext.BaseDirectory, ClaudeStatusLine.ExecutableName);
+        if (_preferences.ShowUsageLimits && File.Exists(helper))
+            statusLine = ClaudeStatusLine.SettingsJson(ClaudeStatusLine.Command(helper, _options.Isolated ? _options.DataDirectory : null, ShortPath), ClaudeStatusLine.UserStatusLine(agent.HistoryDirectory, directory));
+        var settings = TeamLaunch.ClaudeChildSettings(statusLine, TeamLaunch.HookCommand(CliPath, ShortPath));
+        return ["--settings", ClaudeStatusLine.WriteSettings(_options.DataDirectory, settings, "claude-team-settings-")];
+    }
+
+    /// <summary>The variables a pane needs to use SicTerm's tools: its id, the pipe, its token and the data folder.</summary>
+    private Dictionary<string, string?> TeamEnvironment(string paneId, string token) => new()
+    {
+        [TeamVariables.Pane] = paneId, [TeamVariables.Pipe] = _teamPipe, [TeamVariables.Token] = token, [TeamVariables.Data] = _options.DataDirectory
+    };
+
+    /// <summary>
+    /// The options and variables that give a lead its tools, for a Claude Code or Codex pane started while the setting is on; none
+    /// otherwise, and none for a sub-agent, which directs nothing. Called as the pane's launch is built.
+    /// </summary>
+    private string[]? LeadArguments(SessionPane? pane, AgentDefinition definition)
+    {
+        if (pane is null || !_preferences.AllowAgentTeams || _teamPipe is null || !File.Exists(CliPath)) return null;
+        if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { LeadId: not null }) return null;
+        var adapter = AgentAdapters.Of(definition);
+        if (!adapter.CanLead) return null;
+        var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
+        var team = new PaneTeam { Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = true, DirectOn = existing?.DirectOn ?? false, Confirmed = existing?.Confirmed ?? false };
+        _paneTeams[pane.Descriptor.Id] = team;
+        pane.TeamEnvironment = TeamEnvironment(pane.Descriptor.Id, team.Token);
+        pane.PathPrepend = [CliFolder];
+        ShowTeamBadges(pane);
+        return adapter.LeadChannel == LeadChannel.McpConfigFile ? TeamLaunch.ClaudeMcpArguments(CliPath) : TeamLaunch.CodexMcpArguments(CliPath);
+    }
+
+    /// <summary>Every pane SicTerm starts gets the cli folder first on its PATH, so <c>sic search</c> and the rest work in it.</summary>
+    private void GiveCliPath(SessionPane pane) { if (File.Exists(CliPath)) pane.PathPrepend = [CliFolder]; }
+
+    private async Task<JsonNode?> SendAsync(string paneId, JsonObject parameters)
+    {
+        var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Send);
+        TeamIds.TryParsePane(Text(parameters, "pane"), out _, out var childId);
+        var pane = PaneById(childId)!;
+        var message = TeamText.Clean(Text(parameters, "message"));
+        if (message.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "send needs a message.");
+        var lead = PaneById(paneId)!;
+        var from = Theme.AgentName(lead.Descriptor.AgentId) + " (lead)";
+        string line;
+        if (TeamText.FitsInline(message)) line = TeamText.FollowUp(from, message);
+        else
+        {
+            var file = TaskFiles.Write(TaskFiles.Folder(AgentAdapters.Of(child.Tool), _options.DataDirectory, Path.GetTempPath()), from, child.Role ?? "", message);
+            line = TeamText.FollowUp(from, file.Pointer);
+        }
+        if (pane.Terminal is not { } terminal) throw new TeamRefusal(TeamRefusal.Exited, "This sub-agent has exited.");
+        // The line first, typed as plain text on one line (an escape would interrupt an agent that has not turned on bracketed paste),
+        // then the state checked again, then Enter on its own after a pause, as AgentExit sends its command: a prompt that appeared
+        // meanwhile is never answered by it, and an Enter close behind typed text is not read as a newline. Refused, the line is cleared.
+        await terminal.WriteAsync(line);
+        await Task.Delay(AgentExit.EnterPause);
+        if (child.Turns!.State is not ChildState.Idle || child.Turns.Control != ChildControl.Lead || !pane.IsRunning)
+        {
+            if (pane.IsRunning) await terminal.WriteAsync(AgentExit.For(pane.Descriptor.AgentId)?.ClearLine ?? "\u0005\u0015");
+            throw new TeamRefusal(child.Turns.Control == ChildControl.User ? TeamRefusal.TakenOver : child.Turns.State == ChildState.Blocked ? TeamRefusal.Blocked : TeamRefusal.Busy,
+                "The sub-agent's state changed before the message was sent; it was not sent.");
+        }
+        var turn = child.Turns.Begin();
+        await terminal.WriteAsync("\r");
+        // An agent that reports its state says when the turn begins; one still idle after a while took the Enter as a newline, so it
+        // is pressed once more (AgentExit.EnterRetry).
+        if (AgentAdapters.Of(child.Tool).TurnSignal == TurnSignal.StatusAndTranscript)
+        {
+            await Task.Delay(AgentExit.EnterRetry);
+            if (child.Turns.State == ChildState.Starting && child.Turns.Control == ChildControl.Lead && pane.IsRunning) await terminal.WriteAsync("\r");
+        }
+        Diagnostics.Log($"teams: {paneId} sent {childId} {turn} ({message.Length} characters)");
+        return new JsonObject { ["pane"] = TeamIds.Pane(childId), ["turn"] = turn };
+    }
+
+    private async Task<JsonNode?> CloseChildAsync(string paneId, JsonObject parameters)
+    {
+        OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Close);
+        TeamIds.TryParsePane(Text(parameters, "pane"), out _, out var childId);
+        if (PaneById(childId) is { } pane && HostOf(pane) is { } host) await ClosePaneAsync(host, pane, decided: true);
+        Diagnostics.Log($"teams: {paneId} closed {childId}");
+        return new JsonObject { ["pane"] = TeamIds.Pane(childId), ["closed"] = PaneById(childId) is null };
+    }
+
+    /// <summary>A Claude Code sub-agent's Stop hook: its turn ended, with its reply and the model it runs. Only the pane itself may say so.</summary>
+    private JsonNode? HookStop(string paneId, JsonObject parameters)
+    {
+        if (_paneTeams.GetValueOrDefault(paneId) is not { Turns: { } turns } child) return new JsonObject { ["noted"] = false };
+        if (Text(parameters, "transcript_path") is { Length: > 0 } transcript && Path.IsPathFullyQualified(transcript)) child.Transcript = transcript;
+        turns.StopHook(Text(parameters, "reply"), Text(parameters, "model"));
+        return new JsonObject { ["noted"] = true };
+    }
+
+    private static JsonObject WaitJson(WaitAnswer answer, ChildControl control) => new()
+    {
+        ["status"] = answer.Status, ["turn"] = answer.Turn, ["reply"] = answer.Reply, ["kind"] = answer.Kind, ["model"] = answer.Model,
+        ["control"] = control == ChildControl.User ? "user" : "lead",
+        ["next"] = answer.Status switch
+        {
+            WaitAnswer.StillWorking => "Call wait again with the same turn.",
+            WaitAnswer.Blocked => "The sub-agent waits on the user. Tell the user; only the user answers it. Then wait again.",
+            WaitAnswer.TakenOver => "The user is working with the sub-agent. Leave it until the user hands it back.",
+            _ => null
+        }
+    };
+
+    /// <summary>The sub-agent's transcript, for Codex and Antigravity found by the task's nonce in a session begun since its launch.</summary>
+    private string? FindTranscript(PaneTeam child)
+    {
+        if (child.Transcript is { } known) return known;
+        if (child.Nonce is not { } nonce) return null;
+        var home = _preferences.Agents.FirstOrDefault(agent => agent.ToolId == child.Tool)?.HistoryDirectory;
+        if (home is null) return null;
+        return child.Transcript = child.Tool switch
+        {
+            "codex" => TranscriptTail.FindCodexRollout(home, nonce, child.LaunchedAt),
+            "agy" => TranscriptTail.FindAgyTranscript(home, nonce, child.LaunchedAt),
+            _ => null
+        };
+    }
+
+    /// <summary>
+    /// A status report ended a turn of an agent whose turns end so: the transcript is read for a reply written since the turn
+    /// began, a few times over a few seconds while the agent finishes writing it. Nothing found leaves the turn open.
+    /// </summary>
+    private void ConfirmTurnEnd(string paneId, PaneTeam child)
+    {
+        if (child.Turns is not { EndPending: true } turns || turns.Current is not { } turn || Interlocked.Exchange(ref child.Checking, 1) == 1) return;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                foreach (var delay in new[] { 300, 1000, 2000, 4000, 8000 })
+                {
+                    await Task.Delay(delay).ConfigureAwait(false);
+                    if (!turns.EndPending || turns.Current?.Id != turn.Id) return;
+                    var transcript = await OnUi(() => FindTranscript(child)).ConfigureAwait(false);
+                    if (transcript is null) continue;
+                    if (TranscriptTail.LastReply(child.Tool, transcript, since: turn.StartedAt) is { } reply) { turns.Confirmed(reply.Text, reply.Model); return; }
+                }
+                Diagnostics.Log($"teams: {paneId} reported the end of {turn.Id}, but no reply was found in its transcript");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TeamRefusal) { }
+            finally { Interlocked.Exchange(ref child.Checking, 0); }
+        });
+    }
+
+    /// <summary>The team events of a pane, wired once as it is made.</summary>
+    private void WireTeam(SessionPane pane)
+    {
+        pane.ProgramReported += (source, status) =>
+        {
+            if (status.Id is not null || _paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
+            turns.Reported(status.State, status.Kind);
+            ConfirmTurnEnd(source.Descriptor.Id, child);
+        };
+        pane.UserTyped += source =>
+        {
+            if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns }) return;
+            if (turns.UserInput() == InputOutcome.TakeOver) Diagnostics.Log($"teams: the user took over {source.Descriptor.Id} by typing");
+        };
+        pane.ProcessExited += source => { if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is { Turns: { } turns }) turns.Exited(); };
+        pane.TeamControlRequested += source =>
+        {
+            if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns }) return;
+            if (turns.Control == ChildControl.User) turns.HandBack(); else turns.TakeOver();
+            ShowTeamBadges(source);
+        };
+        pane.DirectToggled += (source, on) =>
+        {
+            if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is { Equipped: true } team) team.DirectOn = on;
+            ShowTeamBadges(source);
+        };
+        pane.Disposed += source =>
+        {
+            var id = source.Descriptor.Id;
+            _paneTeams.Remove(id);
+            // Its sub-agents become ordinary panes: nothing directs them now.
+            foreach (var (childId, child) in _paneTeams.Where(entry => entry.Value.LeadId == id).ToArray()) DetachIfLeadGone(childId, child);
+        };
+    }
+
+    /// <summary>A sub-agent whose lead is gone is an ordinary pane from then on.</summary>
+    private void DetachIfLeadGone(string childId, PaneTeam? child)
+    {
+        if (child?.LeadId is not { } leadId || PaneById(leadId) is not null) return;
+        _paneTeams.Remove(childId);
+        if (PaneById(childId) is { } pane) pane.ShowTeam(null);
+    }
+
+    /// <summary>The header's team parts for <paramref name="pane"/>: a lead's Direct switch, or a sub-agent's badges and control.</summary>
+    private void ShowTeamBadges(SessionPane pane)
+    {
+        if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is not { } team) { pane.ShowTeam(null); return; }
+        if (team.Turns is { } turns)
+            pane.ShowTeam(new SessionPane.TeamBadges(false, false, team.Role, team.Profile?.PermissionMode, turns.Model ?? team.Profile?.Model, turns.Model is not null, turns.Control == ChildControl.User));
+        else pane.ShowTeam(team.Equipped && _preferences.AllowAgentTeams ? new SessionPane.TeamBadges(true, team.DirectOn, null, null, null, false, null) : null);
+    }
+
+    /// <summary>Settings → Agents → Let agents direct other panes: takes effect for panes started from now on; the Direct switches follow.</summary>
+    private void SetAllowAgentTeams(bool on)
+    {
+        _preferences.AllowAgentTeams = on;
+        SavePreferences();
+        foreach (var pane in AllPanes) ShowTeamBadges(pane);
+    }
+
+    /// <summary>A profile's Agents may start it switch.</summary>
+    private void SetProfileSpawn(string id, bool on)
+    {
+        _preferences.TeamProfiles = Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile).ToList();
+        SavePreferences();
+    }
+
+    /// <summary>Settings → Agents → Agent teams: the window's switch, and each profile's switch.</summary>
+    private void BuildTeamsSection(StackPanel page)
+    {
+        page.Children.Add(Section("Agent teams"));
+        var allow = new ToggleSwitch { Header = "Let agents direct other panes", IsOn = _preferences.AllowAgentTeams };
+        allow.Toggled += (_, _) => SetAllowAgentTeams(allow.IsOn);
+        Explain(allow, "Claude Code and Codex panes started from now on get SicTerm's tools. A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
+        page.Children.Add(allow);
+        var note = _theme.Caption("Agents start sub-agents only from these profiles, by name, and never pass options of their own. A sub-agent's permission prompts are answered by the user only.");
+        note.TextWrapping = TextWrapping.Wrap; note.TextTrimming = TextTrimming.None;
+        page.Children.Add(note);
+        foreach (var profile in Profiles)
+        {
+            var toggle = new ToggleSwitch
+            {
+                Header = profile.Name + " · " + profile.PermissionMode + (profile.Model is { } model ? " · " + model : ""),
+                OnContent = "Agents may start it", OffContent = "Manual only", IsOn = profile.AllowSpawn
+            };
+            var id = profile.Id;
+            toggle.Toggled += (_, _) => SetProfileSpawn(id, toggle.IsOn);
+            ToolTipService.SetToolTip(toggle, "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments));
+            page.Children.Add(toggle);
+        }
+        var copy = Theme.TextButton("Copy the agent rules (sic --skill)", "The short rules SicTerm gives agents that direct sub-agents, for an agent that prefers them in a file of its own");
+        copy.Click += (_, _) =>
+        {
+            try { ClipboardWrite.SetText(TeamSkill.Text); NotifyBriefly("Copied to the clipboard", "The agent rules, as sic --skill prints them."); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
+        };
+        page.Children.Add(copy);
+    }
+}

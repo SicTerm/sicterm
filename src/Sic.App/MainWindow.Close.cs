@@ -55,18 +55,24 @@ internal sealed partial class MainWindow
     /// <summary>Closes that did not skip the question (under the smoke test, closes it answered with Force), for verification.</summary>
     private int _closeQuestions;
 
-    private async Task ClosePaneAsync(TabHost host, SessionPane pane)
+    /// <param name="decided">Closed by its lead (sic close) or after a failed start: no question; a running agent is asked to exit cleanly.</param>
+    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false)
     {
         if (!host.Panes.Contains(pane) || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane)) return;
         // A pane whose close is under way counts as gone: two overlapping pane closes would otherwise each remove one and
         // leave the tab with none. Closing what is left closes the tab, which joins any exit already under way.
-        if (!host.Panes.Any(other => other != pane && !_closingPanes.Contains(other))) { await CloseTabAsync(host.Item); return; }
+        if (!host.Panes.Any(other => other != pane && !_closingPanes.Contains(other)))
+        {
+            if (decided && pane.IsRunning) { pane.Closing = true; await ExitPanesAsync([pane]); }
+            await CloseTabAsync(host.Item, decided);
+            return;
+        }
         _closingPanes.Add(pane);
         try
         {
             if (pane.IsRunning)
             {
-                var choice = await ChooseCloseAsync("Close this pane?", "Its agent is still running. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
+                var choice = decided ? CloseChoice.Graceful : await ChooseCloseAsync("Close this pane?", "Its agent is still running. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
                 if (choice == CloseChoice.Cancel) return;
                 pane.Closing = true;
                 if (choice == CloseChoice.Graceful) await ExitPanesAsync([pane]);

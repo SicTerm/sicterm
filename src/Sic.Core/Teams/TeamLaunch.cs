@@ -82,8 +82,12 @@ public static class TeamLaunch
         return settings.ToJsonString();
     }
 
-    /// <summary>The command a Claude Code sub-agent's Stop hook runs: <c>sic hook stop</c>, its path quoted when it has spaces.</summary>
-    public static string HookCommand(string cliPath) => (cliPath.Contains(' ') ? "\"" + cliPath + "\"" : cliPath) + " hook stop";
+    /// <summary>
+    /// The command a Claude Code sub-agent's Stop hook runs, <c>sic hook stop</c>, written as the status line's command is
+    /// (<see cref="Limits.ClaudeStatusLine.Command"/>): forward slashes, and the short form of a path with a space, so Git Bash and
+    /// PowerShell both take it unquoted.
+    /// </summary>
+    public static string HookCommand(string cliPath, Func<string, string>? shortPath = null) => Limits.ClaudeStatusLine.Command(cliPath, null, shortPath) + " hook stop";
 
     /// <summary>A TOML literal string; one holding a single quote becomes a basic string with escapes.</summary>
     private static string TomlLiteral(string text) => text.Contains('\'')

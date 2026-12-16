@@ -77,6 +77,13 @@ public sealed class TeamFilesTests : IDisposable
     }
 
     [Fact]
+    public void PathPrepend_PutsTheFolderFirst_Once()
+    {
+        Assert.Equal(@"C:\SicTerm\cli;C:\Windows;C:\Tools", Sic.Core.Terminals.ConPtySession.PrependPath([@"C:\SicTerm\cli"], @"C:\Windows;c:\sicterm\CLI\;C:\Tools;"));
+        Assert.Equal(@"C:\SicTerm\cli", Sic.Core.Terminals.ConPtySession.PrependPath([@"C:\SicTerm\cli"], null));
+    }
+
+    [Fact]
     public void Launch_ClaudeGetsTheServerInline()
     {
         var arguments = TeamLaunch.ClaudeMcpArguments(@"C:\Program Files\SicTerm\cli\sic.exe");
@@ -102,10 +109,10 @@ public sealed class TeamFilesTests : IDisposable
     [Fact]
     public void Launch_ClaudeChildSettingsKeepTheStatusLineAndAddTheStopHook()
     {
-        var merged = JsonNode.Parse(TeamLaunch.ClaudeChildSettings("{\"statusLine\":{\"type\":\"command\",\"command\":\"x\",\"padding\":2}}", TeamLaunch.HookCommand(@"C:\Program Files\SicTerm\cli\sic.exe")))!;
+        var merged = JsonNode.Parse(TeamLaunch.ClaudeChildSettings("{\"statusLine\":{\"type\":\"command\",\"command\":\"x\",\"padding\":2}}", TeamLaunch.HookCommand(@"C:\Program Files\SicTerm\cli\sic.exe", _ => @"C:\PROGRA~1\SicTerm\cli\sic.exe")))!;
         Assert.Equal(2, merged["statusLine"]!["padding"]!.GetValue<int>());
         var hook = merged["hooks"]!["Stop"]![0]!["hooks"]![0]!;
-        Assert.Equal("\"C:\\Program Files\\SicTerm\\cli\\sic.exe\" hook stop", hook["command"]!.GetValue<string>());
+        Assert.Equal("C:/PROGRA~1/SicTerm/cli/sic.exe hook stop", hook["command"]!.GetValue<string>());
         Assert.NotNull(JsonNode.Parse(TeamLaunch.ClaudeChildSettings(null, "sic hook stop"))!["hooks"]);
     }
 

@@ -179,7 +179,8 @@ internal sealed partial class MainWindow
             launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
             var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
-            await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: limitArguments), request);
+            GiveCliPath(pane);
+            await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(limitArguments, LeadArguments(pane, definition))), request);
             SaveLayout();
             RefreshConversationRows();
             return pane.IsRunning;
@@ -315,7 +316,7 @@ internal sealed partial class MainWindow
             }
             SetActivePane(pane);
             SaveLayout();
-            var request = agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) : await NewSessionLaunchAsync(definition!, saved);
+            var request = agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) : await NewSessionLaunchAsync(definition!, saved, pane);
             var launchedAt = DateTimeOffset.UtcNow;
             if (turn is not null) _hermesTurns.Launched(turn, launchedAt);
             try { await pane.StartAsync(request, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take()); }
@@ -357,13 +358,17 @@ internal sealed partial class MainWindow
     private static string NewTitle(string agentId, string directory) => Theme.AgentName(agentId) + " · " + Paths.Leaf(directory);
 
     /// <summary>The launch of a new session under the pane's identity (<see cref="FreshStart.NewIdentity"/>).</summary>
-    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved)
+    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null)
     {
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
+        if (pane is not null) GiveCliPath(pane);
         var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: limitArguments);
+            newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: Joined(limitArguments, LeadArguments(pane, definition)));
     }
+
+    /// <summary>Two lists of launch options as one; null when both are.</summary>
+    private static string[]? Joined(string[]? first, string[]? second) => first is null ? second : second is null ? first : [.. first, .. second];
 
     /// <summary>
     /// Links a new Codex, Antigravity or Hermes session to its saved conversation once the agent has written it. A Hermes session comes with
@@ -413,7 +418,7 @@ internal sealed partial class MainWindow
         var linking = false;
         try
         {
-            var launch = await NewSessionLaunchAsync(definition, saved);
+            var launch = await NewSessionLaunchAsync(definition, saved, pane);
             var launchedAt = DateTimeOffset.UtcNow;
             if (turn is not null) _hermesTurns.Launched(turn, launchedAt);
             await StartTerminalAsync(pane, launch, request);

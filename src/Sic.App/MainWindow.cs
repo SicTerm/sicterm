@@ -202,6 +202,8 @@ internal sealed partial class MainWindow : Window
         SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
         _indexer = new HistoryIndexer(_catalog);
+        // The control pipe for agent teams (MainWindow.Teams.cs), one per data folder; it closes with the window.
+        StartTeamServer();
         CreateUpdates();
         BuildShell();
         Content = _root;
