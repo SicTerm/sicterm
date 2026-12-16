@@ -14,8 +14,8 @@ namespace Sic.App;
 
 /// <summary>
 /// Agent teams: a lead pane's agent starts sub-agents in panes beside it and works with them, over SicTerm's control pipe
-/// (Sic.Core.Teams). Claude Code and Codex panes started while Settings → Agents → Let agents direct other panes is on get
-/// SicTerm's tools as an MCP server for that session alone, and the pane variables the server needs; a pane directs only once
+/// (Sic.Core.Teams). Claude Code, Codex and OpenCode panes started while Settings → Agents → Let agents direct other panes is
+/// on get SicTerm's tools as an MCP server for that session alone (Antigravity through SicTerm's plugin), and the pane variables the server needs; a pane directs only once
 /// its header's Direct switch is on and the user has said yes to its first sub-agent. A sub-agent opens beside its lead, or in
 /// a tab of its own past a tab's room, and stays open when it finishes; its lead's close leaves it an ordinary pane. Typing into
 /// a sub-agent waiting on a prompt answers the prompt and leaves its lead in control; typing into one otherwise, or Take over,
@@ -41,8 +41,11 @@ internal sealed partial class MainWindow
         public ChildTurns? Turns { get; init; }
         public string? Nonce { get; set; }
         public DateTimeOffset LaunchedAt { get; init; }
-        /// <summary>The sub-agent's own transcript, once known (a Stop hook names it, or it is found by the task's nonce).</summary>
-        public string? Transcript { get; set; }
+        /// <summary>
+        /// The sub-agent's own transcript, once known: a Stop hook names it, OpenCode's is its session in opencode.db, and the others
+        /// are found by the task's nonce.
+        /// </summary>
+        public TranscriptSource? Transcript { get; set; }
         /// <summary>When this pane started each of its sub-agents, for the hourly cap.</summary>
         public List<DateTimeOffset> Spawns { get; } = [];
         public int Checking;
@@ -381,7 +384,8 @@ internal sealed partial class MainWindow
             if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder, Path.GetDirectoryName(file.Path)!)));
             else if (tool == "agy" && await Task.Run(() => LimitArguments(definition, folder)) is { } agyArguments) arguments.AddRange(agyArguments);
             arguments.AddRange(AgentAdapters.FirstPromptArguments(tool, file.Pointer) ?? throw new TeamRefusal(TeamRefusal.ToolUnsupported, definition.Name + " takes no first message at launch."));
-            var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments);
+            var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments,
+                hermesInterface: _preferences.HermesInterface);
             // The pipe and token only for a sub-agent whose Stop hook reports with them (Claude Code): an Antigravity sub-agent loads
             // SicTerm's plugin too, which offers its tools wherever both are set, and a sub-agent directs nothing.
             pane.TeamEnvironment = TeamEnvironment(saved.Id, child.Token, withPipe: adapter.TurnSignal == TurnSignal.StopHook);
@@ -429,7 +433,7 @@ internal sealed partial class MainWindow
     };
 
     /// <summary>
-    /// The options and variables that give a lead its tools, for a Claude Code or Codex pane started while the setting is on; none
+    /// The options and variables that give a lead its tools, for a pane of an agent that can lead started while the setting is on; none
     /// otherwise, and none for a sub-agent, which directs nothing. Called as the pane's launch is built.
     /// </summary>
     private string[]? LeadArguments(SessionPane? pane, AgentDefinition definition)
@@ -443,14 +447,18 @@ internal sealed partial class MainWindow
         var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
         var team = new PaneTeam { Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = true, DirectOn = existing?.DirectOn ?? false, Confirmed = existing?.Confirmed ?? false };
         _paneTeams[pane.Descriptor.Id] = team;
-        pane.TeamEnvironment = TeamEnvironment(pane.Descriptor.Id, team.Token);
+        var environment = TeamEnvironment(pane.Descriptor.Id, team.Token);
+        // OpenCode's server comes in a config layer in this pane's environment alone, beside any the user passes there.
+        if (adapter.LeadChannel == LeadChannel.EnvConfig)
+            environment[TeamLaunch.OpenCodeConfigVariable] = TeamLaunch.OpenCodeConfigContent(CliPath, Environment.GetEnvironmentVariable(TeamLaunch.OpenCodeConfigVariable));
+        pane.TeamEnvironment = environment;
         pane.PathPrepend = [CliFolder];
         ShowTeamBadges(pane);
         return adapter.LeadChannel switch
         {
             LeadChannel.McpConfigFile => TeamLaunch.ClaudeMcpArguments(CliPath),
             LeadChannel.McpOverrides => TeamLaunch.CodexMcpArguments(CliPath),
-            // The plugin's server is already in every agy session; the pane's variables are all it needs.
+            // The plugin's server is already in every agy session, and OpenCode's is in its environment: the pane's variables are all.
             _ => []
         };
     }
@@ -512,7 +520,7 @@ internal sealed partial class MainWindow
     private JsonNode? HookStop(string paneId, JsonObject parameters)
     {
         if (_paneTeams.GetValueOrDefault(paneId) is not { Turns: { } turns } child) return new JsonObject { ["noted"] = false };
-        if (Text(parameters, "transcript_path") is { Length: > 0 } transcript && Path.IsPathFullyQualified(transcript)) child.Transcript = transcript;
+        if (Text(parameters, "transcript_path") is { Length: > 0 } transcript && Path.IsPathFullyQualified(transcript)) child.Transcript = new(transcript);
         turns.StopHook(Text(parameters, "reply"), Text(parameters, "model"));
         return new JsonObject { ["noted"] = true };
     }
@@ -531,20 +539,32 @@ internal sealed partial class MainWindow
     };
 
     /// <summary>
-    /// The sub-agent's transcript, for Codex and Antigravity found by the task's nonce in a session begun since its launch, in the
-    /// history folder of the agent its pane runs (two agents of one tool may keep their histories apart).
+    /// The sub-agent's transcript, in the history folder of the agent its pane runs (two agents of one tool may keep their
+    /// histories apart): OpenCode's is the session SicTerm named at launch, in opencode.db; Codex's, Antigravity's and Hermes's are
+    /// found by the task's nonce in a session begun since its launch. A Hermes sub-agent's pane is linked to the session found, as a
+    /// new Hermes pane is once Hermes has written it.
     /// </summary>
-    private string? FindTranscript(string childId, PaneTeam child)
+    private TranscriptSource? FindTranscript(string childId, PaneTeam child)
     {
         if (child.Transcript is { } known) return known;
-        if (child.Nonce is not { } nonce) return null;
-        if (PaneById(childId)?.Descriptor.HistoryDirectory is not { Length: > 0 } home) return null;
-        return child.Transcript = child.Tool switch
+        if (child.Nonce is not { } nonce || PaneById(childId) is not { } pane) return null;
+        if (pane.Descriptor.HistoryDirectory is not { Length: > 0 } home) return null;
+        switch (child.Tool)
         {
-            "codex" => TranscriptTail.FindCodexRollout(home, nonce, child.LaunchedAt),
-            "agy" => TranscriptTail.FindAgyTranscript(home, nonce, child.LaunchedAt),
-            _ => null
-        };
+            case "codex": return child.Transcript = TranscriptTail.FindCodexRollout(home, nonce, child.LaunchedAt) is { } rollout ? new(rollout) : null;
+            case "agy": return child.Transcript = TranscriptTail.FindAgyTranscript(home, nonce, child.LaunchedAt) is { } found ? new(found) : null;
+            case "opencode": return child.Transcript = pane.Descriptor.SessionId is { } session ? new(Path.Combine(home, OpenCodeHistoryReader.DatabaseName), session) : null;
+            case "hermes":
+                if (TranscriptTail.FindHermesSession(home, nonce, child.LaunchedAt) is not { } id) return null;
+                if (pane.Descriptor.SessionId is null && !AllPanes.Any(other => other.Descriptor.SessionId == id))
+                {
+                    pane.UpdateIdentity(pane.Descriptor with { SessionId = id });
+                    if (HostOf(pane) is { } host) AdoptIdentity(host, pane, Sic.Core.Appearance.TabLabels.Key(pane.Descriptor.AgentId, id));
+                    SaveLayout();
+                }
+                return child.Transcript = new(Path.Combine(home, "state.db"), id);
+            default: return null;
+        }
     }
 
     /// <summary>
@@ -671,7 +691,7 @@ internal sealed partial class MainWindow
         page.Children.Add(Section("Agent teams"));
         var allow = new ToggleSwitch { Header = "Let agents direct other panes", IsOn = _preferences.AllowAgentTeams };
         allow.Toggled += (_, _) => SetAllowAgentTeams(allow.IsOn);
-        Explain(allow, "Claude Code and Codex panes started from now on get SicTerm's tools. A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
+        Explain(allow, "Claude Code, Codex and OpenCode panes started from now on get SicTerm's tools, and Antigravity panes with its plugin installed (below). A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
         page.Children.Add(allow);
         var notify = new ToggleSwitch { Header = "Notify when a sub-agent waits", IsOn = _preferences.TeamNotifications };
         notify.Toggled += (_, _) => { _preferences.TeamNotifications = notify.IsOn; SavePreferences(); };

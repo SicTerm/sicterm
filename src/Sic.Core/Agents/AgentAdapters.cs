@@ -21,6 +21,11 @@ public enum LeadChannel
     /// <summary>An MCP server given with <c>-c mcp_servers.…</c> overrides, its variables named in <c>env_vars</c> (Codex).</summary>
     McpOverrides,
     /// <summary>
+    /// An MCP server given in a config layer the pane's environment carries, <c>OPENCODE_CONFIG_CONTENT</c> (OpenCode): read for
+    /// that launch beside the user's own config, which is never written (probed December 16, 2026).
+    /// </summary>
+    EnvConfig,
+    /// <summary>
     /// SicTerm's plugin, which the user installs from Settings (Antigravity): an MCP server every session loads, at Medium
     /// integrity outside agy's Low-integrity shell, given the pane's variables (probed December 16, 2026). A pane leads only
     /// while it is installed.
@@ -32,7 +37,11 @@ public enum LeadChannel
 /// What SicTerm knows about one built-in tool, in one place: whether it takes an assigned session id, how it takes a first
 /// prompt at launch, how its turns are known to end, how a lead reaches SicTerm, and whether its sandbox can read SicTerm's data
 /// folder. Recorded from the December 15, 2026 probes: Claude Code 2.1.348, Codex 0.173.0 with the elevated Windows sandbox,
-/// agy 1.5.31. Codex's sandbox runs commands as another account (CodexSandboxOffline), which cannot read the data folder's
+/// agy 1.5.31; and December 16, 2026: OpenCode 2.5.1 and Hermes Agent 1.0.5. OpenCode takes its first message with
+/// <c>--prompt</c>, reports idle, working and idle again by OSC 7501 (never done), and keeps its replies in opencode.db under the
+/// session id SicTerm gives it; it leads through a config layer in its environment. Hermes takes its first message with
+/// <c>chat -q</c> on a real terminal, reports idle, working and done (and blocked), and keeps its replies in state.db under a
+/// session id of its own, found by the task's nonce; it takes MCP servers only from its config.yaml, so it does not lead. Codex's sandbox runs commands as another account (CodexSandboxOffline), which cannot read the data folder's
 /// protected DACL, so its task files go to %TEMP%, which Codex itself opens to that account. agy's sandboxed run_command runs at
 /// Low integrity and cannot reach the control pipe, and agy takes no MCP server or hook for one session alone, so it leads only
 /// through SicTerm's plugin, which the user installs (AgyPlugin).
@@ -60,9 +69,10 @@ public static class AgentAdapters
         ["claude"] = new("claude", AssignsSessionId: true, FirstPrompt: [], TurnSignal.StopHook, LeadChannel.McpConfigFile, SandboxReadsDataFolder: true),
         ["codex"] = new("codex", AssignsSessionId: false, FirstPrompt: [], TurnSignal.StatusAndTranscript, LeadChannel.McpOverrides, SandboxReadsDataFolder: false),
         ["agy"] = new("agy", AssignsSessionId: false, FirstPrompt: ["--prompt-interactive"], TurnSignal.StatusAndTranscript, LeadChannel.Plugin, SandboxReadsDataFolder: true),
-        // OpenCode reports no done and Hermes no status at all: neither is a sub-agent yet.
-        ["opencode"] = new("opencode", AssignsSessionId: true, FirstPrompt: null, TurnSignal.None, LeadChannel.None, SandboxReadsDataFolder: true),
-        ["hermes"] = new("hermes", AssignsSessionId: false, FirstPrompt: null, TurnSignal.None, LeadChannel.None, SandboxReadsDataFolder: true)
+        // OpenCode's turn ends on idle after working (it sends no done), which ChildTurns.EndPending takes as an end.
+        ["opencode"] = new("opencode", AssignsSessionId: true, FirstPrompt: ["--prompt"], TurnSignal.StatusAndTranscript, LeadChannel.EnvConfig, SandboxReadsDataFolder: true),
+        // -q is a chat option: AgentLaunchBuilder puts chat first for a new Hermes session.
+        ["hermes"] = new("hermes", AssignsSessionId: false, FirstPrompt: ["-q"], TurnSignal.StatusAndTranscript, LeadChannel.None, SandboxReadsDataFolder: true)
     };
 
     private static readonly AgentAdapter Unknown = new("", false, null, TurnSignal.None, LeadChannel.None, false);

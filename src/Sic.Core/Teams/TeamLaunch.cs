@@ -11,6 +11,7 @@ public static class TeamSkill
     public const string Text =
         "SicTerm team rules. You can start sub-agents in visible panes beside yours and work with them.\n" +
         "- Start one with spawn: a profile from Settings (ls lists them), a short role, and the task. Ask for a profile only by its id.\n" +
+        "- To work with, review with or hand work to another coding agent (Claude Code, Codex, Antigravity, OpenCode, Hermes), always start it with spawn; never run that agent's own command in a shell.\n" +
         "- spawn and send return a turn id. Call wait with it; still_working is a normal answer, so call wait again.\n" +
         "- wait returns the sub-agent's reply when its turn ends. Read it, check it, and follow up with send if needed.\n" +
         "- blocked means the sub-agent waits on the user (a permission or a question). Only the user answers it. Tell the user, and wait.\n" +
@@ -63,6 +64,29 @@ public static class TeamLaunch
         "-c", $"mcp_servers.{ServerName}.env_vars=[{string.Join(",", TeamVariables.ForMcp.Select(name => "\"" + name + "\""))}]",
         "-c", $"mcp_servers.{ServerName}.tool_timeout_sec={CodexToolTimeoutSeconds}"
     ];
+
+    /// <summary>The variable OpenCode reads a config layer from, for one launch, beside the user's own config files.</summary>
+    public const string OpenCodeConfigVariable = "OPENCODE_CONFIG_CONTENT";
+
+    /// <summary>
+    /// The config layer an OpenCode lead starts with, in <see cref="OpenCodeConfigVariable"/>: SicTerm's server as a local MCP
+    /// server, given the pane's variables by OpenCode's <c>{env:NAME}</c> substitution (<c>$NAME</c> is not substituted), as
+    /// Codex is given them by name. OpenCode 2.5.1 lists the layer beside ~/.config/opencode, which is never written (probed
+    /// December 16, 2026). A layer the user already passes in the variable is kept, with the server added to it; one that is not
+    /// a JSON object is replaced, since OpenCode would refuse it anyway.
+    /// </summary>
+    public static string OpenCodeConfigContent(string cliPath, string? existing = null)
+    {
+        JsonObject root;
+        try { root = existing is { Length: > 0 } && JsonNode.Parse(existing) is JsonObject parsed ? parsed : new JsonObject(); }
+        catch (System.Text.Json.JsonException) { root = new JsonObject(); }
+        if (root["mcp"] is not JsonObject mcp) root["mcp"] = mcp = new JsonObject();
+        if (mcp["servers"] is not JsonObject servers) mcp["servers"] = servers = new JsonObject();
+        var environment = new JsonObject();
+        foreach (var name in TeamVariables.ForMcp) environment[name] = "{env:" + name + "}";
+        servers[ServerName] = new JsonObject { ["type"] = "local", ["command"] = new JsonArray(cliPath, "mcp"), ["environment"] = environment };
+        return root.ToJsonString();
+    }
 
     /// <summary>
     /// The settings file Claude Code is started with for a sub-agent: the status line's settings, if any, with a <c>Stop</c>

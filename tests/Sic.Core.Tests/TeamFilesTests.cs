@@ -44,7 +44,9 @@ public sealed class TeamFilesTests : IDisposable
         Assert.Equal(["go"], AgentAdapters.FirstPromptArguments("claude", "go")!);
         Assert.Equal(["go"], AgentAdapters.FirstPromptArguments("codex", "go")!);
         Assert.Equal(["--prompt-interactive", "go"], AgentAdapters.FirstPromptArguments("agy", "go")!);
-        Assert.Null(AgentAdapters.FirstPromptArguments("hermes", "go"));
+        Assert.Equal(["--prompt", "go"], AgentAdapters.FirstPromptArguments("opencode", "go")!);
+        Assert.Equal(["-q", "go"], AgentAdapters.FirstPromptArguments("hermes", "go")!);
+        Assert.Null(AgentAdapters.FirstPromptArguments("copilot", "go"));
         Assert.Throws<ArgumentException>(() => AgentAdapters.FirstPromptArguments("claude", "two\nlines"));
     }
 

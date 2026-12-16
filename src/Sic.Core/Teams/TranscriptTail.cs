@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using Sic.Core.Sessions;
 
 namespace Sic.Core.Teams;
 
@@ -7,9 +8,16 @@ namespace Sic.Core.Teams;
 public sealed record TranscriptMessage(string Role, string Text, DateTimeOffset? At, string? Model);
 
 /// <summary>
+/// Where a sub-agent's transcript is: a file the agent writes (Claude Code, Codex, Antigravity), or a session in the SQLite
+/// database it keeps its history in (OpenCode's opencode.db, Hermes's state.db), named by <paramref name="SessionId"/>.
+/// </summary>
+public sealed record TranscriptSource(string Path, string? SessionId = null);
+
+/// <summary>
 /// Reads a sub-agent's replies from the end of its own transcript, as the agent wrote them, rather than from the screen: Claude
 /// Code's session JSONL, Codex's rollout and Antigravity's <c>transcript_full.jsonl</c> (formats as recorded December 15, 2026:
-/// Claude Code 2.1.348, Codex 0.173.0, agy 1.5.31). Only the file's end is read. A line that does not parse, or a format that
+/// Claude Code 2.1.348, Codex 0.173.0, agy 1.5.31), and one session's newest rows in OpenCode's opencode.db and Hermes's state.db
+/// (December 16, 2026: OpenCode 2.5.1, Hermes 1.0.5), opened read-only as the history readers open them. Only the file's end is read. A line that does not parse, or a format that
 /// moved, yields nothing rather than a wrong reply: <c>wait</c> then keeps waiting.
 /// </summary>
 public static class TranscriptTail
@@ -43,9 +51,156 @@ public static class TranscriptTail
         return messages;
     }
 
+    /// <summary>The messages at the end of <paramref name="source"/>, oldest first: a file's end, or a session's newest rows.</summary>
+    public static IReadOnlyList<TranscriptMessage> Messages(string tool, TranscriptSource source, int tailBytes = TailBytes) => tool switch
+    {
+        "opencode" when source.SessionId is { } session => OpenCode(source.Path, session),
+        "hermes" when source.SessionId is { } session => Hermes(source.Path, session),
+        "opencode" or "hermes" => [],
+        _ => Messages(tool, source.Path, tailBytes)
+    };
+
+    /// <summary>The agent's last reply in <paramref name="source"/> written after <paramref name="since"/>; null when there is none yet.</summary>
+    public static TranscriptMessage? LastReply(string tool, TranscriptSource source, DateTimeOffset? since = null, int tailBytes = TailBytes) =>
+        Latest(Messages(tool, source, tailBytes), since);
+
     /// <summary>The agent's last reply written after <paramref name="since"/>; null when there is none yet.</summary>
     public static TranscriptMessage? LastReply(string tool, string path, DateTimeOffset? since = null, int tailBytes = TailBytes) =>
-        Messages(tool, path, tailBytes).LastOrDefault(message => message.Role == "assistant" && message.Text.Length > 0 && (since is null || message.At is null || message.At >= since));
+        Latest(Messages(tool, path, tailBytes), since);
+
+    private static TranscriptMessage? Latest(IReadOnlyList<TranscriptMessage> messages, DateTimeOffset? since) =>
+        messages.LastOrDefault(message => message.Role == "assistant" && message.Text.Length > 0 && (since is null || message.At is null || message.At >= since));
+
+    /// <summary>How many of a session's newest messages a SQLite transcript is read for: more than <c>read</c> asks for at most.</summary>
+    public const int SessionRows = 40;
+
+    /// <summary>
+    /// OpenCode: one session's newest user and assistant messages in opencode.db. A user message holds its text; since OpenCode
+    /// 2.5 an assistant message's words are its "text" parts in session_part (its own content list is empty), and before it the
+    /// "text" blocks of that list. The model is the message's own. Reasoning and tool calls are left out.
+    /// </summary>
+    private static IReadOnlyList<TranscriptMessage> OpenCode(string database, string session) => Sqlite(database, connection =>
+    {
+        var rows = new List<(string Id, string Type, long Created, string Data)>();
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "SELECT id,type,time_created,data FROM session_message WHERE session_id=$id AND type IN ('user','assistant') ORDER BY seq DESC LIMIT $rows";
+            query.Parameters.AddWithValue("$id", session);
+            query.Parameters.AddWithValue("$rows", SessionRows);
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) if (!reader.IsDBNull(3)) rows.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? 0 : reader.GetInt64(2), reader.GetString(3)));
+        }
+        rows.Reverse();
+        var parts = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        if (SqliteHistory.Columns(connection, "session_part").Contains("message_id"))
+        {
+            using var query = connection.CreateCommand();
+            query.CommandText = "SELECT message_id,data FROM session_part WHERE session_id=$id AND type='text' AND message_id IN (SELECT id FROM session_message WHERE session_id=$id AND type='assistant' ORDER BY seq DESC LIMIT $rows) ORDER BY message_id,ordinal";
+            query.Parameters.AddWithValue("$id", session);
+            query.Parameters.AddWithValue("$rows", SessionRows);
+            using var reader = query.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.IsDBNull(1)) continue;
+                using var part = JsonDocument.Parse(reader.GetString(1));
+                if (TranscriptReader.Text(part.RootElement, "text") is { Length: > 0 } text)
+                {
+                    if (!parts.TryGetValue(reader.GetString(0), out var list)) parts[reader.GetString(0)] = list = [];
+                    list.Add(text);
+                }
+            }
+        }
+        var messages = new List<TranscriptMessage>();
+        foreach (var (id, type, created, data) in rows)
+        {
+            using var document = JsonDocument.Parse(data);
+            var root = document.RootElement;
+            var at = created > 0 ? DateTimeOffset.FromUnixTimeMilliseconds(created) : (DateTimeOffset?)null;
+            if (type == "user")
+            {
+                if (TranscriptReader.Text(root, "text") is { Length: > 0 } said) messages.Add(new("user", said, at, null));
+                continue;
+            }
+            var text = parts.TryGetValue(id, out var list) ? string.Join("\n", list) : TranscriptReader.ReadText(TranscriptReader.Property(root, "content"));
+            if (text.Length > 0) messages.Add(new("assistant", text, at, TranscriptReader.Text(TranscriptReader.Property(root, "model"), "id")));
+        }
+        return messages;
+    });
+
+    /// <summary>
+    /// Hermes: one session's newest user and assistant messages in state.db, the ones still in the conversation (<c>active</c>);
+    /// a message's content is its text, or a list of blocks. The model is the session's.
+    /// </summary>
+    private static IReadOnlyList<TranscriptMessage> Hermes(string database, string session) => Sqlite(database, connection =>
+    {
+        var columns = SqliteHistory.Columns(connection, "messages");
+        string? model = null;
+        if (SqliteHistory.Columns(connection, "sessions").Contains("model"))
+        {
+            using var query = connection.CreateCommand();
+            query.CommandText = "SELECT model FROM sessions WHERE id=$id";
+            query.Parameters.AddWithValue("$id", session);
+            model = query.ExecuteScalar() as string;
+        }
+        var messages = new List<TranscriptMessage>();
+        using (var query = connection.CreateCommand())
+        {
+            query.CommandText = "SELECT role,content," + (columns.Contains("timestamp") ? "timestamp" : "NULL") + " FROM messages WHERE session_id=$id AND role IN ('user','assistant')"
+                + (columns.Contains("active") ? " AND COALESCE(active,1)=1" : "") + " ORDER BY id DESC LIMIT $rows";
+            query.Parameters.AddWithValue("$id", session);
+            query.Parameters.AddWithValue("$rows", SessionRows);
+            using var reader = query.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.IsDBNull(1)) continue;
+                var content = reader.GetString(1);
+                if (content.TrimStart().StartsWith('['))
+                {
+                    try { using var blocks = JsonDocument.Parse(content); content = TranscriptReader.ReadText(blocks.RootElement); }
+                    catch (JsonException) { /* Plain text beginning with '[' is still the message's text. */ }
+                }
+                if (content.Length == 0) continue;
+                var at = reader.IsDBNull(2) ? (DateTimeOffset?)null : DateTimeOffset.FromUnixTimeMilliseconds(checked((long)(reader.GetDouble(2) * 1000)));
+                var assistant = reader.GetString(0) == "assistant";
+                messages.Add(new(assistant ? "assistant" : "user", content, at, assistant ? model : null));
+            }
+        }
+        messages.Reverse();
+        return messages;
+    });
+
+    /// <summary>
+    /// The Hermes session begun since <paramref name="since"/> whose user messages name <paramref name="nonce"/>: the one a
+    /// sub-agent began with that task. Hermes gives a session its id itself, so a sub-agent's is found by its first message,
+    /// which holds the nonce, and two sub-agents in one folder are never confused.
+    /// </summary>
+    public static string? FindHermesSession(string hermesHome, string nonce, DateTimeOffset since)
+    {
+        var database = Path.Combine(hermesHome, "state.db");
+        if (!File.Exists(database)) return null;
+        try
+        {
+            using var connection = SqliteHistory.OpenReadOnly(database);
+            using var query = connection.CreateCommand();
+            query.CommandText = "SELECT s.id FROM sessions s WHERE s.started_at>=$from AND EXISTS (SELECT 1 FROM messages m WHERE m.session_id=s.id AND m.role='user' AND instr(m.content,$nonce)>0) ORDER BY s.started_at DESC LIMIT 1";
+            query.Parameters.AddWithValue("$from", since.AddSeconds(-2).ToUnixTimeMilliseconds() / 1000.0);
+            query.Parameters.AddWithValue("$nonce", nonce);
+            return query.ExecuteScalar() as string;
+        }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>A read of an agent's database, read-only; a database that cannot be read, or rows that do not parse, yield nothing.</summary>
+    private static IReadOnlyList<TranscriptMessage> Sqlite(string database, Func<Microsoft.Data.Sqlite.SqliteConnection, IReadOnlyList<TranscriptMessage>> read)
+    {
+        if (!File.Exists(database)) return [];
+        try
+        {
+            using var connection = SqliteHistory.OpenReadOnly(database);
+            return read(connection);
+        }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or OverflowException) { return []; }
+    }
 
     /// <summary>
     /// The newest Codex rollout written since <paramref name="since"/> whose start names <paramref name="nonce"/>: the session a

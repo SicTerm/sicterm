@@ -182,8 +182,9 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         {
             var now = _clock();
             // Before the sub-agent has reported anything of its first turn it is still starting, and what the user types answers
-            // its own startup questions (a folder's trust, an update): help, as with a prompt.
-            var starting = _reported is null && _turns.Count == 1 && _turns[0].Status == TurnStatus.Working && !_workedSinceTurnBegan;
+            // its own startup questions (a folder's trust, an update): help, as with a prompt. OpenCode and Hermes report idle as
+            // they come up, before the first message is taken, and that idle is still the start.
+            var starting = (_reported is null or ProgramState.Idle) && _turns.Count == 1 && _turns[0].Status == TurnStatus.Working && !_workedSinceTurnBegan;
             if (Control == ChildControl.User) outcome = InputOutcome.AlreadyUser;
             else if (!_exited && (_reported == ProgramState.Blocked || starting || now < _assistUntil))
             {

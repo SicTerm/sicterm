@@ -206,6 +206,11 @@ public sealed class AppPreferences
     /// without it, older than the switch, reads as on; an older build reading it ignores it.
     /// </summary>
     public bool PetImages { get; set; } = true;
+    /// <summary>
+    /// A <see cref="Agents.HermesInterface"/> choice (Settings → Agents → Hermes → Interface): the TUI, the default, which a file
+    /// from before the choice reads as; the classic CLI; or Hermes's own <c>display.interface</c>. Normalized on load.
+    /// </summary>
+    public string HermesInterface { get; set; } = Sic.Core.Agents.HermesInterface.Tui;
     public string PreferredAgent { get; set; } = "hermes";
     /// <summary>Agent filter for the conversation list; null shows every agent.</summary>
     public string? AgentFilter { get; set; }

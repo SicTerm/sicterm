@@ -5,7 +5,8 @@ namespace Sic.Core.Agents;
 public static class AgentLaunchBuilder
 {
     public static TerminalLaunchRequest Build(string powerShell, AgentDefinition agent, string directory,
-        string? resumeId = null, string? newSessionId = null, bool loadProfile = true, IReadOnlyList<string>? extraArguments = null)
+        string? resumeId = null, string? newSessionId = null, bool loadProfile = true, IReadOnlyList<string>? extraArguments = null,
+        string? hermesInterface = null)
     {
         if (resumeId is not null && newSessionId is not null)
             throw new ArgumentException("A launch cannot be both new and resumed.");
@@ -15,13 +16,24 @@ public static class AgentLaunchBuilder
         if (newSessionId is not null && (!AgentAdapters.Of(tool).AssignsSessionId || !IsExactSessionId(tool, newSessionId)))
             throw new ArgumentException("Only Claude Code and OpenCode support assigning a new conversation ID through this adapter.", nameof(newSessionId));
         var arguments = new List<string>(agent.Arguments);
-        // Options SIC adds of its own, as Claude Code's --settings for the usage-limit status line (ClaudeStatusLine).
-        if (extraArguments is not null) arguments.AddRange(extraArguments);
         // A new Hermes session starts untitled, so Hermes names it and records its folder, and the pane finds it by that
         // folder and its start (HermesHistoryReader.FindCreated; docs/decisions/hermes-session-names.md). The folder is given as
         // ".", the one the script has already changed into: a path reaching a .cmd shim through cmd.exe would split at an
         // ampersand. Hermes resolves it to the full path before it records it (os.path.abspath), as Codex does its --cd.
-        if (tool == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", "."]);
+        // Settings → Agents → Hermes → Interface (HermesInterface): --tui or --cli, or nothing for Hermes's own display.interface.
+        // The options SicTerm adds of its own come after chat, whose options they are (a sub-agent's -q and its profile's);
+        // Hermes takes the interface flag both there and before a resume.
+        var interfaceFlag = tool == "hermes" && hermesInterface is not null ? HermesInterface.Flag(hermesInterface) : null;
+        if (tool == "hermes" && resumeId is null)
+        {
+            arguments.Add("chat");
+            if (interfaceFlag is not null) arguments.Add(interfaceFlag);
+            arguments.AddRange(["--in", "."]);
+        }
+        else if (interfaceFlag is not null) arguments.Add(interfaceFlag);
+        // Options SIC adds of its own, as Claude Code's --settings for the usage-limit status line (ClaudeStatusLine), a
+        // sub-agent's profile and first message, and a lead's MCP server.
+        if (extraArguments is not null) arguments.AddRange(extraArguments);
         // OpenCode's --session continues that session, or creates it under that ID when it does not exist.
         if (newSessionId is not null) arguments.AddRange([tool == "opencode" ? "--session" : "--session-id", newSessionId]);
         if (resumeId is not null)

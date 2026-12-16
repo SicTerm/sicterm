@@ -51,14 +51,20 @@ public static class TeamProfiles
     /// <summary>
     /// The profiles SicTerm offers before the user defines any. The ones that ask before each command or edit may be started by
     /// agents; the ones that approve on their own are Manual only until the user turns them on, since a careful lead could
-    /// otherwise start a child that approves everything.
+    /// otherwise start a child that approves everything. Neither OpenCode 2.5.1 nor Hermes 1.0.5 has a flag that makes it ask
+    /// before each edit or command. OpenCode with no options ran a shell command that wrote a file without asking (December 16,
+    /// 2026), and <c>--auto</c> approves even what it would ask about. Hermes's default, smart approvals, lets a model pass
+    /// commands it judges safe and asks only about the rest. So all three are Manual only.
     /// </summary>
     public static IReadOnlyList<TeamProfile> Defaults() =>
     [
         new("claude-ask", "Claude Code · Ask", "claude", ["--permission-mode", "default"], "Ask", true),
         new("codex-ask", "Codex · Ask", "codex", ["--ask-for-approval", "on-request", "--sandbox", "workspace-write"], "Ask", true),
         new("codex-auto", "Codex · Auto-edit", "codex", ["--ask-for-approval", "never", "--sandbox", "workspace-write"], "Auto-edit", false),
-        new("agy-auto", "Antigravity · Auto", "agy", ["--mode", "auto"], "Auto", false)
+        new("agy-auto", "Antigravity · Auto", "agy", ["--mode", "auto"], "Auto", false),
+        new("opencode-default", "OpenCode · Default", "opencode", [], "Default", false),
+        new("opencode-auto", "OpenCode · Auto", "opencode", ["--auto"], "Auto", false),
+        new("hermes-smart", "Hermes · Smart approvals", "hermes", [], "Smart approvals", false)
     ];
 
     /// <summary>Whether a profile id is a word of lower-case letters, digits and hyphens, at most 40 long.</summary>

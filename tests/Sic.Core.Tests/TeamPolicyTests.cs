@@ -1,3 +1,4 @@
+using Sic.Core.Agents;
 using Sic.Core.Teams;
 using Xunit;
 
@@ -40,7 +41,6 @@ public sealed class TeamPolicyTests
     [Theory]
     [InlineData("shell")]
     [InlineData("hermes")]
-    [InlineData("opencode")]
     [InlineData("unknown")]
     public void Spawn_RefusedFromAPaneThatCannotLead(string tool) =>
         Assert.Equal(TeamRefusal.NotALead, TeamPolicy.Spawn(true, Limits, Lead with { Tool = tool }, Facts()).Reason);
@@ -62,18 +62,17 @@ public sealed class TeamPolicyTests
         Assert.Equal(TeamRefusal.AgentOff, TeamPolicy.Spawn(true, Limits, Lead, Facts(agentOn: false)).Reason);
 
     [Theory]
-    [InlineData("hermes")]
-    [InlineData("opencode")]
     [InlineData("shell")]
+    [InlineData("copilot")]
     public void Spawn_RefusedForAnAgentThatCannotBeASubAgentYet(string agent) =>
         Assert.Equal(TeamRefusal.ToolUnsupported, TeamPolicy.Spawn(true, Limits, Lead, Facts(Ask with { Agent = agent })).Reason);
 
     [Fact]
     public void Spawn_GoesByTheToolOfTheProfilesAgent()
     {
-        // A definition under another id that starts Claude Code can be a sub-agent; one whose tool is Hermes cannot.
+        // A definition under another id that starts Claude Code can be a sub-agent; one whose tool SicTerm does not know cannot.
         Assert.True(TeamPolicy.Spawn(true, Limits, Lead, Facts(Ask with { Agent = "fable" }, tool: "claude")).Allowed);
-        Assert.Equal(TeamRefusal.ToolUnsupported, TeamPolicy.Spawn(true, Limits, Lead, Facts(Ask with { Agent = "claude" }, tool: "hermes")).Reason);
+        Assert.Equal(TeamRefusal.ToolUnsupported, TeamPolicy.Spawn(true, Limits, Lead, Facts(Ask with { Agent = "claude" }, tool: "copilot")).Reason);
     }
 
     [Theory]
@@ -168,6 +167,10 @@ public sealed class TeamPolicyTests
         Assert.All(defaults, profile => Assert.Equal(profile.PermissionMode == "Ask", profile.AllowSpawn));
         Assert.Contains(defaults, profile => profile.Agent == "claude" && profile.AllowSpawn);
         Assert.Contains(defaults, profile => profile.Agent == "codex" && profile.AllowSpawn);
+        // OpenCode, with or without --auto, and Hermes's smart approvals pass actions without the user: Manual only until turned on.
+        Assert.All(defaults.Where(profile => profile.Agent is "opencode" or "hermes"), profile => Assert.False(profile.AllowSpawn, profile.Id));
+        Assert.Equal(["--auto"], defaults.Single(profile => profile.Id == "opencode-auto").Arguments);
+        Assert.All(defaults, profile => Assert.True(AgentAdapters.Of(profile.Agent).CanBeChild, profile.Id));
     }
 
     [Fact]
@@ -193,7 +196,8 @@ public sealed class TeamPolicyTests
     [Fact]
     public void Profiles_LabelNamesTheModeOnce()
     {
-        Assert.Equal(["Claude Code · Ask", "Codex · Ask", "Codex · Auto-edit", "Antigravity · Auto"], TeamProfiles.Defaults().Select(profile => profile.Label));
+        Assert.Equal(["Claude Code · Ask", "Codex · Ask", "Codex · Auto-edit", "Antigravity · Auto", "OpenCode · Default", "OpenCode · Auto", "Hermes · Smart approvals"],
+            TeamProfiles.Defaults().Select(profile => profile.Label));
         Assert.Equal("Fable reviewer · Ask · claude-fable-5-2", new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true).Label);
         Assert.Equal("Quiet", new TeamProfile("quiet", "Quiet", "claude", [], "", true).Label);
     }
