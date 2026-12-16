@@ -59,6 +59,26 @@ public sealed class TeamFilesTests : IDisposable
         Assert.True(File.Exists(fresh));
     }
 
+    [Fact]
+    public void PruneAll_KeepsDataTasksAWeekAndTempTasksADay()
+    {
+        var data = Path.Combine(_folder, "data");
+        var temp = Path.Combine(_folder, "temp");
+        var dataTasks = TaskFiles.Folder(AgentAdapters.Of("claude"), data, temp);
+        var tempTasks = TaskFiles.Folder(AgentAdapters.Of("codex"), data, temp);
+        var twoDays = DateTime.UtcNow - TimeSpan.FromDays(2);
+        var dataTask = TaskFiles.Write(dataTasks, "a", "b", "two days old").Path;
+        var tempTask = TaskFiles.Write(tempTasks, "a", "b", "two days old").Path;
+        var tempFresh = TaskFiles.Write(tempTasks, "a", "b", "fresh").Path;
+        File.SetLastWriteTimeUtc(dataTask, twoDays);
+        File.SetLastWriteTimeUtc(tempTask, twoDays);
+        Assert.Equal(1, TaskFiles.PruneAll(data, temp, DateTimeOffset.UtcNow));
+        Assert.True(File.Exists(dataTask));
+        Assert.False(File.Exists(tempTask));
+        Assert.True(File.Exists(tempFresh));
+        Assert.Equal(0, TaskFiles.PruneAll(Path.Combine(_folder, "none"), Path.Combine(_folder, "none"), DateTimeOffset.UtcNow));
+    }
+
     [Theory]
     [InlineData("plain", "plain")]
     [InlineData("a\u0007b\u0000c", "abc")]

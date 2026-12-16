@@ -73,7 +73,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     private readonly StackPanel _context;
     private readonly Grid _contextMeter;
     private readonly Border _contextTrack, _contextFill;
-    private readonly TextBlock _contextModel, _contextText;
+    private readonly TextBlock _contextModel, _contextText, _contextVerified;
     private readonly Button _linkButton;
     private readonly Button _splitButton;
     private readonly MenuFlyoutItem _splitRight, _splitDown;
@@ -384,13 +384,17 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         // The model's name first, in the header's secondary ink, then the meter and the share; an agent that reports no usage shows the name alone.
         _contextModel = _theme.Tertiary("");
         _contextModel.FontSize = 11; _contextModel.Foreground = chrome.HeaderInk; _contextModel.MaxWidth = 140;
+        // A sub-agent's tick: the model named is the one its session reported (TeamBadges.ModelVerified), shown once, here.
+        _contextVerified = _theme.Tertiary("\u2713");
+        _contextVerified.FontSize = 11; _contextVerified.Foreground = chrome.HeaderSuccess; _contextVerified.Visibility = Visibility.Collapsed;
+        ToolTipService.SetToolTip(_contextVerified, "The model the session reports it runs");
         _contextMeter = new Grid { Width = ContextMeterWidth, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         _contextTrack = new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = chrome.HeaderInkMuted, Opacity = 0.35, VerticalAlignment = VerticalAlignment.Center };
         _contextFill = new Border { Height = 4, Width = 2, CornerRadius = new CornerRadius(2), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center };
         _contextMeter.Children.Add(_contextTrack); _contextMeter.Children.Add(_contextFill);
         _contextText = _theme.Tertiary("");
         _contextText.FontSize = 11; _contextText.Foreground = chrome.HeaderInkMuted;
-        _context.Children.Add(_contextModel); _context.Children.Add(_contextMeter); _context.Children.Add(_contextText);
+        _context.Children.Add(_contextVerified); _context.Children.Add(_contextModel); _context.Children.Add(_contextMeter); _context.Children.Add(_contextText);
         Border Badge(string tip)
         {
             var text = _theme.Tertiary(""); text.FontSize = 10; text.Foreground = chrome.HeaderInk; text.MaxWidth = 150; text.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -502,11 +506,11 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     {
         static void Set(Border badge, string? text) { badge.Visibility = text is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed; ((TextBlock)badge.Child).Text = text ?? ""; }
         _team.Visibility = badges is null ? Visibility.Collapsed : Visibility.Visible;
+        _teamBadges = badges;
+        RenderTeamModel();
         if (badges is null) return;
         Set(_teamRole, badges.Role);
         Set(_teamMode, badges.Mode);
-        Set(_teamModel, badges.Model is null ? null : (badges.ModelVerified ? "✓ " : "") + badges.Model);
-        ToolTipService.SetToolTip(_teamModel, badges.ModelVerified ? "The model the session reports it runs" : "The model the profile asks for; not yet reported by the session");
         _direct.Visibility = badges.DirectShown ? Visibility.Visible : Visibility.Collapsed;
         _direct.IsChecked = badges.DirectOn;
         _teamControl.Visibility = badges.UserHasControl is null ? Visibility.Collapsed : Visibility.Visible;
@@ -646,6 +650,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _contextTrack.Background = chrome.HeaderInkMuted;
         _contextText.Foreground = chrome.HeaderInkMuted;
         _contextModel.Foreground = chrome.HeaderInk;
+        _contextVerified.Foreground = chrome.HeaderSuccess;
+        foreach (var badge in new[] { _teamRole, _teamMode, _teamModel }) { badge.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)badge.Child).Foreground = chrome.HeaderInk; }
         foreach (var button in _actions.Children.OfType<Button>()) if (button.Content is FontIcon icon) icon.Foreground = chrome.HeaderInk;
         RenderPin();
         // The dot's running and starting brushes are the tab's too, and the context meter's fill.
@@ -708,6 +714,24 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         ToolTipService.SetToolTip(_context, words);
         AutomationProperties.SetName(_context, words);
         _context.Visibility = Visibility.Visible;
+        RenderTeamModel();
+    }
+
+    private TeamBadges? _teamBadges;
+
+    /// <summary>
+    /// A sub-agent's model, shown once: while the header names the session's model (ShowContext), that name, with a tick once
+    /// the session has reported the model it runs; before then, the profile's model in a badge of its own.
+    /// </summary>
+    private void RenderTeamModel()
+    {
+        var model = _teamBadges?.Model;
+        var headerNamesIt = _context.Visibility == Visibility.Visible && _contextModel.Visibility == Visibility.Visible && _contextModel.Text.Length > 0;
+        _contextVerified.Visibility = headerNamesIt && _teamBadges is { ModelVerified: true } ? Visibility.Visible : Visibility.Collapsed;
+        var badge = headerNamesIt || model is null ? null : (_teamBadges!.ModelVerified ? "\u2713 " : "") + model;
+        _teamModel.Visibility = badge is null ? Visibility.Collapsed : Visibility.Visible;
+        ((TextBlock)_teamModel.Child).Text = badge ?? "";
+        ToolTipService.SetToolTip(_teamModel, _teamBadges is { ModelVerified: true } ? "The model the session reports it runs" : "The model the profile asks for; not yet reported by the session");
     }
 
     /// <summary>Whether the window's keyboard focus is on this pane or inside it.</summary>

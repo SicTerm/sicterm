@@ -18,6 +18,20 @@ public sealed record TeamProfile(string Id, string Name, string Agent, string[] 
     /// <summary>The model its options ask for, or null for the agent's own default.</summary>
     public string? Model => OptionValue(Arguments, "--model", "-m");
 
+    /// <summary>
+    /// What Settings calls it: its name, the permission mode unless the name already ends with it (the defaults' names do), and
+    /// the model its options ask for, if any.
+    /// </summary>
+    public string Label
+    {
+        get
+        {
+            var label = Name;
+            if (PermissionMode is { Length: > 0 } mode && !Name.TrimEnd().EndsWith(mode, StringComparison.OrdinalIgnoreCase)) label += " · " + mode;
+            return Model is { } model ? label + " · " + model : label;
+        }
+    }
+
     private static string? OptionValue(string[] arguments, params string[] names)
     {
         for (var i = 0; i < arguments.Length; i++)

@@ -67,6 +67,29 @@ internal sealed partial class MainWindow
         _teamPipe = TeamPipe.Name(_options.DataDirectory, sid);
         var host = new TeamBridge(this);
         _ = Task.Run(() => ServeTeamPipeAsync(_teamPipe, host, _lifetime.Token));
+        _ = Task.Run(() => PruneTaskFilesAsync(_options.DataDirectory, _lifetime.Token));
+    }
+
+    /// <summary>Old task files go at start and every hour after (TaskFiles.PruneAll): a week in the data folder, a day under %TEMP%.</summary>
+    private static async Task PruneTaskFilesAsync(string dataDirectory, CancellationToken stop)
+    {
+        using var hourly = new PeriodicTimer(TimeSpan.FromHours(1));
+        do
+        {
+            try
+            {
+                if (TaskFiles.PruneAll(dataDirectory, Path.GetTempPath(), DateTimeOffset.UtcNow) is > 0 and var removed)
+                    Diagnostics.Log($"teams: {removed} old task files removed");
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+        while (await NextTick(hourly, stop).ConfigureAwait(false));
+
+        static async Task<bool> NextTick(PeriodicTimer timer, CancellationToken stop)
+        {
+            try { return await timer.WaitForNextTickAsync(stop).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return false; }
+        }
     }
 
     private static async Task ServeTeamPipeAsync(string name, ITeamHost host, CancellationToken stop)
@@ -140,7 +163,7 @@ internal sealed partial class MainWindow
             // The checks on the UI thread; the wait itself off it, so a long wait holds nothing up.
             var (turns, turn, seconds) = await OnUi(() =>
             {
-                var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
+                var (_, _, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
                 var id = Text(parameters, "turn") ?? throw new TeamRefusal(TeamRefusal.BadRequest, "wait needs the turn spawn or send returned.");
                 var hold = parameters["timeout_sec"] is JsonValue value && value.TryGetValue<int>(out var asked) ? asked : TeamLaunch.DefaultWaitSeconds;
                 return (child.Turns!, id, Math.Clamp(hold, 1, TeamLaunch.MaxWaitSeconds));
@@ -152,9 +175,9 @@ internal sealed partial class MainWindow
         {
             var (tool, transcript, count) = await OnUi(() =>
             {
-                var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
+                var (_, childId, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
                 var turns = parameters["turns"] is JsonValue value && value.TryGetValue<int>(out var asked) ? asked : 4;
-                return (child.Tool, child.Transcript ?? FindTranscript(child), Math.Clamp(turns, 1, 20));
+                return (child.Tool, child.Transcript ?? FindTranscript(childId, child), Math.Clamp(turns, 1, 20));
             });
             if (transcript is null) return new JsonObject { ["messages"] = new JsonArray(), ["note"] = "The sub-agent has not written its transcript yet." };
             var messages = await Task.Run(() => TranscriptTail.Messages(tool, transcript), cancellationToken).ConfigureAwait(false);
@@ -181,7 +204,7 @@ internal sealed partial class MainWindow
         parameters[name]?.GetValueKind() == System.Text.Json.JsonValueKind.String ? parameters[name]!.GetValue<string>() : null;
 
     /// <summary>The caller and the sub-agent it names, once <paramref name="rule"/> allows; refused otherwise.</summary>
-    private (TeamCaller Caller, PaneTeam Child) OwnChild(string paneId, string? target, Func<bool, TeamCaller, ChildFacts?, TeamDecision> rule)
+    private (TeamCaller Caller, string ChildId, PaneTeam Child) OwnChild(string paneId, string? target, Func<bool, TeamCaller, ChildFacts?, TeamDecision> rule)
     {
         var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
         if (!TeamIds.TryParsePane(target, out _, out var childId)) throw new TeamRefusal(TeamRefusal.BadRequest, "Name the sub-agent's pane, as spawn or ls gave it.");
@@ -190,7 +213,7 @@ internal sealed partial class MainWindow
         var facts = child?.Turns is { } turns ? new ChildFacts(childId, child.LeadId, turns.State, turns.Control) : null;
         var decision = rule(_preferences.AllowAgentTeams, caller, facts);
         if (!decision.Allowed) throw decision.ToRefusal();
-        return (caller, child!);
+        return (caller, childId, child!);
     }
 
     private JsonNode List(string paneId)
@@ -225,29 +248,40 @@ internal sealed partial class MainWindow
     {
         var lead = PaneById(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
         var team = _paneTeams[paneId];
-        var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
         var role = TeamText.OneLine(Text(parameters, "role"), 60);
         var task = TeamText.Clean(Text(parameters, "task"));
         if (role.Length == 0 || task.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "spawn needs a role and a task.");
-        var profile = Profiles.FirstOrDefault(item => item.Id == Text(parameters, "profile"));
-        var definition = profile is null ? null : _preferences.Agents.FirstOrDefault(agent => agent.Id == profile.Agent);
+        var profileId = Text(parameters, "profile");
         var folder = Text(parameters, "folder") is { Length: > 0 } asked ? asked : lead.Descriptor.WorkingDirectory;
-        var allowed = new List<string> { lead.Descriptor.WorkingDirectory };
-        if (RootFor(lead.Descriptor.WorkingDirectory) is { } root) allowed.Add(root);
-        var now = DateTimeOffset.UtcNow;
-        var running = _paneTeams.Count(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is { IsRunning: true } && entry.Value.Turns?.State != ChildState.Exited);
-        var facts = new SpawnFacts(profile, definition is not null && AgentOn(definition.Id), folder, allowed, running,
-            team.Spawns.Count(at => now - at < TimeSpan.FromHours(1)), LiveOrStarting(lead), definition?.ToolId);
-        var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, _teamLimits, caller, facts);
-        if (!decision.Allowed) throw decision.ToRefusal();
+        // The rules are asked as things stand; asked again after the first-spawn question, since Direct, the setting, the profile
+        // or the count of running sub-agents may have changed while it was up.
+        (TeamProfile? Profile, AgentDefinition? Definition, TeamDecision Decision) Decide()
+        {
+            var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
+            var named = Profiles.FirstOrDefault(item => item.Id == profileId);
+            var agent = named is null ? null : _preferences.Agents.FirstOrDefault(item => item.Id == named.Agent);
+            var allowed = new List<string> { lead.Descriptor.WorkingDirectory };
+            if (RootFor(lead.Descriptor.WorkingDirectory) is { } root) allowed.Add(root);
+            var at = DateTimeOffset.UtcNow;
+            var running = _paneTeams.Count(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is { IsRunning: true } && entry.Value.Turns?.State != ChildState.Exited);
+            var facts = new SpawnFacts(named, agent is not null && AgentOn(agent.Id), folder, allowed, running,
+                team.Spawns.Count(spawned => at - spawned < TimeSpan.FromHours(1)), LiveOrStarting(lead), agent?.ToolId);
+            var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, _teamLimits, caller, facts);
+            if (!decision.Allowed) throw decision.ToRefusal();
+            return (named, agent, decision);
+        }
+        var (profile, definition, decision) = Decide();
         if (!Directory.Exists(folder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + folder);
         if (decision.NeedsConfirmation)
         {
             var answer = await ConfirmFirstSpawnAsync(lead, profile!, definition!, role, folder, task);
             if (answer is null) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm's question closed before the user answered it; nothing started. Ask again.");
             if (answer == false) throw new TeamRefusal(TeamRefusal.Declined, "The user said no to this pane starting sub-agents. Ask the user before trying again.");
+            if (PaneById(paneId) is not { IsRunning: true }) throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
             team.Confirmed = true;
+            (profile, definition, _) = Decide();
         }
+        var now = DateTimeOffset.UtcNow;
         team.Spawns.Add(now);
         var (pane, turn) = await StartChildAsync(lead, profile!, definition!, role, folder, task);
         Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile!.Id}, {role})");
@@ -412,8 +446,7 @@ internal sealed partial class MainWindow
 
     private async Task<JsonNode?> SendAsync(string paneId, JsonObject parameters)
     {
-        var (_, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Send);
-        TeamIds.TryParsePane(Text(parameters, "pane"), out _, out var childId);
+        var (_, childId, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Send);
         var pane = PaneById(childId)!;
         var message = TeamText.Clean(Text(parameters, "message"));
         if (message.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "send needs a message.");
@@ -434,7 +467,7 @@ internal sealed partial class MainWindow
         await Task.Delay(AgentExit.EnterPause);
         if (child.Turns!.State is not ChildState.Idle || child.Turns.Control != ChildControl.Lead || !pane.IsRunning)
         {
-            if (pane.IsRunning) await terminal.WriteAsync(AgentExit.For(pane.Descriptor.AgentId)?.ClearLine ?? "\u0005\u0015");
+            if (pane.IsRunning) await terminal.WriteAsync(AgentExit.For(child.Tool)?.ClearLine ?? "\u0005\u0015");
             throw new TeamRefusal(child.Turns.Control == ChildControl.User ? TeamRefusal.TakenOver : child.Turns.State == ChildState.Blocked ? TeamRefusal.Blocked : TeamRefusal.Busy,
                 "The sub-agent's state changed before the message was sent; it was not sent.");
         }
@@ -453,8 +486,7 @@ internal sealed partial class MainWindow
 
     private async Task<JsonNode?> CloseChildAsync(string paneId, JsonObject parameters)
     {
-        OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Close);
-        TeamIds.TryParsePane(Text(parameters, "pane"), out _, out var childId);
+        var (_, childId, _) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Close);
         if (PaneById(childId) is { } pane && HostOf(pane) is { } host) await ClosePaneAsync(host, pane, decided: true);
         Diagnostics.Log($"teams: {paneId} closed {childId}");
         return new JsonObject { ["pane"] = TeamIds.Pane(childId), ["closed"] = PaneById(childId) is null };
@@ -482,13 +514,15 @@ internal sealed partial class MainWindow
         }
     };
 
-    /// <summary>The sub-agent's transcript, for Codex and Antigravity found by the task's nonce in a session begun since its launch.</summary>
-    private string? FindTranscript(PaneTeam child)
+    /// <summary>
+    /// The sub-agent's transcript, for Codex and Antigravity found by the task's nonce in a session begun since its launch, in the
+    /// history folder of the agent its pane runs (two agents of one tool may keep their histories apart).
+    /// </summary>
+    private string? FindTranscript(string childId, PaneTeam child)
     {
         if (child.Transcript is { } known) return known;
         if (child.Nonce is not { } nonce) return null;
-        var home = _preferences.Agents.FirstOrDefault(agent => agent.ToolId == child.Tool)?.HistoryDirectory;
-        if (home is null) return null;
+        if (PaneById(childId)?.Descriptor.HistoryDirectory is not { Length: > 0 } home) return null;
         return child.Transcript = child.Tool switch
         {
             "codex" => TranscriptTail.FindCodexRollout(home, nonce, child.LaunchedAt),
@@ -512,7 +546,7 @@ internal sealed partial class MainWindow
                 {
                     await Task.Delay(delay).ConfigureAwait(false);
                     if (!turns.EndPending || turns.Current?.Id != turn.Id) return;
-                    var transcript = await OnUi(() => FindTranscript(child)).ConfigureAwait(false);
+                    var transcript = await OnUi(() => FindTranscript(paneId, child)).ConfigureAwait(false);
                     if (transcript is null) continue;
                     if (TranscriptTail.LastReply(child.Tool, transcript, since: turn.StartedAt) is { } reply) { turns.Confirmed(reply.Text, reply.Model); return; }
                 }
@@ -605,7 +639,7 @@ internal sealed partial class MainWindow
         {
             var toggle = new ToggleSwitch
             {
-                Header = profile.Name + " · " + profile.PermissionMode + (profile.Model is { } model ? " · " + model : ""),
+                Header = profile.Label,
                 OnContent = "Agents may start it", OffContent = "Manual only", IsOn = profile.AllowSpawn
             };
             var id = profile.Id;

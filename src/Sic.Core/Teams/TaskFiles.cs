@@ -16,8 +16,11 @@ public sealed record TaskFile(string Path, string Nonce, string Pointer);
 /// </summary>
 public static class TaskFiles
 {
-    /// <summary>How long a task file is kept after it is written.</summary>
+    /// <summary>How long a task file in the data folder is kept after it is written.</summary>
     public static readonly TimeSpan Keep = TimeSpan.FromDays(7);
+
+    /// <summary>How long a task file under %TEMP% is kept: a day, since Codex's sandbox account, and so any sandboxed command, reads it there.</summary>
+    public static readonly TimeSpan TempKeep = TimeSpan.FromHours(24);
 
     /// <summary>The folder for a task <paramref name="adapter"/>'s agent will read.</summary>
     public static string Folder(AgentAdapter adapter, string dataDirectory, string tempDirectory) =>
@@ -44,8 +47,8 @@ public static class TaskFiles
     public static string Pointer(string path, string nonce) =>
         "Read the task file " + TeamText.OneLine(path, 1024) + " and do what it says. Task " + nonce + ".";
 
-    /// <summary>Deletes task files older than <see cref="Keep"/>; returns how many went. A file in use is left for next time.</summary>
-    public static int Prune(string folder, DateTimeOffset now)
+    /// <summary>Deletes task files older than <paramref name="keep"/> (<see cref="Keep"/> by default); returns how many went. A file in use is left for next time.</summary>
+    public static int Prune(string folder, DateTimeOffset now, TimeSpan? keep = null)
     {
         if (!Directory.Exists(folder)) return 0;
         var removed = 0;
@@ -53,7 +56,7 @@ public static class TaskFiles
         {
             try
             {
-                if (now - File.GetLastWriteTimeUtc(file) < Keep) continue;
+                if (now - File.GetLastWriteTimeUtc(file) < (keep ?? Keep)) continue;
                 File.Delete(file);
                 removed++;
             }
@@ -61,6 +64,10 @@ public static class TaskFiles
         }
         return removed;
     }
+
+    /// <summary>Prunes both folders tasks are written to: the data folder's (<see cref="Keep"/>) and the one under %TEMP% (<see cref="TempKeep"/>).</summary>
+    public static int PruneAll(string dataDirectory, string tempDirectory, DateTimeOffset now) =>
+        Prune(System.IO.Path.Combine(dataDirectory, "tasks"), now, Keep) + Prune(System.IO.Path.Combine(tempDirectory, "SicTerm", "tasks"), now, TempKeep);
 }
 
 /// <summary>

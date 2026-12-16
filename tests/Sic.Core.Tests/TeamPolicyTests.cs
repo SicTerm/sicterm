@@ -190,4 +190,12 @@ public sealed class TeamPolicyTests
         Assert.Contains(merged, profile => profile.Id == "codex-ask");
         Assert.Equal(TeamProfiles.Defaults().Count, TeamProfiles.Merge(null).Count);
     }
+
+    [Fact]
+    public void Profiles_LabelNamesTheModeOnce()
+    {
+        Assert.Equal(["Claude Code · Ask", "Codex · Ask", "Codex · Auto-edit", "Antigravity · Auto"], TeamProfiles.Defaults().Select(profile => profile.Label));
+        Assert.Equal("Fable reviewer · Ask · claude-fable-5-2", new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true).Label);
+        Assert.Equal("Quiet", new TeamProfile("quiet", "Quiet", "claude", [], "", true).Label);
+    }
 }
