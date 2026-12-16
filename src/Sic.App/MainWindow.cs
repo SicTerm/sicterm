@@ -506,6 +506,7 @@ internal sealed partial class MainWindow : Window
         _welcome.Margin = new Thickness(0, bottom ? 0 : StripHeight, 0, bottom ? BottomStripHeight : 0);
         _welcomeHost.Margin = _welcome.Margin;
         _workBacking.Margin = _welcome.Margin;
+        if (_commsToggle is not null) LayoutComms();
         ApplyCaptionButtons();
         PlaceMark();
         PaintPanelHeader();
@@ -917,6 +918,8 @@ internal sealed partial class MainWindow : Window
             if (into is not null && EnterTab(into)) args.Handled = true;
         }), handledEventsToo: true);
         work.Children.Add(_tabs);
+        // Team Comms, docked right of the panes or under them, over the room the tab content gives up (MainWindow.TeamComms.cs).
+        work.Children.Add(BuildCommsDrawer());
         _welcome = BuildWelcome();
         work.Children.Add(_welcome);
         // The first-run film and its card lie over the tab area, welcome page or tabs (MainWindow.Welcome.cs).
@@ -998,6 +1001,7 @@ internal sealed partial class MainWindow : Window
         _statusText = _theme.Tertiary("");
         _statusText.Foreground = _theme.BarInk;
         left.Children.Add(_statusDot); left.Children.Add(_statusText);
+        left.Children.Add(BuildCommsToggle());
         bar.Children.Add(left);
         _statusDetail = _theme.Tertiary("Local history · detecting tools");
         _statusDetail.Foreground = _theme.BarInk;

@@ -41,7 +41,6 @@ public sealed class TeamPolicyTests
     [InlineData("shell")]
     [InlineData("hermes")]
     [InlineData("opencode")]
-    [InlineData("agy")]
     [InlineData("unknown")]
     public void Spawn_RefusedFromAPaneThatCannotLead(string tool) =>
         Assert.Equal(TeamRefusal.NotALead, TeamPolicy.Spawn(true, Limits, Lead with { Tool = tool }, Facts()).Reason);

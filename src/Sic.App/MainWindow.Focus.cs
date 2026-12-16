@@ -34,6 +34,7 @@ internal sealed partial class MainWindow
         if (host is not null) ShowZoom(host);
         var pane = host is { Panes.Count: > 0 } ? FocusedPane(host) : null;
         SetActivePane(pane);
+        QueueCommsRefresh();
         // A tab chosen on the tab strip from the keyboard (Space on a tab the arrow keys reached) keeps the keyboard there, as a
         // list does; Enter, Down and any Alt+Arrow there go into the tab (EnterTab, the strip's KeyDown handler, MoveFocus). A click,
         // a shortcut or a new tab gives it to the pane, running or not (a placeholder's first control, so Enter starts it). The
@@ -61,6 +62,8 @@ internal sealed partial class MainWindow
         if (pane is not null) FollowZoom(pane);
         // The Workspaces panel lights the row of the pane with the keyboard.
         if (!_restoring) RefreshWorkspaceStates();
+        // Team Comms shows the focused pane's team.
+        QueueCommsRefresh();
     }
 
     // Set while Settings → Session Indicator Width's slider has the keyboard.

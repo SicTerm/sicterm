@@ -311,6 +311,17 @@ public sealed class AppPreferences
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<Teams.TeamProfile>? TeamProfiles { get; set; }
+    /// <summary>Team Comms is shown beside a tab whose agents direct others; the status bar's Team Comms button hides it and shows it again.</summary>
+    public bool TeamCommsOpen { get; set; } = true;
+    /// <summary>Where Team Comms is docked: "right" of the panes (the default) or "bottom" under them.</summary>
+    public string TeamCommsDock { get; set; } = "right";
+    /// <summary>Team Comms' width docked right and height docked at the bottom, in pixels, as its edge was last dragged.</summary>
+    public int TeamCommsWidth { get; set; } = 340;
+    public int TeamCommsHeight { get; set; } = 240;
+    /// <summary>Whether Team Comms shows how each message travelled: the profile, the turn, a Stop hook or the transcript, the model.</summary>
+    public bool TeamCommsDetails { get; set; }
+    /// <summary>A Windows notification when a sub-agent waits on a prompt only the user answers while SicTerm is not in front. On by default.</summary>
+    public bool TeamNotifications { get; set; } = true;
     /// <summary>
     /// An emoji per folder, keyed as <see cref="State.PinnedFolders"/> keys a folder and shown, for a folder in <see cref="Folders"/>,
     /// on its rows and on its workspace's indicator at the head of the tab strip; cleaned by <see cref="FolderMarks.Clean"/> on load,

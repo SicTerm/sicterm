@@ -46,6 +46,7 @@ public static class SicCommands
           sic send <pane> <message> [--wait]
           sic close <pane>
           sic mcp                         the same tools as an MCP server on standard input and output
+          sic mcp --plugin                the same, from Antigravity's plugin: no tools outside such a pane
         """;
 
     public static async Task<int> RunAsync(string[] arguments, SicContext context, string version, CancellationToken cancellationToken = default)
@@ -72,7 +73,9 @@ public static class SicCommands
                 case "mcp":
                     await using (var client = new LazyClient(context))
                     {
-                        var server = new TeamMcpServer((name, args, token) => CallAsync(client, context, name, args, token), version);
+                        // From Antigravity's plugin, loaded by every agy session: tools only in a pane SicTerm equipped.
+                        var offered = !options.Flag("plugin") || context is { Pipe.Length: > 0, Pane.Length: > 0, Token.Length: > 0 };
+                        var server = new TeamMcpServer((name, args, token) => CallAsync(client, context, name, args, token), version, offered);
                         await server.RunAsync(context.Input, context.Output, cancellationToken);
                     }
                     return 0;
@@ -282,7 +285,7 @@ public static class SicCommands
     {
         private readonly Dictionary<string, string?> _named = new(StringComparer.Ordinal);
         public List<string> Positional { get; } = [];
-        private static readonly HashSet<string> Flags = ["json", "wait"];
+        private static readonly HashSet<string> Flags = ["json", "wait", "plugin"];
 
         public static Options Parse(string[] arguments)
         {

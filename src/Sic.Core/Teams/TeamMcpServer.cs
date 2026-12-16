@@ -7,9 +7,11 @@ namespace Sic.Core.Teams;
 /// <c>sic mcp</c>: SicTerm's tools as an MCP server on standard input and output, for agents that take a server at launch
 /// (Claude Code's <c>--mcp-config</c>, Codex's <c>-c mcp_servers…</c>). The server runs as the user, outside an agent's
 /// sandbox, so it reaches the control pipe where a sandboxed shell cannot (probed December 15, 2026). Each tool call is passed
-/// to <paramref name="call"/>; refusals come back as tool errors with their reason, so the agent reads why.
+/// to <paramref name="call"/>; refusals come back as tool errors with their reason, so the agent reads why. Not <paramref name="offered"/>
+/// (<c>sic mcp --plugin</c>, Antigravity's plugin, which every agy session loads, in a pane SicTerm gave no tools to), it lists no
+/// tools and gives no rules, so a session outside SicTerm carries nothing of it.
 /// </summary>
-public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version)
+public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version, bool offered = true)
 {
     private readonly SemaphoreSlim _write = new(1, 1);
 
@@ -71,14 +73,15 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
                     ["protocolVersion"] = asked,
                     ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
                     ["serverInfo"] = new JsonObject { ["name"] = TeamLaunch.ServerName, ["version"] = version },
-                    ["instructions"] = TeamSkill.Text
+                    ["instructions"] = offered ? TeamSkill.Text : null
                 });
             case "ping": return TeamProtocol.Result(id, new JsonObject());
-            case "tools/list": return TeamProtocol.Result(id, new JsonObject { ["tools"] = Tools() });
+            case "tools/list": return TeamProtocol.Result(id, new JsonObject { ["tools"] = offered ? Tools() : new JsonArray() });
             case "tools/call":
                 var parameters = message["params"] as JsonObject;
                 var name = parameters?["name"]?.GetValueKind() == JsonValueKind.String ? parameters["name"]!.GetValue<string>() : "";
                 var arguments = parameters?["arguments"] as JsonObject ?? new JsonObject();
+                if (!offered) return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = TeamRefusal.Unavailable, ["message"] = "SicTerm gave this session no tools." }, error: true));
                 try
                 {
                     var result = await call(name, (JsonObject)arguments.DeepClone(), cancellationToken).ConfigureAwait(false);

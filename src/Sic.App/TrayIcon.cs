@@ -147,6 +147,26 @@ internal sealed class TrayIcon : IDisposable
         finally { Marshal.FreeCoTaskMem(path); }
     }
 
+    private Action? _notificationClick;
+
+    /// <summary>
+    /// A notification from the tray icon, which Windows shows as a toast under SicTerm's name and icon; none while Windows'
+    /// Do not disturb or quiet time is on (NIIF_RESPECT_QUIET_TIME). A click on it calls <paramref name="click"/> on the window's
+    /// thread; a later notification replaces it. False when Windows did not take it.
+    /// </summary>
+    internal bool Notify(string title, string text, Action click)
+    {
+        if (_disposed) return false;
+        static string Fit(string value, int most) => value.Length <= most ? value : value[..(most - 1)] + "…";
+        _notificationClick = click;
+        var data = _data;
+        data.Flags = 0x10;
+        data.InfoTitle = Fit(title, 63);
+        data.Info = Fit(text, 255);
+        data.InfoFlags = 0x4 | 0x80;
+        return ShellNotifyIcon(1, ref data);
+    }
+
     internal void RequestWindowClose() => PostMessage(_window, 0x0010, 0, 0);
 
     /// <summary>Posts the same minimize command the caption button and the taskbar send.</summary>
@@ -189,7 +209,11 @@ internal sealed class TrayIcon : IDisposable
         if (!_disposed && message == CallbackMessage)
         {
             var notification = (uint)((long)lParam & 0xffff);
-            if (notification is 0x400 or 0x403 or 0x0203) _show();
+            // NIN_SELECT, NIN_KEYSELECT and a double-click open the window; NIN_BALLOONUSERCLICK is a click on a notification
+            // (Notify), which does what it was shown with. 0x403 is NIN_BALLOONHIDE under version 4, a notification going away:
+            // it opened the window here until December 16, 2026, unseen while SicTerm showed none.
+            if (notification is 0x400 or 0x401 or 0x0203) _show();
+            else if (notification == 0x405 && Interlocked.Exchange(ref _notificationClick, null) is { } click) click();
             else if (notification is 0x007b or 0x0205) ShowMenu();
             return 0;
         }

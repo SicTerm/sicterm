@@ -221,6 +221,25 @@ public sealed class TeamServerTests
     }
 
     [Fact]
+    public async Task Mcp_FromThePlugin_OffersNothingOutsideAnEquippedPane()
+    {
+        static async Task<(JsonNode Init, JsonNode List)> Serve(SicContext context)
+        {
+            var input = new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n");
+            var output = new StringWriter();
+            Assert.Equal(0, await SicCommands.RunAsync(["mcp", "--plugin"], context with { Input = input, Output = output }, "test"));
+            var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            return (TeamProtocol.Parse(lines[0])!, TeamProtocol.Parse(lines[1])!);
+        }
+        var outside = await Serve(Context(Path.GetTempPath(), new StringWriter(), new StringWriter()));
+        Assert.Null(outside.Init["result"]!["instructions"]);
+        Assert.Empty(outside.List["result"]!["tools"]!.AsArray());
+        var equipped = await Serve(new SicContext(Path.GetTempPath(), "sicterm-none", "lead", "token", new StringReader(""), new StringWriter(), new StringWriter()));
+        Assert.Equal(TeamSkill.Text, equipped.Init["result"]!["instructions"]!.GetValue<string>());
+        Assert.Equal(9, equipped.List["result"]!["tools"]!.AsArray().Count);
+    }
+
+    [Fact]
     public async Task Command_TheStopHookNeverFailsTheAgent()
     {
         var context = new SicContext(Path.GetTempPath(), "sicterm-none-" + Guid.NewGuid().ToString("N"), "child", "token", new StringReader("{\"last_assistant_message\":\"hi\"}"), new StringWriter(), new StringWriter());

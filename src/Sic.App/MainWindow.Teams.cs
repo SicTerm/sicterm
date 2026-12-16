@@ -68,6 +68,7 @@ internal sealed partial class MainWindow
         var host = new TeamBridge(this);
         _ = Task.Run(() => ServeTeamPipeAsync(_teamPipe, host, _lifetime.Token));
         _ = Task.Run(() => PruneTaskFilesAsync(_options.DataDirectory, _lifetime.Token));
+        _comms.Added += OnCommsAdded;
     }
 
     /// <summary>Old task files go at start and every hour after (TaskFiles.PruneAll): a week in the data folder, a day under %TEMP%.</summary>
@@ -285,6 +286,9 @@ internal sealed partial class MainWindow
         team.Spawns.Add(now);
         var (pane, turn) = await StartChildAsync(lead, profile!, definition!, role, folder, task);
         Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile!.Id}, {role})");
+        _commsAgents[paneId] = lead.Descriptor.AgentId;
+        _commsAgents[pane.Descriptor.Id] = definition!.Id;
+        _comms.Add(paneId, CommsKind.Task, pane.Descriptor.Id, role, task, profile: profile.Id, turn: turn, via: "task file");
         return new JsonObject
         {
             ["pane"] = TeamIds.Pane(pane.Descriptor.Id), ["turn"] = turn, ["profile"] = profile.Id, ["agent"] = definition!.Id, ["role"] = role,
@@ -302,7 +306,7 @@ internal sealed partial class MainWindow
     {
         if (_dialogsOpen > 0) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm is showing another question; ask again in a moment.");
         var content = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 520 };
-        var intro = _theme.Caption(Theme.AgentName(lead.Descriptor.AgentId) + " in “" + lead.Label + "” asks to start a sub-agent beside it. SicTerm asks once for each directing pane; later sub-agents follow Settings → Agents.");
+        var intro = _theme.Caption(TeamAgentName(lead.Descriptor.AgentId) + " in “" + lead.Label + "” asks to start a sub-agent beside it. SicTerm asks once for each directing pane; later sub-agents follow Settings → Agents.");
         intro.TextWrapping = TextWrapping.Wrap; intro.TextTrimming = TextTrimming.None;
         content.Children.Add(intro);
         var rows = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
@@ -325,7 +329,7 @@ internal sealed partial class MainWindow
         var preview = _theme.MonoText(task.Length > 1200 ? task[..1200] + "…" : task);
         preview.TextWrapping = TextWrapping.Wrap; preview.TextTrimming = TextTrimming.None;
         content.Children.Add(new ScrollViewer { Content = preview, MaxHeight = 200, Padding = new Thickness(0, 0, 12, 0) });
-        var dialog = Dialog("Let " + Theme.AgentName(lead.Descriptor.AgentId) + " start " + profile.Name + "?", content, "Allow");
+        var dialog = Dialog("Let " + TeamAgentName(lead.Descriptor.AgentId) + " start " + profile.Name + "?", content, "Allow");
         dialog.CloseButtonText = "Deny";
         dialog.DefaultButton = ContentDialogButton.Close;
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
@@ -367,18 +371,20 @@ internal sealed partial class MainWindow
         var turns = new ChildTurns(adapter.TurnSignal);
         var child = new PaneTeam { Token = TeamIds.NewToken(), Tool = tool, LeadId = lead.Descriptor.Id, Profile = profile, Role = role, Turns = turns, LaunchedAt = now };
         _paneTeams[saved.Id] = child;
-        turns.Changed += () => DispatcherQueue.TryEnqueue(() => { if (PaneById(saved.Id) is { } shown) ShowTeamBadges(shown); });
+        turns.Changed += () => DispatcherQueue.TryEnqueue(() => TurnsChanged(saved.Id));
         var turn = turns.Begin();
         try
         {
-            var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), Theme.AgentName(lead.Descriptor.AgentId) + " (lead)", role, task);
+            var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), TeamAgentName(lead.Descriptor.AgentId) + " (lead)", role, task);
             child.Nonce = file.Nonce;
             var arguments = new List<string>(profile.Arguments);
             if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder, Path.GetDirectoryName(file.Path)!)));
             else if (tool == "agy" && await Task.Run(() => LimitArguments(definition, folder)) is { } agyArguments) arguments.AddRange(agyArguments);
             arguments.AddRange(AgentAdapters.FirstPromptArguments(tool, file.Pointer) ?? throw new TeamRefusal(TeamRefusal.ToolUnsupported, definition.Name + " takes no first message at launch."));
             var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments);
-            pane.TeamEnvironment = TeamEnvironment(saved.Id, child.Token);
+            // The pipe and token only for a sub-agent whose Stop hook reports with them (Claude Code): an Antigravity sub-agent loads
+            // SicTerm's plugin too, which offers its tools wherever both are set, and a sub-agent directs nothing.
+            pane.TeamEnvironment = TeamEnvironment(saved.Id, child.Token, withPipe: adapter.TurnSignal == TurnSignal.StopHook);
             pane.PathPrepend = File.Exists(CliPath) ? [CliFolder] : null;
             ShowTeamBadges(pane);
             await pane.StartAsync(request, new("a sub-agent started by " + lead.Label, now), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take());
@@ -416,10 +422,10 @@ internal sealed partial class MainWindow
         return ["--allowedTools", readTasks, "--settings", ClaudeStatusLine.WriteSettings(_options.DataDirectory, settings, "claude-team-settings-")];
     }
 
-    /// <summary>The variables a pane needs to use SicTerm's tools: its id, the pipe, its token and the data folder.</summary>
-    private Dictionary<string, string?> TeamEnvironment(string paneId, string token) => new()
+    /// <summary>The variables a pane needs to use SicTerm's tools: its id, the pipe and its token (unless <paramref name="withPipe"/> is off), and the data folder.</summary>
+    private Dictionary<string, string?> TeamEnvironment(string paneId, string token, bool withPipe = true) => new()
     {
-        [TeamVariables.Pane] = paneId, [TeamVariables.Pipe] = _teamPipe, [TeamVariables.Token] = token, [TeamVariables.Data] = _options.DataDirectory
+        [TeamVariables.Pane] = paneId, [TeamVariables.Pipe] = withPipe ? _teamPipe : null, [TeamVariables.Token] = withPipe ? token : null, [TeamVariables.Data] = _options.DataDirectory
     };
 
     /// <summary>
@@ -432,13 +438,21 @@ internal sealed partial class MainWindow
         if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { LeadId: not null }) return null;
         var adapter = AgentAdapters.Of(definition);
         if (!adapter.CanLead) return null;
+        // Antigravity leads only through SicTerm's plugin, installed for this copy's sic.exe (Settings → Agents).
+        if (adapter.LeadChannel == LeadChannel.Plugin && AgyPluginHere != AgyPluginState.Installed) return null;
         var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
         var team = new PaneTeam { Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = true, DirectOn = existing?.DirectOn ?? false, Confirmed = existing?.Confirmed ?? false };
         _paneTeams[pane.Descriptor.Id] = team;
         pane.TeamEnvironment = TeamEnvironment(pane.Descriptor.Id, team.Token);
         pane.PathPrepend = [CliFolder];
         ShowTeamBadges(pane);
-        return adapter.LeadChannel == LeadChannel.McpConfigFile ? TeamLaunch.ClaudeMcpArguments(CliPath) : TeamLaunch.CodexMcpArguments(CliPath);
+        return adapter.LeadChannel switch
+        {
+            LeadChannel.McpConfigFile => TeamLaunch.ClaudeMcpArguments(CliPath),
+            LeadChannel.McpOverrides => TeamLaunch.CodexMcpArguments(CliPath),
+            // The plugin's server is already in every agy session; the pane's variables are all it needs.
+            _ => []
+        };
     }
 
     /// <summary>Every pane SicTerm starts gets the cli folder first on its PATH, so <c>sic search</c> and the rest work in it.</summary>
@@ -451,7 +465,7 @@ internal sealed partial class MainWindow
         var message = TeamText.Clean(Text(parameters, "message"));
         if (message.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "send needs a message.");
         var lead = PaneById(paneId)!;
-        var from = Theme.AgentName(lead.Descriptor.AgentId) + " (lead)";
+        var from = TeamAgentName(lead.Descriptor.AgentId) + " (lead)";
         string line;
         if (TeamText.FitsInline(message)) line = TeamText.FollowUp(from, message);
         else
@@ -481,12 +495,14 @@ internal sealed partial class MainWindow
             if (child.Turns.State == ChildState.Starting && child.Turns.Control == ChildControl.Lead && pane.IsRunning) await terminal.WriteAsync("\r");
         }
         Diagnostics.Log($"teams: {paneId} sent {childId} {turn} ({message.Length} characters)");
+        _comms.Add(paneId, CommsKind.Message, childId, child.Role ?? "", message, profile: child.Profile?.Id, turn: turn, via: TeamText.FitsInline(message) ? "typed line" : "task file");
         return new JsonObject { ["pane"] = TeamIds.Pane(childId), ["turn"] = turn };
     }
 
     private async Task<JsonNode?> CloseChildAsync(string paneId, JsonObject parameters)
     {
-        var (_, childId, _) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Close);
+        var (_, childId, closing) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Close);
+        _comms.Add(paneId, CommsKind.Closed, childId, closing.Role ?? "", (closing.Role ?? "The sub-agent") + " closed by its lead.", profile: closing.Profile?.Id);
         if (PaneById(childId) is { } pane && HostOf(pane) is { } host) await ClosePaneAsync(host, pane, decided: true);
         Diagnostics.Log($"teams: {paneId} closed {childId}");
         return new JsonObject { ["pane"] = TeamIds.Pane(childId), ["closed"] = PaneById(childId) is null };
@@ -557,6 +573,19 @@ internal sealed partial class MainWindow
         });
     }
 
+    /// <summary>
+    /// A sub-agent's turns changed: its header's badges follow, and Team Comms reads what happened (a reply, a prompt, a
+    /// takeover); a prompt only the user answers is also a notification while SicTerm is not in front.
+    /// </summary>
+    private void TurnsChanged(string childId)
+    {
+        if (PaneById(childId) is { } shown) ShowTeamBadges(shown);
+        if (_paneTeams.GetValueOrDefault(childId) is not { LeadId: { } lead, Turns: { } turns } child) return;
+        foreach (var entry in _comms.Observe(lead, childId, child.Role ?? "", turns))
+            if (entry.Kind == CommsKind.Blocked) NotifyBlocked(childId, entry);
+        QueueCommsRefresh();
+    }
+
     /// <summary>The team events of a pane, wired once as it is made.</summary>
     private void WireTeam(SessionPane pane)
     {
@@ -571,7 +600,13 @@ internal sealed partial class MainWindow
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns }) return;
             if (turns.UserInput() == InputOutcome.TakeOver) Diagnostics.Log($"teams: the user took over {source.Descriptor.Id} by typing");
         };
-        pane.ProcessExited += source => { if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is { Turns: { } turns }) turns.Exited(); };
+        pane.ProcessExited += source => 
+        {
+            if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
+            turns.Exited();
+            // A sub-agent its lead closed has its line already.
+            if (child.LeadId is { } lead && !CloseDecided(source)) _comms.ObserveExit(lead, source.Descriptor.Id, child.Role ?? "");
+        };
         pane.TeamControlRequested += source =>
         {
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns }) return;
@@ -582,11 +617,16 @@ internal sealed partial class MainWindow
         {
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is { Equipped: true } team) team.DirectOn = on;
             ShowTeamBadges(source);
+            QueueCommsRefresh();
         };
         pane.Disposed += source =>
         {
             var id = source.Descriptor.Id;
+            // A lead's comms go with it.
+            if (_paneTeams.GetValueOrDefault(id) is { LeadId: null }) _comms.Forget(id, [.. _paneTeams.Where(entry => entry.Value.LeadId == id).Select(entry => entry.Key)]);
+            _commsUnseen.Remove(id);
             _paneTeams.Remove(id);
+            QueueCommsRefresh();
             // Its sub-agents become ordinary panes: nothing directs them now.
             foreach (var (childId, child) in _paneTeams.Where(entry => entry.Value.LeadId == id).ToArray()) DetachIfLeadGone(childId, child);
         };
@@ -615,6 +655,7 @@ internal sealed partial class MainWindow
         _preferences.AllowAgentTeams = on;
         SavePreferences();
         foreach (var pane in AllPanes) ShowTeamBadges(pane);
+        QueueCommsRefresh();
     }
 
     /// <summary>A profile's Agents may start it switch.</summary>
@@ -632,6 +673,10 @@ internal sealed partial class MainWindow
         allow.Toggled += (_, _) => SetAllowAgentTeams(allow.IsOn);
         Explain(allow, "Claude Code and Codex panes started from now on get SicTerm's tools. A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
         page.Children.Add(allow);
+        var notify = new ToggleSwitch { Header = "Notify when a sub-agent waits", IsOn = _preferences.TeamNotifications };
+        notify.Toggled += (_, _) => { _preferences.TeamNotifications = notify.IsOn; SavePreferences(); };
+        Explain(notify, "A Windows notification when a sub-agent waits on a prompt only the user answers while SicTerm is not in front; a click goes to its pane. Windows' Do not disturb holds it back.");
+        page.Children.Add(notify);
         var note = _theme.Caption("Agents start sub-agents only from these profiles, by name, and never pass options of their own. A sub-agent's permission prompts are answered by the user only.");
         note.TextWrapping = TextWrapping.Wrap; note.TextTrimming = TextTrimming.None;
         page.Children.Add(note);
@@ -654,5 +699,93 @@ internal sealed partial class MainWindow
             catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
         };
         page.Children.Add(copy);
+        BuildAgyPluginRow(page);
+    }
+
+    private static string UserProfile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    /// <summary>SicTerm's Antigravity plugin, for this copy's sic.exe.</summary>
+    private static AgyPluginState AgyPluginHere => AgyPlugin.State(UserProfile, CliPath);
+
+    /// <summary>
+    /// Settings → Agents → Agent teams: the Antigravity plugin's state, and Install or Remove. Installed only when the user clicks,
+    /// by agy's own <c>agy plugin install</c>; nothing of agy's is written otherwise.
+    /// </summary>
+    private void BuildAgyPluginRow(StackPanel page)
+    {
+        var row = new StackPanel { Spacing = 6, Margin = new Thickness(0, 12, 0, 0) };
+        var heading = _theme.BodyText("Antigravity plugin", 13, 600);
+        row.Children.Add(heading);
+        var status = _theme.Caption("");
+        status.TextWrapping = TextWrapping.Wrap; status.TextTrimming = TextTrimming.None;
+        row.Children.Add(status);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var install = Theme.TextButton("Install Antigravity plugin", "Write SicTerm's plugin and install it with agy plugin install");
+        var remove = Theme.TextButton("Remove Antigravity plugin", "Uninstall it with agy plugin uninstall " + AgyPlugin.Name);
+        buttons.Children.Add(install); buttons.Children.Add(remove);
+        row.Children.Add(buttons);
+        void Refresh()
+        {
+            var agy = _preferences.Agents.FirstOrDefault(agent => agent.ToolId == "agy" && AgentOn(agent.Id));
+            var state = AgyPluginHere;
+            status.Text = state switch
+            {
+                AgyPluginState.Installed => "Installed. Antigravity panes started from now on, while Let agents direct other panes is on, show Direct and may lead sub-agents. Antigravity loads it in every session; outside such a pane it offers nothing.",
+                AgyPluginState.Elsewhere => "Installed for another copy of SicTerm, or for one since moved. Install points it at this copy.",
+                _ => agy is null ? "Antigravity is not detected." : "Not installed. Antigravity takes SicTerm's tools only through a plugin, which Antigravity loads in every session; outside a directing SicTerm pane it offers nothing."
+            };
+            install.Content = state == AgyPluginState.Elsewhere ? "Install for this copy" : "Install Antigravity plugin";
+            install.Visibility = state == AgyPluginState.Installed ? Visibility.Collapsed : Visibility.Visible;
+            remove.Visibility = state == AgyPluginState.Absent ? Visibility.Collapsed : Visibility.Visible;
+            install.IsEnabled = remove.IsEnabled = agy is not null && File.Exists(CliPath);
+        }
+        async Task Run(bool installing)
+        {
+            if (_preferences.Agents.FirstOrDefault(agent => agent.ToolId == "agy" && AgentOn(agent.Id)) is not { } agy) return;
+            install.IsEnabled = remove.IsEnabled = false;
+            try
+            {
+                var bundle = AgyPlugin.BundleFolder(_options.DataDirectory);
+                if (installing) await Task.Run(() => AgyPlugin.WriteBundle(bundle, CliPath, TeamVersion));
+                var (exit, output) = await RunAgyAsync(agy.Executable, installing ? ["plugin", "install", bundle] : ["plugin", "uninstall", AgyPlugin.Name]);
+                Diagnostics.Log($"teams: agy plugin {(installing ? "install" : "uninstall")} exited {exit}: {output.ReplaceLineEndings(" ").Trim()}");
+                var state = AgyPluginHere;
+                if (installing ? state == AgyPluginState.Installed : state == AgyPluginState.Absent)
+                    NotifyBriefly(installing ? "Antigravity plugin installed" : "Antigravity plugin removed", installing ? "Antigravity panes started from now on may lead." : "Antigravity panes no longer lead.");
+                else ShowError("agy plugin " + (installing ? "install" : "uninstall") + " did not take (exit code " + exit + "): " + output.Trim());
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+            {
+                ShowError("agy plugin " + (installing ? "install" : "uninstall") + " failed: " + exception.Message);
+            }
+            finally { Refresh(); }
+        }
+        install.Click += async (_, _) => await Run(installing: true);
+        remove.Click += async (_, _) => await Run(installing: false);
+        Refresh();
+        page.Children.Add(row);
+    }
+
+    /// <summary>Runs agy with <paramref name="arguments"/> in PowerShell, as detection finds it (the user's profile loaded), hidden; its exit code and output.</summary>
+    private static async Task<(int Exit, string Output)> RunAgyAsync(string executable, string[] arguments)
+    {
+        static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+        var script = "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false; & " + Quote(executable) + " " + string.Join(' ', arguments.Select(Quote)) + " 2>&1; exit $LASTEXITCODE";
+        var start = new System.Diagnostics.ProcessStartInfo(AgentDetection.PowerShellPath)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = System.Text.Encoding.UTF8
+        };
+        start.ArgumentList.Add("-NoLogo");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script)));
+        using var process = System.Diagnostics.Process.Start(start) ?? throw new InvalidOperationException("PowerShell did not start.");
+        process.StandardInput.Close();
+        var output = process.StandardOutput.ReadToEndAsync();
+        var errors = process.StandardError.ReadToEndAsync();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) { process.Kill(entireProcessTree: true); throw new TimeoutException("agy did not finish within 60 seconds."); }
+        return (process.ExitCode, await output + await errors);
     }
 }

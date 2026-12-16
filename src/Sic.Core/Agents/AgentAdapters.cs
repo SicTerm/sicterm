@@ -19,7 +19,13 @@ public enum LeadChannel
     /// <summary>An MCP server given with <c>--mcp-config</c> (Claude Code).</summary>
     McpConfigFile,
     /// <summary>An MCP server given with <c>-c mcp_servers.…</c> overrides, its variables named in <c>env_vars</c> (Codex).</summary>
-    McpOverrides
+    McpOverrides,
+    /// <summary>
+    /// SicTerm's plugin, which the user installs from Settings (Antigravity): an MCP server every session loads, at Medium
+    /// integrity outside agy's Low-integrity shell, given the pane's variables (probed December 16, 2026). A pane leads only
+    /// while it is installed.
+    /// </summary>
+    Plugin
 }
 
 /// <summary>
@@ -28,8 +34,8 @@ public enum LeadChannel
 /// folder. Recorded from the December 15, 2026 probes: Claude Code 2.1.348, Codex 0.173.0 with the elevated Windows sandbox,
 /// agy 1.5.31. Codex's sandbox runs commands as another account (CodexSandboxOffline), which cannot read the data folder's
 /// protected DACL, so its task files go to %TEMP%, which Codex itself opens to that account. agy's sandboxed run_command runs at
-/// Low integrity and cannot reach the control pipe, and agy takes no MCP server or hook for one session alone, so it is a
-/// sub-agent only until its plugin is installed by the user.
+/// Low integrity and cannot reach the control pipe, and agy takes no MCP server or hook for one session alone, so it leads only
+/// through SicTerm's plugin, which the user installs (AgyPlugin).
 /// </summary>
 /// <param name="Tool">The tool's id (<see cref="AgentDefinition.ToolId"/>).</param>
 /// <param name="AssignsSessionId">A new session can be given its id at launch (<c>--session-id</c>, <c>--session</c>).</param>
@@ -53,7 +59,7 @@ public static class AgentAdapters
     {
         ["claude"] = new("claude", AssignsSessionId: true, FirstPrompt: [], TurnSignal.StopHook, LeadChannel.McpConfigFile, SandboxReadsDataFolder: true),
         ["codex"] = new("codex", AssignsSessionId: false, FirstPrompt: [], TurnSignal.StatusAndTranscript, LeadChannel.McpOverrides, SandboxReadsDataFolder: false),
-        ["agy"] = new("agy", AssignsSessionId: false, FirstPrompt: ["--prompt-interactive"], TurnSignal.StatusAndTranscript, LeadChannel.None, SandboxReadsDataFolder: true),
+        ["agy"] = new("agy", AssignsSessionId: false, FirstPrompt: ["--prompt-interactive"], TurnSignal.StatusAndTranscript, LeadChannel.Plugin, SandboxReadsDataFolder: true),
         // OpenCode reports no done and Hermes no status at all: neither is a sub-agent yet.
         ["opencode"] = new("opencode", AssignsSessionId: true, FirstPrompt: null, TurnSignal.None, LeadChannel.None, SandboxReadsDataFolder: true),
         ["hermes"] = new("hermes", AssignsSessionId: false, FirstPrompt: null, TurnSignal.None, LeadChannel.None, SandboxReadsDataFolder: true)
