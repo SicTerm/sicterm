@@ -9,9 +9,10 @@ public static class AgentLaunchBuilder
     {
         if (resumeId is not null && newSessionId is not null)
             throw new ArgumentException("A launch cannot be both new and resumed.");
-        if (resumeId is not null && !IsExactSessionId(agent.Id, resumeId))
+        var tool = agent.ToolId;
+        if (resumeId is not null && !IsExactSessionId(tool, resumeId))
             throw new ArgumentException("Resume requires the exact stored session ID, not a title, picker, or latest-session selector.", nameof(resumeId));
-        if (newSessionId is not null && (agent.Id is not ("claude" or "opencode") || !IsExactSessionId(agent.Id, newSessionId)))
+        if (newSessionId is not null && (!AgentAdapters.Of(tool).AssignsSessionId || !IsExactSessionId(tool, newSessionId)))
             throw new ArgumentException("Only Claude Code and OpenCode support assigning a new conversation ID through this adapter.", nameof(newSessionId));
         var arguments = new List<string>(agent.Arguments);
         // Options SIC adds of its own, as Claude Code's --settings for the usage-limit status line (ClaudeStatusLine).
@@ -20,12 +21,12 @@ public static class AgentLaunchBuilder
         // folder and its start (HermesHistoryReader.FindCreated; docs/decisions/hermes-session-names.md). The folder is given as
         // ".", the one the script has already changed into: a path reaching a .cmd shim through cmd.exe would split at an
         // ampersand. Hermes resolves it to the full path before it records it (os.path.abspath), as Codex does its --cd.
-        if (agent.Id == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", "."]);
+        if (tool == "hermes" && resumeId is null) arguments.AddRange(["chat", "--in", "."]);
         // OpenCode's --session continues that session, or creates it under that ID when it does not exist.
-        if (newSessionId is not null) arguments.AddRange([agent.Id == "opencode" ? "--session" : "--session-id", newSessionId]);
+        if (newSessionId is not null) arguments.AddRange([tool == "opencode" ? "--session" : "--session-id", newSessionId]);
         if (resumeId is not null)
         {
-            arguments.AddRange(agent.Id switch
+            arguments.AddRange(tool switch
             {
                 "hermes" => new[] { "--resume", resumeId, "--in", "." },
                 "claude" => new[] { "--resume", resumeId },
@@ -40,17 +41,17 @@ public static class AgentLaunchBuilder
         // process tree: every console program that daemon runs (git, the Windows-sandboxed pwsh for each command and for the
         // post-turn memory pass) gets a brand-new console, which Windows hands to the default terminal as a visible window, and
         // closing the pane kills the daemon under every other Codex session. In-process, they inherit the pane's own console.
-        if (agent.Id == "codex" && !arguments.Contains("--no-daemon")) arguments.Add("--no-daemon");
+        if (tool == "codex" && !arguments.Contains("--no-daemon")) arguments.Add("--no-daemon");
         // OpenCode otherwise attaches to a background server that every OpenCode session shares, starting one if none runs
         // (docs/decisions/opencode-standalone.md): the agent's commands would run in that server instead of the pane, it would
         // use whichever history home it was started with, and one started from a pane dies with that pane's job.
-        if (agent.Id == "opencode" && !arguments.Contains("--standalone")) arguments.Add("--standalone");
+        if (tool == "opencode" && !arguments.Contains("--standalone")) arguments.Add("--standalone");
         var history = HistoryVariable(agent);
         // A profile's own output (a fastfetch banner, a greeting) is cleared before the agent starts, so an agent that draws
         // inline, as agy does, begins at the top of an empty pane. A console that cannot be cleared is left as it is.
         var script = "$ErrorActionPreference = 'Stop'; Set-Location -LiteralPath " + Literal(directory) +
             "; $env:TERMINAL_CWD = (Get-Location).ProviderPath; " + (loadProfile ? ClearProfileOutput + " " : "") + ScriptShimFallback(agent.Executable) + " " +
-            (agent.Id == "opencode" ? OpenCodeVersionCheck(agent.Executable) + " " : "") +
+            (tool == "opencode" ? OpenCodeVersionCheck(agent.Executable) + " " : "") +
             "& " + Literal(agent.Executable) + " " +
             string.Join(" ", arguments.Select(Literal)) + "; if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }";
         var shellArguments = new List<string> { "-NoLogo" };
@@ -80,7 +81,7 @@ public static class AgentLaunchBuilder
     /// </summary>
     public static KeyValuePair<string, string?> HistoryVariable(AgentDefinition agent)
     {
-        switch (agent.Id)
+        switch (agent.ToolId)
         {
             case "hermes": return new("HERMES_HOME", agent.HistoryDirectory);
             // Null removes it from what the pane inherits too: a SIC started from an older SIC's pane has it set to the default.

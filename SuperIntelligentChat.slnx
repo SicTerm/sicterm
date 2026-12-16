@@ -1,6 +1,7 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Sic.App/Sic.App.csproj" />
+    <Project Path="src/Sic.Cli/Sic.Cli.csproj" />
     <Project Path="src/Sic.Core/Sic.Core.csproj" />
     <Project Path="src/Sic.StatusLine/Sic.StatusLine.csproj" />
   </Folder>

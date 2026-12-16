@@ -9,9 +9,16 @@ namespace Sic.Core.Agents;
 /// agents were in use.
 /// <see cref="Icon"/> is the file the user chose for the agent's tile in Settings (an exe, an .ico or a .png), null for the
 /// tool's own icon where SIC knows where its install keeps one (<see cref="AgentIcons.Source"/>).
+/// <see cref="Tool"/> is the built-in tool the definition starts (claude, codex, agy, hermes or opencode); null for a built-in,
+/// whose id is its tool. What depends on the program itself (its launch options, its session ids, its history variable) goes by
+/// <see cref="ToolId"/>, so a definition under another id starts the same tool the same way (<see cref="AgentAdapters"/>).
 /// </summary>
-public sealed record AgentDefinition(string Id, string Name, string Executable, string[] Arguments, string HistoryDirectory, bool? Enabled = true, string? Icon = null)
+public sealed record AgentDefinition(string Id, string Name, string Executable, string[] Arguments, string HistoryDirectory, bool? Enabled = true, string? Icon = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Tool = null)
 {
+    /// <summary>The built-in tool this definition starts: <see cref="Tool"/>, or the id itself for a built-in.</summary>
+    [JsonIgnore] public string ToolId => Tool is { Length: > 0 } tool ? tool : Id;
+
     /// <summary>Whether the agent is offered and its history read: on, and not merely undecided.</summary>
     [JsonIgnore] public bool IsOn => Enabled == true;
 }
@@ -33,6 +40,9 @@ public static class BuiltInAgents
         new("opencode", "OpenCode", "opencode", [], Path.Combine(
             Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } data ? data : Path.Combine(userHome, ".local", "share"), "opencode"), null)
     ];
+
+    /// <summary>The tool <paramref name="agent"/> starts (<see cref="AgentDefinition.ToolId"/>).</summary>
+    public static string ToolOf(AgentDefinition agent) => agent.ToolId;
 
     /// <summary>Whether an agent id is a word of lower-case letters and digits, as every built-in's is.</summary>
     public static bool IsWellFormedId(string? id) => !string.IsNullOrEmpty(id) && id.Length <= 32 && id.All(c => c is >= 'a' and <= 'z' or >= '0' and <= '9');

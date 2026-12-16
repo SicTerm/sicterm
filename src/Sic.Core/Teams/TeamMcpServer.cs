@@ -1,0 +1,124 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Sic.Core.Teams;
+
+/// <summary>
+/// <c>sic mcp</c>: SicTerm's tools as an MCP server on standard input and output, for agents that take a server at launch
+/// (Claude Code's <c>--mcp-config</c>, Codex's <c>-c mcp_servers…</c>). The server runs as the user, outside an agent's
+/// sandbox, so it reaches the control pipe where a sandboxed shell cannot (probed December 15, 2026). Each tool call is passed
+/// to <paramref name="call"/>; refusals come back as tool errors with their reason, so the agent reads why.
+/// </summary>
+public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version)
+{
+    private readonly SemaphoreSlim _write = new(1, 1);
+
+    /// <summary>The tools, with the JSON schemas of their arguments.</summary>
+    public static JsonArray Tools() =>
+    [
+        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role and model, and the profiles it may start.", new JsonObject()),
+        Tool(TeamProtocol.Spawn, "Start a sub-agent in a pane beside this one. Returns its pane and its first turn id; call wait with them.",
+            Properties(("profile", "string", "A profile id from ls."), ("role", "string", "A short role, such as Reviewer."), ("task", "string", "The task, as you would write it to a teammate."),
+                ("folder", "string", "Optional: a full path inside this pane's folder or its workspace's folders; this pane's folder when left out.")),
+            "profile", "role", "task"),
+        Tool(TeamProtocol.Wait, "Wait for a sub-agent's turn to end; returns its reply. still_working is a normal answer: call wait again.",
+            Properties(("pane", "string", "The sub-agent's pane, from spawn or ls."), ("turn", "string", "The turn id from spawn or send."),
+                ("timeout_sec", "integer", $"Optional: how long to hold before answering still_working, 1 to {TeamLaunch.MaxWaitSeconds}; {TeamLaunch.DefaultWaitSeconds} when left out.")),
+            "pane", "turn"),
+        Tool(TeamProtocol.Send, "Send a follow-up to an idle sub-agent you started. Returns the new turn id.",
+            Properties(("pane", "string", "The sub-agent's pane."), ("message", "string", "The message."), ("wait", "boolean", "Optional: also wait for the reply.")), "pane", "message"),
+        Tool(TeamProtocol.Read, "Read a sub-agent's recent messages from its own transcript.",
+            Properties(("pane", "string", "The sub-agent's pane."), ("turns", "integer", "Optional: how many recent messages, 1 to 20; 4 when left out.")), "pane"),
+        Tool(TeamProtocol.Close, "Close a sub-agent you started. Its conversation stays in Sessions.", Properties(("pane", "string", "The sub-agent's pane.")), "pane"),
+        Tool(SicCommands.Search, "Search the saved conversations of every agent in SicTerm.",
+            Properties(("query", "string", "Words to find."), ("limit", "integer", "Optional: at most this many, 1 to 50; 10 when left out.")), "query"),
+        Tool(SicCommands.Show, "Show a saved conversation's details and its last messages.",
+            Properties(("key", "string", "The conversation's key from search (agent:session)."), ("tail", "integer", "Optional: how many characters of its end, 200 to 20000.")), "key"),
+        Tool(SicCommands.Limits, "Show the plans' usage limits SicTerm has read: how much is used and when each resets.", new JsonObject())
+    ];
+
+    /// <summary>Serves until standard input ends.</summary>
+    public async Task RunAsync(TextReader input, TextWriter output, CancellationToken cancellationToken)
+    {
+        var running = new List<Task>();
+        while (await input.ReadLineAsync(cancellationToken).ConfigureAwait(false) is { } line)
+        {
+            if (line.Length == 0) continue;
+            JsonObject? message;
+            try { message = JsonNode.Parse(line) as JsonObject; }
+            catch (JsonException) { await WriteAsync(output, TeamProtocol.Error(null, TeamProtocol.ParseError, TeamRefusal.BadRequest, "Not JSON."), cancellationToken).ConfigureAwait(false); continue; }
+            if (message is null) continue;
+            // Tool calls run side by side (a wait must not hold up a search); everything else is answered in order.
+            if (message["method"]?.GetValue<string>() == "tools/call") running.Add(AnswerAsync(message, output, cancellationToken));
+            else if (await HandleAsync(message, cancellationToken).ConfigureAwait(false) is { } answer) await WriteAsync(output, answer, cancellationToken).ConfigureAwait(false);
+            running.RemoveAll(task => task.IsCompleted);
+        }
+        await Task.WhenAll(running).ConfigureAwait(false);
+    }
+
+    /// <summary>The answer line to one message; null for a notification, which has none.</summary>
+    public async Task<string?> HandleAsync(JsonObject message, CancellationToken cancellationToken)
+    {
+        var id = message["id"];
+        var method = message["method"]?.GetValueKind() == JsonValueKind.String ? message["method"]!.GetValue<string>() : null;
+        if (id is null) return null;
+        switch (method)
+        {
+            case "initialize":
+                var asked = message["params"]?["protocolVersion"]?.GetValueKind() == JsonValueKind.String ? message["params"]!["protocolVersion"]!.GetValue<string>() : "2025-06-18";
+                return TeamProtocol.Result(id, new JsonObject
+                {
+                    ["protocolVersion"] = asked,
+                    ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
+                    ["serverInfo"] = new JsonObject { ["name"] = TeamLaunch.ServerName, ["version"] = version },
+                    ["instructions"] = TeamSkill.Text
+                });
+            case "ping": return TeamProtocol.Result(id, new JsonObject());
+            case "tools/list": return TeamProtocol.Result(id, new JsonObject { ["tools"] = Tools() });
+            case "tools/call":
+                var parameters = message["params"] as JsonObject;
+                var name = parameters?["name"]?.GetValueKind() == JsonValueKind.String ? parameters["name"]!.GetValue<string>() : "";
+                var arguments = parameters?["arguments"] as JsonObject ?? new JsonObject();
+                try
+                {
+                    var result = await call(name, (JsonObject)arguments.DeepClone(), cancellationToken).ConfigureAwait(false);
+                    return TeamProtocol.Result(id, Content(result, error: false));
+                }
+                catch (TeamCallException refused) { return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = refused.Reason, ["message"] = refused.Message }, error: true)); }
+                catch (TeamRefusal refused) { return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = refused.Reason, ["message"] = refused.Message }, error: true)); }
+            default:
+                return TeamProtocol.Error(id, TeamProtocol.MethodNotFound, TeamRefusal.BadRequest, "No method " + method + ".");
+        }
+    }
+
+    private async Task AnswerAsync(JsonObject message, TextWriter output, CancellationToken cancellationToken)
+    {
+        if (await HandleAsync(message, cancellationToken).ConfigureAwait(false) is { } answer) await WriteAsync(output, answer, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task WriteAsync(TextWriter output, string line, CancellationToken cancellationToken)
+    {
+        await _write.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try { await output.WriteLineAsync(line).ConfigureAwait(false); await output.FlushAsync(cancellationToken).ConfigureAwait(false); }
+        finally { _write.Release(); }
+    }
+
+    private static JsonObject Content(JsonNode? result, bool error) => new()
+    {
+        ["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = result?.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) ?? "{}" }),
+        ["isError"] = error
+    };
+
+    private static JsonObject Tool(string name, string description, JsonObject properties, params string[] required) => new()
+    {
+        ["name"] = name, ["description"] = description,
+        ["inputSchema"] = new JsonObject { ["type"] = "object", ["properties"] = properties, ["required"] = new JsonArray([.. required.Select(item => (JsonNode)item!)]) }
+    };
+
+    private static JsonObject Properties(params (string Name, string Type, string Description)[] properties)
+    {
+        var result = new JsonObject();
+        foreach (var (name, type, description) in properties) result[name] = new JsonObject { ["type"] = type, ["description"] = description };
+        return result;
+    }
+}

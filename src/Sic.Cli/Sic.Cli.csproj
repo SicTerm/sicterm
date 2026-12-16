@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- sic.exe, SicTerm's tools for people and agents (Sic.Core.Teams.SicCommands): search, show and limits from SicTerm's files,
+       and the team verbs over SicTerm's control pipe, also as an MCP server (sic mcp). Published on its own into cli\ beside
+       SicTerm.exe, the one folder SicTerm puts first on the PATH of the panes it starts, so nothing else of SicTerm's is found
+       there. One self-contained file, since that folder holds nothing else to run it on. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>sic</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PlatformTarget>x64</PlatformTarget>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <Product>SicTerm</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Sic.Core/Sic.Core.csproj" />
+  </ItemGroup>
+</Project>
