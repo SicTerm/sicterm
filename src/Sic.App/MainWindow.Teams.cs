@@ -243,8 +243,9 @@ internal sealed partial class MainWindow
         if (!Directory.Exists(folder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + folder);
         if (decision.NeedsConfirmation)
         {
-            if (!await ConfirmFirstSpawnAsync(lead, profile!, definition!, role, folder, task))
-                throw new TeamRefusal(TeamRefusal.Declined, "The user said no to this pane starting sub-agents. Ask the user before trying again.");
+            var answer = await ConfirmFirstSpawnAsync(lead, profile!, definition!, role, folder, task);
+            if (answer is null) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm's question closed before the user answered it; nothing started. Ask again.");
+            if (answer == false) throw new TeamRefusal(TeamRefusal.Declined, "The user said no to this pane starting sub-agents. Ask the user before trying again.");
             team.Confirmed = true;
         }
         team.Spawns.Add(now);
@@ -259,9 +260,11 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// The question before a pane's first sub-agent: what will start, as what, where, and with what task; Allow or Deny. Asked once
-    /// per pane; its later sub-agents follow Settings. With another dialog up, SicTerm cannot ask, and the spawn is refused.
+    /// per pane; its later sub-agents follow Settings. With another dialog up, SicTerm cannot ask, and the spawn is refused. Null when
+    /// the question closed without Allow or Deny (seen once, December 15, 2026, while a second lead in the window was working; the cause was
+    /// not found): the lead hears to ask again, not that the user said no.
     /// </summary>
-    private async Task<bool> ConfirmFirstSpawnAsync(SessionPane lead, TeamProfile profile, AgentDefinition definition, string role, string folder, string task)
+    private async Task<bool?> ConfirmFirstSpawnAsync(SessionPane lead, TeamProfile profile, AgentDefinition definition, string role, string folder, string task)
     {
         if (_dialogsOpen > 0) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm is showing another question; ask again in a moment.");
         var content = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 520 };
@@ -292,7 +295,12 @@ internal sealed partial class MainWindow
         dialog.CloseButtonText = "Deny";
         dialog.DefaultButton = ContentDialogButton.Close;
         dialog.Resources["ContentDialogMaxWidth"] = 640.0;
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+        var denied = false;
+        dialog.CloseButtonClick += (_, _) => denied = true;
+        var asked = DateTimeOffset.UtcNow;
+        var result = await dialog.ShowAsync();
+        Diagnostics.Log($"teams: first-spawn question for {lead.Descriptor.Id} answered {result} after {(DateTimeOffset.UtcNow - asked).TotalSeconds:0.0} s");
+        return result == ContentDialogResult.Primary ? true : denied ? false : null;
     }
 
     /// <summary>
@@ -332,7 +340,7 @@ internal sealed partial class MainWindow
             var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), Theme.AgentName(lead.Descriptor.AgentId) + " (lead)", role, task);
             child.Nonce = file.Nonce;
             var arguments = new List<string>(profile.Arguments);
-            if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder)));
+            if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder, Path.GetDirectoryName(file.Path)!)));
             else if (tool == "agy" && await Task.Run(() => LimitArguments(definition, folder)) is { } agyArguments) arguments.AddRange(agyArguments);
             arguments.AddRange(AgentAdapters.FirstPromptArguments(tool, file.Pointer) ?? throw new TeamRefusal(TeamRefusal.ToolUnsupported, definition.Name + " takes no first message at launch."));
             var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments);
@@ -352,7 +360,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>The settings file for a Claude Code sub-agent: the status line, when on, and the Stop hook that reports each turn's end.</summary>
-    private string[] ClaudeChildArguments(AgentDefinition agent, string directory)
+    /// <remarks>
+    /// The task file is read without a question by a Read rule for SicTerm's tasks folder alone: its full path, forward slashed, as
+    /// the file is read (a short path's 8.3 names match nothing; a space is fine inside the parentheses). An added directory
+    /// (--add-dir) made Claude Code ask whether to trust it instead, answering No, exit by default (December 15, 2026). The rule goes
+    /// before --settings, since --allowedTools takes every word up to the next option and would take the first message too.
+    /// </remarks>
+    private string[] ClaudeChildArguments(AgentDefinition agent, string directory, string taskFolder)
     {
         if (agent.Arguments.Contains("--settings"))
         {
@@ -364,7 +378,8 @@ internal sealed partial class MainWindow
         if (_preferences.ShowUsageLimits && File.Exists(helper))
             statusLine = ClaudeStatusLine.SettingsJson(ClaudeStatusLine.Command(helper, _options.Isolated ? _options.DataDirectory : null, ShortPath), ClaudeStatusLine.UserStatusLine(agent.HistoryDirectory, directory));
         var settings = TeamLaunch.ClaudeChildSettings(statusLine, TeamLaunch.HookCommand(CliPath, ShortPath));
-        return ["--settings", ClaudeStatusLine.WriteSettings(_options.DataDirectory, settings, "claude-team-settings-")];
+        var readTasks = "Read(" + Path.GetFullPath(taskFolder).Replace('\\', '/').TrimEnd('/') + "/**)";
+        return ["--allowedTools", readTasks, "--settings", ClaudeStatusLine.WriteSettings(_options.DataDirectory, settings, "claude-team-settings-")];
     }
 
     /// <summary>The variables a pane needs to use SicTerm's tools: its id, the pipe, its token and the data folder.</summary>
