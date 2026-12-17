@@ -11,9 +11,9 @@ using Microsoft.UI.Xaml.Media.Imaging;
 namespace Sic.App;
 
 /// <summary>
-/// The Settings panel, in four tabs along its bottom edge (SettingsTabs): General (theme catalog, app icon, alerts,
-/// application), Terminal (font and options), Agents (commands and history homes, the usage limits), About (version, console
-/// host, updates, local data, shortcuts), and a fifth button in the same bar, Quit.
+/// The Settings panel, in tabs along its bottom edge (SettingsTabs): General (alerts, application), Style (theme catalog, app
+/// icon), Terminal (font and options), Agents (commands and history homes, the usage limits), SicTeams (agent teams), About
+/// (version, console host, updates, local data, shortcuts), and a last button in the same bar, Quit.
 /// </summary>
 internal sealed partial class MainWindow
 {
@@ -28,7 +28,7 @@ internal sealed partial class MainWindow
     private UIElement BuildSettingsPanel()
     {
         StackPanel Page() => new() { Spacing = 12, Padding = new Thickness(16, 0, 16, 20 + PanelFootBuffer) };
-        var general = Page(); var appearance = Page(); var terminal = Page(); var agents = Page(); var about = Page();
+        var general = Page(); var appearance = Page(); var terminal = Page(); var agents = Page(); var teams = Page(); var about = Page();
         // The sections are built in the order they always were, each into its tab's page.
         var stack = appearance;
         stack.Children.Add(Section("Appearance"));
@@ -215,6 +215,8 @@ internal sealed partial class MainWindow
         // Pet images is on the Hermes card under Agents (MainWindow.HermesCard.cs).
 
         BuildAgentsPage(agents);
+        // Agent teams, a tab of their own beside Agents since December 16, 2026 (MainWindow.SicTeams.cs).
+        BuildSicTeamsPage(teams);
 
         stack = about;
         stack.Children.Add(Section("About"));
@@ -284,7 +286,7 @@ internal sealed partial class MainWindow
         var bar = _settingsBar = new Grid { BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(4, 2, 4, 4) };
         bar.SizeChanged += (_, _) => PlacePanelFoot();
         Grid.SetRow(bar, 1); root.Children.Add(bar);
-        var pages = new Dictionary<string, StackPanel> { [SettingsTabs.General] = general, [SettingsTabs.Appearance] = appearance, [SettingsTabs.Terminal] = terminal, [SettingsTabs.Agents] = agents, [SettingsTabs.About] = about };
+        var pages = new Dictionary<string, StackPanel> { [SettingsTabs.General] = general, [SettingsTabs.Appearance] = appearance, [SettingsTabs.Terminal] = terminal, [SettingsTabs.Agents] = agents, [SettingsTabs.Teams] = teams, [SettingsTabs.About] = about };
         // A button of the bar, in the next column: an icon over its name, with the rail's selection pill turned on its side above
         // them, so the panel's tabs mark the open one the way the rail marks the open panel. Quit has the pill too, never shown.
         (Button Button, Border Pill, FontIcon Icon, TextBlock Label) BarButton(string glyph, string text, string name)
@@ -292,7 +294,9 @@ internal sealed partial class MainWindow
             var icon = Theme.Icon(glyph, 16, _theme.TextSecondary);
             var label = _theme.BodyText(text, 11); label.Foreground = _theme.TextSecondary; label.HorizontalAlignment = HorizontalAlignment.Center;
             var face = new StackPanel { Spacing = 3, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            face.Children.Add(icon); face.Children.Add(label);
+            // A name longer than its button (Terminal and SicTeams, with seven buttons at the panel's default width) is drawn a
+            // little smaller to fit, rather than cut short.
+            face.Children.Add(icon); face.Children.Add(new Viewbox { Child = label, Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(2, 0, 2, 0) });
             var pill = new Border { Width = 16, Height = 3, CornerRadius = new CornerRadius(2), Background = _theme.Accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed };
             var content = new Grid { Height = 48 };
             content.Children.Add(pill); content.Children.Add(face);
@@ -308,7 +312,7 @@ internal sealed partial class MainWindow
         }
         foreach (var id in SettingsTabs.Choices)
         {
-            var glyph = id switch { SettingsTabs.Appearance => "", SettingsTabs.Terminal => "", SettingsTabs.Agents => "", SettingsTabs.About => "", _ => "" };
+            var glyph = id switch { SettingsTabs.Teams => "\uE716", SettingsTabs.Appearance => "", SettingsTabs.Terminal => "", SettingsTabs.Agents => "", SettingsTabs.About => "", _ => "" };
             var (button, pill, icon, label) = BarButton(glyph, SettingsTabs.Label(id), SettingsTabs.Label(id) + " settings");
             button.Click += (_, _) => ShowSettingsTab(id);
             _settingsTabs[id] = (button, pill, icon, label, pages[id]);
@@ -415,6 +419,8 @@ internal sealed partial class MainWindow
         if (tab == SettingsTabs.About && _consoleHostText is { } host) host.Text = ConsoleHostLine();
         // Hermes's config.yaml may have changed since, and so may the console host.
         if (tab == SettingsTabs.Agents) RefreshHermesPetLine();
+        // The Antigravity plugin may have been installed or removed outside SicTerm since.
+        if (tab == SettingsTabs.Teams) _sicTeamsRefresh?.Invoke();
         if (!ReferenceEquals(_settingsScroll.Content, _settingsTabs[tab].Page))
         {
             _settingsScroll.Content = _settingsTabs[tab].Page;

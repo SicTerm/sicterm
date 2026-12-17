@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
@@ -9,11 +10,20 @@ namespace Sic.Core.Teams;
 /// sandbox, so it reaches the control pipe where a sandboxed shell cannot (probed December 15, 2026). Each tool call is passed
 /// to <paramref name="call"/>; refusals come back as tool errors with their reason, so the agent reads why. Not <paramref name="offered"/>
 /// (<c>sic mcp --plugin</c>, Antigravity's plugin, which every agy session loads, in a pane SicTerm gave no tools to), it lists no
-/// tools and gives no rules, so a session outside SicTerm carries nothing of it.
+/// tools and gives no rules, so a session outside SicTerm carries nothing of it. The rules it gives at initialize come from
+/// <paramref name="rules"/> (SicTerm's, as Settings → SicTeams shapes them), or are <see cref="TeamSkill.Text"/> without it.
+/// Requests are answered side by side, each with its own cancellation, so a client that gives up on a long <c>wait</c>
+/// (<c>notifications/cancelled</c>) frees it at once and hears no answer to it, as MCP asks.
 /// </summary>
-public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version, bool offered = true)
+public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version, bool offered = true,
+    Func<CancellationToken, Task<string>>? rules = null)
 {
     private readonly SemaphoreSlim _write = new(1, 1);
+    /// <summary>The requests being answered, by their id as JSON text, each with the source that cancels it.</summary>
+    private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlight = new(StringComparer.Ordinal);
+
+    /// <summary>The requests being answered now.</summary>
+    public int InFlight => _inFlight.Count;
 
     /// <summary>The tools, with the JSON schemas of their arguments.</summary>
     public static JsonArray Tools() =>
@@ -50,20 +60,31 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
             try { message = JsonNode.Parse(line) as JsonObject; }
             catch (JsonException) { await WriteAsync(output, TeamProtocol.Error(null, TeamProtocol.ParseError, TeamRefusal.BadRequest, "Not JSON."), cancellationToken).ConfigureAwait(false); continue; }
             if (message is null) continue;
-            // Tool calls run side by side (a wait must not hold up a search); everything else is answered in order.
-            if (message["method"]?.GetValue<string>() == "tools/call") running.Add(AnswerAsync(message, output, cancellationToken));
-            else if (await HandleAsync(message, cancellationToken).ConfigureAwait(false) is { } answer) await WriteAsync(output, answer, cancellationToken).ConfigureAwait(false);
             running.RemoveAll(task => task.IsCompleted);
+            // Every request runs side by side (a wait must not hold up anything else); a notification is acted on in order.
+            if (message["id"] is { } id) running.Add(AnswerAsync(message, id, output, cancellationToken));
+            else await HandleAsync(message, cancellationToken).ConfigureAwait(false);
         }
         await Task.WhenAll(running).ConfigureAwait(false);
     }
 
-    /// <summary>The answer line to one message; null for a notification, which has none.</summary>
+    /// <summary>
+    /// The answer line to one message; null for a notification, which has none. <c>notifications/cancelled</c> cancels the request
+    /// it names, if it is still being answered.
+    /// </summary>
     public async Task<string?> HandleAsync(JsonObject message, CancellationToken cancellationToken)
     {
         var id = message["id"];
         var method = message["method"]?.GetValueKind() == JsonValueKind.String ? message["method"]!.GetValue<string>() : null;
-        if (id is null) return null;
+        if (id is null)
+        {
+            if (method == "notifications/cancelled" && message["params"]?["requestId"] is { } requested && _inFlight.TryGetValue(requested.ToJsonString(), out var cancel))
+            {
+                try { cancel.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+            return null;
+        }
         switch (method)
         {
             case "initialize":
@@ -73,7 +94,7 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
                     ["protocolVersion"] = asked,
                     ["capabilities"] = new JsonObject { ["tools"] = new JsonObject() },
                     ["serverInfo"] = new JsonObject { ["name"] = TeamLaunch.ServerName, ["version"] = version },
-                    ["instructions"] = offered ? TeamSkill.Text : null
+                    ["instructions"] = offered ? (rules is null ? TeamSkill.Text : await rules(cancellationToken).ConfigureAwait(false)) : null
                 });
             case "ping": return TeamProtocol.Result(id, new JsonObject());
             case "tools/list": return TeamProtocol.Result(id, new JsonObject { ["tools"] = offered ? Tools() : new JsonArray() });
@@ -89,14 +110,32 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
                 }
                 catch (TeamCallException refused) { return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = refused.Reason, ["message"] = refused.Message }, error: true)); }
                 catch (TeamRefusal refused) { return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = refused.Reason, ["message"] = refused.Message }, error: true)); }
+                // A failure of its own (the pipe broke, a timeout inside the call) is the call's answer too, so the agent is never left waiting.
+                catch (Exception failure) when (failure is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    return TeamProtocol.Result(id, Content(new JsonObject { ["refused"] = TeamRefusal.Unavailable, ["message"] = failure.Message }, error: true));
+                }
             default:
                 return TeamProtocol.Error(id, TeamProtocol.MethodNotFound, TeamRefusal.BadRequest, "No method " + method + ".");
         }
     }
 
-    private async Task AnswerAsync(JsonObject message, TextWriter output, CancellationToken cancellationToken)
+    /// <summary>
+    /// Answers one request under a cancellation of its own, tracked by its id until it is answered. A cancelled request gets no
+    /// answer; a request whose id is already being answered keeps the first one's cancellation for that one.
+    /// </summary>
+    private async Task AnswerAsync(JsonObject message, JsonNode id, TextWriter output, CancellationToken stop)
     {
-        if (await HandleAsync(message, cancellationToken).ConfigureAwait(false) is { } answer) await WriteAsync(output, answer, cancellationToken).ConfigureAwait(false);
+        var key = id.ToJsonString();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        var tracked = _inFlight.TryAdd(key, cancel);
+        try
+        {
+            var answer = await HandleAsync(message, cancel.Token).ConfigureAwait(false);
+            if (answer is not null && !cancel.IsCancellationRequested) await WriteAsync(output, answer, stop).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+        finally { if (tracked) _inFlight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cancel)); }
     }
 
     private async Task WriteAsync(TextWriter output, string line, CancellationToken cancellationToken)

@@ -56,6 +56,12 @@ public sealed class TeamClient : IAsyncDisposable
     /// <summary>The server's answer to hello: its host, its protocol version and what it can do.</summary>
     public JsonObject Hello { get; }
 
+    /// <summary>
+    /// A call ended without its answer read (cancelled, or the connection failed): an answer may still be on its way, so the
+    /// connection is out of step and is not used again.
+    /// </summary>
+    public bool Broken { get; private set; }
+
     /// <summary>Connects to <paramref name="pipeName"/> and says hello as <paramref name="pane"/> with <paramref name="token"/>.</summary>
     public static async Task<TeamClient> ConnectAsync(string pipeName, string pane, string token, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
@@ -81,7 +87,7 @@ public sealed class TeamClient : IAsyncDisposable
     {
         var parameters = new JsonObject { ["protocol"] = TeamProtocol.Version, ["client"] = "sic", ["pane"] = pane, ["token"] = token };
         await TeamProtocol.WriteLineAsync(stream, TeamProtocol.Request(0, TeamProtocol.Hello, parameters), cancellationToken).ConfigureAwait(false);
-        var answer = await ReadAnswerAsync(stream, cancellationToken).ConfigureAwait(false);
+        var answer = Unwrap(await ReadMessageAsync(stream, cancellationToken).ConfigureAwait(false));
         return new TeamClient(stream, answer as JsonObject ?? new JsonObject());
     }
 
@@ -89,19 +95,30 @@ public sealed class TeamClient : IAsyncDisposable
     public async Task<JsonNode?> CallAsync(string method, JsonObject? parameters, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        JsonObject message;
         try
         {
-            await TeamProtocol.WriteLineAsync(_stream, TeamProtocol.Request(++_id, method, parameters), cancellationToken).ConfigureAwait(false);
-            return await ReadAnswerAsync(_stream, cancellationToken).ConfigureAwait(false);
+            if (Broken) throw new TeamCallException(TeamRefusal.Unavailable, "The connection to SicTerm is out of step after a call that did not finish.");
+            try
+            {
+                await TeamProtocol.WriteLineAsync(_stream, TeamProtocol.Request(++_id, method, parameters), cancellationToken).ConfigureAwait(false);
+                message = await ReadMessageAsync(_stream, cancellationToken).ConfigureAwait(false);
+            }
+            catch { Broken = true; throw; }
         }
         finally { _gate.Release(); }
+        return Unwrap(message);
     }
 
-    private static async Task<JsonNode?> ReadAnswerAsync(Stream stream, CancellationToken cancellationToken)
+    private static async Task<JsonObject> ReadMessageAsync(Stream stream, CancellationToken cancellationToken)
     {
         var line = await TeamProtocol.ReadLineAsync(stream, cancellationToken).ConfigureAwait(false)
             ?? throw new TeamCallException(TeamRefusal.Unavailable, "SicTerm closed the connection.");
-        var message = TeamProtocol.Parse(line) ?? throw new TeamCallException(TeamRefusal.BadRequest, "SicTerm's answer was not JSON.");
+        return TeamProtocol.Parse(line) ?? throw new TeamCallException(TeamRefusal.BadRequest, "SicTerm's answer was not JSON.");
+    }
+
+    private static JsonNode? Unwrap(JsonObject message)
+    {
         if (message["error"] is JsonObject error)
             throw new TeamCallException(error["data"]?["reason"]?.GetValue<string>() ?? TeamRefusal.BadRequest, error["message"]?.GetValue<string>() ?? "Refused.");
         return message["result"];
@@ -165,7 +182,7 @@ public static class TeamServer
                 answer = TeamProtocol.Result(id, new JsonObject
                 {
                     ["protocol"] = TeamProtocol.Version, ["host"] = TeamIds.LocalHost, ["server"] = host.ServerName,
-                    ["pane"] = TeamIds.Pane(caller.PaneId), ["capabilities"] = new JsonArray([.. TeamProtocol.LeadMethods.Append(TeamProtocol.HookStop).Select(item => (JsonNode)item!)])
+                    ["pane"] = TeamIds.Pane(caller.PaneId), ["capabilities"] = new JsonArray([.. TeamProtocol.LeadMethods.Append(TeamProtocol.HookStop).Append(TeamProtocol.Rules).Select(item => (JsonNode)item!)])
                 });
             }
             else

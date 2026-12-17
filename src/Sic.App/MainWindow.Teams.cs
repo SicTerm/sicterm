@@ -15,7 +15,7 @@ namespace Sic.App;
 
 /// <summary>
 /// Agent teams: a lead pane's agent starts sub-agents in panes beside it and works with them, over SicTerm's control pipe
-/// (Sic.Core.Teams). Claude Code, Codex and OpenCode panes started while Settings → Agents → Let agents direct other panes is
+/// (Sic.Core.Teams). Claude Code, Codex and OpenCode panes started while Settings → SicTeams → Let agents direct other panes is
 /// on get SicTerm's tools as an MCP server for that session alone (Antigravity through SicTerm's plugin), and the pane variables the server needs; a pane directs only once
 /// its header's Direct switch is on and the user has said yes to its first sub-agent. A sub-agent opens beside its lead, or in
 /// a tab of its own past a tab's room, and stays open when it finishes; its lead's close leaves it an ordinary pane. Typing into
@@ -53,7 +53,11 @@ internal sealed partial class MainWindow
     }
 
     private readonly Dictionary<string, PaneTeam> _paneTeams = new(StringComparer.Ordinal);
-    private readonly TeamLimits _teamLimits = new();
+    /// <summary>The limits Settings → SicTeams sets, as they are now.</summary>
+    private TeamLimits TeamLimitsNow => TeamLimits.From(_preferences.TeamRunningLimit, _preferences.TeamHourlyLimit);
+
+    /// <summary>Settings → SicTeams' voice, as it is now: read for each lead's rules and each sub-agent's brief.</summary>
+    private TeamVoice TeamVoiceNow => TeamVoice.From(_preferences);
     private string? _teamPipe;
 
     private static readonly string TeamVersion = typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "0";
@@ -201,6 +205,8 @@ internal sealed partial class MainWindow
             TeamProtocol.Send => await SendAsync(paneId, parameters),
             TeamProtocol.Close => await CloseChildAsync(paneId, parameters),
             TeamProtocol.HookStop => HookStop(paneId, parameters),
+            // The rules as Settings → SicTeams has them now, so a change there reaches every lead started after it.
+            TeamProtocol.Rules => new JsonObject { ["text"] = TeamSkill.Build(TeamVoiceNow) },
             _ => throw new TeamRefusal(TeamRefusal.BadRequest, "No method " + method + ".")
         });
     }
@@ -271,7 +277,7 @@ internal sealed partial class MainWindow
             var running = _paneTeams.Count(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is { IsRunning: true } && entry.Value.Turns?.State != ChildState.Exited);
             var facts = new SpawnFacts(named, agent is not null && AgentOn(agent.Id), folder, allowed, running,
                 team.Spawns.Count(spawned => at - spawned < TimeSpan.FromHours(1)), LiveOrStarting(lead), agent?.ToolId);
-            var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, _teamLimits, caller, facts);
+            var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, TeamLimitsNow, caller, facts);
             if (!decision.Allowed) throw decision.ToRefusal();
             return (named, agent, decision);
         }
@@ -310,7 +316,7 @@ internal sealed partial class MainWindow
     {
         if (_dialogsOpen > 0) throw new TeamRefusal(TeamRefusal.Busy, "SicTerm is showing another question; ask again in a moment.");
         var content = new StackPanel { Spacing = 10, MinWidth = 420, MaxWidth = 520 };
-        var intro = _theme.Caption(TeamAgentName(lead.Descriptor.AgentId) + " in “" + lead.Label + "” asks to start a sub-agent beside it. SicTerm asks once for each directing pane; later sub-agents follow Settings → Agents.");
+        var intro = _theme.Caption(TeamAgentName(lead.Descriptor.AgentId) + " in “" + lead.Label + "” asks to start a sub-agent beside it. SicTerm asks once for each directing pane; later sub-agents follow Settings → SicTeams.");
         intro.TextWrapping = TextWrapping.Wrap; intro.TextTrimming = TextTrimming.None;
         content.Children.Add(intro);
         var rows = new Grid { ColumnSpacing = 12, RowSpacing = 6 };
@@ -380,7 +386,7 @@ internal sealed partial class MainWindow
         var turn = turns.Begin();
         try
         {
-            var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), TeamAgentName(lead.Descriptor.AgentId) + " (lead)", role, task);
+            var file = TaskFiles.Write(TaskFiles.Folder(adapter, _options.DataDirectory, Path.GetTempPath()), TeamAgentName(lead.Descriptor.AgentId) + " (lead)", role, task, voice: TeamVoiceNow);
             child.Nonce = file.Nonce;
             var arguments = new List<string>(profile.Arguments);
             if (tool == "claude") arguments.AddRange(await Task.Run(() => ClaudeChildArguments(definition, folder, Path.GetDirectoryName(file.Path)!)));
@@ -444,7 +450,7 @@ internal sealed partial class MainWindow
         if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { LeadId: not null }) return null;
         var adapter = AgentAdapters.Of(definition);
         if (!adapter.CanLead) return null;
-        // Antigravity leads only through SicTerm's plugin, installed for this copy's sic.exe (Settings → Agents).
+        // Antigravity leads only through SicTerm's plugin, installed for this copy's sic.exe (Settings → SicTeams).
         if (adapter.LeadChannel == LeadChannel.Plugin && AgyPluginHere != AgyPluginState.Installed) return null;
         var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
         var team = new PaneTeam { Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = true, DirectOn = existing?.DirectOn ?? false, Confirmed = existing?.Confirmed ?? false };
@@ -480,7 +486,7 @@ internal sealed partial class MainWindow
         if (TeamText.FitsInline(message)) line = TeamText.FollowUp(from, message);
         else
         {
-            var file = TaskFiles.Write(TaskFiles.Folder(AgentAdapters.Of(child.Tool), _options.DataDirectory, Path.GetTempPath()), from, child.Role ?? "", message);
+            var file = TaskFiles.Write(TaskFiles.Folder(AgentAdapters.Of(child.Tool), _options.DataDirectory, Path.GetTempPath()), from, child.Role ?? "", message, followUp: true);
             line = TeamText.FollowUp(from, file.Pointer);
         }
         if (pane.Terminal is not { } terminal) throw new TeamRefusal(TeamRefusal.Exited, "This sub-agent has exited.");
@@ -671,7 +677,7 @@ internal sealed partial class MainWindow
         else pane.ShowTeam(team.Equipped && _preferences.AllowAgentTeams ? new SessionPane.TeamBadges(true, team.DirectOn, null, null, null, false, null) : null);
     }
 
-    /// <summary>Settings → Agents → Let agents direct other panes: takes effect for panes started from now on; the Direct switches follow.</summary>
+    /// <summary>Settings → SicTeams → Let agents direct other panes: takes effect for panes started from now on; the Direct switches follow.</summary>
     private void SetAllowAgentTeams(bool on)
     {
         _preferences.AllowAgentTeams = on;
@@ -687,55 +693,18 @@ internal sealed partial class MainWindow
         SavePreferences();
     }
 
-    /// <summary>Settings → Agents → Agent teams: the window's switch, and each profile's switch.</summary>
-    private void BuildTeamsSection(StackPanel page)
-    {
-        page.Children.Add(Section("Agent teams"));
-        var allow = new ToggleSwitch { Header = "Let agents direct other panes", IsOn = _preferences.AllowAgentTeams };
-        allow.Toggled += (_, _) => SetAllowAgentTeams(allow.IsOn);
-        Explain(allow, "Claude Code, Codex and OpenCode panes started from now on get SicTerm's tools, and Antigravity panes with its plugin installed (below). A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
-        page.Children.Add(allow);
-        var notify = new ToggleSwitch { Header = "Notify when a sub-agent waits", IsOn = _preferences.TeamNotifications };
-        notify.Toggled += (_, _) => { _preferences.TeamNotifications = notify.IsOn; SavePreferences(); };
-        Explain(notify, "A Windows notification when a sub-agent waits on a prompt only the user answers while SicTerm is not in front; a click goes to its pane. Windows' Do not disturb holds it back.");
-        page.Children.Add(notify);
-        var note = _theme.Caption("Agents start sub-agents only from these profiles, by name, and never pass options of their own. A sub-agent's permission prompts are answered by the user only.");
-        note.TextWrapping = TextWrapping.Wrap; note.TextTrimming = TextTrimming.None;
-        page.Children.Add(note);
-        foreach (var profile in Profiles)
-        {
-            var toggle = new ToggleSwitch
-            {
-                Header = profile.Label,
-                OnContent = "Agents may start it", OffContent = "Manual only", IsOn = profile.AllowSpawn
-            };
-            var id = profile.Id;
-            toggle.Toggled += (_, _) => SetProfileSpawn(id, toggle.IsOn);
-            ToolTipService.SetToolTip(toggle, "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments));
-            page.Children.Add(toggle);
-        }
-        var copy = Theme.TextButton("Copy the agent rules (sic --skill)", "The short rules SicTerm gives agents that direct sub-agents, for an agent that prefers them in a file of its own");
-        copy.Click += (_, _) =>
-        {
-            try { ClipboardWrite.SetText(TeamSkill.Text); NotifyBriefly("Copied to the clipboard", "The agent rules, as sic --skill prints them."); }
-            catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
-        };
-        page.Children.Add(copy);
-        BuildAgyPluginRow(page);
-    }
-
     private static string UserProfile => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>SicTerm's Antigravity plugin, for this copy's sic.exe.</summary>
     private static AgyPluginState AgyPluginHere => AgyPlugin.State(UserProfile, CliPath);
 
     /// <summary>
-    /// Settings → Agents → Agent teams: the Antigravity plugin's state, and Install or Remove. Installed only when the user clicks,
+    /// Settings → SicTeams → Connectors & alerts: the Antigravity plugin's state, and Install or Remove. Installed only when the user clicks,
     /// by agy's own <c>agy plugin install</c>; nothing of agy's is written otherwise.
     /// </summary>
-    private void BuildAgyPluginRow(StackPanel page)
+    private void BuildAgyPluginRow(StackPanel page, Action? changed = null)
     {
-        var row = new StackPanel { Spacing = 6, Margin = new Thickness(0, 12, 0, 0) };
+        var row = new StackPanel { Spacing = 6 };
         var heading = _theme.BodyText("Antigravity plugin", 13, 600);
         row.Children.Add(heading);
         var status = _theme.Caption("");
@@ -760,6 +729,7 @@ internal sealed partial class MainWindow
             install.Visibility = state == AgyPluginState.Installed ? Visibility.Collapsed : Visibility.Visible;
             remove.Visibility = state == AgyPluginState.Absent ? Visibility.Collapsed : Visibility.Visible;
             install.IsEnabled = remove.IsEnabled = agy is not null && File.Exists(CliPath);
+            changed?.Invoke();
         }
         async Task Run(bool installing)
         {

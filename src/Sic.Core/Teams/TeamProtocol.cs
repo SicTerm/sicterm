@@ -77,6 +77,8 @@ public static class TeamProtocol
     public const string Send = "send";
     public const string Close = "close";
     public const string HookStop = "hook.stop";
+    /// <summary>The lead's rules as Settings → SicTeams shapes them now (<see cref="TeamSkill.Build"/>), as <c>{"text": …}</c>: asked by <c>sic mcp</c> at initialize and by <c>sic --skill</c>.</summary>
+    public const string Rules = "rules";
 
     /// <summary>The methods a lead may call after <c>hello</c>.</summary>
     public static readonly IReadOnlyList<string> LeadMethods = [List, Spawn, Wait, Read, Send, Close];

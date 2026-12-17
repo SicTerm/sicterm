@@ -12,7 +12,19 @@ public enum ChildControl { Lead, User }
 /// <param name="RunningChildren">Sub-agents running at once, per directing pane; finished ones left open do not count.</param>
 /// <param name="SpawnsPerHour">Sub-agents started in any hour, per directing pane, so a loop cannot spend the user's plan.</param>
 /// <param name="PanesRunning">Panes running at once across the workspace (SicTerm's own limit).</param>
-public sealed record TeamLimits(int RunningChildren = 4, int SpawnsPerHour = 12, int PanesRunning = 32);
+public sealed record TeamLimits(int RunningChildren = TeamLimits.DefaultRunning, int SpawnsPerHour = TeamLimits.DefaultHourly, int PanesRunning = 32)
+{
+    public const int DefaultRunning = 4, MaxRunning = 16, DefaultHourly = 12, MaxHourly = 120;
+
+    /// <summary>Settings → SicTeams' running limit, within 1 and <see cref="MaxRunning"/> (SicTerm's panes per tab).</summary>
+    public static int ClampRunning(int value) => Math.Clamp(value, 1, MaxRunning);
+
+    /// <summary>Settings → SicTeams' hourly limit, within 1 and <see cref="MaxHourly"/>.</summary>
+    public static int ClampHourly(int value) => Math.Clamp(value, 1, MaxHourly);
+
+    /// <summary>The limits Settings → SicTeams sets, each clamped.</summary>
+    public static TeamLimits From(int running, int hourly) => new(ClampRunning(running), ClampHourly(hourly));
+}
 
 /// <summary>The pane that calls, as SicTerm knows it.</summary>
 /// <param name="PaneId">Its pane id.</param>
@@ -58,7 +70,7 @@ public static class TeamPolicy
     /// <summary>The checks every call makes first: the setting, the Direct switch, and that the caller can lead at all.</summary>
     public static TeamDecision Lead(bool allowDirection, TeamCaller caller)
     {
-        if (!allowDirection) return TeamDecision.Refuse(TeamRefusal.DirectionDisabled, "Agents directing panes is off in Settings → Agents.");
+        if (!allowDirection) return TeamDecision.Refuse(TeamRefusal.DirectionDisabled, "Agents directing panes is off in Settings → SicTeams.");
         if (caller.Tool == "shell" || !AgentAdapters.Of(caller.Tool).CanLead) return TeamDecision.Refuse(TeamRefusal.NotALead, "This pane's agent cannot direct other panes.");
         if (caller.IsChild) return TeamDecision.Refuse(TeamRefusal.NotALead, "A sub-agent cannot direct panes of its own.");
         if (!caller.DirectOn) return TeamDecision.Refuse(TeamRefusal.DirectOff, "Direct is off in this pane's header.");
@@ -70,8 +82,8 @@ public static class TeamPolicy
     {
         var lead = Lead(allowDirection, caller);
         if (!lead.Allowed) return lead;
-        if (facts.Profile is not { } profile) return TeamDecision.Refuse(TeamRefusal.UnknownProfile, "There is no profile of that name in Settings → Agents.");
-        if (!profile.AllowSpawn) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → Agents.");
+        if (facts.Profile is not { } profile) return TeamDecision.Refuse(TeamRefusal.UnknownProfile, "There is no profile of that name in Settings → SicTeams.");
+        if (!profile.AllowSpawn) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → SicTeams.");
         if (!facts.AgentOn) return TeamDecision.Refuse(TeamRefusal.AgentOff, profile.Name + "'s agent is off in Settings → Agents.");
         if (!AgentAdapters.Of(facts.Tool ?? profile.Agent).CanBeChild) return TeamDecision.Refuse(TeamRefusal.ToolUnsupported, profile.Name + "'s agent cannot be a sub-agent yet.");
         if (!FolderAllowed(facts.Folder, facts.AllowedFolders))

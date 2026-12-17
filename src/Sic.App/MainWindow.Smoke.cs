@@ -3061,7 +3061,7 @@ internal sealed partial class MainWindow
             // Choosing a theme in Settings leaves the panel where it was: a theme change once left it scrolled to its end. The
             // theme is chosen the way a click chooses it, through its row with the focus on it, and then put back.
             OpenPanel("settings");
-            // Five tabs along the panel's bottom, each showing its own page from the top, the one shown saved for next time.
+            // Six tabs along the panel's bottom, each showing its own page from the top, the one shown saved for next time.
             var tabPages = new List<string>();
             foreach (var tab in SettingsTabs.Choices.Reverse())
             {
@@ -3078,14 +3078,17 @@ internal sealed partial class MainWindow
             await Task.Delay(150);
             var agentsPageHasEveryAgent = _agentRows.Count == _preferences.Agents.Count && _preferences.Agents.All(agent => _agentRows[agent.Id].Switch.IsOn == agent.IsOn);
             var aboutPageHasUpdates = _settingsTabs[SettingsTabs.About].Page.Children.Count > 4;
+            // Agent teams' settings are on SicTeams since December 16, 2026, and Agents holds none of them.
+            static bool HasSwitch(StackPanel page, string header) => page.Children.OfType<ToggleSwitch>().Any(toggle => toggle.Header as string == header);
+            var teamsMoved = HasSwitch(_settingsTabs[SettingsTabs.Teams].Page, "Let agents direct other panes") && !HasSwitch(_settingsTabs[SettingsTabs.Agents].Page, "Let agents direct other panes");
             // An agent's switch, as the card's toggle sets it: saved at once, and the card follows.
             bool? SavedSwitch(string id) => SavedPreferences(() => new AppPreferences()).Agents.Single(agent => agent.Id == id).Enabled;
             SetAgentEnabled("opencode", false);
             var switchedOff = !_agentRows["opencode"].Switch.IsOn && SavedSwitch("opencode") == false && _agentRows["opencode"].Identity.Opacity < 1;
             _agentRows["opencode"].Switch.IsOn = true;
             var switchedOn = SavedSwitch("opencode") == true && _agentRows["opencode"].Identity.Opacity == 1;
-            if (tabPages.Any(page => page.EndsWith(":False", StringComparison.Ordinal)) || !agentsPageHasEveryAgent || !aboutPageHasUpdates || !switchedOff || !switchedOn)
-                throw new InvalidOperationException($"The Settings tabs did not each show their page: {string.Join(", ", tabPages)} agents={agentsPageHasEveryAgent} about={aboutPageHasUpdates} switch off={switchedOff} on={switchedOn}.");
+            if (tabPages.Any(page => page.EndsWith(":False", StringComparison.Ordinal)) || !agentsPageHasEveryAgent || !aboutPageHasUpdates || !teamsMoved || !switchedOff || !switchedOn)
+                throw new InvalidOperationException($"The Settings tabs did not each show their page: {string.Join(", ", tabPages)} agents={agentsPageHasEveryAgent} about={aboutPageHasUpdates} teams={teamsMoved} switch off={switchedOff} on={switchedOn}.");
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not

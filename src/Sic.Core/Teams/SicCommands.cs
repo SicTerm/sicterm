@@ -53,7 +53,12 @@ public static class SicCommands
     {
         if (arguments.Length == 0 || arguments[0] is "-h" or "--help" or "help") { await context.Output.WriteLineAsync(Usage); return arguments.Length == 0 ? 2 : 0; }
         if (arguments[0] is "--version" or "version") { await context.Output.WriteLineAsync("sic " + version); return 0; }
-        if (arguments[0] is "--skill" or "skill") { await context.Output.WriteLineAsync(TeamSkill.Text); return 0; }
+        if (arguments[0] is "--skill" or "skill")
+        {
+            await using var rulesClient = new LazyClient(context);
+            await context.Output.WriteLineAsync(await RulesAsync(rulesClient, context, cancellationToken));
+            return 0;
+        }
         var verb = arguments[0];
         var options = Options.Parse(arguments.Skip(1).ToArray());
         try
@@ -75,7 +80,7 @@ public static class SicCommands
                     {
                         // From Antigravity's plugin, loaded by every agy session: tools only in a pane SicTerm equipped.
                         var offered = !options.Flag("plugin") || context is { Pipe.Length: > 0, Pane.Length: > 0, Token.Length: > 0 };
-                        var server = new TeamMcpServer((name, args, token) => CallAsync(client, context, name, args, token), version, offered);
+                        var server = new TeamMcpServer((name, args, token) => CallAsync(client, context, name, args, token), version, offered, token => RulesAsync(client, context, token));
                         await server.RunAsync(context.Input, context.Output, cancellationToken);
                     }
                     return 0;
@@ -115,13 +120,33 @@ public static class SicCommands
     {
         if (name is Search or Show or Limits) return Local(name, arguments, context.DataDirectory);
         if (!TeamProtocol.LeadMethods.Contains(name)) throw new TeamRefusal(TeamRefusal.BadRequest, "No tool " + name + ".");
-        var connected = await client.GetAsync(cancellationToken);
         var wait = name == TeamProtocol.Send && arguments["wait"]?.GetValueKind() == JsonValueKind.True;
         arguments.Remove("wait");
-        var result = await connected.CallAsync(name, arguments, cancellationToken);
+        var result = await client.CallAsync(name, arguments, cancellationToken);
         if (wait && result is JsonObject sent && sent["turn"] is { } turn)
-            result = await connected.CallAsync(TeamProtocol.Wait, new JsonObject { ["pane"] = arguments["pane"]?.DeepClone(), ["turn"] = turn.DeepClone() }, cancellationToken);
+            result = await client.CallAsync(TeamProtocol.Wait, new JsonObject { ["pane"] = arguments["pane"]?.DeepClone(), ["turn"] = turn.DeepClone() }, cancellationToken);
         return result;
+    }
+
+    /// <summary>How long <see cref="RulesAsync"/> waits for SicTerm before giving the default rules.</summary>
+    public static readonly TimeSpan RulesTimeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// A lead's rules: SicTerm's, as Settings → SicTeams shapes them now, in a pane SicTerm started; <see cref="TeamSkill.Text"/>
+    /// outside one, or when SicTerm does not answer within <see cref="RulesTimeout"/> (closed, or a build without the call).
+    /// </summary>
+    public static async Task<string> RulesAsync(LazyClient client, SicContext context, CancellationToken cancellationToken)
+    {
+        if (context is not { Pipe.Length: > 0, Pane.Length: > 0, Token.Length: > 0 }) return TeamSkill.Text;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(RulesTimeout);
+        try
+        {
+            if (await client.CallAsync(TeamProtocol.Rules, null, limit.Token) is JsonObject { } answer && answer["text"] is JsonValue value
+                && value.TryGetValue<string>(out var text) && text.Trim().Length > 0) return text;
+        }
+        catch (Exception exception) when (exception is TeamCallException or IOException or TimeoutException or UnauthorizedAccessException or OperationCanceledException or InvalidOperationException) { }
+        return TeamSkill.Text;
     }
 
     /// <summary>The read-only tools, from SicTerm's files: the catalog for search and show, the limits folder for limits.</summary>
@@ -192,12 +217,11 @@ public static class SicCommands
 
     private static async Task<JsonNode?> WaitOutAsync(LazyClient client, SicContext context, JsonObject answer, Options options, CancellationToken cancellationToken)
     {
-        var connected = await client.GetAsync(cancellationToken);
         JsonNode? result = answer;
         var pane = options.Positional.FirstOrDefault() is { } named ? named : null;
         var turn = answer["turn"]?.GetValue<string>();
         while (result is JsonObject current && current["status"]?.GetValue<string>() is null or WaitAnswer.StillWorking && turn is not null && pane is not null)
-            result = await connected.CallAsync(TeamProtocol.Wait, new JsonObject { ["pane"] = pane, ["turn"] = turn, ["timeout_sec"] = TeamLaunch.MaxWaitSeconds }, cancellationToken);
+            result = await client.CallAsync(TeamProtocol.Wait, new JsonObject { ["pane"] = pane, ["turn"] = turn, ["timeout_sec"] = TeamLaunch.MaxWaitSeconds }, cancellationToken);
         return result;
     }
 
@@ -264,20 +288,52 @@ public static class SicCommands
         return string.Join('\n', lines);
     }
 
-    /// <summary>A connection made on first use, as the pane the command was started in.</summary>
+    /// <summary>
+    /// Connections to SicTerm made on use, as the pane the command was started in. A call takes an idle connection or opens
+    /// another, so a long wait never holds up another call (the server answers each connection's calls in order); a call that
+    /// did not finish (cancelled, or the pipe failed) closes its connection rather than leave it out of step.
+    /// </summary>
     public sealed class LazyClient(SicContext context) : IAsyncDisposable
     {
-        private TeamClient? _client;
+        private readonly Stack<TeamClient> _idle = new();
+        private readonly Lock _lock = new();
+        private bool _disposed;
 
-        public async Task<TeamClient> GetAsync(CancellationToken cancellationToken)
+        /// <summary>Calls <paramref name="method"/> on a connection of its own for the call's length.</summary>
+        public async Task<JsonNode?> CallAsync(string method, JsonObject? parameters, CancellationToken cancellationToken)
         {
-            if (_client is not null) return _client;
-            if (context.Pipe is not { Length: > 0 } pipe || context.Pane is not { Length: > 0 } pane || context.Token is not { Length: > 0 } token)
-                throw new TeamCallException(TeamRefusal.Unavailable, "This is not a pane SicTerm started with directing allowed, so there is no SicTerm to ask.");
-            return _client = await TeamClient.ConnectAsync(pipe, TeamIds.Pane(pane), token, TimeSpan.FromSeconds(5), cancellationToken);
+            var client = Take() ?? await ConnectAsync(cancellationToken);
+            try { return await client.CallAsync(method, parameters, cancellationToken); }
+            finally { await ReturnAsync(client); }
         }
 
-        public async ValueTask DisposeAsync() { if (_client is not null) await _client.DisposeAsync(); }
+        /// <summary>The connections open and idle now.</summary>
+        public int Idle { get { lock (_lock) return _idle.Count; } }
+
+        private TeamClient? Take() { lock (_lock) return _idle.Count > 0 ? _idle.Pop() : null; }
+
+        private async Task<TeamClient> ConnectAsync(CancellationToken cancellationToken)
+        {
+            if (context.Pipe is not { Length: > 0 } pipe || context.Pane is not { Length: > 0 } pane || context.Token is not { Length: > 0 } token)
+                throw new TeamCallException(TeamRefusal.Unavailable, "This is not a pane SicTerm started with directing allowed, so there is no SicTerm to ask.");
+            return await TeamClient.ConnectAsync(pipe, TeamIds.Pane(pane), token, TimeSpan.FromSeconds(5), cancellationToken);
+        }
+
+        private async ValueTask ReturnAsync(TeamClient client)
+        {
+            lock (_lock)
+            {
+                if (!client.Broken && !_disposed) { _idle.Push(client); return; }
+            }
+            await client.DisposeAsync();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            TeamClient[] idle;
+            lock (_lock) { _disposed = true; idle = [.. _idle]; _idle.Clear(); }
+            foreach (var client in idle) await client.DisposeAsync();
+        }
     }
 
     /// <summary>Command-line options: --name value pairs, --flags, and the words left over.</summary>

@@ -29,7 +29,8 @@ public sealed class TeamFilesTests : IDisposable
         var task = TaskFiles.Write(_folder, "Claude Code (lead)", "Strategy\nReviewer", "Review the plan.\r\nCite files.\u001b[201~\r", nonce: "k3m9xa");
         Assert.Equal(Path.Combine(_folder, "task-k3m9xa.md"), task.Path);
         var text = File.ReadAllText(task.Path);
-        Assert.Contains("# SicTerm task k3m9xa", text);
+        Assert.StartsWith("# Brief for Strategy Reviewer\n", text);
+        Assert.DoesNotContain("k3m9xa", text);
         Assert.Contains("Your role: Strategy Reviewer", text);
         Assert.Contains("Review the plan.\nCite files.[201~", text);
         Assert.DoesNotContain('\u001b', text);

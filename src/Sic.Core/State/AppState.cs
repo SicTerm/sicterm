@@ -328,6 +328,28 @@ public sealed class AppPreferences
     /// <summary>A Windows notification when a sub-agent waits on a prompt only the user answers while SicTerm is not in front. On by default.</summary>
     public bool TeamNotifications { get; set; } = true;
     /// <summary>
+    /// Settings → SicTeams → Before spawning: a <see cref="Teams.TeamNarration"/> word, what a lead says or asks before it starts,
+    /// follows up with or closes a sub-agent. Narrate, ask on questions by default; normalized on load.
+    /// </summary>
+    public string TeamLeadNarration { get; set; } = Teams.TeamNarration.AskOnQuestions;
+    /// <summary>Settings → SicTeams → Your name: what leads and sub-agents call the user; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamUserName { get; set; }
+    /// <summary>Settings → SicTeams → Communication style: a <see cref="Teams.TeamStyle"/> word, human teammates by default; normalized on load.</summary>
+    public string TeamStyle { get; set; } = Teams.TeamStyle.Human;
+    /// <summary>Settings → SicTeams → Opening acknowledgment: a sub-agent's brief asks it to open with a line acknowledging its task. On by default.</summary>
+    public bool TeamSubAgentGreeting { get; set; } = true;
+    /// <summary>Settings → SicTeams → Custom orchestrator instructions: added to every lead's rules; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamLeadCustomRules { get; set; }
+    /// <summary>Settings → SicTeams → Custom teammate instructions: added to every sub-agent's brief; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamChildCustomRules { get; set; }
+    /// <summary>Settings → SicTeams → Sub-agents running at once, per lead (<see cref="Teams.TeamLimits"/>): 4 by default, clamped 1 to 16 on load.</summary>
+    public int TeamRunningLimit { get; set; } = Teams.TeamLimits.DefaultRunning;
+    /// <summary>Settings → SicTeams → Sub-agents started per hour, per lead (<see cref="Teams.TeamLimits"/>): 12 by default, clamped 1 to 120 on load.</summary>
+    public int TeamHourlyLimit { get; set; } = Teams.TeamLimits.DefaultHourly;
+    /// <summary>
     /// An emoji per folder, keyed as <see cref="State.PinnedFolders"/> keys a folder and shown, for a folder in <see cref="Folders"/>,
     /// on its rows and on its workspace's indicator at the head of the tab strip; cleaned by <see cref="FolderMarks.Clean"/> on load,
     /// which also restores the case-insensitive keys. Given to pinned folders until November 8, 2026; the key stays with the folder.

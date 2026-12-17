@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace Sic.Core.Teams;
@@ -19,6 +20,106 @@ public static class TeamSkill
         "- Write tasks like a message to a teammate: the goal, the files, what to return. State what you need; keep it short.\n" +
         "- Close a sub-agent with close when you no longer need it. Finished ones may stay open for the user to read.\n" +
         "- Never try to get around a permission prompt or a refusal from SicTerm.";
+
+    /// <summary>The longest custom instructions passed on to an agent, in characters.</summary>
+    public const int MaxCustom = 4000;
+
+    /// <summary>
+    /// The rules as Settings → SicTeams shapes them: <see cref="Text"/>, the protocol, always first and unchanged; then how the lead
+    /// works with the user (what it says before spawning, the user's name, its voice), then the user's own instructions. Null is
+    /// <see cref="Text"/> alone, the rules a lead gets when SicTerm cannot be asked for its settings.
+    /// </summary>
+    public static string Build(TeamVoice? voice)
+    {
+        if (voice is null) return Text;
+        var rules = new StringBuilder(Text).Append("\n\nWorking with the user:");
+        void Line(string line) => rules.Append("\n- ").Append(line);
+        var name = voice.Name;
+        var who = name ?? "the user";
+        Line(voice.Narration switch
+        {
+            TeamNarration.AlwaysAsk => "Before each spawn, tell the user what you plan to delegate and which profile would start, and ask; call spawn only once the user agrees. Before a send or a close, say in a line what it does.",
+            TeamNarration.NarrateAndGo => "Before each spawn, send or close, say in one line what is being delegated and which profile it goes to, then go ahead without waiting for an answer.",
+            _ => "Before each spawn, send or close, tell the user in a line what is being delegated and which profile it goes to, then go ahead. When the work leaves an open question only the user can settle (scope, a choice between approaches, anything destructive), ask first and wait for the answer."
+        });
+        if (voice.Style != TeamStyle.Minimal)
+        {
+            if (name is not null) Line("The user's name is " + name + ". Address " + name + " by name, naturally, when speaking to them directly.");
+            else Line("The user has not given a name. Once, early on, ask " + (voice.Style == TeamStyle.Human ? "warmly " : "") + "what they would like to be called, and mention that it can be saved in Settings → SicTeams (Your name).");
+        }
+        switch (voice.Style)
+        {
+            case TeamStyle.Human:
+                Line("Talk like a teammate: plain, warm and natural. Say whose findings are whose (\"the Reviewer found…\"). Keep what you hand to sub-agents (spawn, send) apart from what you say to " + who + " directly.");
+                break;
+            case TeamStyle.Concise:
+                Line("Keep updates to " + who + " brief and factual: a status line or a few bullets, each finding with the sub-agent it came from.");
+                break;
+        }
+        if (Custom(voice.CustomLeadInstructions) is { } custom) rules.Append("\n\nFrom the user, in Settings → SicTeams:\n").Append(custom);
+        return rules.ToString();
+    }
+
+    /// <summary>The user's own instructions, cleaned and cut at <see cref="MaxCustom"/>; null when there are none.</summary>
+    internal static string? Custom(string? text) => TeamText.Clean(text, MaxCustom).Trim() is { Length: > 0 } clean ? clean : null;
+}
+
+/// <summary>What a lead does before it starts, follows up with or closes a sub-agent (Settings → SicTeams → Before spawning).</summary>
+public static class TeamNarration
+{
+    public const string AskOnQuestions = "ask_on_questions", AlwaysAsk = "always_ask", NarrateAndGo = "narrate_and_go";
+    public static IReadOnlyList<string> Choices { get; } = [AskOnQuestions, AlwaysAsk, NarrateAndGo];
+    public static string Normalize(string? word) => word?.Trim().ToLowerInvariant() is { } known && Choices.Contains(known) ? known : AskOnQuestions;
+    public static string Label(string word) => Normalize(word) switch { AlwaysAsk => "Always ask before spawning", NarrateAndGo => "Narrate and go", _ => "Narrate, ask on questions" };
+}
+
+/// <summary>How a team talks (Settings → SicTeams → Communication style): as human teammates, concisely, or the protocol alone.</summary>
+public static class TeamStyle
+{
+    public const string Human = "human", Concise = "concise", Minimal = "minimal";
+    public static IReadOnlyList<string> Choices { get; } = [Human, Concise, Minimal];
+    public static string Normalize(string? word) => word?.Trim().ToLowerInvariant() is { } known && Choices.Contains(known) ? known : Human;
+    public static string Label(string word) => Normalize(word) switch { Concise => "Concise", Minimal => "Minimal (protocol only)", _ => "Human teammates" };
+}
+
+/// <summary>
+/// Settings → SicTeams' voice: the user's name, what a lead says before spawning, the team's style, whether a sub-agent opens with
+/// a line of acknowledgment, and the user's own instructions for leads and for sub-agents. Read by <see cref="TeamSkill.Build"/>
+/// for a lead's rules and by <see cref="TaskFiles.Write"/> for a sub-agent's brief.
+/// </summary>
+public sealed record TeamVoice(string? UserName = null, string Narration = TeamNarration.AskOnQuestions, string Style = TeamStyle.Human, bool SubAgentGreeting = true,
+    string? CustomLeadInstructions = null, string? CustomTeammateInstructions = null)
+{
+    /// <summary>The longest name passed on, in characters.</summary>
+    public const int MaxName = 60;
+
+    public static TeamVoice Default { get; } = new();
+
+    /// <summary>The user's name on one line, or null when none is given.</summary>
+    public string? Name => TeamText.OneLine(UserName, MaxName) is { Length: > 0 } name ? name : null;
+
+    /// <summary>The voice the preferences describe, each word normalized.</summary>
+    public static TeamVoice From(State.AppPreferences preferences) => new(preferences.TeamUserName, TeamNarration.Normalize(preferences.TeamLeadNarration),
+        TeamStyle.Normalize(preferences.TeamStyle), preferences.TeamSubAgentGreeting, preferences.TeamLeadCustomRules, preferences.TeamChildCustomRules);
+}
+
+/// <summary>Settings → SicTeams' preferences made sound on load: known words, a name on one line, no blank instructions, limits in range.</summary>
+public static class TeamSettings
+{
+    public static void Normalize(State.AppPreferences preferences)
+    {
+        preferences.TeamLeadNarration = TeamNarration.Normalize(preferences.TeamLeadNarration);
+        preferences.TeamStyle = TeamStyle.Normalize(preferences.TeamStyle);
+        preferences.TeamUserName = TeamText.OneLine(preferences.TeamUserName, TeamVoice.MaxName) is { Length: > 0 } name ? name : null;
+        preferences.TeamLeadCustomRules = Instructions(preferences.TeamLeadCustomRules);
+        preferences.TeamChildCustomRules = Instructions(preferences.TeamChildCustomRules);
+        preferences.TeamRunningLimit = TeamLimits.ClampRunning(preferences.TeamRunningLimit);
+        preferences.TeamHourlyLimit = TeamLimits.ClampHourly(preferences.TeamHourlyLimit);
+    }
+
+    /// <summary>Instructions as typed, cut at <see cref="TeamSkill.MaxCustom"/>; null when blank.</summary>
+    public static string? Instructions(string? text) =>
+        string.IsNullOrWhiteSpace(text) ? null : text.Length > TeamSkill.MaxCustom ? text[..TeamSkill.MaxCustom] : text;
 }
 
 /// <summary>
@@ -36,8 +137,11 @@ public static class TeamLaunch
     /// </summary>
     public const int CodexToolTimeoutSeconds = 600;
 
-    /// <summary>The longest a single <c>wait</c> holds before answering still_working.</summary>
-    public const int MaxWaitSeconds = 540;
+    /// <summary>
+    /// The longest a single <c>wait</c> holds before answering still_working: well inside the three minutes some agents give an MCP
+    /// call before giving up on it (Antigravity), so a wait answers rather than being abandoned.
+    /// </summary>
+    public const int MaxWaitSeconds = 120;
 
     /// <summary>A <c>wait</c>'s hold when the caller names none: inside every agent's tool limit.</summary>
     public const int DefaultWaitSeconds = 50;

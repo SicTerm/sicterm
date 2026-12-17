@@ -189,6 +189,7 @@ internal sealed partial class MainWindow : Window
         _preferences.PaneBorderColor = PaneBorder.NormalizeColor(_preferences.PaneBorderColor);
         _preferences.CloseAndMinimize = CloseAndMinimize.Normalize(_preferences.CloseAndMinimize);
         _preferences.SettingsTab = SettingsTabs.Normalize(_preferences.SettingsTab);
+        Sic.Core.Teams.TeamSettings.Normalize(_preferences);
         // The shipped icon is the only one since October 8, 2026 (MainWindow.AppIcon.cs); a trial choice saved before is dropped here.
         _preferences.AppIcon = AppIcon.Default;
         _panelWidth = _preferences.PanelWidth;

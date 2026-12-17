@@ -11,7 +11,7 @@ namespace Sic.App;
 /// <summary>
 /// Team Comms: what a lead and its sub-agents say to each other, as cards, in a drawer docked right of the panes or under them
 /// (Sic.Core.Teams.TeamCommsLog keeps it, in memory). It shows the team of the tab on screen, the focused pane's when it has one,
-/// while Settings → Agents → Let agents direct other panes is on and an agent in the tab directs others; the status bar's Team
+/// while Settings → SicTeams → Let agents direct other panes is on and an agent in the tab directs others; the status bar's Team
 /// Comms button hides it and shows it again, also for a tab without a team. The drawer lies below the tab strip, in the room the
 /// tab content gives up (the TabView's content presenter keeps clear of it), and its inner edge drags its size.
 /// </summary>
@@ -346,7 +346,7 @@ internal sealed partial class MainWindow
     /// <summary>
     /// A sub-agent waits on a prompt only the user answers: while SicTerm is not in front (another window active, minimized, in the
     /// tray), a Windows notification names it, its role, its lead and its folder; a click brings SicTerm back on that pane. Windows'
-    /// own Do not disturb holds it back, and so does Settings → Agents → Notify when a sub-agent waits.
+    /// own Do not disturb holds it back, and so does Settings → SicTeams → Notify when a sub-agent waits.
     /// </summary>
     private void NotifyBlocked(string childId, CommsEntry entry)
     {

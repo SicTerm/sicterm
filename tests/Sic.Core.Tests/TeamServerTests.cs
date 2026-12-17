@@ -228,8 +228,9 @@ public sealed class TeamServerTests
             var input = new StringReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n");
             var output = new StringWriter();
             Assert.Equal(0, await SicCommands.RunAsync(["mcp", "--plugin"], context with { Input = input, Output = output }, "test"));
-            var lines = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-            return (TeamProtocol.Parse(lines[0])!, TeamProtocol.Parse(lines[1])!);
+            // Requests are answered side by side, so the answers are matched by id rather than by order.
+            var answers = output.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => TeamProtocol.Parse(line)!).ToList();
+            return (answers.Single(answer => answer["id"]!.GetValue<int>() == 1), answers.Single(answer => answer["id"]!.GetValue<int>() == 2));
         }
         var outside = await Serve(Context(Path.GetTempPath(), new StringWriter(), new StringWriter()));
         Assert.Null(outside.Init["result"]!["instructions"]);
