@@ -212,13 +212,31 @@ public sealed class ChildTurnsTests
     }
 
     [Fact]
-    public async Task Wait_ReturnsWhenTheChildNeedsTheUser()
+    public async Task Wait_HoldsWhileTheChildWaitsOnTheUser_AndReturnsTheReplyOnceItEnds()
+    {
+        var child = new ChildTurns(TurnSignal.StopHook);
+        var turn = child.Begin();
+        var waiting = child.WaitAsync(turn, TimeSpan.FromSeconds(30));
+        child.Reported(ProgramState.Blocked, "permission");
+        // The lead stays in its tool call while the user answers in the sub-agent's pane.
+        await Task.Delay(100);
+        Assert.False(waiting.IsCompleted);
+        Assert.Equal(InputOutcome.BlockedAssist, child.UserInput());
+        child.Reported(ProgramState.Working);
+        Assert.False(waiting.IsCompleted);
+        child.StopHook("Allowed and done.", null);
+        var answer = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(WaitAnswer.Done, answer.Status);
+        Assert.Equal("Allowed and done.", answer.Reply);
+    }
+
+    [Fact]
+    public async Task Wait_AnswersBlockedAtItsLimitWhileThePromptStillWaits()
     {
         var child = new ChildTurns(TurnSignal.StatusAndTranscript);
         var turn = child.Begin();
-        var waiting = child.WaitAsync(turn, TimeSpan.FromSeconds(30));
         child.Reported(ProgramState.Blocked, "question");
-        var answer = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
+        var answer = await child.WaitAsync(turn, TimeSpan.FromMilliseconds(50));
         Assert.Equal(WaitAnswer.Blocked, answer.Status);
         Assert.Equal("question", answer.Kind);
     }

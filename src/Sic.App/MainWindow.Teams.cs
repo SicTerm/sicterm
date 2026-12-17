@@ -532,7 +532,7 @@ internal sealed partial class MainWindow
         ["next"] = answer.Status switch
         {
             WaitAnswer.StillWorking => "Call wait again with the same turn.",
-            WaitAnswer.Blocked => "The sub-agent waits on the user. Tell the user; only the user answers it. Then wait again.",
+            WaitAnswer.Blocked => "The sub-agent waits on the user, who alone answers it; SicTerm shows the prompt in its pane and in Team Comms. Call wait again with the same turn.",
             WaitAnswer.TakenOver => "The user is working with the sub-agent. Leave it until the user hands it back.",
             _ => null
         }

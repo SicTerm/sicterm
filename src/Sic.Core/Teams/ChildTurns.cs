@@ -218,8 +218,10 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     }
 
     /// <summary>
-    /// Waits for <paramref name="turnId"/> to leave work: its end, a prompt for the user, the process's exit or a takeover; after
-    /// <paramref name="timeout"/>, <see cref="WaitAnswer.StillWorking"/>, which a caller answers by waiting again.
+    /// Waits for <paramref name="turnId"/> to end: its reply, the process's exit, an interrupt or a takeover. A prompt for the
+    /// user does not end the wait, so a lead stays in its tool call while the user answers in the sub-agent's pane and hears the
+    /// turn's end at once. After <paramref name="timeout"/>, the answer then: <see cref="WaitAnswer.StillWorking"/>, or
+    /// <see cref="WaitAnswer.Blocked"/> with its kind while the prompt still waits, either answered by waiting again.
     /// </summary>
     public async Task<WaitAnswer> WaitAsync(string turnId, TimeSpan timeout, CancellationToken cancellationToken = default)
     {
@@ -230,7 +232,7 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
             lock (_gate)
             {
                 var answer = AnswerLocked(turnId);
-                if (answer.Status != WaitAnswer.StillWorking) return answer;
+                if (answer.Status is not (WaitAnswer.StillWorking or WaitAnswer.Blocked)) return answer;
                 changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _waiters.Add(changed);
             }
