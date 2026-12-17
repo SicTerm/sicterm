@@ -817,6 +817,7 @@ internal sealed partial class MainWindow : Window
         _panelEdge = new PaneSplitter(rows: false, () => _panelBody.ActualWidth, ResizePanel, _theme, line: false);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_panelEdge, "Panel width: drag to resize, double-click to reset");
         _panelEdge.Released += () => SetPanelWidth((int)Math.Round(_panelBody.Width));
+        HoldFitsWhileDragged(_panelEdge);
         _panelEdge.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, args) => { args.Handled = true; SetPanelWidth(PanelLayout.DefaultWidth); }), handledEventsToo: true);
         Grid.SetColumn(_panelEdge, 1);
         return _panelEdge;

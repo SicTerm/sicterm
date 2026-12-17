@@ -87,6 +87,7 @@ internal sealed partial class MainWindow
         {
             Grid.SetRowSpan(edge, 3);
             edge.Released += SaveCommsSize;
+            HoldFitsWhileDragged(edge);
             edge.AddHandler(UIElement.DoubleTappedEvent, new Microsoft.UI.Xaml.Input.DoubleTappedEventHandler((_, args) =>
             {
                 args.Handled = true;

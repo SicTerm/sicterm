@@ -37,4 +37,28 @@ internal sealed partial class MainWindow
         RecordPlacement();
         QueueDragRegionsUpdate();
     }
+
+    // The tab whose terminals a drag by the panel's or Team Comms' edge holds.
+    private PaneCanvas? _edgeHeld;
+
+    /// <summary>
+    /// The shown tab's terminals refit once, when a drag by <paramref name="edge"/> ends, as for a pane divider or the window's
+    /// edge: the side panel's edge and Team Comms' resize the terminal area at every step, and agy clears its scrollback and
+    /// prints its whole conversation again at each pseudoconsole resize (ESC[2J ESC[3J and the transcript, probed December 16,
+    /// 2026). Wired after the edge's own Released handlers, so the refit takes the size they leave.
+    /// </summary>
+    private void HoldFitsWhileDragged(PaneSplitter edge)
+    {
+        edge.DragStarted += () =>
+        {
+            _edgeHeld?.HoldPaneFits(false);
+            _edgeHeld = SelectedHost?.Content;
+            _edgeHeld?.HoldPaneFits(true);
+        };
+        edge.Released += () =>
+        {
+            _edgeHeld?.HoldPaneFits(false);
+            _edgeHeld = null;
+        };
+    }
 }
