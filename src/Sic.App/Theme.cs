@@ -59,7 +59,7 @@ internal sealed class Theme
     /// <summary>
     /// Success, Warning and Danger as a dot's fill on the strip and in the status bar: the theme's hue made vivid for a 6 px dot
     /// (<see cref="StateDots"/>), since the theme's own shades are chosen for text and borders. A pane header's dots are made
-    /// the same way against the header's own surface (TabPaint.HeaderSuccess, HeaderWarning). See docs/decisions/state-dots.md;
+    /// the same way against the header's own surface (TabPaint.HeaderSuccess, HeaderWarning, HeaderDanger). See docs/decisions/state-dots.md;
     /// the danger dot is a tab whose agent reports that it waits for the user or has failed (docs/decisions/program-status.md).
     /// </summary>
     internal SolidColorBrush SuccessDot { get; } = new(Microsoft.UI.Colors.Transparent);

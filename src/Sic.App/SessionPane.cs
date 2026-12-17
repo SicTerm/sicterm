@@ -1121,6 +1121,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         PresenceState = Presence.State(now);
         if (Status == PaneStatus.Running && _state.Text is "Running" or "Working…" or "Needs you")
             _state.Text = PresenceState switch { PaneState.Working => "Working…", PaneState.Blocked => "Needs you", _ => "Running" };
+        if (Status == PaneStatus.Running) _dot.Fill = DotFill();
         return PresenceState;
     }
 
@@ -1467,9 +1468,24 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     private void SetStatus(PaneStatus status, string text)
     {
         Status = status; _state.Text = text;
-        _dot.Fill = status switch { PaneStatus.Running => _chrome.HeaderSuccess, PaneStatus.Failed => _theme.Danger, PaneStatus.Starting => _chrome.HeaderWarning, _ => _theme.Neutral };
+        _dot.Fill = DotFill();
         StatusChanged?.Invoke();
     }
+
+    /// <summary>
+    /// The header dot's fill: the process's status, and while it runs the agent's report of waiting for the user (Needs you) in
+    /// the danger hue made vivid against the header, as the tab's dot shows it on the strip (docs/decisions/program-status.md).
+    /// </summary>
+    private SolidColorBrush DotFill() => Status switch
+    {
+        PaneStatus.Running => PresenceState == PaneState.Blocked ? _chrome.HeaderDanger : _chrome.HeaderSuccess,
+        PaneStatus.Failed => _theme.Danger,
+        PaneStatus.Starting => _chrome.HeaderWarning,
+        _ => _theme.Neutral
+    };
+
+    /// <summary>The header dot's fill, for verification.</summary>
+    internal Brush HeaderDotFill => _dot.Fill;
 
     private bool _disposed;
 

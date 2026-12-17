@@ -2344,9 +2344,11 @@ internal sealed partial class MainWindow
                 && claudeHost.Title.FontWeight.Weight == 600 && _statusText.Text.Contains(" · 1 needs you · ", StringComparison.Ordinal);
             _tabs.SelectedItem = claudeHost.Item;
             await WaitForAsync(() => Task.FromResult(agentPane.StatusText == "Needs you"));
-            var blockedInView = claudeHost.Presence == PaneState.Blocked && !Blinking && claudeHost.Dot.Opacity == 1 && ReferenceEquals(claudeHost.Dot.Fill, _theme.DangerDot);
+            var blockedInView = claudeHost.Presence == PaneState.Blocked && !Blinking && claudeHost.Dot.Opacity == 1 && ReferenceEquals(claudeHost.Dot.Fill, _theme.DangerDot)
+                && ReferenceEquals(agentPane.HeaderDotFill, claudeHost.Paint.HeaderDanger);
             await agentTerminal.SendFromRendererAsync("STATUS:state=working\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working && agentPane.StatusText == "Working…"));
+            blockedInView &= ReferenceEquals(agentPane.HeaderDotFill, claudeHost.Paint.HeaderSuccess);
             await agentTerminal.SendFromRendererAsync("STATUS:state=done\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence != PaneState.Working));
             var doneInViewSeen = claudeHost.Presence == PaneState.Idle && agentPane.StatusText == "Running";
@@ -2368,7 +2370,7 @@ internal sealed partial class MainWindow
             await WaitForAsync(() => Task.FromResult(!agentPane.Presence.Reporting));
             var presenceReport = reportHoldsWorking && blockedShown && blockedInView && doneInViewSeen && doneShown && errorShown && claudeHost.Presence == PaneState.Idle;
             if (!presenceReport)
-                throw new InvalidOperationException($"The agent's status reports did not decide the pane's state: working held under an idle title={reportHoldsWorking}, blocked shown={blockedShown} and steady in view={blockedInView}, done seen in view={doneInViewSeen} and shown out of it={doneShown}, error shown={errorShown}, cleared={claudeHost.Presence}.");
+                throw new InvalidOperationException($"The agent's status reports did not decide the pane's state: working held under an idle title={reportHoldsWorking}, blocked shown={blockedShown} and steady in view with the header dot in danger, then running again={blockedInView}, done seen in view={doneInViewSeen} and shown out of it={doneShown}, error shown={errorShown}, cleared={claudeHost.Presence}.");
 
             // Ctrl+Shift+J (next-wanted): with the agent pane in another tab reporting Needs you, the key pressed in the shell
             // pane's terminal shows that tab and gives the agent pane the keyboard; with nothing wanted anywhere, nothing moves and
