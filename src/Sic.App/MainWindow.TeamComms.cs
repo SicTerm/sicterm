@@ -37,6 +37,8 @@ internal sealed partial class MainWindow
     /// <summary>The leads with lines not yet seen in the drawer; the status bar's button wears a dot while there are any.</summary>
     private readonly HashSet<string> _commsUnseen = new(StringComparer.Ordinal);
     private bool _commsForced, _commsQueued;
+    private Grid? _resumeBar;
+    private TextBlock _resumeText = null!;
 
     /// <summary>The drawer, for the work area (BuildWork); laid out by LayoutComms.</summary>
     private FrameworkElement BuildCommsDrawer()
@@ -44,6 +46,7 @@ internal sealed partial class MainWindow
         var drawer = _commsDrawer;
         drawer.Background = _theme.Panel;
         drawer.BorderBrush = _theme.PanelEdge;
+        drawer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         drawer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         drawer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         drawer.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -66,6 +69,8 @@ internal sealed partial class MainWindow
         hide.Click += (_, _) => SetCommsOpen(false);
         Grid.SetColumn(hide, 4); header.Children.Add(hide);
         drawer.Children.Add(header);
+        var resumeBar = BuildResumeWatch();
+        Grid.SetRow(resumeBar, 1); drawer.Children.Add(resumeBar);
         var bar = new StackPanel { Orientation = Orientation.Horizontal, Padding = new Thickness(10, 4, 8, 2) };
         _commsDetails = new ToggleButton
         {
@@ -75,9 +80,9 @@ internal sealed partial class MainWindow
         ToolTipService.SetToolTip(_commsDetails, "How each message travelled: the profile, the turn, a Stop hook or the transcript, the model");
         _commsDetails.Click += (_, _) => { _preferences.TeamCommsDetails = _commsDetails.IsChecked == true; SavePreferences(); QueueCommsRefresh(); };
         bar.Children.Add(_commsDetails);
-        Grid.SetRow(bar, 1); drawer.Children.Add(bar);
+        Grid.SetRow(bar, 2); drawer.Children.Add(bar);
         _commsScroll.Content = _commsList;
-        Grid.SetRow(_commsScroll, 2); drawer.Children.Add(_commsScroll);
+        Grid.SetRow(_commsScroll, 3); drawer.Children.Add(_commsScroll);
         // The inner edge drags the size: the left edge docked right, the top edge docked at the bottom.
         _commsRightEdge = new PaneSplitter(rows: false, () => _commsDrawer.ActualWidth, size => ResizeComms(size, rows: false), _theme, line: false)
         { Reversed = true, HorizontalAlignment = HorizontalAlignment.Left };
@@ -85,7 +90,7 @@ internal sealed partial class MainWindow
         { Reversed = true, VerticalAlignment = VerticalAlignment.Top };
         foreach (var edge in new[] { _commsRightEdge, _commsBottomEdge })
         {
-            Grid.SetRowSpan(edge, 3);
+            Grid.SetRowSpan(edge, 4);
             edge.Released += SaveCommsSize;
             HoldFitsWhileDragged(edge);
             edge.AddHandler(UIElement.DoubleTappedEvent, new Microsoft.UI.Xaml.Input.DoubleTappedEventHandler((_, args) =>
@@ -116,6 +121,69 @@ internal sealed partial class MainWindow
         _commsToggle.Click += (_, _) => SetCommsOpen(_commsDrawer.Visibility != Visibility.Visible);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_commsToggle, "Team Comms");
         return _commsToggle;
+    }
+
+    /// <summary>The Resume watch bar, at the drawer's top under its header; hidden until <see cref="UpdateResumeWatch"/> shows it.</summary>
+    private FrameworkElement BuildResumeWatch()
+    {
+        _resumeBar = new Grid
+        {
+            ColumnSpacing = 8, Padding = new Thickness(10, 4, 8, 4), Visibility = Visibility.Collapsed,
+            Background = Tint(_theme.Accent, 0.08), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        _resumeBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _resumeBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _resumeText = _theme.Caption("");
+        _resumeText.VerticalAlignment = VerticalAlignment.Center;
+        _resumeBar.Children.Add(_resumeText);
+        var resume = _theme.PrimaryButton("Resume watch", ResumeWatch.Tooltip);
+        resume.MinHeight = 22; resume.Height = 22; resume.Padding = new Thickness(8, 0, 8, 1); resume.FontSize = 11;
+        resume.VerticalAlignment = VerticalAlignment.Center;
+        resume.Click += async (_, _) => await ResumeWatchAsync();
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(resume, "Resume watch");
+        Grid.SetColumn(resume, 1); _resumeBar.Children.Add(resume);
+        return _resumeBar;
+    }
+
+    /// <summary>The shown team's lead, when the Resume watch bar should show for it, with what its sub-agents hold.</summary>
+    private (SessionPane Lead, PaneTeam Team, ResumeWatchCount Count)? ResumeWatchFor(string? lead)
+    {
+        if (lead is null || PaneById(lead) is not { } pane || _paneTeams.GetValueOrDefault(lead) is not { LeadId: null } team) return null;
+        var count = ResumeWatchCount.Of(_paneTeams.Values.Where(child => child.LeadId == lead && child.Turns is not null).Select(child => child.Turns!.Pending));
+        return ResumeWatch.Shows(pane.IsRunning, pane.PresenceState, _leadWaits.GetValueOrDefault(lead), count) ? (pane, team, count) : null;
+    }
+
+    /// <summary>Shows the Resume watch bar while the shown lead sits idle, with no wait in flight, and its sub-agents still hold work for it.</summary>
+    private void UpdateResumeWatch()
+    {
+        if (_resumeBar is null) return;
+        var watch = _commsDrawer.Visibility == Visibility.Visible ? ResumeWatchFor(ShownLead()) : null;
+        _resumeBar.Visibility = watch is null ? Visibility.Collapsed : Visibility.Visible;
+        if (watch is { Count: var count }) _resumeText.Text = "Not watching · " + count.Summary;
+    }
+
+    /// <summary>
+    /// Resume watch, on the user's click only: types <see cref="ResumeWatch.Line"/> into the lead's pane, then Enter after a pause,
+    /// as a send to a sub-agent is typed; if the lead began working, or a wait, meanwhile, the line is cleared instead.
+    /// </summary>
+    private async Task ResumeWatchAsync()
+    {
+        var lead = ShownLead();
+        if (ResumeWatchFor(lead) is not { Lead: var pane, Team: var team } || pane.Terminal is not { } terminal) { UpdateResumeWatch(); return; }
+        _resumeBar!.Visibility = Visibility.Collapsed;
+        await terminal.WriteAsync(ResumeWatch.Line);
+        await Task.Delay(AgentExit.EnterPause);
+        if (ResumeWatchFor(lead) is null)
+        {
+            if (pane.IsRunning) await terminal.WriteAsync(AgentExit.For(team.Tool)?.ClearLine ?? "\u0005\u0015");
+            Diagnostics.Log($"teams: Resume watch for {lead} withdrawn, the lead's state changed");
+        }
+        else
+        {
+            await terminal.WriteAsync("\r");
+            Diagnostics.Log($"teams: Resume watch typed into {lead}");
+        }
+        UpdateResumeWatch();
     }
 
     private void SetCommsOpen(bool open)
@@ -213,6 +281,7 @@ internal sealed partial class MainWindow
         _commsQueued = false;
         LayoutComms();
         var lead = ShownLead();
+        UpdateResumeWatch();
         if (_commsDrawer.Visibility != Visibility.Visible) return;
         if (lead is not null) _commsUnseen.Remove(lead);
         _commsUnreadDot.Visibility = _commsUnseen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;

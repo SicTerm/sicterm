@@ -137,6 +137,8 @@ internal sealed partial class MainWindow
         host.Presence = presence;
         RefreshTabStatus(host);
         UpdateStatus();
+        // A lead that starts or stops working shows or hides Team Comms' Resume watch.
+        UpdateResumeWatch();
     }
 
     // Whether the window is the active one, from its Activated events; in view also needs it shown and not minimized.

@@ -16,6 +16,8 @@ public static class TeamSkill
         "- spawn and send return a turn id. Call wait with it; still_working is a normal answer, so call wait again.\n" +
         "- wait returns the sub-agent's reply when its turn ends. Read it, check it, and follow up with send if needed.\n" +
         "- blocked means the sub-agent waits on the user (a permission or a question). Only the user answers it, and SicTerm shows them the prompt. wait holds through it and returns the reply when the turn ends; if it answers blocked at its limit, call wait again with the same turn rather than ending your turn.\n" +
+        "- Stay free for the user while sub-agents work. If your harness can run a lightweight background watcher or subagent with MCP access (Antigravity can), call wait there instead of in your main turn, so you answer the user at once and wake as each sub-agent finishes.\n" +
+        "- Otherwise call wait in short slices (about 30 s, the default). If the user writes while sub-agents run, answer the user first, then check ls and resume wait.\n" +
         "- taken_over means the user is working with the sub-agent directly. Leave it alone until the user hands it back.\n" +
         "- Write tasks like a message to a teammate: the goal, the files, what to return. State what you need; keep it short.\n" +
         "- Close a sub-agent with close when you no longer need it. Finished ones may stay open for the user to read.\n" +
@@ -143,8 +145,11 @@ public static class TeamLaunch
     /// </summary>
     public const int MaxWaitSeconds = 120;
 
-    /// <summary>A <c>wait</c>'s hold when the caller names none: inside every agent's tool limit.</summary>
-    public const int DefaultWaitSeconds = 50;
+    /// <summary>
+    /// A <c>wait</c>'s hold when the caller names none: inside every agent's tool limit, and short, so a lead blocked on it hears a
+    /// message the user sends meanwhile within half a minute.
+    /// </summary>
+    public const int DefaultWaitSeconds = 30;
 
     /// <summary>
     /// Claude Code's <c>--mcp-config</c> value: the server, inline, so no file holds it. Claude Code passes its own environment

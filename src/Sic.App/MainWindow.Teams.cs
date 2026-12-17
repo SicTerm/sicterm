@@ -175,10 +175,15 @@ internal sealed partial class MainWindow
                 var (_, _, child) = OwnChild(paneId, Text(parameters, "pane"), TeamPolicy.Observe);
                 var id = Text(parameters, "turn") ?? throw new TeamRefusal(TeamRefusal.BadRequest, "wait needs the turn spawn or send returned.");
                 var hold = parameters["timeout_sec"] is JsonValue value && value.TryGetValue<int>(out var asked) ? asked : TeamLaunch.DefaultWaitSeconds;
+                CountWait(paneId, +1);
                 return (child.Turns!, id, Math.Clamp(hold, 1, TeamLaunch.MaxWaitSeconds));
             });
-            var answer = await turns.WaitAsync(turn, TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
-            return WaitJson(answer, turns.Control);
+            try
+            {
+                var answer = await turns.WaitAsync(turn, TimeSpan.FromSeconds(seconds), cancellationToken).ConfigureAwait(false);
+                return WaitJson(answer, turns.Control);
+            }
+            finally { DispatcherQueue.TryEnqueue(() => CountWait(paneId, -1)); }
         }
         if (method == TeamProtocol.Read)
         {
@@ -209,6 +214,17 @@ internal sealed partial class MainWindow
             TeamProtocol.Rules => new JsonObject { ["text"] = TeamSkill.Build(TeamVoiceNow) },
             _ => throw new TeamRefusal(TeamRefusal.BadRequest, "No method " + method + ".")
         });
+    }
+
+    /// <summary>Each lead's <c>wait</c> calls in flight, on the UI thread: Team Comms' Resume watch shows only while a lead has none.</summary>
+    private readonly Dictionary<string, int> _leadWaits = new(StringComparer.Ordinal);
+
+    private void CountWait(string leadId, int change)
+    {
+        var before = _leadWaits.GetValueOrDefault(leadId);
+        var after = Math.Max(0, before + change);
+        if (after == 0) _leadWaits.Remove(leadId); else _leadWaits[leadId] = after;
+        if ((before == 0) != (after == 0)) QueueCommsRefresh();
     }
 
     private static string? Text(JsonObject parameters, string name) =>
@@ -653,6 +669,7 @@ internal sealed partial class MainWindow
             // A lead's comms go with it.
             if (_paneTeams.GetValueOrDefault(id) is { LeadId: null }) _comms.Forget(id, [.. _paneTeams.Where(entry => entry.Value.LeadId == id).Select(entry => entry.Key)]);
             _commsUnseen.Remove(id);
+            _leadWaits.Remove(id);
             _paneTeams.Remove(id);
             QueueCommsRefresh();
             // Its sub-agents become ordinary panes: nothing directs them now.

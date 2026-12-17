@@ -27,6 +27,88 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Contains("still_working", TeamSkill.Text);
     }
 
+    [Fact]
+    public void Wait_HoldsThirtySecondsByDefault_AtMostTwoMinutes()
+    {
+        Assert.Equal(30, TeamLaunch.DefaultWaitSeconds);
+        Assert.Equal(120, TeamLaunch.MaxWaitSeconds);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(TeamStyle.Minimal)]
+    [InlineData(TeamStyle.Human)]
+    public void Build_KeepsEveryLeadFreeForTheUserWhileSubAgentsWork(string? style)
+    {
+        var rules = TeamSkill.Build(style is null ? null : new TeamVoice(Style: style));
+        Assert.Contains("background watcher or subagent with MCP access (Antigravity can), call wait there instead of in your main turn", rules);
+        Assert.Contains("call wait in short slices (about " + TeamLaunch.DefaultWaitSeconds + " s, the default)", rules);
+        Assert.Contains("answer the user first, then check ls and resume wait", rules);
+    }
+
+    // ---- Resume watch ----
+
+    [Fact]
+    public void Pending_IsTheLeadsTurnInFlight_OrAReplyNoWaitReturned()
+    {
+        var child = new ChildTurns(Sic.Core.Agents.TurnSignal.StopHook);
+        Assert.Equal(ChildPending.None, child.Pending);
+        var turn = child.Begin();
+        Assert.Equal(ChildPending.Working, child.Pending);
+        child.Reported(Sic.Core.Agents.ProgramState.Blocked, "permission");
+        Assert.Equal(ChildPending.Blocked, child.Pending);
+        child.StopHook("Done.", null);
+        Assert.Equal(ChildPending.Ready, child.Pending);
+        Assert.Equal(WaitAnswer.Done, child.Answer(turn).Status);
+        Assert.Equal(ChildPending.None, child.Pending);
+        // A turn the user took over is not the lead's to collect.
+        child.Begin();
+        child.TakeOver();
+        Assert.Equal(ChildPending.None, child.Pending);
+    }
+
+    [Fact]
+    public async Task Pending_ReadyReplyIsCollectedByAWait()
+    {
+        var child = new ChildTurns(Sic.Core.Agents.TurnSignal.StopHook);
+        var turn = child.Begin();
+        child.StopHook("Verdict first.", null);
+        Assert.Equal(ChildPending.Ready, child.Pending);
+        Assert.Equal(WaitAnswer.Done, (await child.WaitAsync(turn, TimeSpan.FromSeconds(1))).Status);
+        Assert.Equal(ChildPending.None, child.Pending);
+    }
+
+    [Fact]
+    public void ResumeWatchCount_SummarizesByKind()
+    {
+        var count = ResumeWatchCount.Of([ChildPending.Working, ChildPending.None, ChildPending.Ready, ChildPending.Working]);
+        Assert.Equal(new ResumeWatchCount(2, 0, 1), count);
+        Assert.Equal("2 working · 1 ready", count.Summary);
+        Assert.Equal("1 blocked", ResumeWatchCount.Of([ChildPending.Blocked]).Summary);
+        Assert.False(ResumeWatchCount.Of([ChildPending.None]).Any);
+        Assert.Equal("", ResumeWatchCount.Of([]).Summary);
+    }
+
+    [Theory]
+    [InlineData(true, Sic.Core.Agents.PaneState.Idle, 0, 1, true)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Attention, 0, 1, true)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Done, 0, 1, true)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Working, 0, 1, false)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Blocked, 0, 1, false)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Idle, 1, 1, false)]
+    [InlineData(true, Sic.Core.Agents.PaneState.Idle, 0, 0, false)]
+    [InlineData(false, Sic.Core.Agents.PaneState.Idle, 0, 1, false)]
+    public void ResumeWatch_ShowsOnlyForAnIdleLeadWithNoWaitAndWorkHeld(bool running, Sic.Core.Agents.PaneState state, int waits, int working, bool shows) =>
+        Assert.Equal(shows, ResumeWatch.Shows(running, state, waits, new ResumeWatchCount(working, 0, 0)));
+
+    [Fact]
+    public void ResumeWatch_TextKeepsToFacts()
+    {
+        Assert.Equal("Check on active sub-agents with ls and resume waiting for their replies.", ResumeWatch.Line);
+        Assert.DoesNotContain("you", ResumeWatch.Tooltip, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("\r", ResumeWatch.Line);
+    }
+
     [Theory]
     [InlineData(TeamStyle.Human, TeamNarration.AskOnQuestions)]
     [InlineData(TeamStyle.Concise, TeamNarration.AlwaysAsk)]

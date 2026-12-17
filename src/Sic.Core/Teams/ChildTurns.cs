@@ -43,6 +43,8 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     private readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.UtcNow);
     private readonly List<TurnRecord> _turns = [];
     private readonly List<TaskCompletionSource> _waiters = [];
+    /// <summary>The turns whose reply an answer has given the lead.</summary>
+    private readonly HashSet<string> _collected = new(StringComparer.Ordinal);
     private readonly object _gate = new();
     private ProgramState? _reported;
     private bool _exited;
@@ -72,6 +74,29 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
                     ProgramState.Working => ChildState.Working,
                     null => _turns.Count > 0 && _turns[^1].Status == TurnStatus.Working ? ChildState.Starting : ChildState.Idle,
                     _ => _turns.Count > 0 && _turns[^1].Status == TurnStatus.Working ? ChildState.Working : ChildState.Idle
+                };
+            }
+        }
+    }
+
+    /// <summary>
+    /// What this sub-agent holds for its lead (Team Comms' Resume watch): the lead's latest turn still working or waiting on a
+    /// prompt, or done with a reply no answer has given the lead yet; nothing while the user has it.
+    /// </summary>
+    public ChildPending Pending
+    {
+        get
+        {
+            lock (_gate)
+            {
+                if (Control == ChildControl.User || _turns.Count == 0) return ChildPending.None;
+                var turn = _turns[^1];
+                return turn.Status switch
+                {
+                    TurnStatus.Working => ChildPending.Working,
+                    TurnStatus.Blocked => ChildPending.Blocked,
+                    TurnStatus.Done when !_collected.Contains(turn.Id) => ChildPending.Ready,
+                    _ => ChildPending.None
                 };
             }
         }
@@ -248,6 +273,7 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     private WaitAnswer AnswerLocked(string turnId)
     {
         var turn = _turns.FirstOrDefault(item => item.Id == turnId) ?? throw new TeamRefusal(TeamRefusal.UnknownTurn, "This sub-agent has no turn " + turnId + ".");
+        if (turn.Status == TurnStatus.Done) _collected.Add(turn.Id);
         return turn.Status switch
         {
             TurnStatus.Done => new(WaitAnswer.Done, turn.Id, turn.Reply, Model: Model),
