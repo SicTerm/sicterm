@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Sic.App.Controls;
 using Sic.Core.Agents;
 using Sic.Core.Limits;
 using Sic.Core.Sessions;
@@ -345,25 +346,26 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Opens the sub-agent beside its lead: to the lead's right for the first, below the last one after, while the tab has room
-    /// (four panes); else in a tab of its own. The task goes in a file the agent can read, and the agent starts with one line
-    /// pointing at it, its profile's options, and, for Claude Code, a Stop hook that reports each turn's end.
+    /// Opens the sub-agent in its lead's tab while the tab holds fewer than <see cref="PaneLayout.MaxPanes"/> panes and one has
+    /// the room: the first to the lead's right, each later one in the roomiest of the lead's sub-agents, split along its longer
+    /// side, so they tile rather than halve the last one again and again (<see cref="PaneLayout.SubAgentSplit"/>); else in a tab
+    /// of its own. Room is judged on the tab's tree laid out at the content area's size, as a tab not showing, and a pane just
+    /// added, are not laid out yet. The task goes in a file the agent can read, and the agent starts with one line pointing at
+    /// it, its profile's options, and, for Claude Code, a Stop hook that reports each turn's end.
     /// </summary>
     private async Task<(SessionPane Pane, string Turn)> StartChildAsync(SessionPane lead, TeamProfile profile, AgentDefinition definition, string role, string folder, string task)
     {
-        const int TabRoom = 4;
         var tool = definition.ToolId;
         var adapter = AgentAdapters.Of(tool);
         var now = DateTimeOffset.UtcNow;
         var (sessionId, creationName) = FreshStart.NewIdentity(tool, now);
         var saved = new SavedPane(Guid.NewGuid().ToString("N"), definition.Id, role, folder, definition.HistoryDirectory, sessionId, creationName, Unsaved: true);
         var host = HostOf(lead) ?? throw new TeamRefusal(TeamRefusal.Unavailable, "The directing pane's tab has closed.");
-        var siblings = host.Panes.Where(pane => _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadId == lead.Descriptor.Id).ToList();
-        var target = siblings.LastOrDefault() ?? lead;
-        var direction = siblings.Count == 0 ? PaneSplit.Columns : PaneSplit.Rows;
-        if (!target.FitsSplit(direction)) direction = direction == PaneSplit.Columns ? PaneSplit.Rows : PaneSplit.Columns;
+        var siblings = host.Panes.Where(pane => _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadId == lead.Descriptor.Id).Select(pane => pane.Descriptor.Id).ToList();
+        var (width, height) = TabContentArea();
+        var spot = host.Closing ? null : PaneLayout.SubAgentSplit(PaneLayout.Arrange(host.Content.Tree, width, height, PaneSplitter.GrabSize), lead.Descriptor.Id, siblings, PaneSplitter.GrabSize);
         SessionPane pane;
-        if (host.Panes.Count < TabRoom && !host.Closing && target.FitsSplit(direction)) pane = AddPane(host, saved, target, direction);
+        if (spot is { Pane: var targetId, Direction: var direction } && host.Panes.FirstOrDefault(each => each.Descriptor.Id == targetId) is { } target) pane = AddPane(host, saved, target, direction);
         else
         {
             var made = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), role, [saved]), select: false);

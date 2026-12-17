@@ -356,6 +356,33 @@ public static class PaneLayout
     }
 
     /// <summary>
+    /// Where a lead's next sub-agent opens in the lead's tab: the first beside the lead, to its right, or below it when only
+    /// that has the room; each later one in the roomiest of the lead's sub-agents that can still split (the first in the tree's
+    /// order among equals), along its longer side or the other way when only that has the room (<see cref="SplitThatFits"/>),
+    /// else in the lead that way. Null when the tab holds <see cref="MaxPanes"/> or no such pane has the room: the sub-agent
+    /// then gets a tab of its own. A pane laid out with no room (a split whose room is gone) is never split.
+    /// </summary>
+    public static (string Pane, PaneSplit Direction)? SubAgentSplit(PaneArrangement arrangement, string lead, IReadOnlyCollection<string> children, double divider)
+    {
+        if (arrangement.Panes.Count >= MaxPanes) return null;
+        if (children.Count == 0)
+        {
+            if (arrangement.Panes.FirstOrDefault(placement => placement.Pane == lead) is not { Rect: { Width: > 0, Height: > 0 } room }) return null;
+            return CanSplit(PaneSplit.Columns, room.Width, room.Height, divider) ? (lead, PaneSplit.Columns)
+                : CanSplit(PaneSplit.Rows, room.Width, room.Height, divider) ? (lead, PaneSplit.Rows) : null;
+        }
+        (string, PaneSplit)? Roomiest(Func<string, bool> among)
+        {
+            PanePlacement? best = null;
+            foreach (var placement in arrangement.Panes)
+                if (among(placement.Pane) && placement.Rect is { Width: > 0, Height: > 0 } room && SplitThatFits(room.Width, room.Height, divider) is not null
+                    && (best is null || room.Width * room.Height > best.Rect.Width * best.Rect.Height)) best = placement;
+            return best is null ? null : (best.Pane, SplitThatFits(best.Rect.Width, best.Rect.Height, divider)!.Value);
+        }
+        return Roomiest(children.Contains) ?? Roomiest(pane => pane == lead);
+    }
+
+    /// <summary>
     /// Lays the tree out in a content area <paramref name="width"/> by <paramref name="height"/>, with a divider of
     /// <paramref name="divider"/> pixels at every split. A split's first side takes its ratio of the room left by the
     /// divider, kept at or above the minimum pane size on both sides while the room holds two minimums; in less room the ratio

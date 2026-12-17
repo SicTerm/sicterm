@@ -42,6 +42,11 @@ internal sealed partial class MainWindow
         catch (Exception exception) { ShowError(exception.Message); }
     }
 
+    /// <summary>The size of every tab's content area: the showing tab's, as only it is laid out, else the work area's less the strip.</summary>
+    private (double Width, double Height) TabContentArea() =>
+        SelectedHost?.Content is { ActualWidth: > 0, ActualHeight: > 0 } laidOut ? (laidOut.ActualWidth, laidOut.ActualHeight)
+            : (Math.Max(0, _work.ActualWidth), Math.Max(0, _work.ActualHeight - StripHeightNow));
+
     /// <summary>
     /// Joins every group (<see cref="ConsolidationGroups"/>) into its first tab. Room is judged on the tab's tree laid out at the
     /// content area's size, since only the tab showing is laid out: the pane with the most room, split along its longer side
@@ -51,8 +56,7 @@ internal sealed partial class MainWindow
     internal ConsolidationResult ConsolidateTabs(IReadOnlyCollection<TabHost>? among = null)
     {
         var showing = SelectedHost;
-        var (width, height) = SelectedHost?.Content is { ActualWidth: > 0, ActualHeight: > 0 } laidOut ? (laidOut.ActualWidth, laidOut.ActualHeight)
-            : (Math.Max(0, _work.ActualWidth), Math.Max(0, _work.ActualHeight - StripHeightNow));
+        var (width, height) = TabContentArea();
         var merged = 0;
         var groups = 0;
         var leftOut = new List<string>();
