@@ -418,8 +418,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// Tells the page a zoom's motion has begun or ended (PaneCanvas): it refits only at the end, so the agent's repaint does
-    /// not land mid-motion. A page not ready yet fits when it is.
+    /// Tells the page a zoom's motion, a pane divider's drag or the window's sizing by an edge has begun or ended (PaneCanvas,
+    /// MainWindow.SizeMove): it refits only at the end, so the agent repaints once and not mid-motion. A page not ready yet fits
+    /// when it is.
     /// </summary>
     internal void HoldFit(bool held)
     {

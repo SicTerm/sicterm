@@ -7,10 +7,10 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace Sic.App;
 
 /// <summary>
-/// Settings → Agents → Hermes's own rows, under its card's head: the interface its panes start (<see cref="HermesInterface"/>),
-/// Pet images with a help flyout, Open classic CLI for /pet, and lines on where the pet is drawn and what a new pane will show of
-/// it. Pet images was under Terminal until December 16, 2026; the setting behind it is the same
-/// (<see cref="Sic.Core.State.AppPreferences.PetImages"/>).
+/// Settings → Agents → Hermes's own rows, first in its card's details (shown by the card's Details button): the interface its
+/// panes start (<see cref="HermesInterface"/>), Pet images with a help flyout, Open classic CLI for /pet, and lines on where the
+/// pet is drawn and what a new pane will show of it. Pet images was under Terminal until December 16, 2026; the setting behind it
+/// is the same (<see cref="Sic.Core.State.AppPreferences.PetImages"/>).
 /// </summary>
 internal sealed partial class MainWindow
 {
@@ -19,7 +19,8 @@ internal sealed partial class MainWindow
 
     private StackPanel BuildHermesOptions()
     {
-        var options = new StackPanel { Spacing = 8, Margin = new Thickness(34, 10, 4, 2) };
+        // Inside the details, which give the card's spacing; a little room under it before the agent's own fields.
+        var options = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 4) };
 
         var choice = new ComboBox { Header = "Interface", MinWidth = 200 };
         foreach (var id in HermesInterface.Choices) choice.Items.Add(new ComboBoxItem { Content = HermesInterface.Label(id), Tag = id });

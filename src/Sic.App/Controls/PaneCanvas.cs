@@ -275,7 +275,9 @@ internal sealed class PaneCanvas : Panel
         foreach (var (path, direction) in PaneLayout.Splits(tree))
         {
             var splitter = new PaneSplitter(rows: direction == PaneSplit.Rows, () => Before(path), size => Resize(path, size), _theme);
-            splitter.Released += () => RatioChanged?.Invoke(path, RatioAt(path));
+            // The terminals refit once, at the drag's end, not at every pause of the pointer (HoldFit).
+            splitter.DragStarted += () => HoldPaneFits(true);
+            splitter.Released += () => { HoldPaneFits(false); RatioChanged?.Invoke(path, RatioAt(path)); };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(splitter, direction == PaneSplit.Rows ? "Pane divider: drag to resize the panes above and below" : "Pane divider: drag to resize the panes on either side");
             _dividers[path] = splitter;
             Children.Add(splitter);
@@ -364,6 +366,16 @@ internal sealed class PaneCanvas : Panel
     private DividerPlacement? Placed(string path) => _arrangement?.Dividers.FirstOrDefault(divider => divider.Path == path);
 
     private double Before(string path) => Placed(path)?.Before ?? 0;
+
+    /// <summary>
+    /// Holds every pane's refit while a divider is dragged, or lets them refit once it is released: each refit resizes the
+    /// pseudoconsole, and an agent that draws inline (agy) prints its whole conversation again at each new width. A pane in a
+    /// zoom's motion is left to the motion, which ends its own hold.
+    /// </summary>
+    internal void HoldPaneFits(bool held)
+    {
+        foreach (var pane in Children.OfType<SessionPane>()) if (!_moving.Contains(pane)) pane.Terminal?.HoldFit(held);
+    }
 
     /// <summary>A drag step: the size asked for before the divider, as the split's ratio, clamped, and the panes laid out again.</summary>
     private void Resize(string path, double size)

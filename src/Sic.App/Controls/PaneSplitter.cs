@@ -19,6 +19,8 @@ internal sealed class PaneSplitter : Grid
     internal const double GrabSize = 8;
     private readonly Thumb _thumb = new();
 
+    /// <summary>As a drag begins, before its first step.</summary>
+    internal event Action? DragStarted;
     /// <summary>Once a drag ends, with the size it left behind already applied.</summary>
     internal event Action? Released;
     /// <summary>
@@ -51,6 +53,7 @@ internal sealed class PaneSplitter : Grid
             var change = rows ? args.VerticalChange : args.HorizontalChange;
             resize(size() + (Reversed ? -change : change));
         };
+        _thumb.DragStarted += (_, _) => DragStarted?.Invoke();
         _thumb.DragCompleted += (_, _) => Released?.Invoke();
         Children.Add(_thumb);
         ProtectedCursor = InputSystemCursor.Create(rows ? InputSystemCursorShape.SizeNorthSouth : InputSystemCursorShape.SizeWestEast);

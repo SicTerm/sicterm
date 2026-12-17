@@ -917,22 +917,31 @@ window.sic = {
 };
 
 // Refit once the size settles: the panel slides and the window is dragged over many frames, and every fit resizes the
-// pseudoconsole, which makes an agent's interface repaint in full each time. While the host moves the pane for a zoom
-// ('zooming'), the refit waits for the motion's end, so the agent's repaint does not land mid-motion; a hold the host never
-// ends lets go after a second.
+// pseudoconsole, which makes an agent's interface repaint in full each time, and an agent that draws inline on the main screen
+// (agy) print its whole conversation again at each new width. While the host moves the pane for a zoom, a pane divider is
+// dragged or the window is sized by its edge ('zooming'), the refit waits for the end, so the agent repaints once and not at
+// every pause of the pointer; a hold the host never ends lets go a second after the size last changed. The settle stays
+// short (40 ms) on either screen: a longer one on the main screen let the refit after the find bar opens (it takes rows from
+// the terminal) land between F3 steps, and the resize lost find's place.
 let fitTimer: number | undefined;
 let fitHold: number | undefined;
+const HOLD_LIMIT = 1000;
 const settle = (): void => {
   if (document.documentElement.clientWidth > 0 && document.documentElement.clientHeight > 0) fit.fit();
 };
+const letGo = (): void => { fitHold = undefined; settle(); };
 const holdFit = (on: boolean): void => {
   if (fitTimer !== undefined) { clearTimeout(fitTimer); fitTimer = undefined; }
   if (fitHold !== undefined) { clearTimeout(fitHold); fitHold = undefined; }
-  if (on) fitHold = window.setTimeout(() => { fitHold = undefined; settle(); }, 1000);
+  if (on) fitHold = window.setTimeout(letGo, HOLD_LIMIT);
   else settle();
 };
 new ResizeObserver(() => {
-  if (fitHold !== undefined) return;
+  if (fitHold !== undefined) {
+    clearTimeout(fitHold);
+    fitHold = window.setTimeout(letGo, HOLD_LIMIT);
+    return;
+  }
   if (fitTimer !== undefined) clearTimeout(fitTimer);
   fitTimer = window.setTimeout(() => {
     fitTimer = undefined;

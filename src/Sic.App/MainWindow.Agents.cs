@@ -88,6 +88,9 @@ internal sealed partial class MainWindow
         Grid.SetColumn(more, 4); head.Children.Add(more);
 
         var details = new StackPanel { Spacing = 8, Margin = new Thickness(0, 10, 4, 2), Visibility = Visibility.Collapsed };
+        // Hermes's own rows first, a click away like the rest: its interface, Pet images and the classic CLI for /pet
+        // (MainWindow.HermesCard.cs). They apply at once; Save below covers the command and history fields alone.
+        if (id == "hermes") details.Children.Add(BuildHermesOptions());
         var where = _theme.MonoText(""); where.TextWrapping = TextWrapping.Wrap; where.TextTrimming = TextTrimming.None;
         details.Children.Add(where);
         var executable = new TextBox { Header = "Executable or PowerShell command", Text = definition.Executable, FontFamily = Theme.Mono };
@@ -136,6 +139,8 @@ internal sealed partial class MainWindow
         {
             var open = details.Visibility != Visibility.Visible;
             details.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            // Hermes's config.yaml may have changed since the card was built.
+            if (open && id == "hermes") RefreshHermesPetLine();
             more.Content = Theme.Icon(open ? "" : "", 12, _theme.TextSecondary);
             ToolTipService.SetToolTip(more, open ? "Hide details" : "Details");
         };
@@ -143,11 +148,8 @@ internal sealed partial class MainWindow
         var body = new Grid();
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.Children.Add(head);
-        // Hermes's own rows, always in view: its interface, Pet images and the classic CLI for /pet (MainWindow.HermesCard.cs).
-        if (id == "hermes") { var hermesOptions = BuildHermesOptions(); Grid.SetRow(hermesOptions, 1); body.Children.Add(hermesOptions); }
-        Grid.SetRow(details, 2); body.Children.Add(details);
+        Grid.SetRow(details, 1); body.Children.Add(details);
         _agentRows[id] = new(toggle, identity, status, where, install, addPath);
         return new Border
         {
