@@ -3081,6 +3081,29 @@ internal sealed partial class MainWindow
             // Agent teams' settings are on SicTeams since December 16, 2026, and Agents holds none of them.
             static bool HasSwitch(StackPanel page, string header) => page.Children.OfType<ToggleSwitch>().Any(toggle => toggle.Header as string == header);
             var teamsMoved = HasSwitch(_settingsTabs[SettingsTabs.Teams].Page, "Let agents direct other panes") && !HasSwitch(_settingsTabs[SettingsTabs.Agents].Page, "Let agents direct other panes");
+            // SicTeams → Mode (December 16, 2026): a new install is Safe (Ask); Safe Auto turns on the vetted Auto-edit profiles and
+            // their switches follow; a switch turned by hand shows Custom; Safe (Ask) puts them back.
+            static IEnumerable<FrameworkElement> Logical(UIElement element) => element switch
+            {
+                Panel panel => panel.Children.OfType<FrameworkElement>().SelectMany(child => Logical(child).Prepend(child)),
+                Border { Child: FrameworkElement child } => Logical(child).Prepend(child),
+                _ => []
+            };
+            var teamsPage = _settingsTabs[SettingsTabs.Teams].Page;
+            var modeBox = Logical(teamsPage).OfType<ComboBox>().Single(box => box.Header as string == "Mode");
+            string ShownMode() => modeBox.SelectedItem is ComboBoxItem { Tag: string word } ? word : "";
+            ToggleSwitch ProfileSwitch(string id) => Logical(teamsPage).OfType<ToggleSwitch>().Single(toggle => toggle.Header as string == Sic.Core.Teams.TeamProfiles.Defaults().Single(profile => profile.Id == id).Label);
+            string SavedMode() => Sic.Core.Teams.TeamModes.Of(Sic.Core.Teams.TeamProfiles.Merge(SavedPreferences(() => new AppPreferences()).TeamProfiles));
+            void PickMode(string word) => modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == word);
+            var modes = new List<string> { "fresh " + ShownMode() };
+            PickMode(Sic.Core.Teams.TeamModes.SafeAuto);
+            modes.Add("auto " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-auto-edit").IsOn + ProfileSwitch("agy-auto").IsOn + ProfileSwitch("opencode-auto").IsOn);
+            ProfileSwitch("agy-auto").IsOn = false;
+            modes.Add("hand " + ShownMode() + " " + SavedMode());
+            PickMode(Sic.Core.Teams.TeamModes.SafeAsk);
+            modes.Add("ask " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-ask").IsOn + ProfileSwitch("claude-auto-edit").IsOn);
+            var modeExpected = new[] { "fresh safe-ask", "auto safe-auto safe-auto TrueTrueFalse", "hand custom custom", "ask safe-ask safe-ask TrueFalse" };
+            if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode did not follow the profiles: " + string.Join(", ", modes) + ".");
             // An agent's switch, as the card's toggle sets it: saved at once, and the card follows.
             bool? SavedSwitch(string id) => SavedPreferences(() => new AppPreferences()).Agents.Single(agent => agent.Id == id).Enabled;
             SetAgentEnabled("opencode", false);

@@ -6,8 +6,9 @@ using Sic.Core.Teams;
 namespace Sic.App;
 
 /// <summary>
-/// Settings → SicTeams, agent teams' own tab beside Agents since December 16, 2026: whether agents may direct panes and what a lead
-/// says before spawning, always in view; the team's voice (the user's name, the style, a sub-agent's opening line, the user's
+/// Settings → SicTeams, agent teams' own tab beside Agents since December 16, 2026: whether agents may direct panes, the mode
+/// (Safe (Ask) or Safe Auto, read from the profiles' switches and Custom when they match neither), and what a lead says before
+/// spawning, always in view; the team's voice (the user's name, the style, a sub-agent's opening line, the user's
 /// own instructions for leads and teammates, and a preview of the rules they make); then two cards folded by default, the
 /// profiles agents may start with the limits on them, and the Antigravity plugin with the notifications and the rules to copy.
 /// Each change is saved at once and reaches leads and sub-agents started after it: a lead asks SicTerm for its rules as it
@@ -27,6 +28,25 @@ internal sealed partial class MainWindow
         allow.Toggled += (_, _) => SetAllowAgentTeams(allow.IsOn);
         Explain(allow, "Claude Code, Codex and OpenCode panes started from now on get SicTerm's tools, and Antigravity panes with its plugin installed (Connectors & alerts). A pane directs sub-agents once the Direct switch in its header is on and the first one is allowed.");
         page.Children.Add(allow);
+
+        // The mode is read from the profiles' switches below, never saved, so a change made profile by profile shows as Custom.
+        var mode = new ComboBox { Header = "Mode", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var word in TeamModes.Presets) mode.Items.Add(new ComboBoxItem { Content = TeamModes.Label(word), Tag = word });
+        var custom = new ComboBoxItem { Content = TeamModes.Label(TeamModes.Custom), Tag = TeamModes.Custom, IsEnabled = false };
+        mode.Items.Add(custom);
+        var profileToggles = new Dictionary<string, ToggleSwitch>(StringComparer.Ordinal);
+        var syncing = false;
+        void ShowMode()
+        {
+            var now = TeamModes.Of(Profiles);
+            syncing = true;
+            mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now);
+            syncing = false;
+        }
+        var modeCaption = _theme.Caption("Safe (Ask): agents start only profiles that ask before each edit and command. Safe Auto also lets them start Claude Code · Auto-edit, Codex · Auto-edit and Antigravity · Auto. In both, each pane's first sub-agent is confirmed, folders stay bounded, and any other prompt waits for the user.");
+        modeCaption.TextWrapping = TextWrapping.Wrap; modeCaption.TextTrimming = TextTrimming.None;
+        page.Children.Add(mode);
+        page.Children.Add(modeCaption);
         var narration = TeamChoiceBox("Before spawning", TeamNarration.Choices, TeamNarration.Label, _preferences.TeamLeadNarration, word => { _preferences.TeamLeadNarration = word; SavePreferences(); });
         Explain(narration, "What a lead says, or asks, before it starts, follows up with or closes a sub-agent");
         page.Children.Add(narration);
@@ -67,10 +87,28 @@ internal sealed partial class MainWindow
         {
             var toggle = new ToggleSwitch { Header = profile.Label, OnContent = "Agents may start it", OffContent = "Manual only", IsOn = profile.AllowSpawn };
             var id = profile.Id;
-            toggle.Toggled += (_, _) => { SetProfileSpawn(id, toggle.IsOn); ProfilesSummary(); };
+            toggle.Toggled += (_, _) =>
+            {
+                if (syncing) return;
+                SetProfileSpawn(id, toggle.IsOn);
+                ProfilesSummary();
+                ShowMode();
+            };
             ToolTipService.SetToolTip(toggle, "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments));
+            profileToggles[id] = toggle;
             profiles.Children.Add(toggle);
         }
+        mode.SelectionChanged += (_, _) =>
+        {
+            if (syncing || mode.SelectedItem is not ComboBoxItem { Tag: string word } || word == TeamModes.Custom) return;
+            SetTeamMode(word);
+            syncing = true;
+            foreach (var profile in Profiles) if (profileToggles.TryGetValue(profile.Id, out var toggle)) toggle.IsOn = profile.AllowSpawn;
+            syncing = false;
+            ProfilesSummary();
+            ShowMode();
+        };
+        ShowMode();
         profiles.Children.Add(TeamLimitBox("Sub-agents running at once, per lead", "Finished sub-agents left open do not count", TeamLimits.MaxRunning, () => _preferences.TeamRunningLimit,
             value => { _preferences.TeamRunningLimit = TeamLimits.ClampRunning(value); ProfilesSummary(); }));
         profiles.Children.Add(TeamLimitBox("Sub-agents started per hour, per lead", "So a loop cannot spend a plan", TeamLimits.MaxHourly, () => _preferences.TeamHourlyLimit,
@@ -99,7 +137,7 @@ internal sealed partial class MainWindow
         ConnectorsSummary();
         page.Children.Add(connectorsCard);
 
-        _sicTeamsRefresh = () => { ProfilesSummary(); ConnectorsSummary(); };
+        _sicTeamsRefresh = () => { ProfilesSummary(); ConnectorsSummary(); ShowMode(); };
     }
 
     /// <summary>A drop list of <paramref name="words"/> by their labels, on <paramref name="current"/>; a choice is handed to <paramref name="chosen"/>.</summary>

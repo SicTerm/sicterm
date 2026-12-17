@@ -33,6 +33,8 @@ internal sealed class TabPaint
     /// <summary>The pane header's status dot while its agent runs or starts: the theme's success and warning made vivid against <see cref="Selected"/> (StateDots).</summary>
     internal SolidColorBrush HeaderSuccess { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush HeaderWarning { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The theme's danger made vivid against <see cref="Selected"/>: a sub-agent's Waiting on badge in the pane header.</summary>
+    internal SolidColorBrush HeaderDanger { get; } = new(Microsoft.UI.Colors.Transparent);
     /// <summary>
     /// The tab's fill in the drag look a reorder gives it, which the template would take from the Windows theme's solid
     /// background: near white under a light theme, beneath SIC light's white strip ink. The window sets it to a surface the
@@ -142,6 +144,7 @@ internal sealed partial class MainWindow
         paint.HeaderInk.Color = Theme.Readable(selected, _theme.TextSecondary.Color, paint.SelectedInk.Color);
         paint.HeaderInkMuted.Color = hex is null ? _theme.TextTertiary.Color : Theme.Readable(selected, _theme.TextTertiary.Color, paint.HeaderInk.Color);
         paint.HeaderSuccess.Color = Theme.Vivid(_theme.Success.Color, selected); paint.HeaderWarning.Color = Theme.Vivid(_theme.Warning.Color, selected);
+        paint.HeaderDanger.Color = Theme.Vivid(_theme.Danger.Color, selected);
         paint.CloseInk.Color = ReferenceEquals(_tabs.SelectedItem, host.Item) ? paint.SelectedInk.Color : paint.Ink.Color;
         // The drag look hides the selected fill's shape and lays this solid fill under the tab's own wash and ink: the selected
         // fill for the active tab and the strip for the others, which their wash then tints as it does on the strip.

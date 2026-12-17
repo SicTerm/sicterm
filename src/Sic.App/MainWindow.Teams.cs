@@ -673,7 +673,8 @@ internal sealed partial class MainWindow
     {
         if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is not { } team) { pane.ShowTeam(null); return; }
         if (team.Turns is { } turns)
-            pane.ShowTeam(new SessionPane.TeamBadges(false, false, team.Role, team.Profile?.PermissionMode, turns.Model ?? team.Profile?.Model, turns.Model is not null, turns.Control == ChildControl.User));
+            pane.ShowTeam(new SessionPane.TeamBadges(false, false, team.Role, team.Profile?.PermissionMode, turns.Model ?? team.Profile?.Model, turns.Model is not null, turns.Control == ChildControl.User,
+                turns.State == ChildState.Blocked ? TeamCommsLog.WaitingLabel(_preferences.TeamUserName) : null));
         else pane.ShowTeam(team.Equipped && _preferences.AllowAgentTeams ? new SessionPane.TeamBadges(true, team.DirectOn, null, null, null, false, null) : null);
     }
 
@@ -690,6 +691,13 @@ internal sealed partial class MainWindow
     private void SetProfileSpawn(string id, bool on)
     {
         _preferences.TeamProfiles = Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile).ToList();
+        SavePreferences();
+    }
+
+    /// <summary>Settings → SicTeams → Mode: a preset's profiles alone may be started by agents (<see cref="TeamModes"/>).</summary>
+    private void SetTeamMode(string mode)
+    {
+        _preferences.TeamProfiles = TeamModes.Apply(Profiles, mode);
         SavePreferences();
     }
 

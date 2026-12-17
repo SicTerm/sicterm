@@ -9,7 +9,7 @@ public sealed record TaskFile(string Path, string Nonce, string Pointer);
 /// <summary>
 /// The first message of a sub-agent is a file, and the agent is started with one line pointing at it, never with the task on
 /// its command line: the launch script is base64 in PowerShell's command line, so a long task would reach Windows' limit, and
-/// npm's .cmd shims split on newlines and ampersands. The line carries the task's nonce, so a conversation an agent names
+/// npm's .cmd shims split on newlines and ampersands. The line carries the task's nonce in the file's name, so a conversation an agent names
 /// itself (Codex, Antigravity) can be matched to the task that began it. The folder is one the agent can read: the data
 /// folder's own <c>tasks</c>, except for an agent whose sandbox cannot read the data folder (Codex), whose tasks go under
 /// %TEMP%, which Codex opens to its sandbox account itself (the December 15, 2026 probes).
@@ -27,7 +27,7 @@ public static class TaskFiles
         adapter.SandboxReadsDataFolder ? System.IO.Path.Combine(dataDirectory, "tasks") : System.IO.Path.Combine(tempDirectory, "SicTerm", "tasks");
 
     /// <summary>
-    /// Writes the task and returns it with the line that points at it. The nonce names the file and ends the pointer, where
+    /// Writes the task and returns it with the line that points at it. The nonce names the file, so it is in the pointer, where
     /// transcripts are matched by it, and is kept out of the text, so a sub-agent has no reason to repeat it.
     /// </summary>
     /// <param name="from">Who sends it, as the sub-agent should read it ("Claude Code (lead)").</param>
@@ -47,7 +47,7 @@ public static class TaskFiles
         if (voice is not null && !followUp) body.Append(Guidelines(voice, from)).Append("## Task\n\n");
         body.Append(TeamText.Clean(text)).Append('\n');
         File.WriteAllText(path, body.ToString(), new UTF8Encoding(false));
-        return new TaskFile(path, nonce, Pointer(path, nonce));
+        return new TaskFile(path, nonce, Pointer(path));
     }
 
     /// <summary>
@@ -77,8 +77,8 @@ public static class TaskFiles
     }
 
     /// <summary>The line that starts a sub-agent on a task file.</summary>
-    public static string Pointer(string path, string nonce) =>
-        "Read the task file " + TeamText.OneLine(path, 1024) + " and do what it says. Task " + nonce + ".";
+    public static string Pointer(string path) =>
+        "Read the task file " + TeamText.OneLine(path, 1024) + " and follow its instructions.";
 
     /// <summary>Deletes task files older than <paramref name="keep"/> (<see cref="Keep"/> by default); returns how many went. A file in use is left for next time.</summary>
     public static int Prune(string folder, DateTimeOffset now, TimeSpan? keep = null)

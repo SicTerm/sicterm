@@ -79,11 +79,13 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     private readonly MenuFlyoutItem _splitRight, _splitDown;
     private readonly Button _folderButton;
     private readonly StackPanel _actions;
-    // Agent teams (MainWindow.Teams.cs): a lead's Direct switch; a sub-agent's role, permission mode and model, and its Take over
-    // or Hand back. Collapsed on every other pane.
+    // Agent teams (MainWindow.Teams.cs): a lead's Direct switch; a sub-agent's Waiting on badge, role, permission mode and model,
+    // and its Take over or Hand back. Collapsed on every other pane.
     private readonly StackPanel _team = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly ToggleButton _direct;
-    private readonly Border _teamRole, _teamMode, _teamModel;
+    private readonly Border _teamWaiting, _teamRole, _teamMode, _teamModel;
+    /// <summary>Whether the model badge has something to say (RenderTeamModel); FitTeam decides whether there is room for it.</summary>
+    private bool _teamModelWanted;
     private readonly Button _teamControl;
     private readonly Grid _header;
     private readonly FindBar _find;
@@ -363,6 +365,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             ShowPaneMenu(header, args.TryGetPosition(header, out var point) ? point : null);
         };
         _titleArea.SizeChanged += (_, _) => FitPath();
+        header.SizeChanged += (_, change) => { if (change.NewSize.Width != change.PreviousSize.Width) FitTeam(); };
         _name.SizeChanged += (_, _) => FitPath();
         ToolTipService.SetToolTip(_path, descriptor.WorkingDirectory);
         SetColumn(_path, 1); _titleArea.Children.Add(_path);
@@ -405,13 +408,18 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _teamRole = Badge("The role its lead gave this sub-agent");
         _teamMode = Badge("The permission mode of the profile it started with");
         _teamModel = Badge("The model");
+        // A prompt only the user answers: the badge Team Comms shows on its card, in the theme's danger.
+        _teamWaiting = Badge("A prompt in this pane waits for the user; only the user answers it");
+        _teamWaiting.BorderBrush = chrome.HeaderDanger;
+        var waitingText = (TextBlock)_teamWaiting.Child;
+        waitingText.Foreground = chrome.SelectedInk; waitingText.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         _direct = new ToggleButton { Content = "Direct", FontSize = 10, Padding = new Thickness(6, 0, 6, 1), MinHeight = 18, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
         ToolTipService.SetToolTip(_direct, "Let this pane's agent start sub-agents beside it and direct them");
         _direct.Click += (_, _) => DirectToggled?.Invoke(this, _direct.IsChecked == true);
         _teamControl = Theme.TextButton("Take over", "Work with this sub-agent directly; its lead cannot send to it or close it until it is handed back");
         _teamControl.Padding = new Thickness(6, 0, 6, 1); _teamControl.MinHeight = 18; _teamControl.FontSize = 10;
         _teamControl.Click += (_, _) => TeamControlRequested?.Invoke(this);
-        _team.Children.Add(_teamRole); _team.Children.Add(_teamMode); _team.Children.Add(_teamModel); _team.Children.Add(_teamControl); _team.Children.Add(_direct);
+        _team.Children.Add(_teamWaiting); _team.Children.Add(_teamRole); _team.Children.Add(_teamMode); _team.Children.Add(_teamModel); _team.Children.Add(_teamControl); _team.Children.Add(_direct);
         status.Children.Add(_team);
         status.Children.Add(_context); status.Children.Add(_dot); status.Children.Add(_state);
         SetColumn(status, 3); header.Children.Add(status);
@@ -480,7 +488,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     }
 
     /// <summary>What the header shows of agent teams; null shows nothing (MainWindow.Teams.cs).</summary>
-    internal sealed record TeamBadges(bool DirectShown, bool DirectOn, string? Role, string? Mode, string? Model, bool ModelVerified, bool? UserHasControl);
+    /// <param name="Waiting">The Waiting on badge while a prompt in the pane waits for the user (TeamCommsLog.WaitingLabel); null otherwise.</param>
+    internal sealed record TeamBadges(bool DirectShown, bool DirectOn, string? Role, string? Mode, string? Model, bool ModelVerified, bool? UserHasControl, string? Waiting = null);
 
     /// <summary>The header's Direct switch was clicked: on or off.</summary>
     internal event Action<SessionPane, bool>? DirectToggled;
@@ -504,23 +513,69 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// <summary>Shows <paramref name="badges"/> in the header, or nothing of agent teams.</summary>
     internal void ShowTeam(TeamBadges? badges)
     {
-        static void Set(Border badge, string? text) { badge.Visibility = text is { Length: > 0 } ? Visibility.Visible : Visibility.Collapsed; ((TextBlock)badge.Child).Text = text ?? ""; }
         _team.Visibility = badges is null ? Visibility.Collapsed : Visibility.Visible;
         _teamBadges = badges;
+        if (badges is not null)
+        {
+            ((TextBlock)_teamWaiting.Child).Text = badges.Waiting ?? "";
+            ((TextBlock)_teamRole.Child).Text = badges.Role ?? "";
+            ((TextBlock)_teamMode.Child).Text = badges.Mode ?? "";
+            _direct.Visibility = badges.DirectShown ? Visibility.Visible : Visibility.Collapsed;
+            _direct.IsChecked = badges.DirectOn;
+            _teamControl.Visibility = badges.UserHasControl is null ? Visibility.Collapsed : Visibility.Visible;
+            // Short, so a narrow pane keeps it whole; that the user has control is the tooltip's, and Team Comms' line.
+            _teamControl.Content = badges.UserHasControl == true ? "Hand back" : "Take over";
+            ToolTipService.SetToolTip(_teamControl, badges.UserHasControl == true
+                ? "The user has control of this sub-agent, and its lead cannot send to it or close it. Hand back returns it to its lead."
+                : "Work with this sub-agent directly; its lead cannot send to it or close it until it is handed back");
+        }
         RenderTeamModel();
-        if (badges is null) return;
-        Set(_teamRole, badges.Role);
-        Set(_teamMode, badges.Mode);
-        _direct.Visibility = badges.DirectShown ? Visibility.Visible : Visibility.Collapsed;
-        _direct.IsChecked = badges.DirectOn;
-        _teamControl.Visibility = badges.UserHasControl is null ? Visibility.Collapsed : Visibility.Visible;
-        _teamControl.Content = badges.UserHasControl == true ? "You have control · Hand back" : "Take over";
+    }
+
+    /// <summary>The room the pane's name and folder keep in a narrow header while a sub-agent's badges give way (FitTeam).</summary>
+    private const double MinTitleRoom = 72;
+
+    /// <summary>
+    /// Shows a sub-agent's badges that have something to say, as many as the header has room for: in a narrow pane the mode goes
+    /// first, then the model, then the role, so Waiting on, Take over or Hand back and the pane's buttons stay whole beside a
+    /// name of at least <see cref="MinTitleRoom"/>. Run when the header's width or the badges change.
+    /// </summary>
+    private void FitTeam()
+    {
+        static Visibility Shown(Border badge) => ((TextBlock)badge.Child).Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _teamWaiting.Visibility = Shown(_teamWaiting);
+        _teamRole.Visibility = Shown(_teamRole);
+        _teamMode.Visibility = Shown(_teamMode);
+        _teamModel.Visibility = _teamModelWanted ? Visibility.Visible : Visibility.Collapsed;
+        if (_teamBadges is null || _header.ActualWidth <= 0) return;
+        var room = _header.ActualWidth - _header.Padding.Left - _header.Padding.Right;
+        double Needed()
+        {
+            var total = 0.0;
+            var columns = 0;
+            foreach (var child in _header.Children.OfType<FrameworkElement>())
+            {
+                if (child.Visibility != Visibility.Visible) continue;
+                columns++;
+                if (GetColumn(child) == 2) { total += MinTitleRoom; continue; }
+                child.Measure(new Windows.Foundation.Size(double.PositiveInfinity, _header.Height));
+                total += child.DesiredSize.Width;
+            }
+            return total + _header.ColumnSpacing * Math.Max(0, columns - 1);
+        }
+        foreach (var badge in new[] { _teamMode, _teamModel, _teamRole })
+        {
+            if (Needed() <= room) return;
+            badge.Visibility = Visibility.Collapsed;
+        }
     }
 
     /// <summary>The badges shown, for verification.</summary>
-    internal (bool Shown, bool DirectShown, bool DirectOn, string Role, string Model, string Control) TeamShown =>
+    internal (bool Shown, bool DirectShown, bool DirectOn, string Role, string Model, string Control, string Waiting) TeamShown =>
         (_team.Visibility == Visibility.Visible, _direct.Visibility == Visibility.Visible, _direct.IsChecked == true,
-         ((TextBlock)_teamRole.Child).Text, ((TextBlock)_teamModel.Child).Text, _teamControl.Visibility == Visibility.Visible ? _teamControl.Content as string ?? "" : "");
+         _teamRole.Visibility == Visibility.Visible ? ((TextBlock)_teamRole.Child).Text : "", _teamModel.Visibility == Visibility.Visible ? ((TextBlock)_teamModel.Child).Text : "",
+         _teamControl.Visibility == Visibility.Visible ? _teamControl.Content as string ?? "" : "",
+         _teamWaiting.Visibility == Visibility.Visible ? ((TextBlock)_teamWaiting.Child).Text : "");
 
     /// <summary>The name the pane goes by: its conversation's local name, its own, or its conversation's title (<see cref="TabLabels.PaneTitle"/>).</summary>
     internal string DisplayName => TabLabels.PaneTitle(Descriptor, _preferences.ConversationNames);
@@ -652,6 +707,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _contextModel.Foreground = chrome.HeaderInk;
         _contextVerified.Foreground = chrome.HeaderSuccess;
         foreach (var badge in new[] { _teamRole, _teamMode, _teamModel }) { badge.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)badge.Child).Foreground = chrome.HeaderInk; }
+        _teamWaiting.BorderBrush = chrome.HeaderDanger; ((TextBlock)_teamWaiting.Child).Foreground = chrome.SelectedInk;
         foreach (var button in _actions.Children.OfType<Button>()) if (button.Content is FontIcon icon) icon.Foreground = chrome.HeaderInk;
         RenderPin();
         // The dot's running and starting brushes are the tab's too, and the context meter's fill.
@@ -729,9 +785,10 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         var headerNamesIt = _context.Visibility == Visibility.Visible && _contextModel.Visibility == Visibility.Visible && _contextModel.Text.Length > 0;
         _contextVerified.Visibility = headerNamesIt && _teamBadges is { ModelVerified: true } ? Visibility.Visible : Visibility.Collapsed;
         var badge = headerNamesIt || model is null ? null : (_teamBadges!.ModelVerified ? "\u2713 " : "") + model;
-        _teamModel.Visibility = badge is null ? Visibility.Collapsed : Visibility.Visible;
+        _teamModelWanted = badge is not null;
         ((TextBlock)_teamModel.Child).Text = badge ?? "";
         ToolTipService.SetToolTip(_teamModel, _teamBadges is { ModelVerified: true } ? "The model the session reports it runs" : "The model the profile asks for; not yet reported by the session");
+        FitTeam();
     }
 
     /// <summary>Whether the window's keyboard focus is on this pane or inside it.</summary>

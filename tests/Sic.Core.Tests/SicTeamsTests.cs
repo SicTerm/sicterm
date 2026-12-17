@@ -107,7 +107,8 @@ public sealed class SicTeamsTests : IDisposable
         Assert.StartsWith("# Brief for SicTeams Builder\n\nFrom: Antigravity (lead)\nYour role: SicTeams Builder\n\n## Teammate guidelines\n", text);
         Assert.DoesNotContain("947bqg", text);
         Assert.DoesNotContain("SicTerm task", text);
-        Assert.EndsWith(" Task 947bqg.", task.Pointer);
+        Assert.EndsWith(" and follow its instructions.", task.Pointer);
+        Assert.DoesNotContain("Task 947bqg", task.Pointer);
         Assert.Contains("task-947bqg.md", task.Pointer);
         // The guidelines come right above the task.
         Assert.Contains("\n## Task\n\nBuild Pass A.\n", text);
@@ -154,6 +155,77 @@ public sealed class SicTeamsTests : IDisposable
         Assert.StartsWith("# Brief for a teammate\n", plain);
         Assert.DoesNotContain("Teammate guidelines", plain);
     }
+
+    // ---- TaskFiles.Pointer ----
+
+    [Fact]
+    public void Pointer_NamesTheFileOnly_WhoseNameCarriesTheNonce()
+    {
+        var path = Path.Combine(_folder, "task-sp47fg.md");
+        Assert.Equal("Read the task file " + path + " and follow its instructions.", TaskFiles.Pointer(path));
+        Assert.Contains("sp47fg", TaskFiles.Pointer(path));
+        Assert.DoesNotContain("Task sp47fg", TaskFiles.Pointer(path));
+        Assert.Equal("Read the task file C:\\a b\\task-x.md and follow its instructions.", TaskFiles.Pointer("C:\\a\nb\\task-x.md"));
+    }
+
+    // ---- Mode: Safe (Ask) and Safe Auto ----
+
+    [Fact]
+    public void Mode_TheDefaultsAreSafeAsk()
+    {
+        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Defaults()));
+        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Merge(null)));
+        Assert.Equal(["claude-ask", "codex-ask"], TeamProfiles.Defaults().Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
+    }
+
+    [Fact]
+    public void Mode_SafeAutoAddsTheVettedAutoEditProfilesAlone()
+    {
+        var auto = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.SafeAuto);
+        Assert.Equal(TeamModes.SafeAuto, TeamModes.Of(auto));
+        Assert.Equal(["claude-ask", "claude-auto-edit", "codex-ask", "codex-auto", "agy-auto"], auto.Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
+        Assert.All(auto.Where(profile => profile.Agent is "opencode" or "hermes"), profile => Assert.False(profile.AllowSpawn, profile.Id));
+        // Only the switches change: each profile's agent and options stay as they were.
+        Assert.Equal(TeamProfiles.Defaults().Select(profile => string.Join(' ', profile.Arguments)), auto.Select(profile => string.Join(' ', profile.Arguments)));
+        var ask = TeamModes.Apply(auto, TeamModes.SafeAsk);
+        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(ask));
+        Assert.Equal(["claude-ask", "codex-ask"], ask.Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
+    }
+
+    [Fact]
+    public void Mode_IsCustomWhenTheSwitchesMatchNeitherPreset_AndCustomChangesNothing()
+    {
+        var defaults = TeamProfiles.Defaults();
+        List<TeamProfile> With(string id, bool on, IEnumerable<TeamProfile>? from = null) =>
+            [.. (from ?? defaults).Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)];
+        // One switch turned by hand, either way.
+        Assert.Equal(TeamModes.Custom, TeamModes.Of(With("opencode-auto", true)));
+        Assert.Equal(TeamModes.Custom, TeamModes.Of(With("codex-ask", false)));
+        Assert.Equal(TeamModes.Custom, TeamModes.Of(With("agy-auto", false, TeamModes.Apply(defaults, TeamModes.SafeAuto))));
+        // A user's own profile turned on is not part of a preset; one left off does not count.
+        var mine = new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true);
+        Assert.Equal(TeamModes.Custom, TeamModes.Of([.. defaults, mine]));
+        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of([.. defaults, mine with { AllowSpawn = false }]));
+        // A preset's profile whose options were changed is no longer the vetted one.
+        Assert.Equal(TeamModes.Custom, TeamModes.Of(defaults.Select(profile => profile.Id == "claude-ask" ? profile with { Arguments = ["--permission-mode", "bypassPermissions"] } : profile)));
+        // A preset turns off the user's own profiles; Custom is only shown and leaves every switch as it is.
+        Assert.False(TeamModes.Apply([.. defaults, mine], TeamModes.SafeAsk).Single(profile => profile.Id == "fable").AllowSpawn);
+        var custom = With("opencode-auto", true);
+        Assert.Equal(custom.Select(profile => profile.AllowSpawn), TeamModes.Apply(custom, TeamModes.Custom).Select(profile => profile.AllowSpawn));
+        Assert.Equal(["Safe (Ask)", "Safe Auto", "Custom"], new[] { TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Custom }.Select(TeamModes.Label));
+        Assert.Equal([TeamModes.SafeAsk, TeamModes.SafeAuto], TeamModes.Presets);
+    }
+
+    // ---- Team Comms: the Waiting on badge ----
+
+    [Theory]
+    [InlineData("Chris", "Waiting on Chris")]
+    [InlineData("  Chris\nLuton ", "Waiting on Chris Luton")]
+    [InlineData(null, "Waiting on prompt")]
+    [InlineData("", "Waiting on prompt")]
+    [InlineData("  \t ", "Waiting on prompt")]
+    public void WaitingLabel_NamesTheUserFromSettings_ElseThePrompt(string? name, string expected) =>
+        Assert.Equal(expected, TeamCommsLog.WaitingLabel(name));
 
     // ---- Preferences ----
 

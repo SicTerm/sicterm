@@ -7,9 +7,10 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 namespace Sic.App;
 
 /// <summary>
-/// Settings → Agents → Hermes's own rows, first in its card's details (shown by the card's Details button): the interface its
-/// panes start (<see cref="HermesInterface"/>), Pet images with a help flyout, Open classic CLI for /pet, and lines on where the
-/// pet is drawn and what a new pane will show of it. Pet images was under Terminal until December 16, 2026; the setting behind it
+/// Settings → Agents → Hermes's own rows, first in its card's details (shown by the card's Details button), under a Hermes heading
+/// and above a rule and a Command & history heading for the fields every card has: the interface its panes start
+/// (<see cref="HermesInterface"/>), Pet images with a help flyout, Open classic CLI for /pet, and lines on where the pet is drawn
+/// and what a new pane will show of it. Pet images was under Terminal until December 16, 2026; the setting behind it
 /// is the same (<see cref="Sic.Core.State.AppPreferences.PetImages"/>).
 /// </summary>
 internal sealed partial class MainWindow
@@ -19,10 +20,12 @@ internal sealed partial class MainWindow
 
     private StackPanel BuildHermesOptions()
     {
-        // Inside the details, which give the card's spacing; a little room under it before the agent's own fields.
-        var options = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 4) };
+        // Inside the details, headed as Hermes's own and set apart by a rule from the command and history fields under it, which
+        // every agent's card has; the controls stretch to those fields' width, and the two lines about the pet sit together.
+        var options = new StackPanel { Spacing = 10 };
+        options.Children.Add(_theme.Eyebrow("Hermes"));
 
-        var choice = new ComboBox { Header = "Interface", MinWidth = 200 };
+        var choice = new ComboBox { Header = "Interface", MinWidth = 200, HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var id in HermesInterface.Choices) choice.Items.Add(new ComboBoxItem { Content = HermesInterface.Label(id), Tag = id });
         choice.SelectedItem = choice.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.HermesInterface);
         Explain(choice, "For new and resumed sessions, sub-agents included; open panes keep theirs. Hermes's setting is display.interface in its config.yaml.");
@@ -60,14 +63,18 @@ internal sealed partial class MainWindow
         classic.Click += async (_, _) => await OpenHermesClassicAsync();
         options.Children.Add(classic);
 
+        var lines = new StackPanel { Spacing = 3 };
         var caption = _theme.Caption(HermesInterface.PetCaption);
         caption.TextWrapping = TextWrapping.Wrap; caption.TextTrimming = TextTrimming.None;
-        options.Children.Add(caption);
-
+        lines.Children.Add(caption);
         _hermesPetLine = _theme.Caption("");
         _hermesPetLine.TextWrapping = TextWrapping.Wrap; _hermesPetLine.TextTrimming = TextTrimming.None;
-        options.Children.Add(_hermesPetLine);
+        lines.Children.Add(_hermesPetLine);
+        options.Children.Add(lines);
         RefreshHermesPetLine();
+
+        options.Children.Add(new Border { Height = 1, Background = _theme.Stroke, Margin = new Thickness(0, 4, 0, 2) });
+        options.Children.Add(_theme.Eyebrow("Command & history"));
         return options;
     }
 

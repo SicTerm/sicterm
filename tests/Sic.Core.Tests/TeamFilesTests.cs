@@ -35,7 +35,8 @@ public sealed class TeamFilesTests : IDisposable
         Assert.Contains("Review the plan.\nCite files.[201~", text);
         Assert.DoesNotContain('\u001b', text);
         Assert.DoesNotContain('\r', text);
-        Assert.Equal("Read the task file " + task.Path + " and do what it says. Task k3m9xa.", task.Pointer);
+        Assert.Equal("Read the task file " + task.Path + " and follow its instructions.", task.Pointer);
+        Assert.Equal(task.Pointer, TaskFiles.Pointer(task.Path));
         Assert.DoesNotContain('\n', task.Pointer);
     }
 
@@ -219,8 +220,10 @@ public sealed class TeamFilesTests : IDisposable
         var since = DateTimeOffset.Now - TimeSpan.FromMinutes(1);
         var day = Path.Combine(_folder, "sessions", since.LocalDateTime.ToString("yyyy"), since.LocalDateTime.ToString("MM"), since.LocalDateTime.ToString("dd"));
         Directory.CreateDirectory(day);
-        File.WriteAllText(Path.Combine(day, "rollout-a.jsonl"), "{\"payload\":{\"message\":\"Task aaaaaa.\"}}\n");
-        File.WriteAllText(Path.Combine(day, "rollout-b.jsonl"), "{\"payload\":{\"message\":\"Task bbbbbb.\"}}\n");
+        // The pointer as the rollout keeps it, JSON-escaped: the nonce is in the task file's name.
+        string Started(string nonce) => "{\"payload\":{\"message\":" + JsonSerializer.Serialize(TaskFiles.Pointer(Path.Combine(@"C:\Users\x\AppData\Local\Temp\SicTerm\tasks", "task-" + nonce + ".md"))) + "}}\n";
+        File.WriteAllText(Path.Combine(day, "rollout-a.jsonl"), Started("aaaaaa"));
+        File.WriteAllText(Path.Combine(day, "rollout-b.jsonl"), Started("bbbbbb"));
         Assert.EndsWith("rollout-b.jsonl", TranscriptTail.FindCodexRollout(_folder, "bbbbbb", since));
         Assert.Null(TranscriptTail.FindCodexRollout(_folder, "cccccc", since));
         Assert.Null(TranscriptTail.FindCodexRollout(_folder, "bbbbbb", DateTimeOffset.Now + TimeSpan.FromMinutes(5)));

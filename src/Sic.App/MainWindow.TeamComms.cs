@@ -291,8 +291,12 @@ internal sealed partial class MainWindow
         return card;
     }
 
-    /// <summary>A note about a sub-agent: its prompt, its control, its end; the newest of its kind with Go to pane while it still waits, and Hand back while the user still has it.</summary>
-    private Grid NoteCard(CommsEntry entry, bool latest)
+    /// <summary>
+    /// A note about a sub-agent: its prompt, its control, its end; the newest of its kind with Go to pane while it still waits, and
+    /// Hand back while the user still has it. A prompt still waiting is the user's to answer, not a word between agents, so its card
+    /// stands apart from theirs: tinted and edged in the theme's danger, under a Waiting on badge with the user's name.
+    /// </summary>
+    private FrameworkElement NoteCard(CommsEntry entry, bool latest)
     {
         var child = _paneTeams.GetValueOrDefault(entry.ChildId);
         var pane = PaneById(entry.ChildId);
@@ -315,7 +319,20 @@ internal sealed partial class MainWindow
         card.Children.Add(dot);
         var text = stillBlocked || stillUser ? _theme.BodyText(entry.Text, 12) : _theme.Caption(entry.Text);
         text.FontSize = 11.5; text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None;
-        Grid.SetColumn(text, 1); card.Children.Add(text);
+        if (stillBlocked)
+        {
+            var words = new StackPanel { Spacing = 3 };
+            var label = _theme.BodyText(TeamCommsLog.WaitingLabel(_preferences.TeamUserName), 11, 600);
+            label.TextTrimming = TextTrimming.CharacterEllipsis;
+            words.Children.Add(new Border
+            {
+                Child = label, Background = Tint(_theme.DangerDot, 0.2), BorderBrush = _theme.DangerDot, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 0, 5, 1), HorizontalAlignment = HorizontalAlignment.Left
+            });
+            words.Children.Add(text);
+            Grid.SetColumn(words, 1); card.Children.Add(words);
+        }
+        else { Grid.SetColumn(text, 1); card.Children.Add(text); }
         Button? action = null;
         if (stillBlocked)
         {
@@ -340,8 +357,16 @@ internal sealed partial class MainWindow
         var time = _theme.Tertiary(entry.At.ToLocalTime().ToString("HH:mm"));
         time.FontSize = 11; time.VerticalAlignment = VerticalAlignment.Top; time.Margin = new Thickness(0, 1, 0, 0);
         Grid.SetColumn(time, 3); card.Children.Add(time);
-        return card;
+        if (!stillBlocked) return card;
+        return new Border
+        {
+            Child = card, Background = Tint(_theme.DangerDot, 0.1), BorderBrush = Tint(_theme.DangerDot, 0.7), BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 2, 0, 2)
+        };
     }
+
+    /// <summary><paramref name="brush"/>'s color at <paramref name="opacity"/>, for a card's tint or edge.</summary>
+    private static Microsoft.UI.Xaml.Media.SolidColorBrush Tint(Microsoft.UI.Xaml.Media.SolidColorBrush brush, double opacity) => new(Theme.WithAlpha(brush.Color, opacity));
 
     /// <summary>
     /// A sub-agent waits on a prompt only the user answers: while SicTerm is not in front (another window active, minimized, in the

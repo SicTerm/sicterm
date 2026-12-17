@@ -165,6 +165,12 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
         _ => "a prompt"
     };
 
+    /// <summary>
+    /// The badge on a sub-agent whose prompt only the user answers, in Team Comms and in its pane header: "Waiting on Chris"
+    /// with Settings → SicTeams' name (<see cref="TeamVoice.Name"/>), else "Waiting on prompt".
+    /// </summary>
+    public static string WaitingLabel(string? userName) => "Waiting on " + (new TeamVoice(userName).Name ?? "prompt");
+
     private static string Bounded(string? text)
     {
         text ??= "";

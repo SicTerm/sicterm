@@ -28,9 +28,9 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
     /// <summary>
     /// Part of every fingerprint. Raise it when what an import writes for an unchanged source changes (a reader reads more, a title
     /// rule changes, the full-text limit moves), so that every source is read again once. 3: Codex's AGENTS.md preamble no longer
-    /// titles a conversation (October 24, 2026).
+    /// titles a conversation (October 24, 2026). 4: OpenCode 2.5's replies are read from session_part (December 16, 2026).
     /// </summary>
-    private const int ImportVersion = 3;
+    private const int ImportVersion = 4;
     /// <summary>
     /// Writes made durable this many conversations, or this long, apart: a long first import is not lost whole to a quit midway,
     /// and a write from elsewhere (a new session's row, say) waits at most this long for the import's transaction.

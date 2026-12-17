@@ -88,7 +88,8 @@ internal sealed partial class MainWindow
 
         var details = new StackPanel { Spacing = 8, Margin = new Thickness(0, 10, 4, 2), Visibility = Visibility.Collapsed };
         // Hermes's own rows first, a click away like the rest: its interface, Pet images and the classic CLI for /pet
-        // (MainWindow.HermesCard.cs). They apply at once; Save below covers the command and history fields alone.
+        // (MainWindow.HermesCard.cs), headed and ruled off from the fields below. They apply at once; Save below covers the
+        // command and history fields alone.
         if (id == "hermes") details.Children.Add(BuildHermesOptions());
         var where = _theme.MonoText(""); where.TextWrapping = TextWrapping.Wrap; where.TextTrimming = TextTrimming.None;
         details.Children.Add(where);

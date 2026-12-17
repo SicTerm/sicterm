@@ -124,7 +124,7 @@ public sealed class TeamOpenCodeHermesTests : IDisposable
             CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,type TEXT NOT NULL,seq INTEGER NOT NULL,time_created INTEGER NOT NULL,time_updated INTEGER NOT NULL,data TEXT NOT NULL);
             CREATE TABLE session_part(message_id TEXT NOT NULL,session_id TEXT NOT NULL,ordinal INTEGER NOT NULL,type TEXT NOT NULL,call_id TEXT,time_created INTEGER NOT NULL,time_updated INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(message_id,ordinal));
             INSERT INTO session_v2 VALUES('ses_a','', 'C:/Work','Greeting','{"id":"gpt-6.1-sol","providerID":"openai"}',1797450940810,1797450945153,1797450945153,'succeeded');
-            INSERT INTO session_message VALUES('msg_u1','ses_a','user',4,1797450940957,1797450940957,'{"time":{"created":1797450940957},"text":"Read the task file C:\\t\\task-1.md and do what it says. Task n1.","files":[],"agents":[]}');
+            INSERT INTO session_message VALUES('msg_u1','ses_a','user',4,1797450940957,1797450940957,'{"time":{"created":1797450940957},"text":"Read the task file C:\\t\\task-n1.md and follow its instructions.","files":[],"agents":[]}');
             INSERT INTO session_message VALUES('msg_a1','ses_a','assistant',5,1797450941006,1797450941006,'{"agent":"build","model":{"id":"gpt-6.1-sol","providerID":"openai","variant":"default"},"content":[],"finish":"tool-calls"}');
             INSERT INTO session_part VALUES('msg_a1','ses_a',0,'reasoning',NULL,0,0,'{"type":"reasoning","text":"PRIVATE"}');
             INSERT INTO session_part VALUES('msg_a1','ses_a',1,'tool','call_1',0,0,'{"type":"tool","name":"read","state":{"status":"completed"}}');
@@ -171,12 +171,12 @@ public sealed class TeamOpenCodeHermesTests : IDisposable
             INSERT INTO sessions VALUES('local-6205','local','cli','grok-4.7',1797451245.960263,NULL,'C:\Work','Reply with only hello');
             INSERT INTO sessions VALUES('local-older','local','cli','grok-4.7',1797440000.0,NULL,'C:\Work',NULL);
             INSERT INTO sessions VALUES('local-other','local','tui','grok-4.7',1797451246.5,NULL,'C:\Work',NULL);
-            INSERT INTO messages(session_id,role,content,timestamp,finish_reason,active) VALUES('local-6205','user','Read the task file C:\t\task-1.md and do what it says. Task n1.',1797451250.205976,NULL,1);
+            INSERT INTO messages(session_id,role,content,timestamp,finish_reason,active) VALUES('local-6205','user','Read the task file C:\t\task-n1.md and follow its instructions.',1797451250.205976,NULL,1);
             INSERT INTO messages(session_id,role,content,tool_calls,timestamp,finish_reason,active) VALUES('local-6205','assistant','','[{"id":"c1"}]',1797451252.0,'tool_calls',1);
             INSERT INTO messages(session_id,role,content,tool_name,timestamp,active) VALUES('local-6205','tool','file text','read_file',1797451253.0,1);
             INSERT INTO messages(session_id,role,content,timestamp,finish_reason,active) VALUES('local-6205','assistant','hello',1797451254.2503803,'stop',1);
-            INSERT INTO messages(session_id,role,content,timestamp,active) VALUES('local-older','user','Task n1. Before the launch',1797440001.0,1);
-            INSERT INTO messages(session_id,role,content,timestamp,active) VALUES('local-other','user','Task n2.',1797451247.0,1);
+            INSERT INTO messages(session_id,role,content,timestamp,active) VALUES('local-older','user','Read the task file C:\t\task-n1.md before the launch',1797440001.0,1);
+            INSERT INTO messages(session_id,role,content,timestamp,active) VALUES('local-other','user','Read the task file C:\t\task-n2.md and follow its instructions.',1797451247.0,1);
             """);
         return path;
     }

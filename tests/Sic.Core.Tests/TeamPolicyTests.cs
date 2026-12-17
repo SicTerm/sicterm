@@ -170,6 +170,10 @@ public sealed class TeamPolicyTests
         // OpenCode, with or without --auto, and Hermes's smart approvals pass actions without the user: Manual only until turned on.
         Assert.All(defaults.Where(profile => profile.Agent is "opencode" or "hermes"), profile => Assert.False(profile.AllowSpawn, profile.Id));
         Assert.Equal(["--auto"], defaults.Single(profile => profile.Id == "opencode-auto").Arguments);
+        // Claude Code's Auto-edit is acceptEdits (edits approved, commands asked), Manual only until turned on.
+        var autoEdit = defaults.Single(profile => profile.Id == "claude-auto-edit");
+        Assert.Equal(("claude", "Claude Code · Auto-edit", "Auto-edit", false), (autoEdit.Agent, autoEdit.Name, autoEdit.PermissionMode, autoEdit.AllowSpawn));
+        Assert.Equal(["--permission-mode", "acceptEdits"], autoEdit.Arguments);
         Assert.All(defaults, profile => Assert.True(AgentAdapters.Of(profile.Agent).CanBeChild, profile.Id));
     }
 
@@ -196,7 +200,7 @@ public sealed class TeamPolicyTests
     [Fact]
     public void Profiles_LabelNamesTheModeOnce()
     {
-        Assert.Equal(["Claude Code · Ask", "Codex · Ask", "Codex · Auto-edit", "Antigravity · Auto", "OpenCode · Default", "OpenCode · Auto", "Hermes · Smart approvals"],
+        Assert.Equal(["Claude Code · Ask", "Claude Code · Auto-edit", "Codex · Ask", "Codex · Auto-edit", "Antigravity · Auto", "OpenCode · Default", "OpenCode · Auto", "Hermes · Smart approvals"],
             TeamProfiles.Defaults().Select(profile => profile.Label));
         Assert.Equal("Fable reviewer · Ask · claude-fable-5-2", new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true).Label);
         Assert.Equal("Quiet", new TeamProfile("quiet", "Quiet", "claude", [], "", true).Label);
