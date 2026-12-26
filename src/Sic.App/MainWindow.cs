@@ -285,7 +285,7 @@ internal sealed partial class MainWindow : Window
                 if (_options.WslCheck is { } wslCheck) { await RunWslCheckAsync(wslCheck); return; }
                 if (_options.SmokeTest) CreateSmokeHistory();
                 // The browser that every terminal runs in is brought up now, so the first session does not wait for it.
-                TerminalView.WarmUp(Path.Combine(_options.DataDirectory, "WebView2"));
+                StartBrowser();
                 // The list from the catalog as it stands, at once; the refresh below brings it up to date and lists again
                 // (which leaves the rows alone when nothing changed). It used to wait for the refresh, which can take seconds
                 // when the day's transcripts have grown.
@@ -1382,7 +1382,11 @@ internal sealed partial class MainWindow : Window
     /// last one away.
     /// </summary>
     private void Notify(InfoBarSeverity severity, string title, string message, Microsoft.UI.Xaml.Controls.Primitives.ButtonBase? action = null)
-        => ShowNotice(severity, title, message, action, brief: false);
+    {
+        // An error for want of the WebView2 Runtime is that notice, with its download and Retry (MainWindow.WebViewRuntime.cs).
+        if (Sic.Core.Shell.WebViewRuntime.NoticeFor(message) is { } runtime) ShowRuntimeNotice(runtime);
+        else ShowNotice(severity, title, message, action, brief: false);
+    }
 
     /// <summary>
     /// Shows a brief notice: it slides up, holds a few seconds, and slides back down on its own. For a confirmation of

@@ -304,6 +304,7 @@ internal sealed partial class MainWindow
         StopPanelMotion();
         WatchSidebar(false);
         StopLimits();
+        EndRuntimeRetry();
         // A Remove from SicTerm answered just before the close finishes first, so the pins of what it deleted are not written back.
         await FinishRemovalAsync();
         // So does every drop a refresh committed: the panes and pinned layouts record it before the layout is written for the last time.

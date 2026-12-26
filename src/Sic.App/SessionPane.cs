@@ -3,6 +3,7 @@ using Sic.Core.Agents;
 using Sic.Core.Appearance;
 using Sic.Core.Limits;
 using Sic.Core.Sessions;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
@@ -354,6 +355,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     internal event Action<SessionPane>? ZoomRequested;
     /// <summary>The placeholder's Turn on, for an agent switched off in Settings: the agent's ID.</summary>
     internal event Action<string>? TurnOnAgentRequested;
+    /// <summary>The placeholder's download button, on a pane that did not start for want of the WebView2 Runtime.</summary>
+    internal event Action? RuntimeDownloadRequested;
 
     /// <summary>The placeholder's Start new session here (<see cref="FreshStart.Offered"/>).</summary>
     internal event Action<SessionPane>? StartNewHereRequested;
@@ -480,6 +483,14 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>Draws the placeholder again, as when an agent's switch changed; a running pane is left as it is.</summary>
     internal void RefreshPreview() { if (Terminal is null) ShowPreview(_previewed, PreviewWarning); }
+
+    /// <summary>The WebView2 Runtime is there now: a pane that did not start for want of it is a plain placeholder again, its button ready.</summary>
+    internal void ForgetRuntimeWarning()
+    {
+        if (Terminal is not null || !WebViewRuntime.Mentions(PreviewWarning)) return;
+        SetStatus(PaneStatus.Idle, "Not started");
+        ShowPreview(_previewed);
+    }
     internal event Action<SessionPane>? CloseRequested;
     internal event Action<string>? Shortcut;
 
@@ -1650,7 +1661,16 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         folder.Children.Add(folderText);
         page.Children.Add(folder);
 
-        if (warning is not null) page.Children.Add(Banner(_theme.Danger, "\uE7BA", warning));
+        if (warning is not null)
+        {
+            Button? download = null;
+            if (WebViewRuntime.Mentions(warning))
+            {
+                download = Theme.TextButton(WebViewRuntime.DownloadButton, WebViewRuntime.Page.AbsoluteUri);
+                download.Click += (_, _) => RuntimeDownloadRequested?.Invoke();
+            }
+            page.Children.Add(Banner(_theme.Danger, "\uE7BA", warning, trailing: download));
+        }
         if (HistoryMissing is { } missing && !again)
             page.Children.Add(Banner(_theme.Danger, "\uE7BA", missing.Replace(" No replacement conversation has been started.", "", StringComparison.Ordinal)
                 + " Start new session here begins a new conversation in this folder under a new ID, so the missing one is left alone should its history come back.", maxWidth: 760));

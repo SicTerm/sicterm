@@ -59,7 +59,7 @@ internal sealed class WelcomeView : Grid
         if (_closed) return;
         await _webView.EnsureCoreWebView2Async(environment);
         if (_closed) return;
-        var core = _webView.CoreWebView2;
+        var core = _webView.CoreWebView2 ?? throw new InvalidOperationException(Sic.Core.Shell.WebViewRuntime.BrowserFailed);
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsWebMessageEnabled = true;
         core.Settings.AreDefaultContextMenusEnabled = false;

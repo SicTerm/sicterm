@@ -378,15 +378,7 @@ internal sealed partial class MainWindow
         }
     }
 
-    private void OpenSetupPage(SetupItem item)
-    {
-        try { Process.Start(new ProcessStartInfo(item.Page.AbsoluteUri) { UseShellExecute = true }); }
-        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
-        {
-            Diagnostics.Log("setup page " + item.Page + ": " + exception.Message);
-            ShowError("The page did not open: " + item.Page.AbsoluteUri);
-        }
-    }
+    private void OpenSetupPage(SetupItem item) => OpenWebPage(item.Page);
 
     // ---- The install popup ----
 

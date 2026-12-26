@@ -44,6 +44,8 @@ internal sealed partial class MainWindow
     internal async Task ShowWelcomeAsync()
     {
         if (_welcomeFilm is not null || _closing) return;
+        // Not marked seen: it opens when Retry finds the runtime, or at the next launch.
+        if (TerminalView.RuntimeMissing) { _welcomeWaitsForRuntime = true; ShowRuntimeNotice(WebViewRuntimeNotice.Plain); return; }
         var replay = _preferences.WelcomeSeen == WelcomeVersion;
         if (!replay) { _preferences.WelcomeSeen = WelcomeVersion; SavePreferences(); }
         var view = _welcomeFilm = new WelcomeView(Path.Combine(_options.DataDirectory, "WebView2"), _theme.Base.Color);

@@ -3,6 +3,7 @@ using Sic.Core.Agents;
 using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
@@ -288,10 +289,11 @@ internal sealed partial class MainWindow
         pane.PinRequested += async source => await TogglePinPaneAsync(source);
         pane.PinAndCloseRequested += async source => { if (HostOf(source) is { } owner) await PinAndClosePaneAsync(owner, source); };
         pane.TurnOnAgentRequested += id => SetAgentEnabled(id, true);
+        pane.RuntimeDownloadRequested += () => OpenWebPage(WebViewRuntime.Page);
         pane.StartNewHereRequested += async source => await StartNewHereAsync(source);
         // The pane's tab is looked up at each event rather than kept from here: a pane moves to another tab when its tab is
         // dropped into one (MoveTabInto), and the tab it was made in is gone by then.
-        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); };
+        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); SettleRuntimeIfRunning(pane); };
         pane.Presence.Selected(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowInView, DateTimeOffset.UtcNow);
         pane.PresenceChanged += _ => { if (HostOf(pane) is { } owner) RefreshPresence(owner); };
         pane.SplitRequested += async (source, direction) => await SplitAsync(HostOf(source), source, direction);

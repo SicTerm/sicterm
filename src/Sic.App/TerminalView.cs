@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json;
 using Sic.Core.Appearance;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
@@ -278,30 +279,52 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// One browser environment per browser folder, shared by every terminal and made once: each view used to make its own,
     /// which found the runtime and opened the user data folder again for every pane. The first use also brings up the shared
     /// browser process, so <see cref="WarmUp"/> asks for it at launch, off the critical path, before any terminal needs it.
-    /// Used on the UI thread only. A creation that fails is forgotten, so the next terminal tries again rather than failing on the same error.
+    /// Used on the UI thread only. A creation that fails is not kept: the next terminal, or Retry, makes it again rather than failing on
+    /// the same error. A PC without the WebView2 Runtime fails with <see cref="WebViewRuntimeMissingException"/>.
     /// </summary>
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Task<CoreWebView2Environment>> Environments = new(StringComparer.OrdinalIgnoreCase);
 
-    internal static Task<CoreWebView2Environment> EnvironmentAsync(string browserDirectory) => Environments.GetOrAdd(browserDirectory, CreateEnvironmentAsync);
+    internal static Task<CoreWebView2Environment> EnvironmentAsync(string browserDirectory) =>
+        Made(browserDirectory) is { } made ? made
+        : RuntimeMissing ? Task.FromException<CoreWebView2Environment>(new WebViewRuntimeMissingException())
+        : Environments[browserDirectory] = CreateEnvironmentAsync(browserDirectory);
 
-    private static async Task<CoreWebView2Environment> CreateEnvironmentAsync(string browserDirectory)
+    /// <summary>The folder's environment, made or being made; null when there is none or its creation failed, at once or later.</summary>
+    private static Task<CoreWebView2Environment>? Made(string browserDirectory) =>
+        Environments.TryGetValue(browserDirectory, out var made) && !made.IsFaulted && !made.IsCanceled ? made : null;
+
+    /// <summary>Lets go of an environment still being made after its time ran out, so the next caller makes another rather than waiting on it too.</summary>
+    internal static void ForgetStalledEnvironment(string browserDirectory)
     {
-        try { return await CoreWebView2Environment.CreateWithOptionsAsync(null, browserDirectory, null); }
-        catch { Environments.TryRemove(browserDirectory, out _); throw; }
+        if (Made(browserDirectory) is { IsCompleted: false }) Environments.TryRemove(browserDirectory, out _);
     }
 
-    /// <summary>Starts the browser environment ahead of the first terminal; nothing waits for it, and a failure is the first terminal's to report.</summary>
-    internal static void WarmUp(string browserDirectory)
+    /// <summary>Whether this PC has no WebView2 Runtime, as the loader finds it now.</summary>
+    internal static bool RuntimeMissing => WebViewRuntime.IsMissing(CoreWebView2Environment.GetAvailableBrowserVersionString);
+
+    // Looked up only until the folder's environment is made: one made, or being made, has found the runtime.
+    private static bool LacksRuntime(string browserDirectory) => Made(browserDirectory) is null && RuntimeMissing;
+
+    private static async Task<CoreWebView2Environment> CreateEnvironmentAsync(string browserDirectory) =>
+        await CoreWebView2Environment.CreateWithOptionsAsync(null, browserDirectory, null);
+
+    /// <summary>
+    /// Starts the browser environment ahead of the first terminal; nothing waits for it, and a failure is the first terminal's to report.
+    /// False when this PC has no WebView2 Runtime to start, which the window says at once (MainWindow.WebViewRuntime.cs).
+    /// </summary>
+    internal static bool WarmUp(string browserDirectory)
     {
-        _ = EnvironmentAsync(browserDirectory).ContinueWith(task => Diagnostics.Log("browser warm-up: " + task.Exception?.GetBaseException().Message),
+        var environment = EnvironmentAsync(browserDirectory);
+        _ = environment.ContinueWith(task => Diagnostics.Log("browser warm-up: " + task.Exception?.GetBaseException().Message),
             CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        return environment.Exception?.GetBaseException() is not WebViewRuntimeMissingException;
     }
 
     private async Task InitializeAsync()
     {
         var environment = await EnvironmentAsync(_browserDirectory);
         await _webView.EnsureCoreWebView2Async(environment);
-        var core = _webView.CoreWebView2;
+        var core = _webView.CoreWebView2 ?? throw new InvalidOperationException(WebViewRuntime.BrowserFailed);
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsWebMessageEnabled = true;
         core.Settings.AreDefaultContextMenusEnabled = false;
@@ -476,7 +499,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// has timed out." unless the tab was shown in time. It now waits for the tab, without a limit. Disposing the view ends
     /// the wait with a cancellation, whichever part of it is under way, and so does <paramref name="cancellationToken"/>.
     /// </summary>
-    private async Task WaitForPageAsync(CancellationToken cancellationToken = default)
+    internal async Task WaitForPageAsync(CancellationToken cancellationToken = default)
     {
         await _loaded.Task.WaitAsync(cancellationToken);
         try { await Ready.WaitAsync(LoadBudget, cancellationToken); }
@@ -496,6 +519,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         Func<string?>? refusal = null)
     {
         if (request.Light != Light) throw new ArgumentException("The program would be told of another background than the terminal's.", nameof(request));
+        // Before anything runs: a terminal started headless needs no page yet, and its program would run where no page can ever show it.
+        if (LacksRuntime(_browserDirectory)) throw new WebViewRuntimeMissingException();
         if (headless is { } grid && !Ready.IsCompleted) { await StartHeadlessAsync(request, mayStart, grid, refusal); return; }
         // A page ready before its start was asked for was made elsewhere (TerminalViewPool's spare) and measured that place.
         var prewarmed = Ready.IsCompletedSuccessfully;
