@@ -345,6 +345,7 @@ internal sealed partial class MainWindow
             }
             if (prompt is not null && pane.Terminal is { } terminal)
             {
+                pane.Proof.Entered(Sic.Core.Terminals.DraftSubmit.Text, blocked: false, DateTimeOffset.UtcNow);
                 await terminal.WriteAsync(prompt);
                 await Task.Delay(Sic.Core.Agents.AgentExit.EnterPause);
                 await terminal.WriteAsync("\r");

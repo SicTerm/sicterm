@@ -1,7 +1,7 @@
 import xterm from '@xterm/xterm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectInput, trackPointer, verificationKeyCode, watchOwnColors } from './input.ts';
+import { connectInput, hasOwnScreen, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input.ts';
 
 test('Synthetic key codes distinguish the number row, keypad and arrows', () => {
   assert.equal(verificationKeyCode('1', 'Numpad1'), 97);
@@ -158,6 +158,47 @@ test('An answer about the colors is left to the host, unless it was typed, and n
   user();
   data(background);
   assert.deepEqual(messages, [...others, background]);
+});
+
+test('Text put in a prompt has no line break a program without bracketed pastes would take for Enter', async () => {
+  const terminal = new xterm.Terminal();
+  try {
+    const text = 'Second opinion:\r\rIt races.\r  Use a lock.\r\r';
+    assert.equal(terminal.modes.bracketedPasteMode, false);
+    assert.equal(unsentText(text, terminal.modes.bracketedPasteMode), 'Second opinion: It races. Use a lock.');
+    await new Promise(done => terminal.write('\x1b[?2004h', done));
+    assert.equal(terminal.modes.bracketedPasteMode, true);
+    // The blank line at its end is there for what is typed next, and goes in between the marks of the paste, where it is no Enter.
+    assert.equal(unsentText(text, terminal.modes.bracketedPasteMode), text);
+    const sent = [];
+    // A paste empties the box the page has for it.
+    terminal._core.textarea = {};
+    terminal.onData(data => sent.push(data));
+    connectInput(terminal, () => {})(unsentText(text, terminal.modes.bracketedPasteMode));
+    assert.deepEqual(sent, ['\x1b[200~' + text + '\x1b[201~']);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test('A tab in text put in a prompt is a space where the program would take it for a completion', () => {
+  assert.equal(unsentText('if a:\r\treturn\tb', false), 'if a: return b');
+  assert.equal(unsentText('a\tb', false), 'a b');
+  // No line break of any kind is left there, wherever it stands.
+  for (const text of ['a\r', 'a\r\r', 'a\n\n', 'a\r\n\t', '\r\ra', '\r\r']) assert.doesNotMatch(unsentText(text, false), /[\r\n]/);
+  assert.equal(unsentText('a\tb', true), 'a\tb');
+});
+
+test('A screen of the program\'s own is one that takes pastes, and is no proof of a prompt', async () => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true });
+  const after = async data => { await new Promise(done => terminal.write(data, done)); return hasOwnScreen(terminal); };
+  try {
+    assert.deepEqual([hasOwnScreen(terminal), await after('\x1b[?2004h'), await after('\x1b[?1049h')], [false, false, true]);
+    // The same on an empty screen as on a sign-in, so nothing is typed on its account alone.
+    assert.deepEqual([await after('Sign in to continue'), await after('\x1b[?2004l')], [true, false]);
+  } finally {
+    terminal.dispose();
+  }
 });
 
 test('The installed xterm distinguishes user input from identical cursor reply bytes', async () => {

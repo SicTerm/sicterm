@@ -51,7 +51,7 @@ internal sealed partial class MainWindow
     /// <summary>Whether a launch of <paramref name="definition"/> in <paramref name="pane"/> gets SicTerm's tools (<see cref="LeadArguments"/>).</summary>
     private bool EquipsLead(SessionPane pane, AgentDefinition definition)
     {
-        if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadId is not null || pane.Descriptor.Team is not null) return false;
+        if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadId is not null || pane.Descriptor is { Team: not null } or { Consult: not null }) return false;
         var adapter = AgentAdapters.Of(definition);
         return _preferences.AllowAgentTeams && _teamPipe is not null && File.Exists(CliPath) && adapter.CanLead
             && (adapter.LeadChannel != LeadChannel.Plugin || AgyPluginHere is AgyPluginState.Installed or AgyPluginState.Outdated);

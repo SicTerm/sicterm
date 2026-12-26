@@ -231,9 +231,16 @@ public sealed class TeamHost(IHostStreams hosts, HostTarget host, Func<Cancellat
         var (name, body, ask) = TaskFiles.Compose(from, role, text, nonce, voice, followUp, summary, rules);
         // The first pointer is on the agent's command line, which every user there can read: neither it nor the file's name says what the task is.
         if (!followUp) (name, ask) = (TaskFiles.FileName(role, null, nonce), "");
-        var written = (await AskAsync(new() { Brief = new(pane, name, body, linked) }, AnswerLimit, cancellationToken).ConfigureAwait(false)).Brief;
-        if (!BridgeProtocol.IsStatPath(written) || !written!.EndsWith("/" + HostWork.StateFolder + "/" + LinuxTaskFiles.PathOf(pane, name, linked), StringComparison.Ordinal)) throw Unexpected();
+        var written = await WriteFileAsync(pane, name, body, linked, cancellationToken).ConfigureAwait(false);
         return new(written, nonce, TaskFiles.Pointer(written, from, role, ask, followUp));
+    }
+
+    /// <summary>Writes a file as it is to stand in the pane's own folder there; its path, as the agent is given it.</summary>
+    /// <param name="linked">For Codex: the path goes through the pane's link (<see cref="LinuxTaskFiles.PathOf"/>).</param>
+    internal async Task<string> WriteFileAsync(string pane, string name, string body, bool linked, CancellationToken cancellationToken = default)
+    {
+        var written = (await AskAsync(new() { Brief = new(pane, name, body, linked) }, AnswerLimit, cancellationToken).ConfigureAwait(false)).Brief;
+        return BridgeProtocol.IsStatPath(written) && written!.EndsWith("/" + HostWork.StateFolder + "/" + LinuxTaskFiles.PathOf(pane, name, linked), StringComparison.Ordinal) ? written : throw Unexpected();
     }
 
     /// <summary>Removes the briefs of a pane that never ran. Of no matter when it cannot be: they go by their age.</summary>
@@ -420,7 +427,7 @@ public sealed class TeamHost(IHostStreams hosts, HostTarget host, Func<Cancellat
             return [.. (reply.Messages ?? []).Where(line => line is not null).Select(line => Local(line, times))];
         }
 
-        private static TranscriptMessage Local(TranscriptLine line, HostTimes times) => new(line.Role, line.Text, times.Here(line.At), HostText.Line(line.Model));
+        private static TranscriptMessage Local(TranscriptLine line, HostTimes times) => line.Message(times.Here(line.At), HostText.Line(line.Model));
 
         private static MarkedTurn? Local(MarkedTurn? turn, HostTimes times) => turn is null ? null : turn with { Model = HostText.Line(turn.Model), At = times.Here(turn.At), LaterAt = times.Here(turn.LaterAt), Failure = QuotaSignals.ClaudeError(turn.Failure) };
     }

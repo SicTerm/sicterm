@@ -169,6 +169,10 @@ internal sealed partial class MainWindow
             }
             if (!AgentOn(saved.AgentId)) throw new InvalidOperationException(AgentName(saved.AgentId) + " is off in Settings → Agents.");
             var definition = _preferences.Agents.Single(agent => agent.Id == saved.AgentId) with { HistoryDirectory = saved.HistoryDirectory };
+            // One asked for a second opinion starts with its safest options every time, or not at all (ConsultProfiles.Limited).
+            // The effort and model chosen for it go with every start too, resolved against the agent's own options before those are limited.
+            Sic.Core.Teams.SpawnEffort? chosen = null;
+            if (saved.Consult is { } consult) (chosen, definition) = (Sic.Core.Consult.ConsultProfiles.Chosen(definition, consult), Sic.Core.Consult.ConsultProfiles.Limited(definition));
             // The awaits above may have seen the pane's close decided: it is then in no layout any more, by which its record is checked.
             if (Leaving(pane) || CloseDecided(pane)) return false;
             // A sub-agent's pane is started with the limits of its first start, or not at all, whichever way its start was asked for. Before
@@ -176,7 +180,7 @@ internal sealed partial class MainWindow
             var team = TeamResumeOf(saved);
             // The user asked for this pane, which may start its distribution. The checks below are then the distribution's own answers.
             if (elsewhere) { connected = true; await ConnectWslPaneAsync(pane); }
-            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false); }
+            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false, chosen); }
             if (team is not null)
             {
                 await SettleLinkAsync(pane);
@@ -205,7 +209,7 @@ internal sealed partial class MainWindow
             }
 
             // A new session closed before its first message: nothing to resume, so it starts again (FreshStart).
-            if (id is null && FreshStart.Replaces(pane.Descriptor, null)) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: true); }
+            if (id is null && FreshStart.Replaces(pane.Descriptor, null)) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: true, chosen); }
             if (id is null) throw new InvalidOperationException("This tab is not linked to a saved conversation.");
             // The catalog as last read names the source, and the source names the session: no refresh is needed to resume
             // exactly. Only when that no longer holds is the history refreshed (a source that moved or appeared since) and
@@ -242,7 +246,7 @@ internal sealed partial class MainWindow
                 {
                     if (Leaving(pane) || CloseDecided(pane)) return false;
                     launching = true;
-                    return await StartAgainAsync(pane, definition, request, team, unsaved: true);
+                    return await StartAgainAsync(pane, definition, request, team, unsaved: true, chosen);
                 }
                 if (verdict != ResumeVerdict.Ready)
                 {
@@ -280,8 +284,8 @@ internal sealed partial class MainWindow
             try
             {
                 if (team is not null) await StartTeamPaneAsync(pane, team, id, launch => StartTerminalAsync(pane, launch, request, Refusal));
-                else if (elsewhere) await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request, Refusal), on => WslPlan(definition, on, pane, resumeId: id));
-                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), light: settings.Light), request, Refusal);
+                else if (elsewhere) await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request, Refusal), on => WslPlan(definition, on, pane, resumeId: id, effort: chosen));
+                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), effort: chosen, light: settings.Light), request, Refusal);
             }
             catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException refused)
             {
@@ -322,9 +326,10 @@ internal sealed partial class MainWindow
     private static InvalidDataException NotConnected(HostTarget host) => new(host.Name + " is not connected. Nothing was started; the pane keeps its session.");
 
     /// <summary>What an agent is started with in its distribution, in the pane's folder: a new session, or exactly the one <paramref name="resumeId"/> names.</summary>
-    private LinuxLaunchPlan WslPlan(AgentDefinition definition, SavedWslHost on, SessionPane pane, string? resumeId = null) =>
+    /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
+    private LinuxLaunchPlan WslPlan(AgentDefinition definition, SavedWslHost on, SessionPane pane, string? resumeId = null, Sic.Core.Teams.SpawnEffort? effort = null) =>
         LinuxLaunchPlan.Create(definition, on, pane.Descriptor.WorkingDirectory, resumeId, resumeId is null && AgentAdapters.Of(definition).AssignsSessionId ? pane.Descriptor.SessionId : null,
-            statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null);
+            effort: effort, statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null);
 
     /// <summary>A folder's key as <paramref name="host"/> writes the path; "" for none, or for a folder of another host.</summary>
     private static string FolderOn(HostTarget? host, string? key) => HostPath.TrySplit(key, out var on, out var path) && on == host ? path : "";
@@ -507,7 +512,7 @@ internal sealed partial class MainWindow
             await ClosePaneAsync(failed, pane);
             throw new InvalidOperationException("The new " + Theme.PaneAgentName(saved, _preferences.Agents) + " session did not start: " + exception.Message, exception);
         }
-        if (agentId != "shell") BindCreated(pane, definition!, launchedAt);
+        if (agentId != "shell") { BindCreated(pane, definition!, launchedAt); pane.Proof.BeganEmpty(); }
         return pane;
     }
 
@@ -515,14 +520,15 @@ internal sealed partial class MainWindow
     private string NewTitle(string agentId, string directory) => AgentName(agentId) + " · " + Paths.Leaf(directory);
 
     /// <summary>The launch of a new session under the pane's identity (<see cref="FreshStart.NewIdentity"/>).</summary>
-    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null)
+    /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
+    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null, Sic.Core.Teams.SpawnEffort? effort = null)
     {
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
         if (pane is not null) GiveCliPath(pane);
         var lead = pane is not null && EquipsLead(pane, definition);
         var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), light: settings.Light);
+            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), effort: effort, light: settings.Light);
     }
 
     /// <summary>Two lists of launch options as one; null when both are.</summary>
@@ -531,6 +537,8 @@ internal sealed partial class MainWindow
     /// <summary>Links a new Codex or Antigravity session to its saved conversation once the agent has written it.</summary>
     private void BindCreated(SessionPane pane, AgentDefinition definition, DateTimeOffset launchedAt)
     {
+        // A new conversation of the agent's own naming, whatever the pane was linked to before.
+        if (!AgentAdapters.Of(definition).AssignsSessionId) pane.Proof.NamesItsOwn();
         if (definition.Host is not null)
         {
             if (AgentAdapters.Of(definition).AssignsSessionId) return;
@@ -561,7 +569,8 @@ internal sealed partial class MainWindow
     /// </summary>
     /// <param name="team">For a sub-agent's pane, what it was limited to, which holds for its session begun again too; null for any other.</param>
     /// <param name="unsaved">The pane is an unsaved session resumed, which the status bar explains; otherwise Start new session here.</param>
-    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, TeamResume? team, bool unsaved)
+    /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
+    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, TeamResume? team, bool unsaved, Sic.Core.Teams.SpawnEffort? effort = null)
     {
         var saved = pane.Descriptor;
         // A pane whose conversation was removed from SicTerm starts nothing under its id; Start new session here gives it a new
@@ -587,7 +596,7 @@ internal sealed partial class MainWindow
             pane.UpdateIdentity(saved);
             SaveLayout();
         }
-        var launch = elsewhere || team is not null ? null : await NewSessionLaunchAsync(definition, saved, pane);
+        var launch = elsewhere || team is not null ? null : await NewSessionLaunchAsync(definition, saved, pane, effort);
         var launchedAt = DateTimeOffset.UtcNow;
         // Asked again on the worker right before the process is made: a removal recorded on the pane meanwhile calls it off.
         Task StartAsync(TerminalLaunchRequest ready)
@@ -598,7 +607,7 @@ internal sealed partial class MainWindow
         try
         {
             await (team is not null ? StartTeamPaneAsync(pane, team, null, StartAsync)
-                : launch is null ? StartInWslAsync(pane, StartAsync, on => WslPlan(definition, on, pane)) : StartAsync(launch));
+                : launch is null ? StartInWslAsync(pane, StartAsync, on => WslPlan(definition, on, pane, effort: effort)) : StartAsync(launch));
         }
         catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException { Message: ResumeSource.RemovedFromSicTermText }) { throw Refused(pane); }
         // Once it runs, whatever else came of the start.
@@ -607,6 +616,8 @@ internal sealed partial class MainWindow
             if (pane.IsRunning && ChildLink.BeganAgain(pane.Descriptor, launchedAt) is { Team: { } record } began && began != pane.Descriptor) { pane.UpdateIdentity(began); pane.KeepTeam(record); _ = _saveLayout.SaveNowAsync(); }
         }
         BindCreated(pane, definition, launchedAt);
+        // An unsaved session's transcript may be missing rather than not begun, and a sub-agent's is its lead's.
+        if (!unsaved && team is null) pane.Proof.BeganEmpty();
         SaveLayout();
         RefreshConversationRows();
         if (pane.IsRunning && unsaved) UpdateStatus(AgentName(saved.AgentId) + " resumed in " + Paths.Leaf(saved.WorkingDirectory) + " · no session history to restore");
@@ -660,7 +671,9 @@ internal sealed partial class MainWindow
                 var renewed = FreshStart.Renewed(saved, NewTitle(saved.AgentId, saved.WorkingDirectory), definition.HistoryDirectory, DateTimeOffset.UtcNow, definition.ToolId);
                 // The conversation it leaves is in Sessions still, and is a sub-agent's as one whose pane was closed.
                 KeepRecord(pane);
+                var consult = pane.Descriptor.Consult;
                 pane.UpdateIdentity(renewed);
+                if (consult is not null) EndConsult(pane, consult, another: true);
                 // Another conversation: the tasks and the rules given were the one's before it.
                 pane.KeepNotes(renewed.Tasks, null);
                 // The user's own session: the pane leaves the team it was a sub-agent of.
@@ -722,6 +735,7 @@ internal sealed partial class MainWindow
                 // Another pane linked to it while the rollouts were read: it is that pane's.
                 if (AllPanes.Any(item => item != pane && string.Equals(item.Descriptor.SessionId, created.SessionId, StringComparison.OrdinalIgnoreCase))) continue;
                 if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } linkedTeam) linkedTeam.LinkGuessed = guessed;
+                if (!guessed) pane.Proof.ProvedFromStart(created.SessionId);
                 pane.UpdateIdentity(pane.Descriptor with { SessionId = created.SessionId, HistoryDirectory = agent.HistoryDirectory });
                 _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Conversation.Bind(created.SessionId);
                 if (HostOf(pane) is { } host) { AdoptIdentity(host, pane, TabLabels.Key(agent.Id, created.SessionId)); RefreshTabStatus(host); PaintTab(host); }
@@ -779,6 +793,7 @@ internal sealed partial class MainWindow
                 // Another pane linked to it while the history was read: it is that pane's.
                 if (AllPanes.Any(item => item != pane && string.Equals(item.Descriptor.SessionId, chosen, StringComparison.OrdinalIgnoreCase))) continue;
                 if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } linkedTeam) linkedTeam.LinkGuessed = ours is null;
+                if (ours is not null) pane.Proof.ProvedFromStart(ours);
                 LinkCreated(pane, agent, chosen);
                 await RefreshHistoryAsync();
                 RefreshConversationRows();

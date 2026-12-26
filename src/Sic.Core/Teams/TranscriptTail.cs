@@ -9,6 +9,8 @@ namespace Sic.Core.Teams;
 public sealed record TranscriptMessage(string Role, string Text, DateTimeOffset? At, string? Model)
 {
     internal bool IsUserPrompt { get; init; } = Role == "user";
+    /// <summary>Read by a helper of an earlier SicTerm, which says none of what follows: whether it is the user's own request, or a last word, is not known.</summary>
+    internal bool Unmarked { get; init; }
     internal AgyPromptPosition? PromptPosition { get; init; }
     /// <summary>Dated as the user submitted it, whatever the agent was doing then.</summary>
     internal bool Submitted { get; init; }
@@ -72,6 +74,9 @@ public sealed record MarkedTurn(string? Reply = null, string? Model = null, Date
     public ChildStand? End { get; init; }
     /// <summary>What the turn failed on, by the agent's own record of its end (<see cref="TurnFailure"/>).</summary>
     public string? Failure { get; init; }
+    /// <summary>The user asked something after this request. Said by <see cref="TranscriptTail.ConsultReply"/> alone, and to nobody else.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool AskedSince { get; init; }
 }
 
 /// <summary>
@@ -231,8 +236,17 @@ public static class TranscriptTail
     }
 
     /// <summary>The records a reader is shown: the user's and the agent's, with words. The turn records the parse keeps for <see cref="MarkedReply"/> are left out.</summary>
-    private static IReadOnlyList<TranscriptMessage> Shown(IReadOnlyList<TranscriptMessage> records) =>
-        [.. records.Where(record => record.Role is "user" or "assistant" && record.Text.Length > 0)];
+    private static IReadOnlyList<TranscriptMessage> Shown(IReadOnlyList<TranscriptMessage> records)
+    {
+        var shown = new List<TranscriptMessage>();
+        foreach (var record in records)
+        {
+            if (record.Role is "user" or "assistant" && record.Text.Length > 0) shown.Add(record);
+            // The tool's call, or the cut-off, that is left out makes the words before it progress: that is said of them.
+            else if ((record.UsesTool || record.Aborts) && shown.Count > 0 && shown[^1] is { Role: "assistant", EndsTurn: false } before) shown[^1] = before with { UsesTool = true };
+        }
+        return shown;
+    }
 
     /// <summary>Every record of a transcript file's lines, oldest first, its turns' starts, ends and cut-offs included.</summary>
     private static List<TranscriptMessage> Parse(string tool, IEnumerable<string> lines) => Parse(tool, lines.Select(line => (line, (long?)null)));
@@ -296,6 +310,24 @@ public static class TranscriptTail
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>
+    /// <see cref="MarkedReply"/> for a second opinion, whose first turn may be long over when it is looked at: with every way the turn ended not well said of the turn itself,
+    /// OpenCode's stop at a limit and its interruption included, which a lead is told of by other means (<see cref="QuotaSignals.FromOpenCodeIdle"/>), and with
+    /// whether anything was asked since.
+    /// </summary>
+    public static MarkedTurn? ConsultReply(string tool, TranscriptSource source, string nonce)
+    {
+        var marker = nonce.Trim();
+        if (tool == "grok" || marker.Length == 0) return MarkedReply(tool, source, new(nonce));
+        try
+        {
+            if (MarkedRecords(tool, source, new(marker), marker, toEnd: false, outcomes: true) is not { } records || Answer(records, marker) is not { } answer) return null;
+            var asked = records.SkipWhile(record => record is not { Role: "user", IsUserPrompt: true } || !Requests(record.Text, marker)).Skip(1);
+            return answer with { AskedSince = asked.Any(record => record is { Role: "user", IsUserPrompt: true }) };
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
     /// <summary>A place in what was just read, with the stamp of the file it is in; null when that is not the file that was there before the read.</summary>
     private static ChildStand? Stamped(ChildStand? end, string tool, TranscriptSource source, long? before) =>
         end is null || Stamp(tool, source) != before || FileBacked(tool) && before is null ? null : end with { Stamp = before };
@@ -305,13 +337,14 @@ public static class TranscriptTail
     /// creation time, from its start: the marker alone tells the request there), a session's rows after it, page by page until the
     /// marked turn closes or, with <paramref name="toEnd"/>, to the session's end; Grok's turns from it. Null when what was read is incomplete.
     /// </summary>
-    private static IReadOnlyList<TranscriptMessage>? MarkedRecords(string tool, TranscriptSource source, TurnExpectation expect, string marker, bool toEnd, GrokSession? snapshot = null, bool noted = false, CancellationToken stop = default)
+    /// <param name="outcomes">For <see cref="ConsultReply"/>.</param>
+    private static IReadOnlyList<TranscriptMessage>? MarkedRecords(string tool, TranscriptSource source, TurnExpectation expect, string marker, bool toEnd, GrokSession? snapshot = null, bool noted = false, CancellationToken stop = default, bool outcomes = false)
     {
         var offset = expect.Stamp is { } stamp && Stamp(tool, source) != stamp ? 0 : expect.Baseline;
         return tool switch
         {
             "claude" or "codex" or "agy" => Parse(tool, RecordsFrom(source.Path, offset).Select(record => { stop.ThrowIfCancellationRequested(); return record; }), noted),
-            "opencode" when source.SessionId is { } session => Paged((skip, read) => OpenCode(source.Path, session, expect.Baseline, skip, read, noted), marker, toEnd),
+            "opencode" when source.SessionId is { } session => Paged((skip, read) => OpenCode(source.Path, session, expect.Baseline, skip, read, noted, outcomes), marker, toEnd),
             "grok" => GrokRecords(snapshot ?? GrokSnapshot(source), (int)Math.Clamp(expect.Baseline, 0, int.MaxValue)),
             _ => []
         };
@@ -1097,9 +1130,11 @@ public static class TranscriptTail
     /// With <paramref name="after"/>, the session's rows after that seq instead, oldest first, a page of <see cref="MarkedRows"/>
     /// from <paramref name="skip"/> on, with how many rows it read in <paramref name="read"/> (<see cref="MarkedReply"/>, <see cref="Paged"/>).
     /// Each user message begins a turn, and an <c>idle</c> row that says its work failed ends it (<see cref="QuotaSignals.OpenCodeFailure"/>).
+    /// With <paramref name="outcomes"/>, one that says it was stopped at a limit or interrupted does too.
+    /// Without <paramref name="after"/>, such a row is said of the turn's last words (<see cref="QuotaSignals.OpenCodeEnded"/>).
     /// </remarks>
     private static IReadOnlyList<TranscriptMessage> OpenCode(string database, string session, long? after = null, int skip = 0,
-        System.Runtime.CompilerServices.StrongBox<int>? read = null, bool noted = false) => Sqlite(database, connection =>
+        System.Runtime.CompilerServices.StrongBox<int>? read = null, bool noted = false, bool outcomes = false) => Sqlite(database, connection =>
     {
         // The newest rows, or the rows after a baseline: the same filter for the messages and for their parts.
         var which = after is null ? " ORDER BY seq DESC LIMIT $rows" : " AND seq>$after ORDER BY seq LIMIT $rows OFFSET $skip";
@@ -1121,7 +1156,21 @@ public static class TranscriptTail
                 if (!reader.IsDBNull(3)) rows.Add((reader.GetString(0), reader.GetString(1), reader.IsDBNull(2) ? 0 : reader.GetInt64(2), reader.GetString(3), reader.GetInt64(4)));
             }
         }
-        if (after is null) rows.Reverse();
+        if (after is null)
+        {
+            rows.Reverse();
+            // Beside the newest messages, not among them: they are as many as before.
+            if (rows.Count > 0)
+            {
+                using var query = connection.CreateCommand();
+                query.CommandText = "SELECT id,data,seq FROM session_message WHERE session_id=$id AND type='idle' AND seq>$first";
+                query.Parameters.AddWithValue("$id", session);
+                query.Parameters.AddWithValue("$first", rows[0].Seq);
+                using var reader = query.ExecuteReader();
+                while (reader.Read()) if (!reader.IsDBNull(1)) rows.Add((reader.GetString(0), "idle", 0, reader.GetString(1), reader.GetInt64(2)));
+                rows.Sort((one, other) => one.Seq.CompareTo(other.Seq));
+            }
+        }
         var parts = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         if (SqliteHistory.Columns(connection, "session_part").Contains("message_id"))
         {
@@ -1144,6 +1193,7 @@ public static class TranscriptTail
             }
         }
         var messages = new List<TranscriptMessage>();
+        var turn = 0;
         foreach (var (id, type, created, data, seq) in rows)
         {
             using var document = JsonDocument.Parse(data);
@@ -1152,11 +1202,18 @@ public static class TranscriptTail
             if (type == "user")
             {
                 if ((TranscriptReader.Text(root, "text") is { Length: > 0 } words ? words : noted ? Attached : null) is { } said) messages.Add(new("user", said, at, null) { StartsTurn = true, End = seq });
+                turn = messages.Count;
+                continue;
+            }
+            if (type == "idle" && after is null)
+            {
+                if (messages.Count > turn) messages[^1] = QuotaSignals.OpenCodeEnded(messages[^1], root);
                 continue;
             }
             if (type == "idle")
             {
                 if (QuotaSignals.OpenCodeFailure(root) is { } failure) messages.Add(new("turn", "", at, null) { EndsTurn = true, Failure = failure, End = seq });
+                else if (outcomes && QuotaSignals.OpenCodeEnded(new("turn", "", at, null) { End = seq }, root) is var ended && (ended.Aborts || ended.Failure is not null)) messages.Add(ended with { EndsTurn = !ended.Aborts });
                 continue;
             }
             var text = parts.TryGetValue(id, out var list) ? string.Join("\n", list) : TranscriptReader.ReadText(TranscriptReader.Property(root, "content"));
@@ -1309,7 +1366,8 @@ public static class TranscriptTail
         {
             if ((tool == "agy" ? AgyTranscript(home, session) : CodexRollout(home, session, known)) is not { } path || !File.Exists(path)) return default;
             var name = FirstBrief(tool, path) is { } brief ? Path.GetFileNameWithoutExtension(brief.Split('/', '\\')[^1]) : "";
-            return (true, name[(name.LastIndexOf('-') + 1)..] is var marker && SavedTeam.IsMarker(marker) ? marker : null);
+            // One that began with a second opinion's file is no lead's.
+            return (true, !name.StartsWith(Consult.ConsultPacket.FilePrefix, StringComparison.Ordinal) && name[(name.LastIndexOf('-') + 1)..] is var marker && SavedTeam.IsMarker(marker) ? marker : null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException) { return default; }
     }

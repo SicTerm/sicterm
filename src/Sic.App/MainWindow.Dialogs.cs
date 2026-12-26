@@ -694,6 +694,7 @@ internal sealed partial class MainWindow
             var (folder, home) = elsewhere is null ? (directory.Text, selected.HistoryDirectory) : (FolderThere(elsewhere)!, FolderOn(elsewhere, selected.HistoryDirectory));
             await RefuseLinkAsync(pane, pane.Descriptor with { SessionId = selected.SessionId, HistoryDirectory = home });
             var host = HostOf(pane) ?? throw new InvalidOperationException("The pane is no longer open.");
+            pane.Proof.Proved(selected.SessionId, DateTimeOffset.UtcNow);
             pane.UpdateIdentity(pane.Descriptor with { SessionId = selected.SessionId, Title = selected.Title, WorkingDirectory = folder, HistoryDirectory = home, Unsaved = false });
             if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } team)
             {

@@ -115,6 +115,7 @@ internal sealed partial class MainWindow
     {
         if (_closing || _paneTeams.GetValueOrDefault(childId) != child || PaneById(childId) is not { } pane || child.KnownSession is not null) return;
         child.KnownSession = session;
+        pane.Proof.ProvedFromStart(session);
         if (!string.Equals(pane.Descriptor.SessionId, session, StringComparison.OrdinalIgnoreCase))
         {
             if (!HeldFor(pane, session)) LinkInPlace(pane, session);

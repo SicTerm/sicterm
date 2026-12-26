@@ -323,6 +323,8 @@ internal sealed partial class MainWindow
         pane.ProgramCopied += NoteProgramCopy;
         // Agent teams (MainWindow.Teams.cs): a sub-agent's reports, typing, exit and header controls, a lead's Direct switch.
         WireTeam(pane);
+        // Second opinions (MainWindow.Consult.cs).
+        WireConsult(pane);
         pane.ProgramCopyRefused += (source, characters) => Notify(InfoBarSeverity.Warning, "Not copied",
             CopyingProgram(source) + " tried to copy " + Characters(characters) + ", over the 1 MB limit. Shift+drag selects the text for copying instead.");
         // The placeholder page, once: with the saved conversation when the pane has one, else the page for a shell or an unlinked pane.

@@ -47,6 +47,8 @@ public sealed record LinuxLaunchPlan(string AgentId, string ToolId, string Execu
         if (last is not null) arguments.AddRange(last);
         // The terminal's own are the pane's, set before the user's profile, which may know better.
         foreach (var name in (string[])["TERM", "COLORTERM", "TERM_PROGRAM"]) environment.Remove(name);
+        // With nothing of SicTerm's to say in OpenCode's layer, the one the user's profile there may set stays.
+        if (environment.TryGetValue(Teams.TeamLaunch.OpenCodeConfigVariable, out var layer) && layer is null) environment.Remove(Teams.TeamLaunch.OpenCodeConfigVariable);
         var history = HistoryVariable(agent, host.Home);
         if (history.Key.Length > 0) environment[history.Key] = history.Value;
         if (agent.ToolId == "grok") foreach (var (name, value) in GrokLaunch.Always) environment[name] = value;

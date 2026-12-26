@@ -28,10 +28,13 @@ public static class TabGroups
         return clean;
     }
 
-    /// <summary>The tab without its panes' team records: a group is pinned to be opened again at any time, and brings no team back. The tab itself when it has none.</summary>
-    public static SavedTab WithoutTeams(SavedTab tab) => tab.Panes.Any(pane => pane.Team is not null) ? tab with { Panes = [.. tab.Panes.Select(WithoutTeam)] } : tab;
+    /// <summary>
+    /// The tab without its panes' team records: a group is pinned to be opened again at any time, and brings no team back. A consulted agent's pane stays one, under its
+    /// limits, but answers nobody any more. The tab itself when it has none of either.
+    /// </summary>
+    public static SavedTab WithoutTeams(SavedTab tab) => tab.Panes.Any(pane => pane != WithoutTeam(pane)) ? tab with { Panes = [.. tab.Panes.Select(WithoutTeam)] } : tab;
 
-    private static SavedPane WithoutTeam(SavedPane pane) => pane.Team is null ? pane : pane with { Team = null };
+    private static SavedPane WithoutTeam(SavedPane pane) => pane is { Team: null, Consult: null } ? pane : pane with { Team = null, Consult = pane.Consult is null ? null : Consult.SavedConsult.Unknown };
 
     /// <summary>
     /// The open pane that has a sub-agent of the group, by the pane's id or by its conversation; null when none has. The group holds no team record,

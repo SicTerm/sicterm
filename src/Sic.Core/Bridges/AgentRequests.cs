@@ -80,7 +80,26 @@ public sealed record TranscriptRequest(string Operation, HistoryAgent Agent, str
     public const string Taken = "taken";
 }
 
-public sealed record TranscriptLine(string Role, string Text, DateTimeOffset? At = null, string? Model = null);
+/// <summary>What a transcript's record says of a message beside its words (<see cref="TranscriptMessage"/>).</summary>
+[Flags]
+public enum TranscriptMarks { None = 0, UserPrompt = 1, Submitted = 2, StartsTurn = 4, EndsTurn = 8, Aborts = 16, UsesTool = 32, Final = 64 }
+
+/// <param name="Marks">Null from a helper that does not know them: nothing is then taken for a request of the user's, or for a last word, on its account.</param>
+/// <param name="Failure">What the turn that ends here failed on.</param>
+public sealed record TranscriptLine(string Role, string Text, DateTimeOffset? At = null, string? Model = null, TranscriptMarks? Marks = null, string? Failure = null)
+{
+    internal static TranscriptLine Of(TranscriptMessage message, string text) => new(message.Role, text, message.At, message.Model,
+        (message.IsUserPrompt ? TranscriptMarks.UserPrompt : 0) | (message.Submitted ? TranscriptMarks.Submitted : 0) | (message.StartsTurn ? TranscriptMarks.StartsTurn : 0) | (message.EndsTurn ? TranscriptMarks.EndsTurn : 0)
+        | (message.Aborts ? TranscriptMarks.Aborts : 0) | (message.UsesTool ? TranscriptMarks.UsesTool : 0) | (message.Final ? TranscriptMarks.Final : 0), message.Failure);
+
+    /// <summary>The message as it was read there.</summary>
+    /// <param name="at">Its time by this PC's clock.</param>
+    internal TranscriptMessage Message(DateTimeOffset? at, string? model) => Marks is not { } marks ? new(Role, Text, at, model) { Unmarked = true } : new(Role, Text, at, model)
+    {
+        IsUserPrompt = marks.HasFlag(TranscriptMarks.UserPrompt), Submitted = marks.HasFlag(TranscriptMarks.Submitted), StartsTurn = marks.HasFlag(TranscriptMarks.StartsTurn), EndsTurn = marks.HasFlag(TranscriptMarks.EndsTurn),
+        Aborts = marks.HasFlag(TranscriptMarks.Aborts), UsesTool = marks.HasFlag(TranscriptMarks.UsesTool), Final = marks.HasFlag(TranscriptMarks.Final), Failure = QuotaSignals.ClaudeError(Failure)
+    };
+}
 
 /// <summary>The one line of its answer.</summary>
 /// <param name="Problem">It could not be read this time, and why; nothing else is said then.</param>
@@ -395,7 +414,7 @@ internal static class AgentRequests
             if (lines.Count == MostMessages || left <= 0) break;
             var text = message.Text.Length <= left ? message.Text : "…" + message.Text[^left..];
             left -= text.Length;
-            lines.Add(new(message.Role, text, message.At, message.Model));
+            lines.Add(TranscriptLine.Of(message, text));
         }
         lines.Reverse();
         return lines;

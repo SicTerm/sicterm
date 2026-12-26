@@ -1004,6 +1004,11 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         if (dropped.Length > 0) Dropped?.Invoke(dropped);
     }
 
+    /// <summary>Puts text in the program's prompt for the user to send: a program that does not take bracketed pastes gets it as one line, so no line break in it is an Enter.</summary>
+    /// <param name="onOwnScreen">Only while the program shows a screen of its own that takes pastes, which the page looks at in the same step.</param>
+    /// <returns>Whether it went in.</returns>
+    internal async Task<bool> InsertAsync(string text, bool onOwnScreen = false) => await ScriptAsync("window.sic.insert(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (onOwnScreen ? ", true)" : ")")) == "true";
+
     /// <summary>
     /// Types text as a paste. Every paste reaches the page through here, so the filter is applied here whoever calls: control
     /// characters out but the tab, each line break one Enter (<see cref="ClipboardText.ForPaste"/>), as Windows Terminal pastes.

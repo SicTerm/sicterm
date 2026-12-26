@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { connectInput, trackPointer, verificationKeyCode, watchOwnColors } from './input';
+import { connectInput, hasOwnScreen, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input';
 import { decodeBase64 } from './base64';
 
 type Bridge = {
@@ -39,6 +39,7 @@ declare global {
     sic: {
       input(data: string): void;
       paste(text: string, dropped?: boolean): void;
+      insert(text: string, onOwnScreen?: boolean): boolean;
       selection(): string;
       columnOf(text: string): number;
       rowOf(text: string): number;
@@ -730,6 +731,13 @@ window.sic = {
   input: data => terminal.input(data, true),
   // Every paste and drop, filtered by the host (TerminalView.PasteAsync); xterm adds the bracketed paste markers when the program asked for them.
   paste: pasteText,
+  // Text SicTerm puts in the program's prompt for the user to send (TerminalView.InsertAsync): it never presses Enter.
+  // With onOwnScreen it goes in only while the program shows its own screen, judged here in the same step.
+  insert: (text, onOwnScreen) => {
+    if (onOwnScreen && !hasOwnScreen(terminal)) return false;
+    pasteText(unsentText(text, terminal.modes.bracketedPasteMode));
+    return true;
+  },
   selection: () => terminal.getSelection(),
   clearSelection: () => terminal.clearSelection(),
   clear: () => terminal.clear(),

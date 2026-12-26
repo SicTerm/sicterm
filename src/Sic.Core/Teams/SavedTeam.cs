@@ -277,19 +277,21 @@ public sealed record SavedTeam(int Version, string PaneId, string LeadPaneId, Sa
     /// <summary>
     /// <paramref name="next"/>, the new state of a pane that is <paramref name="current"/> now, with the record as it is now. A state made from an
     /// older one brings back neither what the record said then nor a record the pane has lost; it can only take the record away. The lead's tasks and
-    /// the rules last given are always as they are now: only the pane's own notes change them (SessionPane.KeepNotes).
+    /// the rules last given are always as they are now: only the pane's own notes change them (SessionPane.KeepNotes). A consultation's record goes the team record's way.
     /// </summary>
     public static SavedPane Kept(SavedPane current, SavedPane next) =>
-        next with { Team = next.Team is null ? null : current.Team, Tasks = current.Tasks, Rules = current.Rules };
+        next with { Team = next.Team is null ? null : current.Team, Consult = next.Consult is null ? null : current.Consult, Tasks = current.Tasks, Rules = current.Rules };
 
     /// <summary>
     /// <see cref="Problem"/>, the same of a record made since the layout was read, and what only shows beside the pane: a record of another
-    /// pane, or a pane id that two panes have.
+    /// pane, a pane id that two panes have, or a consultation's record on the same pane.
     /// </summary>
     /// <param name="layout">All that is open, every workspace of it, the pane among it.</param>
     public static string? ProblemOf(SavedPane pane, WorkspaceLayout layout)
     {
         if (pane.Team is not { } team) return null;
+        // SicTerm makes no such pane. The sub-agent's limits could be wider than those a second opinion's pane says it has.
+        if (pane.Consult is not null) return "The pane is saved as a sub-agent's and as a second opinion's, so which limits it has is not certain.";
         if ((team.Problem ?? (team.Check() is { } wrong ? Damaged(wrong) : null)) is { } problem) return problem;
         if (team.PaneId != pane.Id) return Damaged("it is another pane's");
         // The current workspace's tabs are in a layout twice, so they are not counted from its own list.

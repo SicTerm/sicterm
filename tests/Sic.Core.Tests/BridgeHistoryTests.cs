@@ -786,6 +786,39 @@ public sealed class BridgeHistoryTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task TheMessages_KeepWhatTheirRecordsSayOfThem()
+    {
+        WriteClaude(One, "cobalt");
+        Refresh();
+        var entry = _catalog.Get("wclaude1:" + One)!;
+        var at = DateTimeOffset.UtcNow;
+        string Said(string id, object content) => JsonSerializer.Serialize(new { type = "assistant", sessionId = One, timestamp = at, message = new { id, role = "assistant", content = new[] { content } } });
+        File.AppendAllText(_far.File(PathOf(One)), Said("m8", new { type = "text", text = "Let me look" }) + "\n" + Said("m8", new { type = "tool_use", id = "t1", name = "Read", input = new { } }) + "\n");
+        var messages = (await Hosts.MessagesAsync(Claude, entry))!;
+        var here = TranscriptTail.Messages("claude", new TranscriptSource(_far.File(PathOf(One))));
+        Assert.Equal(("Let me look", true, false), (messages[^1].Text, messages[^1].UsesTool, messages[^1].Unmarked));
+        Assert.Contains(messages, message => message is { Role: "user", IsUserPrompt: true });
+        Assert.Equal(here.Select(Flags), messages.Select(Flags));
+        Assert.Null(Sic.Core.Consult.ConsultWatch.NewestOf(messages));
+
+        static (string, string, bool, bool, bool, bool, bool, bool, bool) Flags(TranscriptMessage one) =>
+            (one.Role, one.Text, one.IsUserPrompt, one.Submitted, one.StartsTurn, one.EndsTurn, one.Aborts, one.UsesTool, one.Final);
+    }
+
+    [Fact]
+    public void ALine_ComesBackAsTheMessageItWas_AndAnOlderHelpersSaysThatItIsNotKnown()
+    {
+        var message = new TranscriptMessage("assistant", "Half", null, "m") { Aborts = true, EndsTurn = true, UsesTool = true, Final = true, Failure = "rate_limit" };
+        var line = JsonSerializer.Deserialize<TranscriptLine>(JsonSerializer.Serialize(TranscriptLine.Of(message, message.Text)))!;
+        Assert.Equal(message, line.Message(null, "m"));
+        var notice = new TranscriptMessage("user", "A task ended", null, null) { IsUserPrompt = false };
+        Assert.Equal(notice, TranscriptLine.Of(notice, notice.Text).Message(null, null));
+        var older = JsonSerializer.Deserialize<TranscriptLine>("{\"Role\":\"user\",\"Text\":\"Go\"}")!.Message(null, null);
+        Assert.True(older.Unmarked);
+        Assert.False(Sic.Core.Consult.ConsultPacket.Counts(older));
+    }
+
+    [Fact]
     public async Task ASessionAnAgentNamedItself_IsFoundByFolder_AndNoAnswerIsNotAllOfThem()
     {
         var codex = Claude with { Id = "wcodex1", Tool = "codex", HistoryDirectory = "/home/me/.codex" };

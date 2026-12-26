@@ -54,7 +54,7 @@ internal sealed class PaneStartedException(StartRequest holder, bool running, in
 /// close buttons), an optional find bar, and either a live terminal or a saved-conversation placeholder. The name is the
 /// pane's own (<see cref="TabLabels.PaneTitle"/>) and is renamed in place, like a tab's.
 /// </summary>
-internal sealed class SessionPane : Grid, IAsyncDisposable
+internal sealed partial class SessionPane : Grid, IAsyncDisposable
 {
     private readonly string _browserDirectory;
     private readonly AppPreferences _preferences;
@@ -415,6 +415,9 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
     /// <summary>Replaces what is saved of the pane's sub-agent. The caller saves the layout.</summary>
     internal void KeepTeam(SavedTeam team) => Descriptor = Descriptor with { Team = team };
 
+    /// <summary>Replaces the record of the second opinion the pane was asked for. The caller saves the layout.</summary>
+    internal void KeepConsult(Sic.Core.Consult.SavedConsult consult) => Descriptor = Descriptor with { Consult = consult };
+
     /// <summary>Replaces the notes saved with the pane: its lead's tasks, and the rules its agent was last given. The caller saves the layout.</summary>
     internal void KeepNotes(LeadTaskList? tasks, SavedRules? rules) => Descriptor = Descriptor with { Tasks = tasks, Rules = rules };
 
@@ -670,7 +673,10 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _teamControl.Click += (_, _) => RequestTeamControl(takeOver: _teamBadges?.UserHasControl == false);
         _teamControl.Visibility = _direct.Visibility = Visibility.Collapsed;
         _alert = new FontIcon { Glyph = "\uE7BA", FontFamily = Theme.Icons, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-        foreach (var part in new UIElement[] { _teamWaiting, _alert, _teamState, _teamRole, _teamMode, _teamModel, _teamControl, _leadChip, _direct, _context, _status, _state }) status.Children.Add(part);
+        // An agent asked for a second opinion says so, and what it is held to (SessionPane.Consult.cs).
+        _consultRole = Badge("This agent was asked for a second opinion");
+        _consultMode = Badge("");
+        foreach (var part in new UIElement[] { _teamWaiting, _alert, _teamState, _teamRole, _teamMode, _consultRole, _consultMode, _teamModel, _teamControl, _leadChip, _direct, _context, _status, _state }) status.Children.Add(part);
         SetColumn(status, 2); header.Children.Add(status);
         _linkButton = Theme.TextButton("Link", "Associate this pane with an exact saved conversation");
         _linkButton.Padding = new Thickness(6, 0, 6, 1); _linkButton.MinHeight = 20; _linkButton.Sized(11);
@@ -702,7 +708,11 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _splitButton.Flyout = splits;
         var close = _theme.IconButton("", "Close pane", 22, 10, chrome.HeaderInk);
         close.Click += (_, _) => CloseRequested?.Invoke(this);
-        tools.Children.Add(_folderButton); tools.Children.Add(find); tools.Children.Add(_splitButton);
+        _consultButton = _theme.IconButton(ConsultGlyph, "Consult another agent", 22, 11, chrome.HeaderInk);
+        AutomationProperties.SetName(_consultButton, "Consult another agent");
+        _consultButton.Visibility = Visibility.Collapsed;
+        _consultButton.Click += (_, _) => ConsultRequested?.Invoke(this, _consultButton);
+        tools.Children.Add(_folderButton); tools.Children.Add(find); tools.Children.Add(_splitButton); tools.Children.Add(_consultButton);
         _menuButton = _theme.IconButton("\uE712", "More", 22, 11, chrome.HeaderInk);
         AutomationProperties.SetName(_menuButton, "More pane actions");
         _menuButton.Visibility = Visibility.Collapsed;
@@ -939,11 +949,11 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             Fixed = _header.Padding.Left + _header.Padding.Right + 3 * _header.ColumnSpacing + _tileHost.ActualWidth + (_mark.Text.Length > 0 ? PartWidth(_mark, _mark.Text) + 6 : 0) + marks + 22 + 2,
             Gap = HeaderGap,
             Title = Math.Min(Of(_name, _name.Text), TitleMost * TextSizes.Scale),
-            Tools = _tools.Children.Count * 24 - 2, Menu = 22,
+            Tools = _tools.Children.Count(button => button.Visibility == Visibility.Visible) * 24 - 2, Menu = 22,
             State = Of(_state, state), StateUrgent = StatusMarks.Wanted(_status.Shown) || Status == PaneStatus.Failed || error,
             Alert = error || teamState.Length > 0 && control.Length == 0 ? PartWidth(_alert, "alert") : 0,
-            Model = model, Mode = Badge(_teamMode), Context = _contextWanted && _contextMeterWanted ? ContextMeterWidth + ContextGap + PartWidth(_contextText, _contextText.Text + _contextText.FontWeight.Weight) : 0,
-            Host = _hostBadge is { } on ? Badge(on) + 2 : 0, Role = Badge(_teamRole), TeamState = Of(_teamState, teamState), Waiting = Of(_teamWaiting, Words(_teamWaiting)),
+            Model = model, Mode = Badge(_teamMode) + Badge(_consultMode), Context = _contextWanted && _contextMeterWanted ? ContextMeterWidth + ContextGap + PartWidth(_contextText, _contextText.Text + _contextText.FontWeight.Weight) : 0,
+            Host = _hostBadge is { } on ? Badge(on) + 2 : 0, Role = Badge(_teamRole) + Badge(_consultRole), TeamState = Of(_teamState, teamState), Waiting = Of(_teamWaiting, Words(_teamWaiting)),
             Control = control.Length > 0 ? PartWidth(_teamControlText, control) + PillEdges : 0, ControlShort = control.Length > 0 ? PartWidth(_teamControlIcon, _teamControlIcon.Glyph) + PillShortEdges : 0,
             Chip = _leadWanted ? chipWords + (pips > 0 ? ContextGap + pips * (_theme.Sizes.PipSlot + PipGap) - PipGap : 0) + (_leadMore ? PartWidth(_leadChipMore, _leadChipMore.Text) + ContextGap : 0) : 0, ChipShort = chipWords,
             Direct = directIcons > 0 ? directIcons + PartWidth(_directLabel, _directLabel.Text) + HeaderGap + PillEdges : 0, DirectShort = directIcons > 0 ? directIcons + PillShortEdges : 0,
@@ -962,7 +972,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _cutWords = urgent.Where(part => part.Words.Length > 0 && !part.Whole).Select(part => part.Words).ToList();
         Set(_alert, shown.Alert);
         PaintAlert(error);
-        Set(_teamRole, shown.Role && parts.Role > 0); Set(_teamMode, shown.Mode && parts.Mode > 0); Set(_teamModel, shown.Model && _teamModelWanted && parts.Model > 0);
+        Set(_teamRole, shown.Role && Words(_teamRole).Length > 0); Set(_teamMode, shown.Mode && Words(_teamMode).Length > 0);
+        Set(_consultRole, shown.Role && Words(_consultRole).Length > 0); Set(_consultMode, shown.Mode && Words(_consultMode).Length > 0); Set(_teamModel, shown.Model && _teamModelWanted && parts.Model > 0);
         var modelShown = _contextWanted && _contextModelWanted && shown.Model;
         var meterShown = _contextWanted && _contextMeterWanted && shown.Context;
         Set(_contextModel, modelShown); Set(_contextVerified, modelShown && _contextVerifiedWanted); Room(_contextModel, ModelMost * TextSizes.Scale);
@@ -1356,7 +1367,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _contextText.Foreground = chrome.HeaderInkMuted;
         _contextModel.Foreground = chrome.HeaderInk;
         _contextVerified.Foreground = chrome.HeaderSuccess;
-        foreach (var badge in new[] { _teamRole, _teamMode, _teamModel }) { badge.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)badge.Child).Foreground = chrome.HeaderInk; }
+        foreach (var badge in new[] { _teamRole, _teamMode, _teamModel, _consultRole, _consultMode }) { badge.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)badge.Child).Foreground = chrome.HeaderInk; }
         if (_hostBadge is { } on) { on.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)on.Child).Foreground = chrome.HeaderInk; }
         _teamWaiting.BorderBrush = chrome.HeaderDanger; ((TextBlock)_teamWaiting.Child).Foreground = chrome.SelectedInk;
         RenderTeamChrome();
@@ -1837,6 +1848,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         _launchedTool = request.Tool;
         var tool = request.Tool ?? AgentTool;
         AgentProcess = null;
+        Proof.Began(tool, Descriptor.SessionId, DateTimeOffset.UtcNow);
         // A Claude Code or Antigravity pane's ID reaches the status line helper, so a reading names the pane it came from
         // (PaneOrigin); any other pane takes the variable away, should SicTerm itself have been started from a pane.
         // A pane given SicTerm's team tools gets its ID whatever its agent, with the pipe and its token (MainWindow.Teams.cs).
@@ -1879,6 +1891,8 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
             view.Input += input =>
             {
                 if (!ReferenceEquals(Terminal, view)) return;
+                // Before the agent has it, so that nothing it writes on its account is earlier.
+                var at = DateTimeOffset.UtcNow;
                 if (input.CountsForPresence)
                 {
                     Presence.Input(DateTimeOffset.UtcNow);
@@ -1888,7 +1902,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
                 RecordUserInput(input);
                 // Clicks, the wheel and mouse reports never touch the line; Escape and navigation keys are passed over by DraftLine.
                 var submitted = submissions.Feed(input);
-                if (input.IsUserInput && input.Enter) UserEntered?.Invoke(this, submitted);
+                if (input.IsUserInput && input.Enter) { Proof.Entered(submitted, Presence.Reported == ProgramState.Blocked, at, submissions.EnteredFrom); UserEntered?.Invoke(this, submitted); }
             };
             // A terminal taken away after a failed start still reports its own closing; the pane has moved on.
             view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); ProcessExited?.Invoke(this); };
@@ -2310,6 +2324,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         menu.Items.Add(right); menu.Items.Add(down); menu.Items.Add(KeepEvenItem());
         AddItem(menu, IsZoomed ? "Zoom out" : "Zoom pane", IsZoomed ? "" : "", true, () => { ZoomRequested?.Invoke(this); return Task.CompletedTask; }, "Ctrl+Shift+Z");
         AddItem(menu, "Move pane to new tab", "", CanMoveOut, () => { MoveOutRequested?.Invoke(this); return Task.CompletedTask; });
+        if (CanConsult) AddItem(menu, "Consult another agent…", ConsultGlyph, true, () => { ConsultRequested?.Invoke(this, _tools.Visibility == Visibility.Visible ? _consultButton : _menuButton); return Task.CompletedTask; });
         ExtendingMenu?.Invoke(this, menu);
         if (!AgentOff) AddItem(menu, "New " + AgentName + " session in this folder", "", true, () => { DuplicateRequested?.Invoke(this); return Task.CompletedTask; });
         var pinnable = CanPin;
@@ -2472,6 +2487,7 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         Status = status; _state.Text = text;
         // What it says is of a shell that runs.
         if (status != PaneStatus.Running) ShowHostNotice(null, null);
+        RefreshConsultButton();
         RefreshStatusMark();
         StatusChanged?.Invoke();
     }

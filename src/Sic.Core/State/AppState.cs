@@ -45,6 +45,10 @@ public sealed record SavedPane(string Id, string AgentId, string Title, string W
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Teams.PaneNoteConverter<Teams.SavedRules>))]
     public Teams.SavedRules? Rules { get; init; }
 
+    /// <summary>Set for the pane of an agent asked for a second opinion, which is started with its safest options while it has this; null, and not written, for any other.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Consult.SavedConsult.Converter))]
+    public Consult.SavedConsult? Consult { get; init; }
+
     /// <summary><see cref="Host"/>, this PC's Windows said outright.</summary>
     [JsonIgnore] public HostTarget RunsOn => Host ?? HostTarget.Local;
 
@@ -501,6 +505,11 @@ public sealed class AppPreferences : IJsonStateMigration
     /// sub-agent on it are refused (<see cref="Teams.TeamBudget"/>). None set, every plan off, by default; cleaned on load.
     /// </summary>
     public Dictionary<string, int> TeamBudgets { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>The agent last asked for a second opinion, per host (<see cref="HostTarget"/> as written): it is offered first there (<see cref="Consult.ConsultProfiles.Offered"/>).</summary>
+    public Dictionary<string, string> ConsultLast { get; set => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
+    /// <summary>The effort last picked for a second opinion (<see cref="Teams.SpawnEffort.Levels"/>); null, and not written, for the agent's default, which any other word becomes.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Consult.SavedConsult.WordConverter))]
+    public string? ConsultEffort { get; set => field = value is not null && Teams.SpawnEffort.Levels.Contains(value) ? value : null; }
     /// <summary>
     /// An emoji per folder, keyed as <see cref="State.PinnedFolders"/> keys a folder and shown, for a folder in <see cref="Folders"/>,
     /// on its rows and on its workspace's indicator at the head of the tab strip; cleaned by <see cref="FolderMarks.Clean"/> on load,

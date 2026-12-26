@@ -112,6 +112,8 @@ internal sealed partial class MainWindow
         // A session may be named before there is any number of it, as after /clear.
         if ((reading.Context?.SessionId ?? reading.Session) is not { } session || AllPanes.FirstOrDefault(item => item.Descriptor.Id == reading.Pane) is not { IsRunning: true } pane
             || pane.Descriptor.Host != host || ToolOfAgent(pane.Descriptor.AgentId) != reading.Tool) return;
+        // Under way a moment, in which the user may have submitted something.
+        if (reading.IsPaneAgent) pane.Proof.Proved(session, DateTimeOffset.UtcNow.AddSeconds(-2));
         if (reading.IsPaneAgent && !string.Equals(pane.Descriptor.SessionId, session, StringComparison.OrdinalIgnoreCase))
         {
             if (pane.Descriptor.SessionId is not null) FollowSession(pane, session);
@@ -651,6 +653,7 @@ internal sealed partial class MainWindow
         {
             if (string.Equals(pane.Descriptor.SessionId, reading.SessionId, StringComparison.OrdinalIgnoreCase))
             {
+                if (pane.AgentProcess is null || pane.AgentProcess == process) pane.Proof.Proved(reading.SessionId, reading.ReadAt);
                 // A lead takes only a reading of this launch, newer than the last, and looks for a wake at once (its evidence came).
                 if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null } lead) { LearnLeadProcess(pane, lead, reading); QueueWakeScan(paneId); if (UnjoinedPanes(paneId).Count > 0) QueueJoins(); }
                 else pane.AgentProcess ??= process;
@@ -659,6 +662,7 @@ internal sealed partial class MainWindow
             else if (pane.Descriptor.SessionId is null && _preferences.Agents.FirstOrDefault(agent => agent.Id == pane.Descriptor.AgentId) is { ToolId: "agy" } agy)
             {
                 pane.AgentProcess = process;
+                pane.Proof.Proved(reading.SessionId, reading.ReadAt);
                 LinkCreated(pane, agy, reading.SessionId);
                 _ = RefreshHistoryAsync();
             }
@@ -670,7 +674,7 @@ internal sealed partial class MainWindow
                 if (pane.IsRunning && _paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" } lead)
                 {
                     (pane.AgentProcess, lead.ProcessReadAt, var moves) = PaneOrigin.LeadMoves(paneId, pane.Descriptor.SessionId, pane.AgentProcess, reading, own, lead.LaunchedAt, lead.ProcessReadAt);
-                    if (moves) FollowSession(pane, reading.SessionId);
+                    if (moves) { pane.Proof.Proved(reading.SessionId, reading.ReadAt); FollowSession(pane, reading.SessionId); }
                 }
             }
             else if (_paneTeams.GetValueOrDefault(paneId) is var team
@@ -678,6 +682,7 @@ internal sealed partial class MainWindow
             {
                 if (team is not null) team.ProcessReadAt = reading.ReadAt;
                 pane.AgentProcess = process;
+                pane.Proof.Proved(reading.SessionId, reading.ReadAt);
                 FollowSession(pane, reading.SessionId);
             }
         }

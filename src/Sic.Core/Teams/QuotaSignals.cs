@@ -95,6 +95,17 @@ public static class QuotaSignals
     }
 
     /// <summary>
+    /// The last words of an OpenCode turn, with how its <c>idle</c> row says it ended when that was not well: failed, a stop at a limit included, or interrupted.
+    /// The words are then what was said until it did. Also for a record of the turn's end itself.
+    /// </summary>
+    internal static TranscriptMessage OpenCodeEnded(TranscriptMessage last, JsonElement idle) => (idle.ValueKind == JsonValueKind.Object ? Word(idle, "outcome") : null) switch
+    {
+        "failed" => last with { Failure = OpenCodeFailure(idle) ?? ClaudeQuotaError },
+        "interrupted" => last with { Aborts = true },
+        _ => last
+    };
+
+    /// <summary>
     /// One OpenCode <c>idle</c> row: a stop at a limit when it was written at or after <paramref name="since"/> (its own time, in
     /// Unix milliseconds; none is no stop), its <c>outcome</c> is <c>failed</c>, and its <c>error.type</c> is one of
     /// <see cref="OpenCodeQuotaErrors"/>. The error's message is never read.

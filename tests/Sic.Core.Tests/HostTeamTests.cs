@@ -1107,6 +1107,37 @@ public sealed class HostTeamTests : IAsyncLifetime
         Assert.False(await reads.OverAsync(at.AddSeconds(1)));
     }
 
+    /// <summary>A pane that is no sub-agent, asked by its session alone whether its agent waits for an answer.</summary>
+    [Fact]
+    public async Task AQuestionInAPaneOfTheUsers_IsReadThere_ByItsSessionAlone()
+    {
+        var any = new TurnRecord("", TurnStatus.Working, DateTimeOffset.UtcNow);
+        IChildReads Of(string tool, string home) => Team.ReadsOf(new("", tool, home, Session));
+        string Rollout(string type, object payload) => JsonSerializer.Serialize(new { timestamp = There(DateTimeOffset.UtcNow), type, payload });
+        var codex = Of("codex", "/home/me/.codex");
+        Assert.Null(await codex.QuestionAsync(any));
+        var path = "/home/me/.codex/sessions/2026/12/26/rollout-2026-12-26T09-00-00-" + Session + ".jsonl";
+        Record(path, Rollout("session_meta", new { id = Session }), Rollout("event_msg", new { type = "task_started" }), Rollout("event_msg", new { type = "user_message", message = "Plan it" }),
+            Rollout("response_item", new { type = "function_call", name = "request_user_input", call_id = "call_1", arguments = "{}" }));
+        Assert.True(await codex.QuestionAsync(any));
+        Record(path, Rollout("response_item", new { type = "function_call_output", call_id = "call_1", output = "{}" }), Rollout("event_msg", new { type = "task_complete", last_agent_message = "Planned." }));
+        Assert.False(await codex.QuestionAsync(any));
+
+        const string home = "/home/me/.gemini/antigravity-cli";
+        var agy = Of("agy", home);
+        Assert.Null(await agy.QuestionAsync(any));
+        var file = TranscriptTail.AgyTranscript(_far.File(home), Session);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        string Step(int index, string type, string? tool = null) => JsonSerializer.Serialize(new { step_index = index, source = "MODEL", type, content = "", created_at = "2026-12-20T10:00:00Z", tool_calls = tool is null ? null : new[] { new { name = tool } } });
+        File.WriteAllText(file, Step(1, "PLANNER_RESPONSE", "ask_question") + "\n");
+        Assert.True(await agy.QuestionAsync(any));
+        File.AppendAllText(file, Step(2, "GENERIC") + "\n");
+        Assert.False(await agy.QuestionAsync(any));
+        // Not reached: an error, which is not that nothing is asked.
+        _far.Live = false;
+        await Assert.ThrowsAnyAsync<IOException>(() => codex.QuestionAsync(any));
+    }
+
     [Fact]
     public async Task ClaudeCodesReply_IsReadFromItsOwnTranscript_WithTimesOfThisPC()
     {

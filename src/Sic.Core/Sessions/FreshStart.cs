@@ -75,12 +75,12 @@ public static class FreshStart
     /// The pane as a new session in its folder, under a new identity, named as a new session is (<paramref name="title"/>). The
     /// identity is the kind <paramref name="tool"/> takes (<see cref="AgentDefinition.ToolId"/>), the pane's agent id when none is given.
     /// It is the user's own session: a sub-agent's team record stays with the conversation it was for.
-    /// Its tasks go too, and their numbering goes on (<see cref="Teams.LeadTaskList.Cleared"/>).
+    /// Its tasks go too, and their numbering goes on (<see cref="Teams.LeadTaskList.Cleared"/>). A consulted agent's pane becomes an ordinary one.
     /// </summary>
     public static SavedPane Renewed(SavedPane pane, string title, string historyDirectory, DateTimeOffset now, string? tool = null)
     {
         var id = NewIdentity(tool ?? pane.AgentId, now);
-        return pane with { SessionId = id, Title = title, HistoryDirectory = historyDirectory, Unsaved = true, RemovedFromSicTerm = false, Team = null, Tasks = pane.Tasks?.Cleared(id), Rules = null };
+        return pane with { SessionId = id, Title = title, HistoryDirectory = historyDirectory, Unsaved = true, RemovedFromSicTerm = false, Team = null, Consult = null, Tasks = pane.Tasks?.Cleared(id), Rules = null };
     }
 
     /// <summary>

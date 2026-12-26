@@ -101,7 +101,7 @@ public sealed class HostHistory(IHostStreams hosts)
         try
         {
             var answer = await ReadAsync(new(TranscriptRequest.Messages, Named(agent), entry.SessionId, PathOn(host, entry.SourcePath), Known: true), host, cancellationToken).ConfigureAwait(false);
-            return answer.Messages?.Where(message => message is not null).Select(message => new TranscriptMessage(message.Role, message.Text, message.At, message.Model)).ToList();
+            return answer.Messages?.Where(message => message is not null).Select(message => message.Message(message.At, message.Model)).ToList();
         }
         catch (HostUnavailableException) { return null; }
     }

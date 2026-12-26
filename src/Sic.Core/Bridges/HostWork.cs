@@ -335,6 +335,9 @@ internal static class HostWork
                 return TranscriptTail.CodexOfSession(home, named, known) is { } its ? new(its) : null;
             case "codex" when ask is { Brief: { } brief, Launched: { } launched } && brief.EndsWith(".md", StringComparison.Ordinal) && HostPath.NormalizePosix(brief) == brief:
                 return (TranscriptTail.CodexTranscript(home, brief, known) ?? TranscriptTail.CodexTranscript(home, brief, TranscriptTail.FindChildSession("codex", home, asked => asked == brief, launched).Source?.Path)) is { } rollout ? new(rollout) : null;
+            // Asked of a pane that is no sub-agent: whether a question of its agent's is open (ConsultInsert).
+            case "agy" when ask is { Operation: ChildAsk.Question, Session: { } conversation } && AgentLaunchBuilder.IsExactSessionId("agy", conversation):
+                return TranscriptTail.AgyTranscript(home, conversation) is var written && File.Exists(written) ? new(written, conversation) : null;
             default: throw new InvalidDataException("Not a sub-agent SicTerm starts on another host.");
         }
     }
@@ -397,7 +400,7 @@ internal static class HostWork
         return new(search.Source is { } source ? files.Host(source.Path) : null) { Found = search.Found };
     }
 
-    private static TranscriptLine Line(TranscriptMessage message, int most = AgentRequests.TextPart) => new(message.Role, Bounded(message.Text, most)!, message.At, message.Model);
+    private static TranscriptLine Line(TranscriptMessage message, int most = AgentRequests.TextPart) => TranscriptLine.Of(message, Bounded(message.Text, most)!);
 
     private static MarkedTurn? Bounded(MarkedTurn? turn) => turn is null ? null : turn with { Reply = Bounded(turn.Reply, AgentRequests.TextPart / 2) };
 

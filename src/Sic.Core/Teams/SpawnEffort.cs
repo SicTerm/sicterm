@@ -37,6 +37,8 @@ public sealed class SpawnEffort
     public string? RequestedModel => _requestedModel;
     /// <summary>The effort spawn asked for; null when it named none.</summary>
     public string? RequestedEffort => _requested;
+    /// <summary>The level the launch gives for the effort asked for, which may be a lower one; null when none was asked for, or the model takes none.</summary>
+    internal string? GivenEffort => _requested is null ? null : _level;
     /// <summary>
     /// The launch model without OpenCode's effort variant (<c>provider/model#high</c> is <c>provider/model</c>), and without
     /// spawn's own model: what consent compares, since neither effort nor a model asked for grants a permission. A different model

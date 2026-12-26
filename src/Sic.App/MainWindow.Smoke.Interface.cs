@@ -90,6 +90,7 @@ internal sealed partial class MainWindow
         header.HorizontalAlignment = HorizontalAlignment.Stretch;
         await Task.Delay(60);
         await CheckStatesAsync(pane, Check);
+        await CheckConsultLooksAsync(pane, Check);
 
         // A theme card's preview: shown after a rest, saved nowhere, and gone with everything as it was once the pointer leaves, the
         // page turns or the window is no longer in front; a click chooses.

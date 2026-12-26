@@ -1377,6 +1377,8 @@ internal sealed partial class MainWindow
         if (pane is null) return null;
         var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
         if (existing?.LeadId is not null || pane.Descriptor.Team is not null) return null;
+        // An agent asked for a second opinion directs nothing, and is told nothing of teams.
+        if (pane.Descriptor.Consult is not null) { pane.TeamEnvironment = Sic.Core.Consult.ConsultProfiles.Environment(pane.Descriptor.Id, definition.ToolId); return null; }
         existing?.TokenLifetime.Cancel();
         pane.TeamEnvironment = null;
         var adapter = AgentAdapters.Of(definition);

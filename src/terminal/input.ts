@@ -71,6 +71,19 @@ export function watchOwnColors(terminal: Terminal, changed: (own: boolean) => vo
   terminal.parser.registerOscHandler(111, restore(1));
 }
 
+/**
+ * Text for a program's prompt that nobody has sent yet. A program that takes bracketed pastes keeps the line breaks of one, those at its end
+ * too; any other would take each for an Enter, and a tab for a completion, so there the text goes in as one line of plain spaces.
+ */
+export function unsentText(text: string, bracketed: boolean): string {
+  return bracketed ? text : text.trimEnd().replace(/\s*[\r\n]\s*/g, ' ').replace(/\t/g, ' ');
+}
+
+/** Whether a program's own screen is up that takes pastes whole. That is all it says: the screen may be empty yet, or a sign-in. */
+export function hasOwnScreen(terminal: { modes: { bracketedPasteMode: boolean }; buffer: { active: { type: string } } }): boolean {
+  return terminal.modes.bracketedPasteMode && terminal.buffer.active.type === 'alternate';
+}
+
 // Returns the way every paste and drop goes in, so the host is told that it was one.
 export function connectInput(terminal: Terminal, post: (message: unknown) => void, pointer?: ReturnType<typeof trackPointer>): (text: string, dropped?: boolean) => void {
   // xterm 6.0.0 internals fire onUserInput synchronously just before onData for keys, composition, pastes and SGR mouse reports.

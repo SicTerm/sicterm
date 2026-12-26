@@ -83,6 +83,28 @@ public sealed class TeamResumeTests
     /// <summary>What Codex is given on a resume alone: the conversation's own list of folders is not taken.</summary>
     private static readonly string[] NoSavedFolders = ["-c", "sandbox_workspace_write.writable_roots=[]"];
 
+    /// <summary>The app starts a pane with a team record by what this gives and by nothing else, on this PC and in a distribution, so nothing is started.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APaneThatIsAlsoASecondOpinions_IsNotResumed(bool elsewhere)
+    {
+        var (agent, profile) = (elsewhere ? Far("codex") : Agent("codex"), Profile("codex-auto"));
+        var pane = Started(agent, profile);
+        Assert.NotNull(Of(pane, agent));
+        foreach (var consult in new[] { new Consult.SavedConsult("source", "Claude Code", "Cache") { Effort = "high" }, Consult.SavedConsult.Unknown })
+        {
+            // As the layout's file gives both back.
+            var both = JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(pane with { Consult = consult }))!;
+            Assert.True(both is { Team: not null, Consult: not null });
+            Assert.EndsWith("which limits it has is not certain.", Refused(() => Of(both, agent)));
+            // With either one alone it is known, and Start new session here leaves neither.
+            Assert.NotNull(Of(both with { Consult = null }, agent));
+            Assert.Null(Of(both with { Team = null }, agent));
+            Assert.True(Sic.Core.Sessions.FreshStart.Renewed(both, "New", agent.HistoryDirectory, DateTimeOffset.UtcNow) is { Team: null, Consult: null });
+        }
+    }
+
     // ---- each agent on Windows ----
 
     // The options in Settings at the start, those there at the resume, and the profile.
