@@ -1,0 +1,143 @@
+using Sic.Core.Teams;
+using Xunit;
+
+namespace Sic.Core.Tests;
+
+public sealed class TeamSpineTests
+{
+    [Fact]
+    public void Of_NoTeamOrNoFollowers_IsNone()
+    {
+        Assert.Equal(SpineState.None, TeamSpine.Of(new SpineFacts()));                                   // S0
+        Assert.Equal(SpineState.None, TeamSpine.Of(new SpineFacts(DirectOn: false, ActiveFollowers: 2))); // S1
+        Assert.Equal(SpineState.None, TeamSpine.Of(new SpineFacts(DirectOn: true, ActiveFollowers: 0)));  // S2
+    }
+
+    [Fact]
+    public void Of_DirectOnWithFollowers_IsLead() => Assert.Equal(SpineState.Lead, TeamSpine.Of(new SpineFacts(DirectOn: true, ActiveFollowers: 1)));
+
+    [Theory]
+    [InlineData(ChildState.Starting, ChildControl.Lead, SpineState.Follower)]  // F1
+    [InlineData(ChildState.Working, ChildControl.Lead, SpineState.Follower)]
+    [InlineData(ChildState.Idle, ChildControl.Lead, SpineState.Follower)]
+    [InlineData(ChildState.Blocked, ChildControl.Lead, SpineState.Blocked)]    // F2
+    [InlineData(ChildState.Blocked, ChildControl.User, SpineState.Blocked)]
+    [InlineData(ChildState.Working, ChildControl.User, SpineState.TakenOver)]  // F3
+    [InlineData(ChildState.Idle, ChildControl.User, SpineState.TakenOver)]
+    [InlineData(ChildState.Exited, ChildControl.Lead, SpineState.Exited)]      // F5
+    [InlineData(ChildState.Exited, ChildControl.User, SpineState.Exited)]
+    public void Of_Follower_FollowsItsStateAndControl(ChildState state, ChildControl control, SpineState expected) =>
+        Assert.Equal(expected, TeamSpine.Of(new SpineFacts(IsFollower: true, State: state, Control: control)));
+
+    [Fact]
+    public void Of_Orphan_IsOrphanedWhateverItsState()
+    {
+        Assert.Equal(SpineState.Orphaned, TeamSpine.Of(new SpineFacts(Orphaned: true)));                            // F4
+        Assert.Equal(SpineState.Orphaned, TeamSpine.Of(new SpineFacts(Orphaned: true, State: ChildState.Blocked)));
+    }
+
+    [Theory]
+    [InlineData(ChildState.Working, ChildControl.Lead, PipState.Working)]
+    [InlineData(ChildState.Idle, ChildControl.Lead, PipState.Ready)]
+    [InlineData(ChildState.Idle, ChildControl.User, PipState.TakenOver)]
+    [InlineData(ChildState.Starting, ChildControl.Lead, PipState.Working)]
+    [InlineData(ChildState.Working, ChildControl.User, PipState.TakenOver)]
+    [InlineData(ChildState.Blocked, ChildControl.User, PipState.Blocked)]
+    [InlineData(ChildState.Blocked, ChildControl.Lead, PipState.Blocked)]
+    [InlineData(ChildState.Exited, ChildControl.User, PipState.Exited)]
+    public void Pip_MapsStateAndControl(ChildState state, ChildControl control, PipState expected) => Assert.Equal(expected, TeamSpine.Pip(state, control));
+
+    [Fact]
+    public void Summarize_UpToFour_ShowsEveryPipInOrder()
+    {
+        var summary = TeamSpine.Summarize([PipState.Working, PipState.Blocked, PipState.Exited, PipState.TakenOver]);
+        Assert.Equal([PipState.Working, PipState.Blocked, PipState.Exited, PipState.TakenOver], summary.Shown);
+        Assert.Equal(0, summary.More);
+        Assert.Equal("", summary.MoreText);
+        Assert.Equal(4, summary.Total);
+    }
+
+    [Fact]
+    public void Summarize_PastFour_ShowsTheFirstFourAndCountsTheRest()
+    {
+        var summary = TeamSpine.Summarize([PipState.Working, PipState.Working, PipState.Blocked, PipState.Working, PipState.Exited, PipState.Blocked]);
+        Assert.Equal([PipState.Working, PipState.Working, PipState.Blocked, PipState.Working], summary.Shown);
+        Assert.Equal(2, summary.More);
+        Assert.Equal("+2", summary.MoreText);
+        Assert.Equal(6, summary.Total);
+    }
+
+    [Fact]
+    public void Summarize_Ready_IsCountedWithoutAPip_AndHidesNoOneWhoWaits()
+    {
+        var summary = TeamSpine.Summarize([PipState.Ready, PipState.Ready, PipState.Ready, PipState.Ready, PipState.Blocked, PipState.Working]);
+        Assert.Equal([PipState.Blocked, PipState.Working], summary.Shown);
+        Assert.Equal("", summary.MoreText);
+        Assert.Equal((4, 6), (summary.Ready, summary.Total));
+    }
+
+    [Fact]
+    public void Summarize_None_IsEmpty()
+    {
+        var summary = TeamSpine.Summarize([]);
+        Assert.Empty(summary.Shown);
+        Assert.Equal(0, summary.Total);
+    }
+
+    [Fact]
+    public void LeadLabel_CountsFollowers() => Assert.Equal("Lead · 3", TeamSpine.LeadLabel(3));
+
+    [Fact]
+    public void Membership_KeepsCommsUntilTheLastPaneOfTheTeamCloses()
+    {
+        var teams = new TeamMembership();
+        teams.AddMember("lead", "a");
+        teams.AddMember("lead", "b");
+        Assert.Equal("lead", teams.TeamOf("a"));
+        Assert.Equal("lead", teams.TeamOf("lead"));
+        Assert.Empty(teams.Close("lead"));            // the orphans still hold the team's lines
+        Assert.True(teams.Retains("lead"));
+        Assert.False(teams.LeadOpen("lead"));
+        Assert.Equal("lead", teams.TeamOf("b"));
+        Assert.Empty(teams.Close("a"));
+        Assert.Equal(["b"], teams.OpenMembersOf("lead"));
+        Assert.Equal(["a", "b"], teams.MembersOf("lead"));
+        var closed = Assert.Single(teams.Close("b"));       // the last one: the lines may go
+        Assert.Equal("lead", closed.LeadId);
+        Assert.Equal(["a", "b"], closed.Members);
+        Assert.False(teams.Retains("lead"));
+        Assert.Null(teams.TeamOf("b"));
+    }
+
+    [Fact]
+    public void Membership_ALeadThatIsBack_KeepsItsLinesAfterItsSubAgentsClose()
+    {
+        var teams = new TeamMembership();
+        teams.AddMember("lead", "a");
+        Assert.Empty(teams.Close("lead"));
+        teams.AddMember("lead", "a");
+        Assert.True(teams.LeadOpen("lead"));
+        Assert.Empty(teams.Close("a"));
+        Assert.True(teams.Retains("lead"));
+    }
+
+    [Fact]
+    public void Membership_FollowersClosingFirst_LeadKeepsItsLines()
+    {
+        var teams = new TeamMembership();
+        teams.AddMember("lead", "a");
+        Assert.Empty(teams.Close("a"));
+        Assert.True(teams.Retains("lead"));
+        Assert.Equal("lead", Assert.Single(teams.Close("lead")).LeadId);
+    }
+
+    [Fact]
+    public void Membership_APaneOfNoTeam_IsItsOwnLead()
+    {
+        var teams = new TeamMembership();
+        Assert.Null(teams.TeamOf("solo"));
+        var solo = Assert.Single(teams.Close("solo"));
+        Assert.Equal("solo", solo.LeadId);
+        Assert.Empty(solo.Members);
+    }
+}

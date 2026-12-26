@@ -9,7 +9,7 @@ public sealed class ExplorerMenuTests
     private const string Exe = @"C:\Users\me\AppData\Local\SicTerm\current\SicTerm.exe";
     private static readonly MenuItem[] Items =
     [
-        new("hermes", "Hermes", @"C:\Users\me\AppData\Local\SicTerm\current\Assets\icons\hermes.ico"),
+        new("agy", "Antigravity", @"C:\Users\me\AppData\Local\SicTerm\current\Assets\icons\agy.ico"),
         new("claude", "Claude Code", @"C:\Users\me\AppData\Local\SicTerm\current\Assets\icons\claude.ico"),
         new("shell", "PowerShell", @"C:\Program Files\PowerShell\7\pwsh.exe")
     ];
@@ -80,7 +80,7 @@ public sealed class ExplorerMenuTests
         var shell = @"Software\Classes\Directory\Background\shell\SIC\shell";
         var itemKeys = entries.Where(entry => entry.Key.StartsWith(shell + "\\", StringComparison.Ordinal) && entry.Name == "MUIVerb")
             .Select(entry => entry.Key[(shell.Length + 1)..]).ToArray();
-        Assert.Equal(["00new", "01hermes", "02claude", "03shell"], itemKeys);
+        Assert.Equal(["00new", "01agy", "02claude", "03shell"], itemKeys);
         Assert.Equal(itemKeys.OrderBy(key => key, StringComparer.Ordinal), itemKeys);
         // Only the command keys carry a default value.
         Assert.All(entries.Where(entry => entry.Name is null), entry => Assert.EndsWith(@"\command", entry.Key));
@@ -139,7 +139,7 @@ public sealed class ExplorerMenuTests
             Assert.Equal(light, Value(entries, key, "Icon"));
             Assert.Equal(light, Value(entries, key + @"\shell\00new", "Icon"));
             // The agents keep their own icons, and the commands still run the exe.
-            Assert.Equal(Items[0].IconPath, Value(entries, key + @"\shell\01hermes", "Icon"));
+            Assert.Equal(Items[0].IconPath, Value(entries, key + @"\shell\01agy", "Icon"));
             Assert.Equal(ExplorerMenu.Command(Exe), Value(entries, key + @"\shell\00new\command", null));
         }
         Assert.Equal(light, Value(ExplorerMenu.PackageEntries(Exe, Items, markIcon: light), ExplorerMenu.PackageKey, "Icon"));
@@ -149,6 +149,10 @@ public sealed class ExplorerMenuTests
         Assert.Equal(1, ExplorerMenu.CommandIconIds["sic.ico"]);
         Assert.Equal(2, ExplorerMenu.CommandIconIds["SIC-LIGHT.ICO"]);
         Assert.Equal(5, ExplorerMenu.CommandIconIds.Count(pair => pair.Value >= 101));
+        // Each agent keeps the id it shipped with; Grok takes 106.
+        Assert.Equal([("agy.ico", 105), ("claude.ico", 101), ("codex.ico", 102), ("grok.ico", 106), ("opencode.ico", 104)],
+            ExplorerMenu.CommandIconIds.Where(pair => pair.Value >= 101).OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => (pair.Key, pair.Value)));
+        Assert.Equal(106, ExplorerMenu.CommandIconIds["GROK.ICO"]);
     }
 
     [Fact]

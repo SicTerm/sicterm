@@ -72,7 +72,7 @@ namespace
         bool Open(HKEY parent, PCWSTR path) { return RegOpenKeyExW(parent, path, 0, KEY_READ, &key) == ERROR_SUCCESS; }
     };
 
-    // The items in the order of their key names, which carry their place (00new, 01hermes, ...); the registry's own order is not promised.
+    // The items in the order of their key names, which carry their place (00new, 01agy, ...); the registry's own order is not promised.
     Menu ReadMenu()
     {
         Menu menu;
@@ -142,7 +142,7 @@ namespace
     // anything else stands as it is.
     std::wstring IconReference(const std::wstring& icon)
     {
-        static const struct { PCWSTR file; int id; } agents[] = { { L"\\claude.ico", 101 }, { L"\\codex.ico", 102 }, { L"\\hermes.ico", 103 }, { L"\\opencode.ico", 104 }, { L"\\agy.ico", 105 } };
+        static const struct { PCWSTR file; int id; } agents[] = { { L"\\claude.ico", 101 }, { L"\\codex.ico", 102 }, { L"\\opencode.ico", 104 }, { L"\\agy.ico", 105 }, { L"\\grok.ico", 106 } };
         const auto module = ThisModulePath();
         if (!module.empty())
         {

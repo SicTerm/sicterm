@@ -118,8 +118,8 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Set up, from the launch notice or New session: the panel on the home screen when that is what the window shows, back
-    /// from its X for this run; otherwise Settings → Agents, where each item missing has its Install. The notice goes without
-    /// its X being counted.
+    /// from its X for this run; otherwise Settings → Agents, where each agent missing has its Install, or Terminal & Shell when PowerShell 7 is
+    /// the only gap, where the PowerShell card has it. The notice goes without its X being counted.
     /// </summary>
     internal void OpenSetup()
     {
@@ -130,8 +130,7 @@ internal sealed partial class MainWindow
             RefreshSetupRows();
             return;
         }
-        OpenPanel("settings");
-        ShowSettingsTab(SettingsTabs.Agents);
+        OpenSettings(SetupGaps == SetupGap.PowerShell ? SettingsTabs.Terminal : SettingsTabs.Agents);
     }
 
     // ---- The home panel ----
@@ -146,6 +145,8 @@ internal sealed partial class MainWindow
         internal required Button Install { get; init; }
         internal required Button Start { get; init; }
         internal required Button AddPath { get; init; }
+        /// <summary>A row of the setup guide's step 1 (MainWindow.SetupGuide.cs): Installed ✓ when found, and no Start a session.</summary>
+        internal bool Guide { get; init; }
         internal Border? Divider { get; set; }
     }
 
@@ -224,7 +225,7 @@ internal sealed partial class MainWindow
     /// popup), or Start a session once an agent is found, with Add to PATH beside it for Claude Code off Path. The command, its
     /// Copy and the longer text are in the popup, so the panel stays short (Chris, November 27, 2026).
     /// </summary>
-    private SetupRow BuildSetupRow(SetupItem item)
+    private SetupRow BuildSetupRow(SetupItem item, Func<SetupItem, Task>? onInstall = null)
     {
         var grid = new Grid { ColumnSpacing = 12, Padding = new Thickness(0, 9, 0, 9) };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -250,10 +251,10 @@ internal sealed partial class MainWindow
         addPath.Click += (_, _) => AddClaudeToPath();
         var install = _theme.PrimaryButton("Install");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(install, "Install " + item.Name);
-        install.Click += async (_, _) => await ShowInstallAsync(item);
+        install.Click += async (_, _) => await (onInstall ?? ShowInstallAsync)(item);
         actions.Children.Add(start); actions.Children.Add(addPath); actions.Children.Add(install);
         Grid.SetColumn(actions, 2); grid.Children.Add(actions);
-        return new SetupRow { Item = item, Root = grid, Status = status, Line = line, Install = install, Start = start, AddPath = addPath };
+        return new SetupRow { Item = item, Root = grid, Status = status, Line = line, Install = install, Start = start, AddPath = addPath, Guide = onInstall is not null };
     }
 
     /// <summary>A group's label in the home panel.</summary>
@@ -341,7 +342,23 @@ internal sealed partial class MainWindow
         }
         var checking = _detection.Count == 0 && !_detectionFailed && SetupGapsOverride is null;
         var offPath = ClaudeOffPath();
-        foreach (var group in _setupRows.GroupBy(row => row.Item.Id != SetupCatalog.PowerShell))
+        RefreshSetupRowList(_setupRows, gaps, checking, offPath);
+        // The setup guide's step 1, while it is up (MainWindow.SetupGuide.cs), and its lead agents.
+        RefreshSetupRowList(_guideRows, gaps, checking, offPath);
+        _guideLeadsRefresh?.Invoke();
+        _sicTeamsLeadsRefresh?.Invoke();
+        RefreshFoldersCard();
+        _ = RefreshRecentWorkAsync();
+        RefreshShellCard();
+    }
+
+    /// <summary>
+    /// Each row's status, line and buttons: Detected (Installed ✓ in the guide) with Start a session (not in the guide) once found,
+    /// Install while not, Add to PATH for Claude Code off Path; no hairline above a group's first row.
+    /// </summary>
+    private void RefreshSetupRowList(IEnumerable<SetupRow> rows, SetupGap gaps, bool checking, bool offPath)
+    {
+        foreach (var group in rows.GroupBy(row => row.Item.Id != SetupCatalog.PowerShell))
         {
             var first = true;
             foreach (var row in group)
@@ -349,18 +366,16 @@ internal sealed partial class MainWindow
                 var agent = row.Item.Id != SetupCatalog.PowerShell;
                 var found = SetupFound(row.Item, gaps);
                 var needsPath = found && row.Item.Id == "claude" && offPath;
-                (row.Status.Text, row.Status.Foreground) = found ? ("Detected", _theme.Success) : agent && checking ? ("Checking…", _theme.TextTertiary) : ("Not found", _theme.Warning);
+                (row.Status.Text, row.Status.Foreground) = found ? (row.Guide ? "Installed ✓" : "Detected", _theme.SuccessInk) : agent && checking ? ("Checking…", _theme.TextTertiary) : ("Not found", _theme.WarningInk);
                 row.Line.Text = needsPath ? SetupCatalog.ClaudeOffPath : row.Item.Line;
                 row.Install.Visibility = found ? Visibility.Collapsed : Visibility.Visible;
-                row.Start.Visibility = found && agent ? Visibility.Visible : Visibility.Collapsed;
+                row.Start.Visibility = found && agent && !row.Guide ? Visibility.Visible : Visibility.Collapsed;
                 row.AddPath.Visibility = needsPath ? Visibility.Visible : Visibility.Collapsed;
                 // No hairline above a group's first row: its label is there.
                 if (row.Divider is { } divider) divider.Visibility = first ? Visibility.Collapsed : Visibility.Visible;
                 first = false;
             }
         }
-        RefreshFoldersCard();
-        RefreshShellCard();
     }
 
     private void OpenSetupPage(SetupItem item)
@@ -479,6 +494,9 @@ internal sealed partial class MainWindow
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _installWatch;
     private bool _installTicking, _installTickDue;
 
+    /// <summary>How many installs have opened their tab in this run: the setup guide gives way to one that did.</summary>
+    private int _installsStarted;
+
     /// <summary>The installs being watched, by item; for verification.</summary>
     internal IReadOnlyList<string> SetupInstalls => _installs.Select(install => install.Item.Id).ToList();
 
@@ -496,6 +514,7 @@ internal sealed partial class MainWindow
             _installs.RemoveAll(install => install.Item.Id == item.Id);
             var install = new SetupInstall { Item = item, Pane = pane, Then = then };
             _installs.Add(install);
+            _installsStarted++;
             // The tab's shell says when a command starts and when its prompt is back; the prompt back after the install command
             // ran is the moment to look, rather than the next tick or the screen holding still.
             pane.PresenceChanged += changed =>
@@ -556,7 +575,7 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Every two seconds while an install is watched. Not yet found: the program in its known place (Claude Code and Codex), or
     /// PowerShell 7 anywhere, is looked for at once, and detection looks again when it appears, and every sixteen seconds for
-    /// the installers with no known place (Hermes, npm), which are also found when they change Path; Node.js is found by npm on
+    /// the installers with no known place (npm), which are also found when they change Path; Node.js is found by npm on
     /// Path, read again from the registry. The tab's prompt back after the command ran (its shell's own report) has detection look
     /// at once, and a find is then said at once. Without that report the notice waits for the tab's screen to stop changing, since
     /// claude.exe is in place a moment before its installer has finished talking. The watch ends when the item is found and said,
@@ -780,9 +799,10 @@ internal sealed partial class MainWindow
         details.Children.Add(_shellWhere);
         _shellArguments = new TextBox { Header = "Extra arguments · JSON string array", Text = JsonSerializer.Serialize(_preferences.ShellArguments), FontFamily = Theme.Mono };
         details.Children.Add(_shellArguments);
-        var note = _theme.Caption(SetupCatalog.ShellArgumentsNote); note.TextWrapping = TextWrapping.Wrap; note.TextTrimming = TextTrimming.None;
-        details.Children.Add(note);
-        var error = new TextBlock { Foreground = _theme.Danger, TextWrapping = TextWrapping.Wrap, FontFamily = Theme.Body, FontSize = 12, Visibility = Visibility.Collapsed };
+        details.Children.Add(InfoLine(_theme.Caption("PowerShell tabs only."), "Extra arguments", () => SetupCatalog.ShellArgumentsNote
+            + "\n\nFormat\nA JSON string array with each argument in quotes, such as [\"-NoProfile\"] or [\"-ExecutionPolicy\", \"RemoteSigned\"]. [] is none."
+            + "\n\nNot accepted\n-Command, -File, -EncodedCommand and -CommandWithArgs. SicTerm adds its own command last."));
+        var error = new TextBlock { Foreground = _theme.DangerInk, TextWrapping = TextWrapping.Wrap, FontFamily = Theme.Body, Visibility = Visibility.Collapsed }.Sized(12);
         var save = Theme.TextButton("Save PowerShell");
         save.Click += (_, _) =>
         {
@@ -831,8 +851,8 @@ internal sealed partial class MainWindow
         try { if (shell is not null && File.Exists(shell)) version = FileVersionInfo.GetVersionInfo(shell).ProductVersion?.Split(' ', '+')[0]; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         (_shellStatus.Text, _shellStatus.Foreground) = seven
-            ? ("PowerShell 7" + (version is { Length: > 0 } && SetupGapsOverride is null ? " · " + version : ""), _theme.Success)
-            : ("Windows PowerShell 5.1", _theme.Warning);
+            ? ("PowerShell 7" + (version is { Length: > 0 } && SetupGapsOverride is null ? " · " + version : ""), _theme.SuccessInk)
+            : ("Windows PowerShell 5.1", _theme.WarningInk);
         _shellWhere.Text = shell is null ? "No PowerShell was found." : "Runs " + shell;
         _shellInstall.Visibility = seven ? Visibility.Collapsed : Visibility.Visible;
     }

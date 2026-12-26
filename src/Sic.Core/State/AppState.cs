@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using Sic.Core.Agents;
 using Sic.Core.Appearance;
+using Sic.Core.Hosts;
 using Sic.Core.Terminals;
 
 namespace Sic.Core.State;
@@ -11,10 +12,48 @@ namespace Sic.Core.State;
 /// linked), and is carried over to <see cref="AppPreferences.ConversationNames"/> once it is linked. What the pane shows is
 /// <see cref="Appearance.TabLabels.PaneTitle"/>. <see cref="Unsaved"/> marks a session SIC started whose conversation the agent
 /// has not yet saved: nothing was sent in it as far as SIC knows, so it starts again in its folder when there is no history
-/// to resume (<see cref="Sessions.FreshStart"/>).
+/// to resume (<see cref="Sessions.FreshStart"/>). <see cref="TitleFromPrompt"/> marks a <see cref="Title"/> taken from its
+/// conversation's first request rather than given by the agent (<see cref="Sessions.Conversation.TitleFromPrompt"/>): such a
+/// title gives way to the agent's live terminal title, and shows with its polite opening trimmed
+/// (<see cref="Appearance.TabLabels.ShortenPromptTitle"/>); written only when true, and read false from an older file.
+/// <see cref="RemovedFromSicTerm"/> marks a pane whose conversation, removed in its agent, was then removed from SicTerm too: its
+/// placeholder keeps Resume off after a restart, and Resume all passes it over, until the conversation is imported again;
+/// written only when true. <see cref="Team"/> is a sub-agent's: whose it is and what it was started with, which every later start of the
+/// pane goes by (<see cref="Teams.TeamResume"/>).
 /// </summary>
 public sealed record SavedPane(string Id, string AgentId, string Title, string WorkingDirectory,
-    string HistoryDirectory, string? SessionId = null, string? CreationName = null, string? CustomTitle = null, bool Unsaved = false);
+    string HistoryDirectory, string? SessionId = null, string? CustomTitle = null, bool Unsaved = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool TitleFromPrompt = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RemovedFromSicTerm = false, HostTarget? Host = null)
+{
+    /// <summary>Where the pane runs, its folder and its history home being that host's own paths; null, and not written, for this PC's Windows.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostTarget? Host { get; init => field = HostTarget.OrNull(value); } = HostTarget.OrNull(Host);
+
+    /// <summary>
+    /// The pane's team record; null, and not written, for a pane that is no sub-agent's, as every pane of an older file. A null in the file is no
+    /// such pane's: it is read as a damaged record.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Teams.SavedTeam.Converter))]
+    public Teams.SavedTeam? Team { get; init; }
+
+    /// <summary>The tasks the lead of this pane noted; null, and not written, for one that noted none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Teams.PaneNoteConverter<Teams.LeadTaskList>))]
+    public Teams.LeadTaskList? Tasks { get; init; }
+
+    /// <summary>The rules the pane's agent was last given, for a lead's or a sub-agent's (<see cref="Teams.RulesDelivery"/>); null, and not written, without any.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Teams.PaneNoteConverter<Teams.SavedRules>))]
+    public Teams.SavedRules? Rules { get; init; }
+
+    /// <summary><see cref="Host"/>, this PC's Windows said outright.</summary>
+    [JsonIgnore] public HostTarget RunsOn => Host ?? HostTarget.Local;
+
+    /// <summary><see cref="WorkingDirectory"/> as folders are kept and compared across hosts (<see cref="HostPath.KeyOf"/>); itself on this PC's Windows, "" when unknown.</summary>
+    [JsonIgnore] public string FolderKey => HostPath.KeyOf(Host, WorkingDirectory);
+
+    /// <summary><see cref="FolderKey"/> when the folder is a full path on the pane's host; null otherwise.</summary>
+    [JsonIgnore] public string? FullFolderKey => Host is null ? Path.IsPathFullyQualified(WorkingDirectory) ? WorkingDirectory : null : FolderKey is { Length: > 0 } key ? key : null;
+}
 /// <summary>
 /// A tab holds one to <see cref="PaneLayout.MaxPanes"/> panes, listed in the order of <see cref="Layout"/>, the split tree that
 /// tiles them (<see cref="PaneLayout"/>). <see cref="SplitRatio"/> and <see cref="RowRatio"/> are how a tab saved before there
@@ -60,8 +99,24 @@ public sealed class WorkspaceLayout
     public string? SelectedWorkspaceId { get; set; }
 }
 
-public sealed class AppPreferences
+public sealed class AppPreferences : IJsonStateMigration
 {
+    void IJsonStateMigration.Migrate(System.Text.Json.JsonElement saved)
+    {
+        // A saved switch counts even if it is off. Files predating SicTeams use the new default.
+        var keys = saved.EnumerateObject().Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!keys.Contains(nameof(TeamAskEverySpawn)) && (keys.Contains(nameof(AllowAgentTeams))
+            || keys.Any(key => key.StartsWith("Team", StringComparison.OrdinalIgnoreCase)))) TeamAskEverySpawn = false;
+        // The density took the place of the two-line switch, whose off it keeps.
+        if (!keys.Contains(nameof(InterfaceDensity)) && saved.EnumerateObject().Any(item =>
+            item.Name.Equals(nameof(TwoLineSidebar), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.False))
+            InterfaceDensity = Appearance.InterfaceDensity.FromSwitch(false);
+        // A file with the autohide switch and no mode is from before the mode; a mode saved beside it wins, an unknown word or a null as off.
+        SidebarAutoHideMode = keys.Contains(nameof(SidebarAutoHideMode)) ? Appearance.SidebarAutoHideMode.Normalize(SidebarAutoHideMode)
+            : Appearance.SidebarAutoHideMode.FromSwitch(saved.EnumerateObject().Any(item =>
+                item.Name.Equals(nameof(SidebarAutoHide), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.True));
+    }
+
     public int Version { get; set; } = 1;
     /// <summary>A <see cref="Appearance.ThemeCatalog"/> identifier. The original "Dark"/"Light" values are still accepted.</summary>
     public string Theme { get; set; } = "sic-dark";
@@ -94,10 +149,17 @@ public sealed class AppPreferences
     /// <summary>A <see cref="SidebarSide"/> word: which side of the window the rail and its panel sit on (Settings → Side Panel). Normalized on load.</summary>
     public string Sidebar { get; set; } = SidebarSide.Left;
     /// <summary>
-    /// When true, the rail is put away while the panel is shut and comes out over the terminals while the pointer is at its edge,
-    /// as in full screen (Settings → Autohide sidebar). Off by default (November 11, 2026, at Chris's request).
+    /// A <see cref="Appearance.SidebarAutoHideMode"/> word: whether the rail, or the rail and an open panel, are put away in the
+    /// window and come out over the terminals while the pointer is at their edge, as in full screen (Settings → Autohide
+    /// sidebar). Off by default. Normalized on load; a file from before December 21, 2026 has only the switch below, whose on
+    /// reads as "rail".
     /// </summary>
-    public bool SidebarAutoHide { get; set; }
+    public string SidebarAutoHideMode { get; set; } = Appearance.SidebarAutoHideMode.Off;
+    /// <summary>
+    /// Whether anything autohides: the switch as earlier versions saved it. Still written, so an earlier SicTerm reading this
+    /// file keeps its autohide, and never set: <see cref="SidebarAutoHideMode"/> decides it.
+    /// </summary>
+    public bool SidebarAutoHide => Appearance.SidebarAutoHideMode.Normalize(SidebarAutoHideMode) != Appearance.SidebarAutoHideMode.Off;
     /// <summary>
     /// The frosted chrome as an early build (0.9.52-trial.1) saved it, a switch. Read once into <see cref="Chrome"/>,
     /// then cleared, and a null is not written.
@@ -109,6 +171,11 @@ public sealed class AppPreferences
     /// frosted or clear (Settings → Chrome). Normalized on load. Solid by default (November 12, 2026).
     /// </summary>
     public string Chrome { get; set; } = Appearance.ChromeStyle.Solid;
+    /// <summary>
+    /// A <see cref="Appearance.TerminalBackground"/> word: the background of the terminals started from now on, dark or light
+    /// (Settings → Terminal background). Normalized on load; a file from before the setting has dark.
+    /// </summary>
+    public string TerminalBackground { get; set; } = Appearance.TerminalBackground.Dark;
     /// <summary>
     /// Settings → Window opacity as 0.9.63 and 0.9.64 saved it: how solid the whole window was, its text included, in percent.
     /// Read once by <see cref="FoldWindowOpacity"/> into the chrome and the two opacities that replaced it (December 3, 2026),
@@ -165,7 +232,74 @@ public sealed class AppPreferences
     public string? PaneBorder { get; set; }
     /// <summary>The zoomed pane's card, in percent of the terminal area's width and height (Settings → Zoomed pane size). Clamped on load by <see cref="Appearance.PaneZoom.Clamp"/>.</summary>
     public int PaneZoomPercent { get; set; } = Appearance.PaneZoom.DefaultPercent;
-    /// <summary>A <see cref="SettingsTabs"/> word: the Settings tab last shown. Normalized on load.</summary>
+    /// <summary>
+    /// When true, un-renamed sessions automatically adopt titles from each agent's local read-only history metadata and fenced
+    /// live OSC 0/2 window titles (Settings → Layout → Auto-name sessions). On by default; user custom names always win.
+    /// </summary>
+    public bool AutoNameSessions { get; set; } = true;
+    /// <summary>An <see cref="Appearance.InterfaceText"/> word: how large the window's own text is, the terminals' apart. Normalized on load.</summary>
+    public string InterfaceText { get; set; } = Appearance.InterfaceText.Default;
+    /// <summary>An <see cref="Appearance.InterfaceDensity"/> word: how closely the sidebar's rows and the pane headers are set. Normalized on load.</summary>
+    public string InterfaceDensity { get; set; } = Appearance.InterfaceDensity.Comfortable;
+    /// <summary>
+    /// Whether a session's row has a second line: the switch as earlier versions saved it. Still written, so an earlier SicTerm
+    /// reading this file keeps its rows, and never set: <see cref="InterfaceDensity"/> decides it.
+    /// </summary>
+    public bool TwoLineSidebar => Appearance.InterfaceDensity.TwoLines(InterfaceDensity);
+    /// <summary>A <see cref="Appearance.SidebarDetail"/> word: how much a session's row says beside its name. Normalized on load.</summary>
+    public string SidebarDetail { get; set; } = Appearance.SidebarDetail.Smart;
+    /// <summary>When true, a session's row names its agent too, beside its icon (Settings → Layout → Show agent names). Off by default.</summary>
+    public bool ShowAgentNames { get; set; }
+    /// <summary>When true, the theme turns to its family's light or dark one as Windows' apps do (Settings → Appearance → Match Windows). Off by default.</summary>
+    public bool MatchWindows { get; set; }
+    /// <summary>The theme last used in the other mode than <see cref="Theme"/>'s while matching Windows, which it goes back to; null for none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? OtherModeTheme { get; set; }
+    /// <summary>
+    /// The switch before Show subfolder names (December 18, 2026): rows always leave out their workspace's own folder now, so it
+    /// is no longer read, and a settings file that holds it still loads.
+    /// </summary>
+    public bool HideRedundantFolders { get; set; } = true;
+    /// <summary>
+    /// When true, a session row in Agent Workspaces names the subfolder it works in when that is not its workspace's own folder:
+    /// on its second line, or at its right where rows have one line (Settings → Layout → Show subfolder names). On by default.
+    /// </summary>
+    public bool ShowSubfolderNames { get; set; } = true;
+    /// <summary>
+    /// When true, Agent Workspaces leaves out workspaces with no open tabs, but for the one shown, and lists them all when none has
+    /// any; a line at the list's foot counts those left out (Settings → Layout → Hide inactive workspaces). On by default.
+    /// </summary>
+    public bool HideEmptyWorkspaces { get; set; } = true;
+    /// <summary>Set once a theme of the user's own, chosen by an id that has since become a built-in theme's, has been kept (<see cref="Appearance.ThemeCatalog.KeepOwnChoices"/>).</summary>
+    public bool OwnThemesKept { get; set; }
+    /// <summary>When true, the dot of a session that waits or is done holds still instead of blinking (Settings → Alerts → Steady dots). Off by default.</summary>
+    public bool SteadyDots { get; set; }
+    /// <summary>When true, Home lists the last sessions worked in (<see cref="Sessions.RecentWork"/>; Settings → Layout → Continue recent work); its close button turns it off. On by default.</summary>
+    public bool ShowRecentWork { get; set; } = true;
+    /// <summary>When true, those are listed by agent, folder and time, without their titles (the list's own Hide titles). Off by default.</summary>
+    public bool HideRecentTitles { get; set; }
+    /// <summary>Whether the Settings drawer is open under the side panel's content. Closed by default.</summary>
+    public bool SettingsOpen { get; set; }
+    /// <summary>
+    /// The Settings drawer's height in pixels, dragged on its top edge; clamped to the panel's room as it is used
+    /// (<see cref="PanelLayout.OpenSettingsHeight"/>). Without <see cref="SettingsHeightDragged"/> it is only the default.
+    /// </summary>
+    public int SettingsHeight { get; set; } = PanelLayout.DefaultSettingsHeight;
+    /// <summary>Whether <see cref="SettingsHeight"/> was dragged. False: the drawer follows the window's size.</summary>
+    public bool SettingsHeightDragged { get; set; }
+    /// <summary>The height the user dragged the Settings drawer to, or null.</summary>
+    [JsonIgnore] public int? DraggedSettingsHeight => SettingsHeightDragged ? SettingsHeight : null;
+    /// <summary>
+    /// A file from before <see cref="SettingsHeightDragged"/> holds a height whether or not one was dragged. Any but the default
+    /// was set on the drawer's edge and is kept as dragged, a double-click's included, since the file does not tell the two apart.
+    /// </summary>
+    public void AdoptSettingsHeight() => SettingsHeightDragged |= SettingsHeight != PanelLayout.DefaultSettingsHeight;
+    /// <summary>
+    /// When true, the selected tab expands to show more of its title while the others keep the usual width
+    /// (Settings → Layout → Expand selected tab; <see cref="Appearance.TabFit"/>). On by default.
+    /// </summary>
+    public bool ExpandSelectedTab { get; set; } = true;
+    /// <summary>A <see cref="SettingsTabs"/> word: the Settings category last shown. Normalized on load.</summary>
     public string SettingsTab { get; set; } = SettingsTabs.General;
     /// <summary>An <see cref="Appearance.AppIcon"/> option: the icon on the taskbar, the title bar and the tray. Normalized on load.</summary>
     public string AppIcon { get; set; } = Appearance.AppIcon.Default;
@@ -200,13 +334,8 @@ public sealed class AppPreferences
     /// panes take a paste into their prompt and are never asked. A file without it, older than the switch, reads as on.
     /// </summary>
     public bool ConfirmMultiLinePaste { get; set; } = true;
-    /// <summary>
-    /// When true, an image a program shows through kitty's Unicode placeholders (Hermes's pet, in its kitty render mode) is drawn
-    /// over the placeholder cells (docs/decisions/pet-images.md). On by default: without such a program it costs next to nothing. A file
-    /// without it, older than the switch, reads as on; an older build reading it ignores it.
-    /// </summary>
-    public bool PetImages { get; set; } = true;
-    public string PreferredAgent { get; set; } = "hermes";
+    /// <summary>What New session offers first: the agent last started or filtered by; the first one offered while that is none, or one no longer there.</summary>
+    public string PreferredAgent { get; set; } = "";
     /// <summary>Agent filter for the conversation list; null shows every agent.</summary>
     public string? AgentFilter { get; set; }
     /// <summary>Folder scope for the conversation list; null shows every folder.</summary>
@@ -219,7 +348,7 @@ public sealed class AppPreferences
     /// <summary>A <see cref="Sessions.ConversationListing"/> sort word: newest first, or by name. Normalized on load.</summary>
     public string SortBy { get; set; } = Sessions.ConversationListing.Newest;
     /// <summary>The sections folded down to their headers, by key (<see cref="State.SectionFolds"/>); cleaned on load.</summary>
-    public HashSet<string> FoldedSections { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> FoldedSections { get; set; } = new(FolderKeyComparer.Instance);
     public List<AgentDefinition> Agents { get; set; } = [];
     /// <summary>
     /// Whether an agent that is off was switched off by the user. False in settings saved before October 19, 2026, whose offs
@@ -281,6 +410,17 @@ public sealed class AppPreferences
     /// </summary>
     public int WelcomeSeen { get; set; }
     /// <summary>
+    /// The version of the two-step Get set up guide (<see cref="Shell.SetupGuide"/>) last opened on this PC; 0 before any. A file
+    /// that had shown the welcome before the guide existed is marked seen on load (<see cref="Shell.SetupGuide.Adopt"/>), so an
+    /// upgrade never opens it on its own.
+    /// </summary>
+    public int SetupGuideSeen { get; set; }
+    /// <summary>
+    /// The one notice on SicTeams an upgrade gets (<see cref="Shell.SetupGuide.Adopt"/>) has not been shown yet. Cleared when it is
+    /// shown, when SicTeams is turned on, and when the setup guide opens.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool SicTeamsNoticeDue { get; set; }
+    /// <summary>
     /// The setup notice's gaps (<see cref="Shell.SetupAdvisor"/>) closed at launch: a launch shows only the others, so a closed
     /// notice never comes back at launch, and one left open shows again at the next.
     /// </summary>
@@ -301,30 +441,91 @@ public sealed class AppPreferences
     /// </summary>
     public bool ShowUsageLimits { get; set; } = true;
     /// <summary>
+    /// Settings → Agents → Let agents direct other panes: Claude Code and Codex panes started while it is on get SicTerm's tools,
+    /// and a pane whose header's Direct switch is also on may start and direct sub-agents (<see cref="Teams.TeamPolicy"/>). Off by default.
+    /// </summary>
+    public bool AllowAgentTeams { get; set; }
+    /// <summary>Ask for each later sub-agent as well as the first. Earlier SicTeams settings keep once per conversation.</summary>
+    public bool TeamAskEverySpawn { get; set; } = true;
+    /// <summary>
+    /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
+    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null in a file from before agent teams, which reads as the defaults.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Teams.TeamProfile>? TeamProfiles { get; set; }
+    /// <summary>Team Comms is shown beside a tab whose agents direct others; the status bar's Team Comms button hides it and shows it again.</summary>
+    public bool TeamCommsOpen { get; set; } = true;
+    /// <summary>Where Team Comms is docked: "right" of the panes (the default) or "bottom" under them.</summary>
+    public string TeamCommsDock { get; set; } = "right";
+    /// <summary>Team Comms' width docked right and height docked at the bottom, in pixels, as its edge was last dragged.</summary>
+    public int TeamCommsWidth { get; set; } = 340;
+    public int TeamCommsHeight { get; set; } = 240;
+    /// <summary>Whether Team Comms shows how each message travelled: the profile, the turn, a Stop hook or the transcript, the model.</summary>
+    public bool TeamCommsDetails { get; set; }
+    /// <summary>A Windows notification when a sub-agent waits on a prompt only the user answers while SicTerm is not in front. On by default.</summary>
+    public bool TeamNotifications { get; set; } = true;
+    /// <summary>
+    /// Settings → SicTeams → Before spawning: a <see cref="Teams.TeamNarration"/> word, what a lead says or asks before it starts,
+    /// follows up with or closes a sub-agent. Narrate, ask on questions by default; normalized on load.
+    /// </summary>
+    public string TeamLeadNarration { get; set; } = Teams.TeamNarration.AskOnQuestions;
+    /// <summary>Settings → SicTeams → Your name: what leads and sub-agents call the user; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamUserName { get; set; }
+    /// <summary>Settings → Agents → WSL2: the distributions SicTerm has its helper in (<see cref="Hosts.SavedWslHost"/>); null, and not written, while there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<Hosts.SavedWslHost>? WslHosts { get; set; }
+    /// <summary>Settings → SicTeams → Communication style: a <see cref="Teams.TeamStyle"/> word, human teammates by default; normalized on load.</summary>
+    public string TeamStyle { get; set; } = Teams.TeamStyle.Human;
+    /// <summary>Settings → SicTeams → Opening acknowledgment: a sub-agent's brief asks it to open with a line acknowledging its task. On by default.</summary>
+    public bool TeamSubAgentGreeting { get; set; } = true;
+    /// <summary>Settings → SicTeams → Custom orchestrator instructions: added to every lead's rules; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamLeadCustomRules { get; set; }
+    /// <summary>Settings → SicTeams → Custom teammate instructions: added to every sub-agent's brief; none by default, and a null is not written.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamChildCustomRules { get; set; }
+    /// <summary>Settings → SicTeams → Sub-agents running at once, per lead (<see cref="Teams.TeamLimits"/>): 4 by default, clamped 1 to 16 on load.</summary>
+    public int TeamRunningLimit { get; set; } = Teams.TeamLimits.DefaultRunning;
+    /// <summary>Settings → SicTeams → Sub-agent requests per hour, per lead (<see cref="Teams.TeamLimits"/>): 12 by default, clamped 1 to 120 on load.</summary>
+    public int TeamHourlyLimit { get; set; } = Teams.TeamLimits.DefaultHourly;
+    /// <summary>Settings → SicTeams → Messages to sub-agents per hour, per lead (<see cref="Teams.TeamLimits"/>): 60 by default, clamped 1 to 600 on load.</summary>
+    public int TeamSendLimit { get; set; } = Teams.TeamLimits.DefaultSends;
+    /// <summary>
+    /// Settings → SicTeams → Wake leads when teammates finish (<see cref="Teams.TeamWake"/>): a lead at rest is
+    /// woken to collect the results of its sub-agents as they are ready, for every lead agent at once. Off by default.
+    /// </summary>
+    public bool TeamAutoWake { get; set; } = Teams.TeamWake.DefaultEnabled;
+    /// <summary>
+    /// Settings → SicTeams → Budget: per plan (claude, chatgpt, gemini, grok), the share of its usage at which spawn and send to a
+    /// sub-agent on it are refused (<see cref="Teams.TeamBudget"/>). None set, every plan off, by default; cleaned on load.
+    /// </summary>
+    public Dictionary<string, int> TeamBudgets { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>
     /// An emoji per folder, keyed as <see cref="State.PinnedFolders"/> keys a folder and shown, for a folder in <see cref="Folders"/>,
     /// on its rows and on its workspace's indicator at the head of the tab strip; cleaned by <see cref="FolderMarks.Clean"/> on load,
     /// which also restores the case-insensitive keys. Given to pinned folders until November 8, 2026; the key stays with the folder.
     /// </summary>
-    public Dictionary<string, string> FolderEmoji { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> FolderEmoji { get; set; } = new(FolderKeyComparer.Instance);
     /// <summary>
     /// The completion sound (Settings → Alerts): a <see cref="Alerts.SoundCatalog"/> id, a built-in recipe's word or a file name from
     /// the sounds folder; the chime by default, normalized on load. A listed folder's own sound (<see cref="FolderSound"/>) wins for panes in it or under it.
     /// </summary>
     public string Sound { get; set; } = "chime";
     /// <summary>A sound per folder, keyed as <see cref="FolderEmoji"/> is and read for the listed folders; cleaned by <see cref="FolderSounds.Clean"/> on load.</summary>
-    public Dictionary<string, string> FolderSound { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> FolderSound { get; set; } = new(FolderKeyComparer.Instance);
     /// <summary>
     /// A color per folder, keyed as <see cref="FolderEmoji"/> is and read for the listed folders: the line under its workspace's indicator
     /// and the swatch on its Sessions group (on every tab in it until November 8, 2026); cleaned by <see cref="FolderColors.Clean"/> on load.
     /// </summary>
-    public Dictionary<string, string> FolderColor { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> FolderColor { get; set; } = new(FolderKeyComparer.Instance);
     // Local display names keyed by exact agent and session ID; agent histories stay authoritative.
     public Dictionary<string, string> ConversationNames { get; set; } = new(StringComparer.Ordinal);
     /// <summary>Tab colors keyed the same way as <see cref="ConversationNames"/>, so reopening a conversation brings its color back.</summary>
     public Dictionary<string, string> ConversationColors { get; set; } = new(StringComparer.Ordinal);
     /// <summary>
     /// The folder SIC started or linked each conversation in, keyed the same way as <see cref="ConversationNames"/>. The agent's
-    /// own history comes first; this answers when it records none, as with a Hermes session bound before Hermes wrote its folder.
+    /// own history comes first; this answers when it records none.
     /// </summary>
     public Dictionary<string, string> ConversationFolders { get; set; } = new(StringComparer.Ordinal);
     /// <summary>Recently chosen custom tab colors as RRGGBB, newest first, offered as extra swatches.</summary>

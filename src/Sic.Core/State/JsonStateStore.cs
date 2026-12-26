@@ -1,5 +1,10 @@
 namespace Sic.Core.State;
 
+internal interface IJsonStateMigration
+{
+    void Migrate(System.Text.Json.JsonElement saved);
+}
+
 public sealed class JsonStateStore<T>(string path) where T : class
 {
     public string FilePath { get; } = Path.GetFullPath(path);
@@ -24,8 +29,14 @@ public sealed class JsonStateStore<T>(string path) where T : class
         }
         try
         {
-            return System.Text.Json.JsonSerializer.Deserialize<T>(text, Options)
+            var state = System.Text.Json.JsonSerializer.Deserialize<T>(text, Options)
                 ?? throw new StateFileException(FilePath, "The file holds null.");
+            if (state is IJsonStateMigration migration)
+            {
+                using var file = System.Text.Json.JsonDocument.Parse(text, new() { CommentHandling = Options.ReadCommentHandling, AllowTrailingCommas = Options.AllowTrailingCommas });
+                migration.Migrate(file.RootElement);
+            }
+            return state;
         }
         catch (System.Text.Json.JsonException exception)
         {

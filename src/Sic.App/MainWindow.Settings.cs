@@ -1,98 +1,635 @@
 using System.Text.Json;
 using Sic.Core.Agents;
+using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Shell;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.System;
 
 namespace Sic.App;
 
 /// <summary>
-/// The Settings panel, in four tabs along its bottom edge (SettingsTabs): General (theme catalog, app icon, alerts,
-/// application), Terminal (font and options), Agents (commands and history homes, the usage limits), About (version, console
-/// host, updates, local data, shortcuts), and a fifth button in the same bar, Quit.
+/// Settings (SettingsTabs), in a drawer under the side panel's content (MainWindow.SettingsDrawer.cs), opening on the category
+/// last shown: its page under the drawer's edge; and at the drawer's foot a title bar with that category's glyph and name and ✕
+/// over a strip of the eight categories' glyphs in equal columns, each cell keeping its place whatever is shown, the shown one lit with a short accent bar
+/// under it, its tooltip giving the category's name and how it is set now (← → Home End along the strip, Ctrl+PageUp and
+/// Ctrl+PageDown anywhere in Settings); and under the strip a search box pinned along the drawer's foot that finds any registered
+/// setting by its name, description or keywords, opens its category and the fold it is in, and marks it for a moment. The strip
+/// and the search box never move or change shape; the hub and the page bar's back button and switcher they replace went on
+/// December 18, 2026, and Quit, which sat at the hub's foot, is at General's foot and on the rail's Settings button's menu.
 /// </summary>
 internal sealed partial class MainWindow
 {
-    /// <summary>The Theme drop list with its items by id and, under the theme buttons, the theme files that could not be used.</summary>
-    private CatalogPicker _themes = null!;
-    private ComboBox _themePicker => _themes.Box;
-    private IReadOnlyDictionary<string, ComboBoxItem> _themeItems => _themes.Items;
+    /// <summary>The theme cards and, under the theme buttons, the theme files that could not be used.</summary>
+    private ThemePicker _themes = null!;
     private TextBlock _themeProblems => _themes.Problems;
-    private Border _themeSwatch = null!, _themeSwatchDot = null!;
     private ScrollViewer _settingsScroll = null!;
+
+    /// <summary>One setting Settings search finds: its entry, the control it points at, and what opens the fold it sits in.</summary>
+    private sealed record SettingsRegistration(SettingsEntry Entry, FrameworkElement Target, Action? Open);
+    private readonly List<SettingsRegistration> _settingsEntries = [];
+    private readonly Dictionary<string, StackPanel> _settingsPages = new(StringComparer.Ordinal);
+    /// <summary>What the scroller shows: a category's page or search hits; <see cref="_settingsMarks"/> lies over it.</summary>
+    private Border _settingsShown = null!;
+    private Canvas _settingsMarks = null!;
+    /// <summary>The title bar at the drawer's foot, over the strip: the shown category's glyph and name, or what search shows, and ✕.</summary>
+    private Grid _settingsHeader = null!;
+    private FontIcon _settingsHeaderIcon = null!;
+    private TextBlock _settingsHeaderLabel = null!;
+    /// <summary>
+    /// The strip at the drawer's foot, over the search box: a cell per category in equal columns, each in the same place whatever
+    /// is shown, and under them the accent bar that marks the shown one.
+    /// </summary>
+    private Grid _settingsStrip = null!;
+    private readonly Dictionary<string, (Button Cell, FontIcon Icon, TextBlock Summary)> _settingsStripCells = new(StringComparer.Ordinal);
+    private Border _settingsStripBar = null!;
+    private readonly TranslateTransform _settingsStripBarShift = new();
+    private Storyboard? _settingsStripBarMotion;
+    private double _settingsStripBarTarget;
+    private AutoSuggestBox _settingsSearch = null!;
+    /// <summary>The category whose page is shown, or null while search hits are.</summary>
+    private string? _settingsCategory;
+    /// <summary>While search shows its hits, the category to go back to when the search is cleared.</summary>
+    private (bool Searching, string? Before) _settingsSearchState;
+    private Action? _openThemeFiles;
+    private TextBlock? _themeFilesSummary;
+    private TextBlock? _consoleHostText;
+    private bool _syncingExplorerMenuSwitch;
+
+    /// <summary>The control a search hit last went to and marked, for verification.</summary>
+    internal FrameworkElement? SettingsMarked { get; private set; }
+
+    /// <summary>
+    /// Controls a search marks with the accent outline alone, no wash: the agents' cards, whose icons (an agent's own logo, Grok's
+    /// drawn only as it is) nothing is drawn over.
+    /// </summary>
+    private readonly HashSet<FrameworkElement> _outlinedMarks = [];
+
+    /// <summary>What Settings shows now: a category's page or search hits.</summary>
+    internal UIElement? SettingsShown => _settingsShown?.Child;
+
+    private static string IconGlyph(int code) => ((char)code).ToString();
+
+    /// <summary>
+    /// Makes <paramref name="target"/> findable by Settings search under <paramref name="categoryId"/>; <paramref name="openFold"/>
+    /// opens the folded card it sits in, if any, before it is brought into view.
+    /// </summary>
+    private void RegisterSetting(string categoryId, string header, FrameworkElement target, string? description = null, string? keywords = null, Action? openFold = null)
+        => _settingsEntries.Add(new SettingsRegistration(new SettingsEntry(SettingsTabs.Normalize(categoryId), header, description, keywords), target, openFold));
 
     private UIElement BuildSettingsPanel()
     {
-        StackPanel Page() => new() { Spacing = 12, Padding = new Thickness(16, 0, 16, 20 + PanelFootBuffer) };
-        var general = Page(); var appearance = Page(); var terminal = Page(); var agents = Page(); var about = Page();
-        // The sections are built in the order they always were, each into its tab's page.
-        var stack = appearance;
-        stack.Children.Add(Section("Appearance"));
-        // One drop list for every theme, in the catalog's order, which keeps each family together: a list that thirty themes
-        // fit, where thirty radio rows would not. The swatch beside it is the chosen theme's surface
-        // and accent; the items are names alone, since a WinUI ComboBox shows an item that holds elements blank in its list
-        // while that item is the one selected.
-        _themes = new CatalogPicker(_theme, "Theme", StringComparer.Ordinal);
-        FillThemePicker();
-        _themes.Box.SelectionChanged += (_, _) =>
+        _settingsEntries.Clear();
+        _outlinedMarks.Clear();
+        _settingsPages.Clear();
+        _teamNotifySwitches.Clear();
+        foreach (var id in SettingsTabs.Choices) _settingsPages[id] = new StackPanel { Spacing = 12, Padding = new Thickness(16, 12, 16, 16) };
+        BuildGeneralSettings(_settingsPages[SettingsTabs.General]);
+        BuildAppearanceSettings(_settingsPages[SettingsTabs.Appearance]);
+        BuildLayoutSettings(_settingsPages[SettingsTabs.Layout]);
+        BuildTerminalSettings(_settingsPages[SettingsTabs.Terminal]);
+        BuildAlertSettings(_settingsPages[SettingsTabs.Alerts]);
+        var agents = _settingsPages[SettingsTabs.Agents];
+        BuildAgentsPage(agents);
+        foreach (var definition in _preferences.Agents)
+            if (_agentRows.TryGetValue(definition.Id, out var row))
+            {
+                var card = CardOn(agents, row.Switch);
+                _outlinedMarks.Add(card);
+                RegisterSetting(SettingsTabs.Agents, definition.Name, card, definition.Name + " on or off, its command and history folder", "agent install command history path " + definition.Id);
+            }
+        BuildSicTeamsPage(_settingsPages[SettingsTabs.Teams]);
+        BuildAboutSettings(_settingsPages[SettingsTabs.About]);
+
+        // Pages read from the top; search hits sit at the foot, just over the search box they answer (SearchSettings), so the
+        // shown content's host is at least the viewport's height.
+        _settingsShown = new Border { VerticalAlignment = VerticalAlignment.Top };
+        _settingsMarks = new Canvas { IsHitTestVisible = false };
+        var host = new Grid();
+        host.Children.Add(_settingsShown); host.Children.Add(_settingsMarks);
+        _settingsScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = host };
+        _settingsScroll.SizeChanged += (_, args) => host.MinHeight = args.NewSize.Height;
+
+        // Pinned along the drawer's foot, beside the rail's Settings button.
+        _settingsSearch = new AutoSuggestBox { PlaceholderText = "Search settings…", QueryIcon = new SymbolIcon(Symbol.Find), Margin = new Thickness(12, 6, 12, 10) };
+        AutomationProperties.SetName(_settingsSearch, "Search settings");
+        _settingsSearch.TextChanged += (_, args) => { if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) SearchSettings(_settingsSearch.Text); };
+        _settingsSearch.QuerySubmitted += (_, _) => { if (MatchSettings(_settingsSearch.Text) is [var first, ..]) JumpToSetting(first); };
+        _settingsSearch.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
         {
-            if (!_themes.Syncing && _themes.SelectedId is { } id && _preferences.Theme != id) ApplyTheme(id);
+            if (args.Key != VirtualKey.Escape || !_settingsSearchState.Searching && _settingsSearch.Text.Length == 0) return;
+            LeaveSettingsSearch();
+            args.Handled = true;
+        }), handledEventsToo: true);
+
+        // The pages straight under the drawer's edge, then the foot: the title bar (the category shown and ✕) over the strip of
+        // categories over the search box.
+        _settingsHeader = BuildSettingsHeader();
+        _settingsStrip = BuildSettingsStrip();
+        var root = new Grid();
+        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.Children.Add(_settingsScroll);
+        var foot = new StackPanel();
+        foot.Children.Add(_settingsHeader);
+        foot.Children.Add(_settingsStrip);
+        foot.Children.Add(_settingsSearch);
+        var footBar = new Border { Child = foot, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 1, 0, 0) };
+        Grid.SetRow(footBar, 1); root.Children.Add(footBar);
+        root.PreviewKeyDown += SettingsPreviewKeyDown;
+        // Settings opens on the category last shown, General the first time.
+        ShowSettingsTab(_preferences.SettingsTab, persist: false);
+        return root;
+    }
+
+    /// <summary>The element of <paramref name="page"/> that holds <paramref name="element"/>: an agent's card, for its switch.</summary>
+    private static FrameworkElement CardOn(Panel page, FrameworkElement element)
+    {
+        var current = element;
+        while (current.Parent is FrameworkElement parent && !ReferenceEquals(parent, page)) current = parent;
+        return current;
+    }
+
+    // ---- The title bar, the strip and moving between categories ----
+
+    /// <summary>The drawer's title bar, over the strip: the shown category's glyph, in the accent, and its name, or what search shows; and ✕.</summary>
+    private Grid BuildSettingsHeader()
+    {
+        var header = new Grid { ColumnSpacing = 4, Padding = new Thickness(10, 6, 6, 2), MinHeight = 32 };
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var title = new Grid { ColumnSpacing = 8, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _settingsHeaderIcon = Theme.Icon(SettingsTabs.Glyph(SettingsTabs.General), 14, _theme.Accent);
+        _settingsHeaderIcon.VerticalAlignment = VerticalAlignment.Center;
+        title.Children.Add(_settingsHeaderIcon);
+        _settingsHeaderLabel = _theme.BodyText("", 14, 600);
+        _settingsHeaderLabel.VerticalAlignment = VerticalAlignment.Center;
+        _settingsHeaderLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+        Grid.SetColumn(_settingsHeaderLabel, 1); title.Children.Add(_settingsHeaderLabel);
+        header.Children.Add(title);
+        var close = _theme.IconButton(IconGlyph(0xE711), "Close Settings", 30, 12, _theme.TextSecondary);
+        close.Width = 30; close.Height = 28;
+        AutomationProperties.SetName(close, "Close Settings");
+        close.Click += (_, _) => CloseSettingsDrawer();
+        Grid.SetColumn(close, 1); header.Children.Add(close);
+        return header;
+    }
+
+    /// <summary>The title bar's words: the shown category's glyph and name, or, while search hits show, the query they answer.</summary>
+    private void ShowSettingsTitle(string? query = null)
+    {
+        if (query is not null)
+        {
+            _settingsHeaderIcon.Visibility = Visibility.Collapsed;
+            _settingsHeaderLabel.Text = "Results for “" + query.Trim() + "”";
+            AutomationProperties.SetName(_settingsHeaderLabel, "Settings: " + _settingsHeaderLabel.Text);
+            return;
+        }
+        var tab = _settingsCategory ?? SettingsTabs.Normalize(_preferences.SettingsTab);
+        _settingsHeaderIcon.Glyph = SettingsTabs.Glyph(tab);
+        _settingsHeaderIcon.Visibility = Visibility.Visible;
+        _settingsHeaderLabel.Text = SettingsTabs.Label(tab);
+        AutomationProperties.SetName(_settingsHeaderLabel, "Settings: " + SettingsTabs.Label(tab));
+    }
+
+    /// <summary>
+    /// The strip: a cell per category in equal columns that never wrap, so each keeps its place at any panel width (about 30 px a
+    /// cell at the narrowest panel), and under them a track for the short accent bar that marks the shown one. A cell's tooltip,
+    /// above it, gives the category's name and how it is set now. The strip is one tab stop; ← → Home End move along it, opening
+    /// each category as they go.
+    /// </summary>
+    private Grid BuildSettingsStrip()
+    {
+        var strip = new Grid { Padding = new Thickness(8, 2, 8, 0), TabFocusNavigation = KeyboardNavigationMode.Once };
+        strip.RowDefinitions.Add(new RowDefinition { Height = new GridLength(30) });
+        strip.RowDefinitions.Add(new RowDefinition { Height = new GridLength(5) });
+        _settingsStripCells.Clear();
+        for (var index = 0; index < SettingsTabs.Choices.Count; index++)
+        {
+            var id = SettingsTabs.Choices[index];
+            strip.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var icon = Theme.Icon(SettingsTabs.Glyph(id), 16, _theme.TextSecondary);
+            var cell = new Button
+            {
+                Content = icon, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center,
+                Padding = new Thickness(0), Margin = new Thickness(1, 0, 1, 0), MinWidth = 0,
+                Background = _theme.Transparent, BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(4)
+            };
+            // Name and line, read again as the tooltip opens so it is never stale.
+            var summary = _theme.Tertiary("");
+            summary.Sized(11);
+            summary.TextWrapping = TextWrapping.Wrap;
+            summary.TextTrimming = TextTrimming.None;
+            var words = new StackPanel { Spacing = 1, MaxWidth = 280 };
+            words.Children.Add(_theme.BodyText(SettingsTabs.Label(id), 13, 600));
+            words.Children.Add(summary);
+            var tip = new ToolTip { Content = words };
+            tip.Opened += (_, _) => summary.Text = SettingsSummary(id);
+            ToolTipService.SetToolTip(cell, tip);
+            ToolTipService.SetPlacement(cell, PlacementMode.Top);
+            AutomationProperties.SetName(cell, SettingsTabs.Label(id) + " settings");
+            AutomationProperties.SetPositionInSet(cell, index + 1);
+            AutomationProperties.SetSizeOfSet(cell, SettingsTabs.Choices.Count);
+            cell.Click += (_, _) => ShowSettingsTab(id);
+            Grid.SetColumn(cell, index);
+            strip.Children.Add(cell);
+            _settingsStripCells[id] = (cell, icon, summary);
+        }
+        _settingsStripBar = new Border
+        {
+            Width = 16, Height = 3, CornerRadius = new CornerRadius(1.5), Background = _theme.Accent, Opacity = 0, IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, RenderTransform = _settingsStripBarShift
         };
-        _themeSwatchDot = new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(5), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        _themeSwatch = new Border { Width = 32, Height = 32, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1), VerticalAlignment = VerticalAlignment.Bottom, Child = _themeSwatchDot };
-        var themeRow = new Grid { ColumnSpacing = 8 };
-        themeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        themeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        themeRow.Children.Add(_themePicker);
-        Grid.SetColumn(_themeSwatch, 1); themeRow.Children.Add(_themeSwatch);
-        stack.Children.Add(themeRow);
-        RefreshThemePicker();
-        // Themes as files (docs/decisions/theme-files.md): a theme of the user's own is a .json file in the themes folder, listed
-        // after the built-in ones. Export writes the chosen theme there as a complete starting point.
-        var themeTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var themesFolder = Theme.IconTextButton("", "Themes");
-        themesFolder.Click += (_, _) => OpenThemesFolder();
-        var reloadThemes = Theme.IconTextButton("", "Reload");
-        reloadThemes.Click += (_, _) => ReloadThemes(notify: true);
-        var copyTheme = Theme.IconTextButton("", "Export", "Save this theme as a .json file to edit");
-        copyTheme.Click += (_, _) => CopyThemeToFile();
-        themeTools.Children.Add(themesFolder); themeTools.Children.Add(reloadThemes); themeTools.Children.Add(copyTheme);
-        stack.Children.Add(themeTools);
-        stack.Children.Add(_themes.Problems);
-        RefreshThemeProblems();
-        var motion = new ComboBox { Header = "Menu Animation", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var choice in MotionSetting.Choices) motion.Items.Add(new ComboBoxItem { Content = MotionSetting.Label(choice), Tag = choice });
-        motion.SelectedItem = motion.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Motion);
-        motion.SelectionChanged += (_, _) => { if (motion.SelectedItem is ComboBoxItem { Tag: string choice }) SetMotion(choice); };
-        stack.Children.Add(motion);
-        var sidebar = new ComboBox { Header = "Side Panel", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var side in SidebarSide.Choices) sidebar.Items.Add(new ComboBoxItem { Content = SidebarSide.Label(side), Tag = side });
-        sidebar.SelectedItem = sidebar.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Sidebar);
-        sidebar.SelectionChanged += (_, _) => { if (sidebar.SelectedItem is ComboBoxItem { Tag: string side }) SetSidebarSide(side); };
-        stack.Children.Add(sidebar);
-        var autoHide = new ToggleSwitch { Header = "Autohide sidebar", IsOn = _preferences.SidebarAutoHide };
-        autoHide.Toggled += (_, _) => SetSidebarAutoHide(autoHide.IsOn);
-        Explain(autoHide, "With the panel closed, the sidebar hides until the pointer reaches the window's edge, as in full screen");
-        stack.Children.Add(autoHide);
+        Grid.SetRow(_settingsStripBar, 1); Grid.SetColumnSpan(_settingsStripBar, SettingsTabs.Choices.Count);
+        strip.Children.Add(_settingsStripBar);
+        strip.SizeChanged += (_, _) => PlaceSettingsStripBar(animate: false);
+        strip.PreviewKeyDown += SettingsStripKeyDown;
+        return strip;
+    }
+
+    /// <summary>
+    /// The strip in step with what is shown: the shown category's cell lit in the accent's soft wash, its glyph in the accent, and
+    /// the bar under it; no cell lit and no bar while search hits show.
+    /// </summary>
+    private void MarkSettingsStrip(bool animate)
+    {
+        foreach (var (id, item) in _settingsStripCells)
+        {
+            var lit = id == _settingsCategory;
+            item.Cell.Background = lit ? _theme.AccentSoft : _theme.Transparent;
+            item.Icon.Foreground = lit ? _theme.Accent : _theme.TextSecondary;
+        }
+        PlaceSettingsStripBar(animate);
+    }
+
+    /// <summary>
+    /// The accent bar to the middle of the shown category's cell: sliding there (150 ms, eased out) when asked to and Settings →
+    /// Motion permits, put there at once otherwise, and when it was hidden; hidden while search hits show.
+    /// </summary>
+    private void PlaceSettingsStripBar(bool animate)
+    {
+        if (_settingsStripBar is null) return;
+        var index = _settingsCategory is { } shown ? IndexOfSettingsTab(shown) : -1;
+        var width = _settingsStrip.ActualWidth - _settingsStrip.Padding.Left - _settingsStrip.Padding.Right;
+        var running = _settingsStripBarMotion;
+        _settingsStripBarMotion = null;
+        // A slide cut short ends where it was going, and the next starts from there.
+        if (running is not null) { running.Stop(); _settingsStripBarShift.X = _settingsStripBarTarget; }
+        if (index < 0 || width <= 0) { _settingsStripBar.Opacity = 0; return; }
+        var cell = width / SettingsTabs.Choices.Count;
+        var target = _settingsStripBarTarget = index * cell + (cell - _settingsStripBar.Width) / 2;
+        var wasHidden = _settingsStripBar.Opacity == 0;
+        _settingsStripBar.Opacity = 1;
+        if (!animate || wasHidden || !PanelSlides || !_settingsStrip.IsLoaded || Math.Abs(_settingsStripBarShift.X - target) < 0.5)
+        {
+            _settingsStripBarShift.X = target;
+            return;
+        }
+        var slide = new DoubleAnimation
+        {
+            To = target, Duration = new Duration(TimeSpan.FromMilliseconds(150)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+        };
+        Storyboard.SetTarget(slide, _settingsStripBarShift);
+        Storyboard.SetTargetProperty(slide, "X");
+        var motion = new Storyboard();
+        motion.Children.Add(slide);
+        motion.Completed += (_, _) =>
+        {
+            if (!ReferenceEquals(_settingsStripBarMotion, motion)) return;
+            _settingsStripBarMotion = null;
+            _settingsStripBarShift.X = target;
+            motion.Stop();
+        };
+        _settingsStripBarMotion = motion;
+        motion.Begin();
+    }
+
+    private static int IndexOfSettingsTab(string tab)
+    {
+        for (var i = 0; i < SettingsTabs.Choices.Count; i++) if (SettingsTabs.Choices[i] == tab) return i;
+        return -1;
+    }
+
+    /// <summary>← and → (wrapping round), Home and End on a strip cell: the category beside, the first or the last, opened, its cell taking the keyboard.</summary>
+    private void SettingsStripKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        var from = _settingsStripCells.FirstOrDefault(item => ReferenceEquals(item.Value.Cell, args.OriginalSource)).Key;
+        if (from is null) return;
+        string? to = args.Key switch
+        {
+            VirtualKey.Left => SettingsTabs.Step(from, -1),
+            VirtualKey.Right => SettingsTabs.Step(from, 1),
+            VirtualKey.Home => SettingsTabs.Choices[0],
+            VirtualKey.End => SettingsTabs.Choices[^1],
+            _ => null
+        };
+        if (to is null) return;
+        ShowSettingsTab(to);
+        _settingsStripCells[to].Cell.Focus(FocusState.Keyboard);
+        args.Handled = true;
+    }
+
+    /// <summary>
+    /// Shows a category's page from its top, its glyph and name in the title bar and its cell lit on the strip, and remembers it
+    /// unless restoring; any search is cleared.
+    /// </summary>
+    internal void ShowSettingsTab(string tab, bool persist = true)
+    {
+        tab = SettingsTabs.Normalize(tab);
+        EndSettingsSearch();
+        _settingsCategory = tab;
+        ShowSettingsTitle();
+        MarkSettingsStrip(animate: _settingsDrawer.Visibility == Visibility.Visible);
+        // A start can fall back to Windows' console host after the panel was built.
+        if (tab == SettingsTabs.About && _consoleHostText is { } host) host.Text = ConsoleHostLine();
+        // The Antigravity plugin may have been installed or removed outside SicTerm since.
+        if (tab == SettingsTabs.Teams) _sicTeamsRefresh?.Invoke();
+        // The View menu may have turned a switch since.
+        if (tab == SettingsTabs.Layout) SyncLayoutSwitches();
+        // The agents' own settings may have changed since.
+        if (tab == SettingsTabs.Appearance) RefreshTerminalBackground();
+        ShowSettingsContent(_settingsPages[tab]);
+        if (persist && _preferences.SettingsTab != tab) { _preferences.SettingsTab = tab; SavePreferences(); }
+    }
+
+    /// <summary>Shows a page or search hits: pages from the top, hits (<paramref name="atFoot"/>) just over the search box.</summary>
+    private void ShowSettingsContent(UIElement content, bool atFoot = false)
+    {
+        _themes?.Forget();
+        _settingsMarks.Children.Clear();
+        _settingsShown.VerticalAlignment = atFoot ? VerticalAlignment.Bottom : VerticalAlignment.Top;
+        if (ReferenceEquals(_settingsShown.Child, content)) return;
+        _settingsShown.Child = content;
+        if (_settingsScroll.IsLoaded) _settingsScroll.ChangeView(null, 0, null, disableAnimation: true);
+    }
+
+    /// <summary>Verification: the category whose cell the strip lights (null while search hits show), and whether its bar shows.</summary>
+    internal (string? Lit, bool Bar) SettingsStripMarked =>
+        (_settingsStripCells.FirstOrDefault(item => ReferenceEquals(item.Value.Cell.Background, _theme.AccentSoft)).Key, _settingsStripBar.Opacity > 0);
+
+    /// <summary>
+    /// Ctrl+PageUp and Ctrl+PageDown, ahead of the controls, anywhere in Settings: the previous or next category (from search hits,
+    /// next to the one search will go back to), the strip's cell for it taking the keyboard for the next step.
+    /// </summary>
+    private void SettingsPreviewKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (args.Key is not (VirtualKey.PageUp or VirtualKey.PageDown)) return;
+        if ((Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control) & Windows.UI.Core.CoreVirtualKeyStates.Down) == 0) return;
+        var delta = args.Key == VirtualKey.PageDown ? 1 : -1;
+        var from = _settingsCategory ?? _settingsSearchState.Before ?? _preferences.SettingsTab;
+        var to = SettingsTabs.Step(from, delta);
+        ShowSettingsTab(to);
+        _settingsStripCells[to].Cell.Focus(FocusState.Keyboard);
+        args.Handled = true;
+    }
+
+    // ---- Live summaries ----
+
+    /// <summary>One line saying how a category is set now, under its name in its strip cell's tooltip.</summary>
+    internal string SettingsSummary(string category) => SettingsTabs.Normalize(category) switch
+    {
+        SettingsTabs.Appearance => ChosenTheme.Name + " · " + ChromeStyle.Label(_preferences.Chrome) + " chrome",
+        SettingsTabs.Layout => "Panel " + SidebarSide.Label(_preferences.Sidebar).ToLowerInvariant() + " · tabs " + TabBarSide.Label(_preferences.TabBar).ToLowerInvariant()
+            + (_preferences.SidebarAutoHide ? " · " + SidebarAutoHideMode.Summary(_preferences.SidebarAutoHideMode) : ""),
+        SettingsTabs.Terminal => _preferences.FontFamily + " " + _preferences.FontSize + " · " + TerminalOptions.CursorLabel(_preferences.CursorStyle).ToLowerInvariant() + " cursor",
+        SettingsTabs.Alerts => (_preferences.ReadyChime ? SoundCatalog.Find(_preferences.Sound).Name : "No sound") + " · sub-agent notifications " + (_preferences.TeamNotifications ? "on" : "off"),
+        SettingsTabs.Agents => WindowsAgents.Count(agent => agent.IsOn) + " of " + WindowsAgents.Count + " agents on" + (_preferences.ShowUsageLimits ? " · usage limits shown" : ""),
+        SettingsTabs.Teams => _preferences.AllowAgentTeams ? "On · " + TeamModes.Label(TeamModes.Of(Profiles, ToolOfAgent)) : "Off",
+        SettingsTabs.About => "Version " + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0") + " · updates, data, shortcuts",
+        _ => CloseAndMinimize.Label(_preferences.CloseAndMinimize) + " · " + (_preferences.ResumeAllOnLaunch ? "resume on launch" : "resume with F5")
+    };
+
+    /// <summary>Reads every strip cell's tooltip line again; nothing before the strip is built.</summary>
+    private void RefreshSettingsSummaries()
+    {
+        foreach (var (id, item) in _settingsStripCells) item.Summary.Text = SettingsSummary(id);
+    }
+
+    // ---- Search ----
+
+    /// <summary>The registered settings that match <paramref name="query"/>, best first.</summary>
+    internal IReadOnlyList<(string Category, string Header)> SettingsSearchHits(string query) => MatchSettings(query).Select(hit => (hit.Entry.CategoryId, hit.Entry.Header)).ToList();
+
+    private List<SettingsRegistration> MatchSettings(string? query) =>
+        SettingsSearch.Match(_settingsEntries.Select(item => item.Entry), query).Select(hit => _settingsEntries.First(item => ReferenceEquals(item.Entry, hit))).ToList();
+
+    /// <summary>
+    /// Search as it is typed: the hits in place of the page, the title bar saying what they answer and no strip cell lit; or, once
+    /// the box is empty, the category shown before. The strip and the box stay where they are either way.
+    /// </summary>
+    internal void SearchSettings(string query)
+    {
+        if (string.IsNullOrWhiteSpace(query)) { LeaveSettingsSearch(); return; }
+        if (!_settingsSearchState.Searching) _settingsSearchState = (true, _settingsCategory ?? SettingsTabs.Normalize(_preferences.SettingsTab));
+        _settingsCategory = null;
+        ShowSettingsTitle(query);
+        MarkSettingsStrip(animate: false);
+        ShowSettingsContent(SettingsHitList(query), atFoot: true);
+    }
+
+    /// <summary>The search cleared (Escape or an emptied box), and the category shown before it back.</summary>
+    private void LeaveSettingsSearch()
+    {
+        var (searching, before) = _settingsSearchState;
+        EndSettingsSearch();
+        if (!searching) return;
+        ShowSettingsTab(before ?? _preferences.SettingsTab, persist: false);
+    }
+
+    private void EndSettingsSearch()
+    {
+        _settingsSearchState = (false, null);
+        if (_settingsSearch is { Text.Length: > 0 } box) box.Text = "";
+    }
+
+    /// <summary>The hits, flat: each with its category's glyph (the strip's), its category and name, and its description under them.</summary>
+    private StackPanel SettingsHitList(string query)
+    {
+        var list = new StackPanel { Spacing = 2, Padding = new Thickness(8, 4, 8, 6) };
+        var hits = MatchSettings(query);
+        var count = _theme.Tertiary(hits.Count == 0 ? "No settings match" : hits.Count == 1 ? "1 setting" : hits.Count + " settings");
+        count.Margin = new Thickness(8, 0, 8, 4);
+        list.Children.Add(count);
+        foreach (var hit in hits)
+        {
+            var words = new StackPanel { Spacing = 1 };
+            var crumb = new TextBlock { FontFamily = Theme.Body, Foreground = _theme.Text, TextTrimming = TextTrimming.CharacterEllipsis }.Sized(13);
+            crumb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = SettingsTabs.Label(hit.Entry.CategoryId) + " › ", Foreground = _theme.TextSecondary });
+            crumb.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = hit.Entry.Header, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+            words.Children.Add(crumb);
+            if (hit.Entry.Description is { Length: > 0 } description) words.Children.Add(_theme.Tertiary(description));
+            var face = new Grid { ColumnSpacing = 10 };
+            face.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            face.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var glyph = Theme.Icon(SettingsTabs.Glyph(hit.Entry.CategoryId), 14, _theme.TextSecondary);
+            glyph.VerticalAlignment = VerticalAlignment.Top;
+            glyph.Margin = new Thickness(0, 2, 0, 0);
+            face.Children.Add(glyph);
+            Grid.SetColumn(words, 1); face.Children.Add(words);
+            var button = new Button
+            {
+                Content = face, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Background = _theme.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(8, 6, 8, 6), CornerRadius = new CornerRadius(6)
+            };
+            AutomationProperties.SetName(button, SettingsTabs.Label(hit.Entry.CategoryId) + ", " + hit.Entry.Header);
+            button.Click += (_, _) => JumpToSetting(hit);
+            list.Children.Add(button);
+        }
+        return list;
+    }
+
+    /// <summary>Settings search's hit by its category and name, gone to as a click on it goes (for verification).</summary>
+    internal bool JumpToSetting(string category, string header)
+    {
+        var hit = _settingsEntries.FirstOrDefault(item => item.Entry.CategoryId == SettingsTabs.Normalize(category) && item.Entry.Header == header);
+        if (hit is null) return false;
+        JumpToSetting(hit);
+        return true;
+    }
+
+    /// <summary>A hit's category opened, its fold opened, and the control brought into view and marked once laid out.</summary>
+    private void JumpToSetting(SettingsRegistration hit)
+    {
+        ShowSettingsTab(hit.Entry.CategoryId);
+        hit.Open?.Invoke();
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _settingsScroll.UpdateLayout();
+            // A control put away for now, such as the opacity sliders under a solid chrome, is left where it is.
+            if (hit.Target.ActualHeight <= 0) return;
+            hit.Target.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false, VerticalAlignmentRatio = 0.3 });
+            MarkSetting(hit.Target);
+        });
+    }
+
+    /// <summary>
+    /// An accent outline and wash round the control a search went to, which fades after a little over a second; the outline alone
+    /// round an agent's card (<see cref="_outlinedMarks"/>), drawn outside it, so nothing covers the agent's icon.
+    /// </summary>
+    private void MarkSetting(FrameworkElement target)
+    {
+        _settingsMarks.Children.Clear();
+        Windows.Foundation.Rect bounds;
+        try { bounds = target.TransformToVisual(_settingsMarks).TransformBounds(new Windows.Foundation.Rect(0, 0, target.ActualWidth, target.ActualHeight)); }
+        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException) { return; }
+        var accent = _theme.Accent.Color;
+        var mark = new Border
+        {
+            Width = bounds.Width + 12, Height = bounds.Height + 8, CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(1.5),
+            BorderBrush = _theme.Accent,
+            Background = _outlinedMarks.Contains(target) ? null : new SolidColorBrush(Windows.UI.Color.FromArgb(0x26, accent.R, accent.G, accent.B))
+        };
+        Canvas.SetLeft(mark, bounds.X - 6); Canvas.SetTop(mark, bounds.Y - 4);
+        _settingsMarks.Children.Add(mark);
+        SettingsMarked = target;
+        var fade = new DoubleAnimation { From = 1, To = 0, BeginTime = TimeSpan.FromMilliseconds(800), Duration = TimeSpan.FromMilliseconds(400) };
+        Storyboard.SetTarget(fade, mark);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        var story = new Storyboard();
+        story.Children.Add(fade);
+        story.Completed += (_, _) => _settingsMarks.Children.Remove(mark);
+        story.Begin();
+    }
+
+    // ---- The pages ----
+
+    /// <summary>General: starting and closing, the welcome tour and the setup guide, and quitting.</summary>
+    private void BuildGeneralSettings(StackPanel page)
+    {
+        var count = page.Children.Count;
+        BuildRunAtStartupSwitch(page);
+        if (page.Children.Count > count) RegisterSetting(SettingsTabs.General, "Run at Startup", (FrameworkElement)page.Children[count], "SicTerm starts at sign-in to Windows", "startup sign in login boot autostart");
+        var closeAndMinimize = new ComboBox { Header = "Close and minimize", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var choice in CloseAndMinimize.Choices) closeAndMinimize.Items.Add(new ComboBoxItem { Content = CloseAndMinimize.Label(choice), Tag = choice });
+        closeAndMinimize.SelectedItem = closeAndMinimize.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.CloseAndMinimize);
+        closeAndMinimize.SelectionChanged += (_, _) => { if (closeAndMinimize.SelectedItem is ComboBoxItem { Tag: string choice }) SetCloseAndMinimize(choice); };
+        var closeAndMinimizeRow = WithInfo(closeAndMinimize, "Close and minimize", "In the tray, SicTerm and your running sessions stay alive in the background.");
+        RegisterSetting(SettingsTabs.General, "Close and minimize", closeAndMinimizeRow, "In the tray, SicTerm and its sessions keep running", "tray taskbar quit window minimize");
+        page.Children.Add(closeAndMinimizeRow);
+        count = page.Children.Count;
+        BuildExplorerMenuSwitch(page);
+        if (page.Children.Count > count) RegisterSetting(SettingsTabs.General, "Open in SicTerm Explorer Context Menu", (FrameworkElement)page.Children[count], "File Explorer's right-click menu on a folder", "explorer context menu right-click folder shell");
+        var alwaysExitCleanly = new ToggleSwitch { Header = "Always exit cleanly", IsOn = _preferences.AlwaysExitCleanly };
+        alwaysExitCleanly.Toggled += (_, _) => SetAlwaysExitCleanly(alwaysExitCleanly.IsOn);
+        var alwaysExitCleanlyRow = WithInfo(alwaysExitCleanly, "Always exit cleanly", "Sends each running agent its exit command on close instead of asking first.");
+        RegisterSetting(SettingsTabs.General, "Always exit cleanly", alwaysExitCleanlyRow, "Each agent gets its exit command on close, without a question", "exit quit close agents");
+        page.Children.Add(alwaysExitCleanlyRow);
+        var resumeAllOnLaunch = new ToggleSwitch { Header = "Resume sessions on launch", IsOn = _preferences.ResumeAllOnLaunch };
+        resumeAllOnLaunch.Toggled += (_, _) => SetResumeAllOnLaunch(resumeAllOnLaunch.IsOn);
+        var resumeAllOnLaunchRow = WithInfo(resumeAllOnLaunch, "Resume sessions on launch", "Reopens saved sessions live at startup.\n\nOff: tabs stay paused until you press F5.");
+        RegisterSetting(SettingsTabs.General, "Resume sessions on launch", resumeAllOnLaunchRow, "Off: resume with F5", "restore reopen launch start F5");
+        page.Children.Add(resumeAllOnLaunchRow);
+        page.Children.Add(Section("Welcome"));
+        // The first-run film and card again, with the tour over the live window from its card (docs/decisions/first-run.md).
+        var welcome = Theme.IconTextButton(IconGlyph(0xE768), "Welcome tour", "The film shown on the first run, then a tour of the window");
+        welcome.Click += async (_, _) => await ShowWelcomeAsync();
+        RegisterSetting(SettingsTabs.General, "Welcome tour", welcome, "The first run's film, then a tour of the window", "first run film tour intro");
+        // The two-step Get set up guide again, under the tour, so both fit the drawer at its narrowest (MainWindow.SetupGuide.cs).
+        var setupGuide = Theme.IconTextButton(IconGlyph(0xE713), "Get set up", "The setup guide: the shell and coding agents, then the lead agents and SicTeams");
+        setupGuide.Click += async (_, _) => await ShowSetupGuideAsync();
+        RegisterSetting(SettingsTabs.General, "Get set up", setupGuide, "The two-step setup guide: agents, then lead agents and SicTeams", "setup guide wizard onboarding install agents");
+        var welcomeButtons = new StackPanel { Spacing = 6, HorizontalAlignment = HorizontalAlignment.Left };
+        welcomeButtons.Children.Add(welcome);
+        welcomeButtons.Children.Add(setupGuide);
+        page.Children.Add(welcomeButtons);
+        // Quit, as the tray menu's Quit does, asking about live agents first: at General's foot under a rule since the hub it sat
+        // on gave way to the strip (December 18, 2026), and on the rail's Settings button's right-click menu.
+        page.Children.Add(new Border { Height = 1, Background = _theme.Stroke, Margin = new Thickness(0, 4, 0, 0) });
+        var quit = Theme.IconTextButton(IconGlyph(0xE7E8), "Quit SicTerm", "Quits as the tray menu's Quit does, asking about live agents first");
+        quit.HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetName(quit, "Quit SicTerm");
+        quit.Click += async (_, _) => await CloseAsync();
+        RegisterSetting(SettingsTabs.General, "Quit SicTerm", quit, "Quits as the tray menu's Quit does, asking about live agents first", "quit exit close shut down end");
+        page.Children.Add(quit);
+    }
+
+    /// <summary>Appearance: the interface's text size, the chrome and its opacity, menu animation, then the theme cards and the theme files, folded.</summary>
+    private void BuildAppearanceSettings(StackPanel page)
+    {
+        // The window's text first: it is what the rest is read by.
+        var text = ChoiceBox(SettingsTabs.Appearance, "Interface text size", InterfaceText.Choices, InterfaceText.Label, () => _preferences.InterfaceText, SetInterfaceText,
+            "The bars, the panels, the tabs, the pane headers and the dialogs, on top of Windows' own text size. The terminals' font has a size of its own, under Terminal.", "font scale zoom bigger larger smaller accessibility readable",
+            "Scales panels, tabs, headers, and dialogs on top of Windows text scaling.\n\nTerminal font size is under Terminal & Shell.");
+        page.Children.Add(text);
         var chrome = new ComboBox { Header = "Chrome", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var style in ChromeStyle.Choices) chrome.Items.Add(new ComboBoxItem { Content = ChromeStyle.Label(style), Tag = style });
         chrome.SelectedItem = chrome.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Chrome);
         chrome.SelectionChanged += (_, _) => { if (chrome.SelectedItem is ComboBoxItem { Tag: string style }) SetChrome(style); };
-        Explain(chrome, "Solid: nothing is see-through. Frosted: the desktop behind SicTerm shows through, blurred; over Remote Desktop, Windows draws a plain color instead. Clear: the desktop shows through as it is.");
-        stack.Children.Add(chrome);
+        var chromeRow = WithInfo(chrome, "Chrome", "Solid is opaque.\n\nFrosted blurs the desktop behind SicTerm (solid over Remote Desktop).\n\nClear shows the desktop straight through.");
+        RegisterSetting(SettingsTabs.Appearance, "Chrome", chromeRow, "Solid, Frosted or Clear: how much of the desktop shows through", "transparency transparent acrylic mica frosted clear solid see-through");
+        page.Children.Add(chromeRow);
+        page.Children.Add(ChoiceBox(SettingsTabs.Appearance, "Terminal background", TerminalBackground.Choices, TerminalBackground.Label, () => _preferences.TerminalBackground, SetTerminalBackground,
+            "Dark or Light. Each agent uses its own light theme in a light terminal; its settings files stay as they are.", "light dark white mode theme color colour terminal agent",
+            "In Light mode, each agent uses its own light theme without changing your agent config files."));
+        _terminalBackgroundFacts = _theme.Caption("");
+        _terminalBackgroundFacts.TextWrapping = TextWrapping.Wrap;
+        page.Children.Add(_terminalBackgroundFacts);
+        ShowTerminalBackgroundFacts();
         // Under a frosted or clear chrome only, each applied as its slider moves (MainWindow.Opacity.cs).
         _opacityRows.Clear();
         _terminalOpacitySlider = OpacityRow("Terminal opacity", TerminalOpacity.Min, TerminalOpacity.Max, _preferences.TerminalOpacity, SetTerminalOpacity,
-            "The terminals' background; the text stays solid. Ctrl+Shift+wheel over a terminal changes it too.", out _terminalOpacityValue);
+            null, out _terminalOpacityValue, "Terminal background transparency; text stays solid.\n\nCtrl+Shift+scroll over a terminal adjusts this too.");
+        RegisterSetting(SettingsTabs.Appearance, "Terminal opacity", _opacityRows[^1], "The terminals' background, under a Frosted or Clear chrome", "transparency see-through wheel");
         _barOpacitySlider = OpacityRow("Bar and panel opacity", BarOpacity.Min, BarOpacity.Max, _preferences.BarOpacity, SetBarOpacity,
             "The sidebar, the panel, the tab strip and the status bar.", out _barOpacityValue);
+        RegisterSetting(SettingsTabs.Appearance, "Bar and panel opacity", _opacityRows[^1], "The sidebar, panel, tab strip and status bar, under a Frosted or Clear chrome", "transparency see-through sidebar");
         ShowOpacityRows();
 
-        Slider OpacityRow(string header, int minimum, int maximum, int value, Action<int> set, string explanation, out TextBlock shown)
+        Slider OpacityRow(string header, int minimum, int maximum, int value, Action<int> set, string? explanation, out TextBlock shown, string? info = null)
         {
             var slider = new Slider
             {
@@ -100,7 +637,8 @@ internal sealed partial class MainWindow
                 Value = value, IsThumbToolTipEnabled = false
             };
             slider.ValueChanged += (_, args) => set((int)Math.Round(args.NewValue));
-            Explain(slider, explanation);
+            // Null for one whose (i) says it.
+            if (explanation is not null) Explain(slider, explanation);
             shown = _theme.Caption(value + "%");
             shown.VerticalAlignment = VerticalAlignment.Bottom;
             shown.Margin = new Thickness(0, 0, 0, 8);
@@ -109,16 +647,141 @@ internal sealed partial class MainWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             row.Children.Add(slider);
             Grid.SetColumn(shown, 1); row.Children.Add(shown);
-            stack.Children.Add(row);
+            if (info is not null) AddRowInfo(row, header, info);
+            page.Children.Add(row);
             _opacityRows.Add(row);
             return slider;
         }
+        var motion = new ComboBox { Header = "Menu Animation", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var choice in MotionSetting.Choices) motion.Items.Add(new ComboBoxItem { Content = MotionSetting.Label(choice), Tag = choice });
+        motion.SelectedItem = motion.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Motion);
+        motion.SelectionChanged += (_, _) => { if (motion.SelectedItem is ComboBoxItem { Tag: string choice }) SetMotion(choice); };
+        var motionRow = WithInfo(motion, "Menu Animation", "Panel slide animations and the brief pulse on a finished session's dot.");
+        RegisterSetting(SettingsTabs.Appearance, "Menu Animation", motionRow, "How the panel opens and shuts, and whether the dot of a session that has just finished swells once", "motion animation reduce effects pulse");
+        page.Children.Add(motionRow);
+
+        // The themes last, since their cards take several screens: a card for every theme family (ThemePicker), and over them the
+        // switch that lets Windows pick between its light and its dark one.
+        var themes = new StackPanel { Spacing = 8 };
+        themes.Children.Add(_theme.BodyText("Theme"));
+        var match = _matchWindows = new ToggleSwitch { OnContent = "Match Windows", OffContent = "Match Windows", IsOn = _preferences.MatchWindows, MinHeight = 0 };
+        AutomationProperties.SetName(match, "Match Windows");
+        match.Toggled += (_, _) => SetMatchWindows(match.IsOn);
+        var matchRow = WithInfo(match, "Match Windows", "Follows Windows light or dark mode.\n\nSingle-variant themes stay as they are.", VerticalAlignment.Center);
+        themes.Children.Add(matchRow);
+        _themes = new ThemePicker(_theme, () => LightTerminals ? ThemeCatalog.LightTerminal : ThemeCatalog.Terminal, ChooseTheme, PreviewTheme, EndThemePreview);
+        FillThemePicker();
+        themes.Children.Add(_themes);
+        RegisterSetting(SettingsTabs.Appearance, "Theme", themes, "The colors of the window, its bars and panels", "color colour dark light palette swatch accent preview card");
+        RegisterSetting(SettingsTabs.Appearance, "Match Windows", matchRow, "The theme's light or dark variant, as Windows' apps are", "theme mode dark light system automatic follow");
+        page.Children.Add(themes);
+        RefreshThemePicker();
+
+        // Themes as files (docs/decisions/theme-files.md): a theme of the user's own is a .json file in the themes folder, listed
+        // after the built-in ones. Export writes the chosen theme there as a complete starting point. Folded, and opened when a
+        // file could not be used, so its problem is in view.
+        var files = new StackPanel();
+        var (filesCard, filesSummary, openFiles) = SettingsFoldingCard("Theme files & export", files,
+            () => "Custom themes are .json files in the Themes folder.\n\nUse Export for a starter copy, edit it, then Reload.");
+        _themeFilesSummary = filesSummary;
+        _openThemeFiles = openFiles;
+        var themeTools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var themesFolder = Theme.IconTextButton(IconGlyph(0xE8B7), "Themes");
+        themesFolder.Click += (_, _) => OpenThemesFolder();
+        var reloadThemes = Theme.IconTextButton(IconGlyph(0xE72C), "Reload");
+        reloadThemes.Click += (_, _) => ReloadThemes(notify: true);
+        var copyTheme = Theme.IconTextButton(IconGlyph(0xE8C8), "Export", "Save this theme as a .json file to edit");
+        copyTheme.Click += (_, _) => CopyThemeToFile();
+        themeTools.Children.Add(themesFolder); themeTools.Children.Add(reloadThemes); themeTools.Children.Add(copyTheme);
+        files.Children.Add(themeTools);
+        files.Children.Add(_themes.Problems);
+        RegisterSetting(SettingsTabs.Appearance, "Themes folder", themesFolder, "The folder theme files are read from", "json custom theme files", openFiles);
+        RegisterSetting(SettingsTabs.Appearance, "Reload themes", reloadThemes, "Read the themes folder again", "json custom theme files refresh", openFiles);
+        RegisterSetting(SettingsTabs.Appearance, "Export theme", copyTheme, "Save this theme as a .json file to edit", "json custom copy theme file", openFiles);
+        page.Children.Add(filesCard);
+        RefreshThemeProblems();
+    }
+
+    /// <summary>Layout: where the panel and the tabs are, the sidebar's rows and the tabs' widths, and the panes' highlight and zoom.</summary>
+    private void BuildLayoutSettings(StackPanel page)
+    {
+        var sidebar = new ComboBox { Header = "Side Panel", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var side in SidebarSide.Choices) sidebar.Items.Add(new ComboBoxItem { Content = SidebarSide.Label(side), Tag = side });
+        sidebar.SelectedItem = sidebar.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.Sidebar);
+        sidebar.SelectionChanged += (_, _) => { if (sidebar.SelectedItem is ComboBoxItem { Tag: string side }) SetSidebarSide(side); };
+        RegisterSetting(SettingsTabs.Layout, "Side Panel", sidebar, "The side of the window the rail and its panel are on", "sidebar rail left right");
+        page.Children.Add(sidebar);
+        var autoHide = new ComboBox { Header = "Autohide sidebar", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var mode in SidebarAutoHideMode.Choices) autoHide.Items.Add(new ComboBoxItem { Content = SidebarAutoHideMode.Label(mode), Tag = mode });
+        autoHide.SelectedItem = autoHide.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.SidebarAutoHideMode);
+        autoHide.SelectionChanged += (_, _) => { if (autoHide.SelectedItem is ComboBoxItem { Tag: string mode }) SetSidebarAutoHide(mode); };
+        var autoHideRow = WithInfo(autoHide, "Autohide sidebar", "Hides until your mouse reaches the edge.\n\nRail only hides when the panel is closed; Rail & open panel hides both.");
+        RegisterSetting(SettingsTabs.Layout, "Autohide sidebar", autoHideRow, "What hides until the pointer reaches the edge: nothing, the rail, or the rail and an open panel", "rail panel hide auto-hide overlay full screen");
+        page.Children.Add(autoHideRow);
         var tabBar = new ComboBox { Header = "Tabs", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var side in TabBarSide.Choices) tabBar.Items.Add(new ComboBoxItem { Content = TabBarSide.Label(side), Tag = side });
         tabBar.SelectedItem = tabBar.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.TabBar);
         tabBar.SelectionChanged += (_, _) => { if (tabBar.SelectedItem is ComboBoxItem { Tag: string side }) SetTabBarSide(side); };
-        Explain(tabBar, "Bottom: the tabs, each pane's header and the window buttons along the bottom, and no title bar");
-        stack.Children.Add(tabBar);
+        var tabBarRow = WithInfo(tabBar, "Tabs", "Bottom moves tabs, pane headers, and window buttons to the bottom edge and drops the top title bar.");
+        RegisterSetting(SettingsTabs.Layout, "Tabs", tabBarRow, "The edge the tabs, pane headers and window buttons are on", "tab bar strip top bottom title bar edge");
+        page.Children.Add(tabBarRow);
+
+        // The sidebar's rows and the tabs' widths. The panel above the Settings drawer shows what they do as they change, so the page
+        // draws no preview of its own.
+        page.Children.Add(Section("Sidebar & tabs"));
+        // The switches and the Agent Workspaces panel's View menu share the setters; each shows the other's change (SyncLayoutSwitches).
+        _layoutSwitches.Clear();
+        void LayoutSwitch(string key, string header, bool on, Action<bool> set, string explanation, string keywords, string info)
+        {
+            var toggle = new ToggleSwitch { Header = header, IsOn = on };
+            toggle.Toggled += (_, _) => { if (!_syncingLayoutSwitches) set(toggle.IsOn); };
+            var row = WithInfo(toggle, header, info);
+            RegisterSetting(SettingsTabs.Layout, header, row, explanation, keywords);
+            _layoutSwitches[key] = toggle;
+            page.Children.Add(row);
+        }
+        LayoutSwitch(nameof(AppPreferences.AutoNameSessions), "Auto-name sessions", _preferences.AutoNameSessions, SetAutoNameSessions,
+            "A session not renamed takes its title from its agent's history or the terminal's title; a name given by hand always wins", "title rename auto name session",
+            "Names sessions from agent history or the terminal title.\n\nManual names always win.");
+        page.Children.Add(ChoiceBox(SettingsTabs.Layout, "Interface density", InterfaceDensity.Choices, InterfaceDensity.Label, () => _preferences.InterfaceDensity, SetInterfaceDensity,
+            "The sidebar's rows and the pane headers. Compact: one line for each session. Comfortable: a quieter second line. Spacious: more room round both.", "sidebar rows two-line second line compact spacing height",
+            "Compact fits sessions on one line.\n\nComfortable adds a second detail line.\n\nSpacious adds extra padding."));
+        page.Children.Add(ChoiceBox(SettingsTabs.Layout, "Sidebar details", SidebarDetail.Choices, SidebarDetail.Label, () => _preferences.SidebarDetail, SetSidebarDetail,
+            "What a session's row says beside its name. Smart: the two most useful of what it waits for, where it runs, its folder and its model. Detailed: all of them. Minimal: only that it waits or failed.", "sidebar second line model status host folder",
+            "Extra info shown per session.\n\nSmart: top two of status, host, folder, or model.\n\nDetailed: all of them.\n\nMinimal: waiting or failed only."));
+        LayoutSwitch(nameof(AppPreferences.ShowAgentNames), "Show agent names", _preferences.ShowAgentNames, SetShowAgentNames,
+            "The agent's name after a session's details; its icon shows it either way", "sidebar agent name icon label",
+            "Adds the agent's name next to session details.\n\nIts icon always shows either way.");
+        LayoutSwitch(nameof(AppPreferences.ShowSubfolderNames), "Show subfolder names", _preferences.ShowSubfolderNames, SetShowSubfolderNames,
+            // SidebarRows.Subfolder: the folder's own name (its leaf), and every session's in Scratch, which has no folder.
+            "Shows the session's folder name when it differs from its workspace folder, on the second line or, with Compact density, at the right. Scratch shows each session's folder name.",
+            "folder label subfolder workspace root path redundant sidebar scratch",
+            "Shows a session's folder when it isn't the workspace root (always shown in Scratch).");
+        LayoutSwitch(nameof(AppPreferences.HideEmptyWorkspaces), "Hide inactive workspaces", _preferences.HideEmptyWorkspaces, SetHideEmptyWorkspaces,
+            "Agent Workspaces leaves out workspaces with no open tabs, but for the one shown; Folders still lists every folder", "empty inactive workspace hide show all",
+            "Hides workspaces with no open tabs from Agent Workspaces, except the current one.\n\nFolders still lists everything.");
+        LayoutSwitch(nameof(AppPreferences.ExpandSelectedTab), "Expand selected tab", _preferences.ExpandSelectedTab, SetExpandSelectedTab,
+            "The selected tab widens to show more of its title; the others keep the usual width", "tab width title compact",
+            "Widens the active tab to show more of its title.");
+        page.Children.Add(Section("Home"));
+        LayoutSwitch(nameof(AppPreferences.ShowRecentWork), "Continue recent work", _preferences.ShowRecentWork, SetShowRecentWork,
+            "Home lists the last three sessions that are not open. A click opens one, and it rests until Resume. The eye on the list hides the titles.", "home recent sessions last continue privacy titles",
+            "Shows your last 3 unopened sessions on the empty Home screen.\n\nClick one to reopen it paused; the eye icon masks titles.");
+
+        page.Children.Add(Section("Panes"));
+        // The color that marks where the keyboard and a search are: the active pane's border and the match find is on
+        // (MainWindow.PaneBorderColor.cs).
+        var highlightRow = new Grid { ColumnSpacing = 8 };
+        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var highlightLabel = new TextBlock { Text = "Highlight color", VerticalAlignment = VerticalAlignment.Center }.Sized(14);
+        highlightRow.Children.Add(highlightLabel);
+        var paneBorderColor = BuildPaneBorderColorButton();
+        Grid.SetColumn(paneBorderColor, 1); highlightRow.Children.Add(paneBorderColor);
+        AddRowInfo(highlightRow, "Highlight color", "Color of the active pane border and the current Find match.", VerticalAlignment.Center);
+        RegisterSetting(SettingsTabs.Layout, "Highlight color", highlightRow, "The border of the active pane and the match find is on", "accent focus border find color colour");
+        page.Children.Add(highlightRow);
         // Whole pixels on a slider with the width beside it, applied as it moves (docs/decisions/pane-border.md). While the slider
         // has the keyboard, the pane with the keyboard before it wears the border even alone in its tab, so the width shows.
         var paneBorder = _paneBorderSlider = new Slider
@@ -129,7 +792,6 @@ internal sealed partial class MainWindow
         paneBorder.ValueChanged += (_, args) => SetPaneBorder((int)Math.Round(args.NewValue));
         paneBorder.GotFocus += (_, _) => PreviewPaneBorder(true);
         paneBorder.LostFocus += (_, _) => PreviewPaneBorder(false);
-        Explain(paneBorder, "The accent line round the pane that has the keyboard, in a tab of two or more panes");
         _paneBorderValue = _theme.Caption(PaneBorder.Label(_preferences.PaneBorderWidth));
         _paneBorderValue.VerticalAlignment = VerticalAlignment.Bottom;
         _paneBorderValue.Margin = new Thickness(0, 0, 0, 8);
@@ -138,19 +800,9 @@ internal sealed partial class MainWindow
         paneBorderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         paneBorderRow.Children.Add(paneBorder);
         Grid.SetColumn(_paneBorderValue, 1); paneBorderRow.Children.Add(_paneBorderValue);
-        // The color that marks where the keyboard and a search are: the active pane's border and the match find is on. A row of
-        // its own, above the border's width, since find took the color too (December 4, 2026); until then a dot at the end of
-        // the width's row. The dot's flyout is the tab colors' swatches (MainWindow.PaneBorderColor.cs).
-        var highlightRow = new Grid { ColumnSpacing = 8 };
-        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        highlightRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var highlightLabel = new TextBlock { Text = "Highlight color", VerticalAlignment = VerticalAlignment.Center };
-        Explain(highlightLabel, "The border of the active pane and the match find is on");
-        highlightRow.Children.Add(highlightLabel);
-        var paneBorderColor = BuildPaneBorderColorButton();
-        Grid.SetColumn(paneBorderColor, 1); highlightRow.Children.Add(paneBorderColor);
-        stack.Children.Add(highlightRow);
-        stack.Children.Add(paneBorderRow);
+        AddRowInfo(paneBorderRow, "Session Indicator Width", "Border thickness around the active pane in a split tab.");
+        RegisterSetting(SettingsTabs.Layout, "Session Indicator Width", paneBorderRow, "The accent line round the pane that has the keyboard", "pane border width ring focus");
+        page.Children.Add(paneBorderRow);
         // The zoomed pane's card (Ctrl+Shift+Z, MainWindow.Zoom.cs): its share of the terminal area, applied at once.
         var zoomSize = new Slider
         {
@@ -158,7 +810,6 @@ internal sealed partial class MainWindow
             Value = _preferences.PaneZoomPercent, IsThumbToolTipEnabled = false
         };
         zoomSize.ValueChanged += (_, args) => SetPaneZoom((int)Math.Round(args.NewValue));
-        Explain(zoomSize, "Ctrl+Shift+Z shows the focused pane as a card over the others, and puts it back. The card is this share of the room the panes have, and follows the keyboard to other panes, tabs and workspaces until zoomed out.");
         _paneZoomValue = _theme.Caption(PaneZoom.PercentLabel(_preferences.PaneZoomPercent));
         _paneZoomValue.VerticalAlignment = VerticalAlignment.Bottom;
         _paneZoomValue.Margin = new Thickness(0, 0, 0, 8);
@@ -167,10 +818,14 @@ internal sealed partial class MainWindow
         zoomSizeRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         zoomSizeRow.Children.Add(zoomSize);
         Grid.SetColumn(_paneZoomValue, 1); zoomSizeRow.Children.Add(_paneZoomValue);
-        stack.Children.Add(zoomSizeRow);
+        AddRowInfo(zoomSizeRow, "Zoomed pane size", "Card size when zooming a pane with Ctrl+Shift+Z.");
+        RegisterSetting(SettingsTabs.Layout, "Zoomed pane size", zoomSizeRow, "The zoomed pane's card, as a share of the room the panes have", "zoom Ctrl+Shift+Z card focus");
+        page.Children.Add(zoomSizeRow);
+    }
 
-        stack = terminal;
-        stack.Children.Add(Section("Terminal"));
+    /// <summary>Terminal & Shell: the font and cursor, PowerShell, and scrollback and the clipboard, folded.</summary>
+    private void BuildTerminalSettings(StackPanel page)
+    {
         var font = new ComboBox { Header = "Font family", IsEditable = true, HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var candidate in TerminalOptions.FontFamilies) font.Items.Add(candidate);
         font.Text = _preferences.FontFamily;
@@ -178,19 +833,35 @@ internal sealed partial class MainWindow
         font.SelectionChanged += async (_, _) => { if (font.SelectedItem is string chosen) await ApplyFontAsync(chosen, _preferences.FontSize); };
         font.TextSubmitted += async (_, args) => { args.Handled = true; await ApplyFontAsync(args.Text, _preferences.FontSize); };
         Explain(font, "Or type any installed font");
-        stack.Children.Add(font);
+        RegisterSetting(SettingsTabs.Terminal, "Font family", font, "The terminals' font; any installed font can be typed", "typeface monospace cascadia");
+        page.Children.Add(font);
         var size = new NumberBox { Header = "Font size", Minimum = TerminalOptions.MinFontSize, Maximum = TerminalOptions.MaxFontSize, Value = _preferences.FontSize, SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline, SmallChange = 1 };
         size.ValueChanged += async (_, args) => { if (double.IsFinite(args.NewValue) && (int)args.NewValue != _preferences.FontSize) await ApplyFontAsync(_preferences.FontFamily, (int)args.NewValue); };
         _fontSizeBox = size;
-        stack.Children.Add(size);
+        RegisterSetting(SettingsTabs.Terminal, "Font size", size, "In every terminal; Ctrl+wheel changes it too", "text size zoom points");
+        page.Children.Add(size);
         var cursor = new ComboBox { Header = "Cursor", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var style in TerminalOptions.CursorStyles) cursor.Items.Add(new ComboBoxItem { Content = TerminalOptions.CursorLabel(style), Tag = style });
         cursor.SelectedItem = cursor.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.CursorStyle);
         cursor.SelectionChanged += async (_, _) => { if (cursor.SelectedItem is ComboBoxItem { Tag: string style }) await ApplyTerminalOptionsAsync(preferences => preferences.CursorStyle = style); };
-        stack.Children.Add(cursor);
+        RegisterSetting(SettingsTabs.Terminal, "Cursor", cursor, "The terminal cursor's shape", "caret block bar underline");
+        page.Children.Add(cursor);
         var blink = new ToggleSwitch { Header = "Cursor blink", IsOn = _preferences.CursorBlink };
         blink.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.CursorBlink = blink.IsOn);
-        stack.Children.Add(blink);
+        RegisterSetting(SettingsTabs.Terminal, "Cursor blink", blink, "Whether the terminal cursor blinks", "caret flash");
+        page.Children.Add(blink);
+        // PowerShell, a card like an agent's (MainWindow.Setup.cs); under Agents until it joined the terminal's settings.
+        var count = page.Children.Count;
+        BuildShellSection(page);
+        if (page.Children.Count > count)
+        {
+            _outlinedMarks.Add((FrameworkElement)page.Children[^1]);
+            RegisterSetting(SettingsTabs.Terminal, "PowerShell", (FrameworkElement)page.Children[^1], "Which PowerShell SicTerm runs, Install while 7 is missing, and extra arguments for PowerShell tabs", "shell pwsh powershell 7 arguments install");
+        }
+
+        var clipboard = new StackPanel();
+        var (clipboardCard, clipboardSummary, openClipboard) = SettingsFoldingCard("Scrollback & clipboard", clipboard);
+        void ClipboardSummary() => clipboardSummary.Text = _preferences.Scrollback.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) + " lines · copy on select " + (_preferences.CopyOnSelect ? "on" : "off");
         var scrollback = new NumberBox
         {
             Header = "Scrollback lines per pane", Minimum = TerminalOptions.MinScrollback, Maximum = TerminalOptions.MaxScrollback, Value = _preferences.Scrollback,
@@ -199,40 +870,65 @@ internal sealed partial class MainWindow
         scrollback.ValueChanged += async (_, args) =>
         {
             if (double.IsFinite(args.NewValue) && (int)args.NewValue != _preferences.Scrollback) await ApplyTerminalOptionsAsync(preferences => preferences.Scrollback = (int)args.NewValue);
+            ClipboardSummary();
         };
-        stack.Children.Add(scrollback);
+        var scrollbackRow = WithInfo(scrollback, "Scrollback lines per pane", "How many lines of terminal history each pane keeps.");
+        RegisterSetting(SettingsTabs.Terminal, "Scrollback lines per pane", scrollbackRow, "How many lines each pane keeps to scroll back through", "history buffer lines", openClipboard);
+        clipboard.Children.Add(scrollbackRow);
         var copyOnSelect = new ToggleSwitch { Header = "Copy on select", IsOn = _preferences.CopyOnSelect };
-        copyOnSelect.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.CopyOnSelect = copyOnSelect.IsOn);
-        stack.Children.Add(copyOnSelect);
+        copyOnSelect.Toggled += async (_, _) => { await ApplyTerminalOptionsAsync(preferences => preferences.CopyOnSelect = copyOnSelect.IsOn); ClipboardSummary(); };
+        RegisterSetting(SettingsTabs.Terminal, "Copy on select", copyOnSelect, "Selected terminal text goes to the clipboard at once", "clipboard selection copy", openClipboard);
+        clipboard.Children.Add(copyOnSelect);
         var programCopy = new ToggleSwitch { Header = "Let programs copy without a click or key", IsOn = _preferences.ProgramCopyUnasked };
         programCopy.Toggled += (_, _) => { _preferences.ProgramCopyUnasked = programCopy.IsOn; SavePreferences(); };
-        Explain(programCopy, "Off: such a copy waits for Copy on its notice");
-        stack.Children.Add(programCopy);
+        var programCopyRow = WithInfo(programCopy, "Let programs copy without a click or key", "Lets terminal apps copy straight to your clipboard.\n\nOff: asks you to click Copy first.");
+        RegisterSetting(SettingsTabs.Terminal, "Let programs copy without a click or key", programCopyRow, "Off: such a copy waits for Copy on its notice", "clipboard OSC 52 program copy", openClipboard);
+        clipboard.Children.Add(programCopyRow);
         var confirmPaste = _confirmPasteSwitch = new ToggleSwitch { Header = "Confirm multi-line pastes into PowerShell", IsOn = _preferences.ConfirmMultiLinePaste };
         confirmPaste.Toggled += (_, _) => SetConfirmMultiLinePaste(confirmPaste.IsOn);
-        Explain(confirmPaste, "PowerShell runs each pasted line at once");
-        stack.Children.Add(confirmPaste);
-        var petImages = new ToggleSwitch { Header = "Pet images", IsOn = _preferences.PetImages };
-        petImages.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.PetImages = petImages.IsOn);
-        Explain(petImages, "Hermes's pet as an image, in kitty render mode");
-        stack.Children.Add(petImages);
+        var confirmPasteRow = WithInfo(confirmPaste, "Confirm multi-line pastes into PowerShell", "Warns before multi-line pastes, since PowerShell runs each line immediately.");
+        RegisterSetting(SettingsTabs.Terminal, "Confirm multi-line pastes into PowerShell", confirmPasteRow, "PowerShell runs each pasted line at once", "clipboard paste lines", openClipboard);
+        clipboard.Children.Add(confirmPasteRow);
+        ClipboardSummary();
+        page.Children.Add(clipboardCard);
+    }
 
-        BuildAgentsPage(agents);
+    /// <summary>Alerts: the sound a turn that ends rings, and the notification a sub-agent waiting on the user sends.</summary>
+    private void BuildAlertSettings(StackPanel page)
+    {
+        var count = page.Children.Count;
+        BuildSoundSettings(page);
+        RegisterSetting(SettingsTabs.Alerts, "Sound", (FrameworkElement)page.Children[count], "Plays when an agent is ready; None turns it off", "chime ready ding wav audio ring");
+        page.Children.Add(Section("Dots"));
+        BuildSteadyDotsSetting(page);
+        page.Children.Add(Section("Sub-agents"));
+        var notify = new ToggleSwitch { Header = "Notify when a sub-agent waits", IsOn = _preferences.TeamNotifications };
+        notify.Toggled += (_, _) => SetTeamNotifications(notify.IsOn);
+        _teamNotifySwitches.Add(notify);
+        var notifyRow = WithInfo(notify, "Notify when a sub-agent waits", TeamNotifyDetails);
+        RegisterSetting(SettingsTabs.Alerts, "Notify when a sub-agent waits", notifyRow, "Windows notification when a sub-agent waits on a prompt", "notification toast blocked sub-agent teams");
+        page.Children.Add(notifyRow);
+    }
 
-        stack = about;
-        stack.Children.Add(Section("About"));
-        stack.Children.Add(BuildAbout(tagline: true));
+    /// <summary>About & Data: the version, the console host, updates, the local data folder and the keyboard reference.</summary>
+    private void BuildAboutSettings(StackPanel page)
+    {
+        page.Children.Add(BuildAbout(tagline: true));
         _consoleHostText = _theme.Tertiary(ConsoleHostLine());
-        _consoleHostText.TextWrapping = TextWrapping.Wrap; _consoleHostText.TextTrimming = TextTrimming.None;
-        stack.Children.Add(_consoleHostText);
-        stack.Children.Add(Section("Local data"));
+        var consoleHost = InfoLine(_consoleHostText, "Console host", ConsoleHostDetails);
+        RegisterSetting(SettingsTabs.About, "Console host", consoleHost, "The console host under the terminals", "openconsole conhost version");
+        page.Children.Add(consoleHost);
+        AddUpdatesSettings(page);
+        RegisterSetting(SettingsTabs.About, "Check for updates", _checkUpdates, "SicTerm's releases on GitHub; a newer one installs when SicTerm quits", "update version release download upgrade");
+        page.Children.Add(InfoSection("Local data", "Local data", () =>
+            "SicTerm keeps its settings, layout, search index and log in this folder.\n\nThe agents' own histories stay in the agents' folders. SicTerm reads them and never changes them."));
         var dataPath = _theme.MonoText(_options.DataDirectory); dataPath.TextWrapping = TextWrapping.Wrap; dataPath.TextTrimming = TextTrimming.None;
-        Explain(dataPath, "Settings, layout, search index and log. Agent histories are never modified.");
-        stack.Children.Add(dataPath);
+        RegisterSetting(SettingsTabs.About, "Local data", dataPath, "Settings, layout, search index and log", "data folder settings.json log index");
+        page.Children.Add(dataPath);
         var dataButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var refresh = Theme.IconTextButton("", "Refresh history");
-        refresh.Click += async (_, _) => await RefreshHistoryAsync();
-        var openFolder = Theme.IconTextButton("", "Open data folder");
+        var refresh = Theme.IconTextButton(IconGlyph(0xE72C), "Refresh history");
+        refresh.Click += async (_, _) => await RefreshHistoryAsync(asked: true);
+        var openFolder = Theme.IconTextButton(IconGlyph(0xE838), "Open data folder");
         openFolder.Click += (_, _) =>
         {
             if (_options.SmokeTest) return;
@@ -240,93 +936,83 @@ internal sealed partial class MainWindow
             catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException) { ShowError(exception.Message); }
         };
         dataButtons.Children.Add(refresh); dataButtons.Children.Add(openFolder);
-        stack.Children.Add(dataButtons);
+        RegisterSetting(SettingsTabs.About, "Refresh history", refresh, "Read every agent's history again", "reindex scan conversations");
+        page.Children.Add(dataButtons);
 
-        stack.Children.Add(Section("Keyboard"));
+        page.Children.Add(Section("Keyboard"));
         // The reference itself is the F1 dialog's; here one button opens it, rather than the same twenty-five rows again.
-        var shortcuts = Theme.IconTextButton("", "Keyboard shortcuts", "F1");
+        var shortcuts = Theme.IconTextButton(IconGlyph(0xE765), "Keyboard shortcuts", "F1");
         shortcuts.Click += async (_, _) => await ShowKeyboardHelpAsync();
-        stack.Children.Add(shortcuts);
-
-        stack.Children.Add(Section("Welcome"));
-        // The first-run film and card again, with the tour over the live window from its card (docs/decisions/first-run.md).
-        var welcome = Theme.IconTextButton("", "Welcome tour", "The film shown on the first run, then a tour of the window");
-        welcome.Click += async (_, _) => await ShowWelcomeAsync();
-        stack.Children.Add(welcome);
-
-        stack = general;
-        stack.Children.Add(Section("Application"));
-        BuildRunAtStartupSwitch(stack);
-        var closeAndMinimize = new ComboBox { Header = "Close and minimize", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var choice in CloseAndMinimize.Choices) closeAndMinimize.Items.Add(new ComboBoxItem { Content = CloseAndMinimize.Label(choice), Tag = choice });
-        closeAndMinimize.SelectedItem = closeAndMinimize.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == _preferences.CloseAndMinimize);
-        closeAndMinimize.SelectionChanged += (_, _) => { if (closeAndMinimize.SelectedItem is ComboBoxItem { Tag: string choice }) SetCloseAndMinimize(choice); };
-        Explain(closeAndMinimize, "In the tray, SicTerm and its sessions keep running");
-        stack.Children.Add(closeAndMinimize);
-        BuildExplorerMenuSwitch(stack);
-        var alwaysExitCleanly = new ToggleSwitch { Header = "Always exit cleanly", IsOn = _preferences.AlwaysExitCleanly };
-        alwaysExitCleanly.Toggled += (_, _) => SetAlwaysExitCleanly(alwaysExitCleanly.IsOn);
-        Explain(alwaysExitCleanly, "Send each agent its exit command on close, without asking");
-        stack.Children.Add(alwaysExitCleanly);
-        var resumeAllOnLaunch = new ToggleSwitch { Header = "Resume sessions on launch", IsOn = _preferences.ResumeAllOnLaunch };
-        resumeAllOnLaunch.Toggled += (_, _) => SetResumeAllOnLaunch(resumeAllOnLaunch.IsOn);
-        Explain(resumeAllOnLaunch, "Off: resume with F5");
-        stack.Children.Add(resumeAllOnLaunch);
-        stack.Children.Add(Section("Alerts"));
-        BuildSoundSettings(stack);
-        // Updates follows About's version and console host lines, ahead of Local data and the keyboard reference.
-        var updates = new StackPanel { Spacing = 12 };
-        AddUpdatesSettings(updates);
-        about.Children.Insert(3, updates);
-
-        _settingsScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        var root = new Grid();
-        root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        root.Children.Add(_settingsScroll);
-        var bar = _settingsBar = new Grid { BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 1, 0, 0), Padding = new Thickness(4, 2, 4, 4) };
-        bar.SizeChanged += (_, _) => PlacePanelFoot();
-        Grid.SetRow(bar, 1); root.Children.Add(bar);
-        var pages = new Dictionary<string, StackPanel> { [SettingsTabs.General] = general, [SettingsTabs.Appearance] = appearance, [SettingsTabs.Terminal] = terminal, [SettingsTabs.Agents] = agents, [SettingsTabs.About] = about };
-        // A button of the bar, in the next column: an icon over its name, with the rail's selection pill turned on its side above
-        // them, so the panel's tabs mark the open one the way the rail marks the open panel. Quit has the pill too, never shown.
-        (Button Button, Border Pill, FontIcon Icon, TextBlock Label) BarButton(string glyph, string text, string name)
-        {
-            var icon = Theme.Icon(glyph, 16, _theme.TextSecondary);
-            var label = _theme.BodyText(text, 11); label.Foreground = _theme.TextSecondary; label.HorizontalAlignment = HorizontalAlignment.Center;
-            var face = new StackPanel { Spacing = 3, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            face.Children.Add(icon); face.Children.Add(label);
-            var pill = new Border { Width = 16, Height = 3, CornerRadius = new CornerRadius(2), Background = _theme.Accent, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Visibility = Visibility.Collapsed };
-            var content = new Grid { Height = 48 };
-            content.Children.Add(pill); content.Children.Add(face);
-            var button = new Button
-            {
-                Content = content, Padding = new Thickness(0), Margin = new Thickness(2, 0, 2, 0), HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch, CornerRadius = new CornerRadius(5), Background = _theme.Transparent, BorderThickness = new Thickness(0)
-            };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, name);
-            bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            Grid.SetColumn(button, bar.ColumnDefinitions.Count - 1); bar.Children.Add(button);
-            return (button, pill, icon, label);
-        }
-        foreach (var id in SettingsTabs.Choices)
-        {
-            var glyph = id switch { SettingsTabs.Appearance => "", SettingsTabs.Terminal => "", SettingsTabs.Agents => "", SettingsTabs.About => "", _ => "" };
-            var (button, pill, icon, label) = BarButton(glyph, SettingsTabs.Label(id), SettingsTabs.Label(id) + " settings");
-            button.Click += (_, _) => ShowSettingsTab(id);
-            _settingsTabs[id] = (button, pill, icon, label, pages[id]);
-        }
-        // Quit, the bar's fifth button with the tabs' face (the power glyph over Quit): it quits as the tray menu's Quit does,
-        // asking about live agents. It was a button at the end of General until October 15, 2026; here it is always in reach.
-        var (quit, _, _, _) = BarButton("", "Quit", "Quit SicTerm");
-        quit.Click += async (_, _) => await CloseAsync();
-        ShowSettingsTab(_preferences.SettingsTab, persist: false);
-        return root;
+        RegisterSetting(SettingsTabs.About, "Keyboard shortcuts", shortcuts, "Every key SicTerm answers (F1)", "keys hotkeys F1 reference");
+        page.Children.Add(shortcuts);
     }
 
-    private readonly Dictionary<string, (Button Button, Border Pill, FontIcon Icon, TextBlock Label, StackPanel Page)> _settingsTabs = new(StringComparer.Ordinal);
-    private TextBlock? _consoleHostText;
-    private bool _syncingExplorerMenuSwitch;
+    /// <summary>The drop lists of a few words each, by their heading, kept in line with changes made elsewhere (<see cref="SyncLayoutSwitches"/>).</summary>
+    private readonly Dictionary<string, (ComboBox Box, Func<string> Now)> _choiceBoxes = new(StringComparer.Ordinal);
+
+    /// <summary>A drop list of one of several words, set at once and found by Settings search, in a row with its (i), which says <paramref name="info"/>.</summary>
+    private Grid ChoiceBox(string page, string header, IReadOnlyList<string> words, Func<string, string> label, Func<string> now, Action<string> set, string explanation, string keywords, string info)
+    {
+        var box = new ComboBox { Header = header, HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var word in words) box.Items.Add(new ComboBoxItem { Content = label(word), Tag = word });
+        box.SelectedItem = box.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now());
+        box.SelectionChanged += (_, _) => { if (!_syncingLayoutSwitches && box.SelectedItem is ComboBoxItem { Tag: string word } && word != now()) set(word); };
+        var row = WithInfo(box, header, info);
+        RegisterSetting(page, header, row, explanation, keywords);
+        _choiceBoxes[header] = (box, now);
+        return row;
+    }
+
+    /// <summary>Settings → Layout → Sidebar & tabs: saved at once, and the names, the tabs and the sidebar's rows drawn again (MainWindow.AutoTitles.cs).</summary>
+    internal void SetLayoutPreference(Action<AppPreferences> change)
+    {
+        change(_preferences);
+        SavePreferences();
+        ApplyLayoutPreferences();
+        SyncLayoutSwitches();
+        RefreshSettingsSummaries();
+    }
+
+    // The switches of Settings → Layout → Sidebar & tabs, which the Agent Workspaces panel's View menu turns too.
+    internal void SetAutoNameSessions(bool on) => SetLayoutPreference(preferences => preferences.AutoNameSessions = on);
+    internal void SetShowSubfolderNames(bool on) => SetLayoutPreference(preferences => preferences.ShowSubfolderNames = on);
+    internal void SetHideEmptyWorkspaces(bool on) => SetLayoutPreference(preferences => preferences.HideEmptyWorkspaces = on);
+    internal void SetExpandSelectedTab(bool on) => SetLayoutPreference(preferences => preferences.ExpandSelectedTab = on);
+
+    /// <summary>Layout's Sidebar &amp; tabs switches, by the preference each turns.</summary>
+    private readonly Dictionary<string, ToggleSwitch> _layoutSwitches = new(StringComparer.Ordinal);
+    /// <summary>Set while the switches are brought in line with the preferences, so their Toggled does not set them again.</summary>
+    private bool _syncingLayoutSwitches;
+
+    /// <summary>Brings Layout's switches in line with the preferences after a change made elsewhere (the View menu).</summary>
+    private void SyncLayoutSwitches()
+    {
+        _syncingLayoutSwitches = true;
+        try
+        {
+            foreach (var (key, toggle) in _layoutSwitches)
+            {
+                var on = LayoutPreference(key);
+                if (toggle.IsOn != on) toggle.IsOn = on;
+            }
+            foreach (var (box, now) in _choiceBoxes.Values)
+                if ((box.SelectedItem as ComboBoxItem)?.Tag as string != now()) box.SelectedItem = box.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now());
+        }
+        finally { _syncingLayoutSwitches = false; }
+    }
+
+    private bool LayoutPreference(string key) => key switch
+    {
+        nameof(AppPreferences.AutoNameSessions) => _preferences.AutoNameSessions,
+        nameof(AppPreferences.ShowAgentNames) => _preferences.ShowAgentNames,
+        nameof(AppPreferences.ShowSubfolderNames) => _preferences.ShowSubfolderNames,
+        nameof(AppPreferences.HideEmptyWorkspaces) => _preferences.HideEmptyWorkspaces,
+        nameof(AppPreferences.ShowRecentWork) => _preferences.ShowRecentWork,
+        _ => _preferences.ExpandSelectedTab
+    };
+
+    /// <summary>Verification: Layout's Sidebar &amp; tabs switches as they stand, by the preference each turns.</summary>
+    internal IReadOnlyDictionary<string, bool> LayoutSwitchesShown => _layoutSwitches.ToDictionary(item => item.Key, item => item.Value.IsOn, StringComparer.Ordinal);
 
     /// <summary>
     /// Settings → General → Open in SicTerm Explorer Context Menu. Its state is the registry's, not settings.json's, so it tells the
@@ -360,7 +1046,7 @@ internal sealed partial class MainWindow
             {
                 if (toggle.IsOn)
                 {
-                    var result = await ExplorerMenuRegistration.RegisterAsync(executable, _preferences.Agents, IconSourceFor, LibraryIconFor);
+                    var result = await ExplorerMenuRegistration.RegisterAsync(executable, WindowsAgents, IconSourceFor, LibraryIconFor);
                     Describe(null, result.Mode);
                     if (result.PackageProblem is { } packageProblem)
                     {
@@ -388,7 +1074,7 @@ internal sealed partial class MainWindow
             }
             finally { changing = false; toggle.IsEnabled = true; }
         };
-        stack.Children.Add(toggle);
+        stack.Children.Add(WithInfo(toggle, "Open in SicTerm Explorer Context Menu", "Adds \"Open in SicTerm\" to File Explorer's folder right-click menu.\n\nOn Windows 11, it may sit under \"Show more options\" until the certificate is trusted."));
         // A disabled switch shows no tooltip, so the two reasons it can be disabled are said on the page.
         if (problem is not null || _options.Isolated)
         {
@@ -398,35 +1084,19 @@ internal sealed partial class MainWindow
         }
     }
 
-    /// <summary>Settings → About's line on the console host under the terminals (docs/decisions/console-host.md).</summary>
+    /// <summary>Settings → About's line on the console host under the terminals (docs/decisions/console-host.md); why it is Windows' own stays on the line.</summary>
     private static string ConsoleHostLine() => ConsoleHost.Current == ConsoleHost.Packaged
-        ? "Console host: OpenConsole " + ConsoleHost.PackagedVersion + ", Microsoft's packaged host, shipped with SicTerm"
+        ? "Console host: OpenConsole " + ConsoleHost.PackagedVersion
         : "Console host: Windows' own, because " + ConsoleHost.FallbackReason;
 
-    /// <summary>Shows a Settings tab from its top, marks it in the bar, and remembers it unless restoring.</summary>
-    internal void ShowSettingsTab(string tab, bool persist = true)
-    {
-        tab = SettingsTabs.Normalize(tab);
-        foreach (var (id, item) in _settingsTabs)
-        {
-            var open = id == tab;
-            item.Pill.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-            item.Icon.Foreground = item.Label.Foreground = open ? _theme.Text : _theme.TextSecondary;
-            item.Label.FontWeight = open ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
-        }
-        // A start can fall back to Windows' console host after the panel was built.
-        if (tab == SettingsTabs.About && _consoleHostText is { } host) host.Text = ConsoleHostLine();
-        if (!ReferenceEquals(_settingsScroll.Content, _settingsTabs[tab].Page))
-        {
-            _settingsScroll.Content = _settingsTabs[tab].Page;
-            if (_settingsScroll.IsLoaded) _settingsScroll.ChangeView(null, 0, null, disableAnimation: true);
-        }
-        if (persist && _preferences.SettingsTab != tab) { _preferences.SettingsTab = tab; SavePreferences(); }
-    }
+    /// <summary>The console host line's (i).</summary>
+    private static string ConsoleHostDetails() =>
+        "The console host runs under every terminal on this PC. OpenConsole is Microsoft's packaged console host, shipped with SicTerm."
+        + (ConsoleHost.Current == ConsoleHost.Packaged ? " Windows' own console host takes its place if it cannot start." : " Windows' own console host is in its place until SicTerm starts again.");
 
     /// <summary>
-    /// The mark and the wordmark, with the version: Settings → About, and the head of the F1 dialog. With
-    /// <paramref name="tagline"/>, the line under the wordmark says what Sic stands for, Super-Intelligent-Chat Terminal; About,
+    /// The mark and the wordmark, with the version: Settings → About, and the head of the F1 dialog, whose version line also says
+    /// what SicTerm is. With <paramref name="tagline"/>, the line under the wordmark says what Sic stands for, Super-Intelligent-Chat Terminal; About,
     /// the welcome page (on two lines, <see cref="BuildWelcome"/>) and the website are the only places that say it, and everywhere
     /// else the name is just SicTerm.
     /// </summary>
@@ -442,11 +1112,11 @@ internal sealed partial class MainWindow
         if (tagline)
             aboutText.Children.Add(new TextBlock
             {
-                Text = "Super-Intelligent-Chat Terminal", FontFamily = Theme.AzeretMono, FontSize = 11, Foreground = _theme.TextSecondary,
+                Text = "Super-Intelligent-Chat Terminal", FontFamily = Theme.AzeretMono, Foreground = _theme.TextSecondary,
                 FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 }, Margin = new Thickness(0, 4, 0, 2), TextWrapping = TextWrapping.Wrap
-            });
+            }.Sized(11));
         var version = typeof(MainWindow).Assembly.GetName().Version;
-        var aboutMeta = _theme.Tertiary("Version " + (version is null ? "0.0" : version.ToString(3)) + " · one window for Hermes, Claude Code, Codex and OpenCode sessions");
+        var aboutMeta = _theme.Tertiary("Version " + (version is null ? "0.0" : version.ToString(3)) + (tagline ? "" : " · one window for Antigravity, Claude Code, Codex, Grok and OpenCode sessions"));
         aboutMeta.TextWrapping = TextWrapping.Wrap; aboutMeta.TextTrimming = TextTrimming.None;
         aboutText.Children.Add(aboutMeta);
         Grid.SetColumn(aboutText, 1); about.Children.Add(aboutText);
@@ -524,36 +1194,41 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// What a setting does, on its control rather than on the page: a Settings page is labels and controls, and the sentence
-    /// behind each one is its tooltip, with the README as the full account (docs/decisions/settings-labels.md). Status that
-    /// changes, such as the update state or a console host, stays on the page as a line of its own.
+    /// What a setting without an (i) does, on its control rather than on the page: a Settings page is labels and controls, with the
+    /// README as the full account (docs/decisions/settings-labels.md). Status that changes, such as the update state or a console
+    /// host, stays on the page as a line of its own. A setting with an (i) (<see cref="SettingsInfo"/>) says it there alone, and its
+    /// control has a tooltip only for a fact that changes, such as another copy holding the entry.
     /// </summary>
     private static void Explain(DependencyObject control, string? text) => ToolTipService.SetToolTip(control, text);
 
-    /// <summary>Puts the drop list and the swatch on the saved theme, without applying it again.</summary>
-    private void RefreshThemePicker()
-    {
-        if (_themes is null) return;
-        var theme = ThemeCatalog.Find(_preferences.Theme);
-        _themes.Select(theme.Id);
-        _themeSwatch.Background = Theme.Brush(theme.Light ? theme.Base : theme.Terminal.Background);
-        _themeSwatch.BorderBrush = Theme.Brush(theme.Light ? "00000026" : "FFFFFF33");
-        _themeSwatchDot.Background = Theme.Brush(theme.Accent);
-    }
+    /// <summary>Marks the saved theme's card, without applying it again.</summary>
+    private void RefreshThemePicker() => _themes?.Select(ChosenTheme.Id);
 
     /// <summary>The folder the user's theme files are read from: themes, under SIC's data folder.</summary>
     internal string ThemesFolder => Path.Combine(_options.DataDirectory, "themes");
 
-    /// <summary>Fills the drop list from the catalog as it is now: the built-in themes, then the user's files in file-name order.</summary>
-    private void FillThemePicker() => _themes.Fill(ThemeCatalog.All.Select(theme => (theme.Id, theme.Name,
-        theme.SystemAccent || theme.Mica ? "Windows accent color and Mica" : ThemeCatalog.IsBuiltIn(theme.Id) ? null : "From your Themes folder")));
+    /// <summary>Fills the cards from the catalog as it is now, the user's own files among them.</summary>
+    private void FillThemePicker() => _themes.Fill(ThemeCatalog.All);
 
-    /// <summary>The theme files that could not be used, each with its error, under the theme buttons; nothing while every file reads.</summary>
-    private void RefreshThemeProblems() => _themes?.ShowProblems(ThemeCatalog.Problems.Select(problem => (problem.File, problem.Error)).ToList());
+    /// <summary>
+    /// The theme files that could not be used, each with its error, under the theme buttons; nothing while every file reads. The
+    /// fold's summary says how many themes are the user's and how many files were refused, and a refusal opens the fold.
+    /// </summary>
+    private void RefreshThemeProblems()
+    {
+        _themes?.ShowProblems(ThemeCatalog.Problems.Select(problem => (problem.File, problem.Error)).ToList());
+        var problems = ThemeCatalog.Problems.Count;
+        if (_themeFilesSummary is { } summary)
+        {
+            var own = ThemeCatalog.All.Count - ThemeCatalog.BuiltIn.Count;
+            summary.Text = (own == 1 ? "1 custom theme" : own + " custom themes") + (problems == 0 ? "" : problems == 1 ? " · 1 file not loaded" : " · " + problems + " files not loaded");
+        }
+        if (problems > 0) _openThemeFiles?.Invoke();
+    }
 
     /// <summary>
     /// Settings → Reload: reads the themes folder again and lists what it holds. The theme chosen (or <paramref name="apply"/>) is applied again, so an edit
-    /// to its file shows at once, and the default takes its place when its file is gone.
+    /// to its file shows at once. The default takes its place when its file is gone, and stands in for it while its file cannot be used.
     /// </summary>
     internal void ReloadThemes(bool notify, string? apply = null)
     {
@@ -561,7 +1236,8 @@ internal sealed partial class MainWindow
         foreach (var problem in problems) Diagnostics.Log("theme file " + problem.File + ": " + problem.Error);
         FillThemePicker();
         RefreshThemeProblems();
-        ApplyTheme(apply ?? _preferences.Theme);
+        var chosen = apply is not null && ThemeCatalog.Has(apply) ? apply : _preferences.Theme;
+        ApplyTheme(SettledTheme(chosen).Id, ThemeCatalog.IsAway(chosen));
         if (!notify) return;
         var own = ThemeCatalog.All.Count - ThemeCatalog.BuiltIn.Count;
         var listed = own == 1 ? "1 custom theme loaded" : own + " custom themes loaded";
@@ -584,26 +1260,21 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Settings → Copy to a file: the chosen theme written to the themes folder under a new id and name, every value in it,
+    /// Settings → Export: the chosen theme written to the themes folder under a new id and name, every value in it,
     /// listed and applied at once, and the folder opened beside it; edit the file and Reload.
     /// </summary>
     private void CopyThemeToFile()
     {
-        var theme = _theme.Definition;
+        // What shows may be a preview: the pointer can rest on another card while the keyboard presses this.
+        _themes?.Forget();
+        var theme = ChosenTheme;
         try
         {
             Directory.CreateDirectory(ThemesFolder);
-            // The id is cut before its suffix so the copy's id stays within a theme file's 64 characters (its name within 80), or the file is refused.
-            static string Within(string stem, string suffix, int limit = 64) => stem[..Math.Min(stem.Length, limit - suffix.Length)] + suffix;
-            var id = Within(theme.Id, "-copy");
-            var name = Within(theme.Name, " Copy", 80);
-            for (var number = 2; ThemeCatalog.All.Any(item => item.Id == id) || File.Exists(Path.Combine(ThemesFolder, id + ThemeFiles.Extension)); number++)
-            {
-                id = Within(theme.Id, "-copy-" + number);
-                name = Within(theme.Name, " Copy " + number, 80);
-            }
+            var copy = ThemeFiles.CopyOf(theme, taken => ThemeCatalog.All.Any(item => item.Id == taken) || File.Exists(Path.Combine(ThemesFolder, taken + ThemeFiles.Extension)));
+            var id = copy.Id;
             var path = Path.Combine(ThemesFolder, id + ThemeFiles.Extension);
-            File.WriteAllText(path, ThemeFiles.Write(theme with { Id = id, Name = name }));
+            File.WriteAllText(path, ThemeFiles.Write(copy));
             ReloadThemes(notify: false, apply: id);
             // Said applied only when the copy loaded and is the theme now; a refused file is told by the reload's own notice.
             if (_theme.Definition.Id == id) NotifyBriefly("Themes", Path.GetFileName(path) + " created and applied. Edits apply on Reload.");
@@ -636,18 +1307,18 @@ internal sealed partial class MainWindow
         _preferences.Sidebar = SidebarSide.Normalize(side);
         SavePreferences();
         ApplySidebarSide();
+        KeepSidebarOut();
     }
 
     /// <summary>
-    /// Settings → Autohide sidebar. Saved at once; on, the rail goes once the panel is shut (at once when it already is), and off,
-    /// it comes back to its column. Full screen hides it either way.
+    /// Settings → Autohide sidebar, a <see cref="SidebarAutoHideMode"/> word. Saved and applied at once
+    /// (<see cref="ApplySidebarAutoHide"/>). Full screen hides the sidebar whatever it is.
     /// </summary>
-    internal void SetSidebarAutoHide(bool on)
+    internal void SetSidebarAutoHide(string mode)
     {
-        _preferences.SidebarAutoHide = on;
+        _preferences.SidebarAutoHideMode = SidebarAutoHideMode.Normalize(mode);
         SavePreferences();
-        if (on) AutoHideSidebar(animate: true);
-        else DockSidebar();
+        ApplySidebarAutoHide();
     }
 
     /// <summary>
@@ -677,6 +1348,7 @@ internal sealed partial class MainWindow
         _preferences.TabBar = TabBarSide.Normalize(side);
         SavePreferences();
         ApplyTabBarSide();
+        KeepSidebarOut();
     }
 
     private Slider? _paneBorderSlider;

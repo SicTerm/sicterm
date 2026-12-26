@@ -48,11 +48,45 @@ public sealed record AgyQuotaGroups(IReadOnlyList<AgyQuotaGroup> Groups, DateTim
 
     /// <summary>
     /// The pool whose group lists the session's model, by the longest model name it starts with ("Gemini 4 Hydrogen (Low)" is
-    /// Gemini 4 Hydrogen's, "Claude Opus 5.5 (Thinking)" Claude Opus 5.5's); null when no group lists it.
+    /// Gemini 4 Hydrogen's, "Claude Opus 5.5 (Thinking)" Claude Opus 5.5's), by its id as well ("claude-opus-5-5-high", the
+    /// agy-opus profile's --model, is Claude Opus 5.5's; <see cref="ModelKey"/>); null when no group lists it.
     /// </summary>
-    public QuotaPool? PoolOf(string model, IEnumerable<QuotaPool> pools) => model.Length == 0 ? null : pools
-        .Select(pool => (pool, match: For(pool.Id)?.ModelNames.Where(name => model.StartsWith(name, StringComparison.OrdinalIgnoreCase)).Select(name => name.Length).DefaultIfEmpty(0).Max() ?? 0))
-        .Where(candidate => candidate.match > 0).OrderByDescending(candidate => candidate.match).Select(candidate => candidate.pool).FirstOrDefault();
+    public QuotaPool? PoolOf(string model, IEnumerable<QuotaPool> pools)
+    {
+        var id = ModelKey(model);
+        if (id.Length == 0) return null;
+        return pools
+            .Select(pool => (pool, match: For(pool.Id)?.ModelNames.Select(ModelKey).Where(name => name.Length > 0 && Names(id, name)).Select(name => name.Length).DefaultIfEmpty(0).Max() ?? 0))
+            .Where(candidate => candidate.match > 0).OrderByDescending(candidate => candidate.match).Select(candidate => candidate.pool).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// A model's name and its id in one form, so each finds the other: lowercase, with every run of characters other than letters
+    /// and digits one hyphen. agy's usage groups name a model as it shows it ("Claude Opus 5.5", "Gemini 4 Neon"), its status line
+    /// with a mode after it ("Gemini 4 Neon (High)"), and its --model option and transcripts by id ("claude-opus-5-5-high",
+    /// "gemini-4-hydrogen-low", agy 1.5.30): all become "claude-opus-5-5…", "gemini-4-neon…".
+    /// </summary>
+    public static string ModelKey(string? model)
+    {
+        var key = new System.Text.StringBuilder();
+        foreach (var character in (model ?? "").Trim().ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(character)) key.Append(character);
+            else if (key.Length > 0 && key[^1] != '-') key.Append('-');
+        }
+        return key.ToString().TrimEnd('-');
+    }
+
+    /// <summary>
+    /// Whether the model <paramref name="id"/> is the group's model <paramref name="name"/> (both <see cref="ModelKey"/>s): the same, or
+    /// it with modes after it, each one agy shows (<see cref="Modes"/>: "-high", "-thinking"). Any other suffix may be another model
+    /// of the family ("gpt-6-1-sol" is not GPT-6's), whose pool is not known: no match.
+    /// </summary>
+    private static bool Names(string id, string name) => id == name
+        || (id.Length > name.Length + 1 && id.StartsWith(name, StringComparison.Ordinal) && id[name.Length] == '-' && id[(name.Length + 1)..].Split('-').All(Modes.Contains));
+
+    /// <summary>The modes agy names after a model, in its ids and its status line: effort levels, and thinking.</summary>
+    private static readonly HashSet<string> Modes = new(StringComparer.Ordinal) { "minimal", "low", "medium", "high", "xhigh", "max", "thinking" };
 
     /// <summary>
     /// The groups in what <c>agy usage --json</c> prints: <c>command.data.groups</c>, each a <c>name</c>, a <c>description</c>

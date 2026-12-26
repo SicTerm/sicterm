@@ -1,4 +1,6 @@
+using Sic.Core.Hosts;
 using Sic.Core.Sessions;
+using Sic.Core.State;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -9,6 +11,34 @@ public sealed class ResumeAllTests
 
     /// <summary>The steps as "tab:pane,pane", since a step's pane list compares by reference.</summary>
     private static IEnumerable<string> Steps(ResumeAllPlan plan) => plan.Steps.Select(step => step.Tab + ":" + string.Join(",", step.Panes));
+
+    /// <summary>A look at a distribution's folder by its network path starts it, so nothing that nobody asked for takes one.</summary>
+    [Theory]
+    [InlineData(@"C:\Work", @"C:\Users\me\.claude", true)]
+    [InlineData(@"C:\Work", "", true)]
+    [InlineData("", @"C:\Users\me\.claude", true)]
+    [InlineData(@"\\server\share", "", true)]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home\me", "", false)]
+    [InlineData(@"\\WSL$\Ubuntu\home\me", @"C:\Users\me\.claude", false)]
+    [InlineData("//wsl.localhost/Ubuntu/home/me", "", false)]
+    [InlineData(@"\\?\UNC\wsl.localhost\Ubuntu\home", "", false)]
+    [InlineData(@"C:\Work", @"\\wsl.localhost\Ubuntu\home\me\.claude", false)]
+    public void APaneThatWouldStartADistribution_IsNotStartedUnasked(string folder, string home, bool may)
+    {
+        var pane = new SavedPane("p1", "claude", "Title", folder, home);
+        Assert.Equal(may, ResumeAll.MayStartUnasked(pane));
+        Assert.False(ResumeAll.MayStartUnasked(pane with { Host = HostTarget.Wsl("Ubuntu") }));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Users\me\.claude\a.jsonl", @"C:\Users\me\.claude", true)]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home\me\.claude\a.jsonl", @"C:\Users\me\.claude", false)]
+    [InlineData(@"C:\Users\me\.claude\a.jsonl", @"\\wsl$\Ubuntu\home\me\.claude", false)]
+    public void ARecordInADistribution_IsNotCheckedUnasked(string source, string home, bool may)
+    {
+        Assert.Equal(may, ResumeAll.MayCheckUnasked(new Conversation("claude", "one", "Title", @"C:\Work", default, default, source, home, "")));
+        Assert.True(ResumeAll.MayCheckUnasked(null));
+    }
 
     [Fact]
     public void TheSelectedTabGoesFirstAndOnlyResumablePanesAreStarted()

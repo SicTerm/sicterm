@@ -16,8 +16,9 @@ public sealed record AgentIconSource(string Path, string? Plate = null);
 public sealed record PackagedAppLogo(string Logo, string? BackgroundColor, string? Unplated = null);
 
 /// <summary>
-/// Where an agent's tile comes from (docs/decisions/agent-icons.md). SIC ships no agent's logo: a tile is the tool's own icon,
-/// read from the user's install of it, or a letter on the agent's hue that SIC draws itself.
+/// Where an agent's tile comes from (docs/decisions/agent-icons.md). SIC ships two agents' logos, OpenCode's and Grok's (their exes carry
+/// none of their own); otherwise a tile is the tool's own icon, read from the user's install of it, or a letter on the agent's
+/// hue that SIC draws itself.
 /// </summary>
 public static partial class AgentIcons
 {
@@ -36,14 +37,23 @@ public static partial class AgentIcons
     /// <summary>OpenCode's logo, shipped in SIC's Assets\icons (scripts\Build-AgentIcons.ps1), and the light tile it sits on.</summary>
     public const string OpenCodeLogo = "opencode.png", OpenCodePlate = "F1F1F1";
 
+    /// <summary>
+    /// Grok's own published icon (white mark on a black rounded square), shipped in SIC's Assets\icons as provided: a whole icon,
+    /// on no plate, drawn only scaled.
+    /// </summary>
+    public const string GrokLogo = "grok.png";
+
+    /// <summary>The SHA-256 of <see cref="GrokLogo"/> as Grok publishes it (512 px): the file is never changed, so a copy that differs is not it.</summary>
+    public const string GrokLogoSha256 = "bca19b268b0d98ec419c55a0a7cde8d2cfb0ac7fd5f7e1884b016ab4d513b037";
+
     /// <summary>The letter on an agent's drawn tile. Codex takes X, since Claude Code has the C.</summary>
     public static string Letter(string agentId) => agentId switch
     {
         "agy" => "A",
-        "hermes" => "H",
         "claude" => "C",
         "codex" => "X",
         "opencode" => "O",
+        "grok" => "G",
         _ => agentId.Length > 0 ? agentId[..1].ToUpperInvariant() : "?"
     };
 
@@ -55,11 +65,11 @@ public static partial class AgentIcons
     /// <summary>
     /// Where the agent's own icon is read from, or null for SIC's letter tile. The user's choice in Settings comes first while its
     /// file is there. Otherwise the tool's own art, where its install is known to carry it: Claude Code's native installer gives
-    /// claude.exe its icon; Hermes keeps its desktop app's icon under its home, beside the bin folder its command is in; Codex's
+    /// claude.exe its icon; Codex's
     /// desktop app, when the Store package <see cref="CodexPackage"/> is installed, has the white OpenAI knot, which sits on a black
     /// tile (<see cref="CodexPlate"/>), or failing that the Start-tile logo on the colour its manifest names. codex.exe itself
     /// carries no icon. opencode.exe carries Bun's, the runtime it is built with, so OpenCode's is the logo SIC ships, in
-    /// <paramref name="bundledIcons"/>, SIC's Assets\icons. Antigravity's agy.exe carries no icon (1.5.30), so its tile is the
+    /// <paramref name="bundledIcons"/>, SIC's Assets\icons; grok.exe carries none (2.0.25), so Grok's is the one SIC ships there too. Antigravity's agy.exe carries no icon (1.5.30), so its tile is the
     /// Antigravity desktop app's (<see cref="AntigravityApp"/>), installed for the user under <paramref name="localAppData"/>'s
     /// Programs or for the PC under <paramref name="programFiles"/>, then agy.exe's own should a later release carry one
     /// (<paramref name="hasExeIcon"/> says so; without it agy.exe is not tried, since an exe with no icon shows Windows' generic one).
@@ -93,16 +103,10 @@ public static partial class AgentIcons
         string? localAppData, string? programFiles, Func<string, bool>? hasExeIcon)
     {
         var detected = Usable(detectedPath) ? detectedPath! : null;
-        switch (agent.Id)
+        switch (agent.ToolId)
         {
             case "claude":
                 if (detected is not null && detected.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) yield return new(detected);
-                break;
-            case "hermes":
-                // %LOCALAPPDATA%\hermes\bin\hermes.exe beside %LOCALAPPDATA%\hermes\hermes-agent; the home is that folder unless
-                // HERMES_HOME moved it, and the smoke points the home at a fixture.
-                if (detected is not null && Path.GetDirectoryName(Path.GetDirectoryName(detected)) is { } install) yield return new(HermesIcon(install));
-                if (Path.IsPathFullyQualified(agent.HistoryDirectory)) yield return new(HermesIcon(agent.HistoryDirectory));
                 break;
             case "codex":
                 if (packagedApp?.Invoke(CodexPackage) is { } app)
@@ -116,13 +120,17 @@ public static partial class AgentIcons
                 if (programFiles is not null && Path.IsPathFullyQualified(programFiles)) yield return new(Path.Combine(programFiles, AntigravityApp));
                 if (detected is not null && detected.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && hasExeIcon?.Invoke(detected) == true) yield return new(detected);
                 break;
+            // grok.exe carries no icon (2.0.25), so its tile is Grok's logo as SIC ships it, then grok.exe's own should a later release
+            // carry one and the shipped file be missing.
+            case "grok":
+                if (bundledIcons is not null && Path.IsPathFullyQualified(bundledIcons)) yield return new(Path.Combine(bundledIcons, GrokLogo));
+                if (detected is not null && detected.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && hasExeIcon?.Invoke(detected) == true) yield return new(detected);
+                break;
             case "opencode":
                 if (bundledIcons is not null && Path.IsPathFullyQualified(bundledIcons)) yield return new(Path.Combine(bundledIcons, OpenCodeLogo), OpenCodePlate);
                 break;
         }
     }
-
-    private static string HermesIcon(string home) => Path.Combine(home, "hermes-agent", "apps", "desktop", "assets", "icon.ico");
 
     [GeneratedRegex("^#[0-9A-Fa-f]{6}$")]
     private static partial Regex HexColor();

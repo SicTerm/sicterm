@@ -17,9 +17,9 @@ internal static class InlineRename
     {
         var editor = new TextBox
         {
-            Text = text, MaxLength = 120, MinWidth = 160, MaxWidth = maxWidth, MinHeight = 0, Height = height, FontSize = fontSize, FontFamily = Theme.Body,
+            Text = text, MaxLength = 120, MinWidth = 120, MaxWidth = maxWidth, MinHeight = height, FontFamily = Theme.Body,
             Padding = new Thickness(6, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center
-        };
+        }.Sized(fontSize);
         theme.Accentuate(editor.Resources);
         ToolTipService.SetToolTip(editor, "Enter saves, Esc cancels. The agent's own history is not renamed.");
         AutomationProperties.SetName(editor, automationName);

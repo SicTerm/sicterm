@@ -36,7 +36,10 @@ license. Versions are the ones pinned in `Directory.Packages.props`, the project
 
 ## Names and logos
 
-Claude Code, Codex, Hermes, OpenCode and PowerShell are their owners' names and marks. SicTerm starts the tools installed on
-the PC and ships none of their code. An agent's tile is the tool's own icon read from that install, or a letter; OpenCode's
-logo, which its project publishes, is the one logo in the repository. The MIT
-License above does not cover any of these names or logos.
+Antigravity, Claude Code, Codex, Grok, OpenCode and PowerShell are their owners' names and marks. SicTerm starts the tools installed
+on the PC and ships none of their code. An agent's tile is the tool's own icon read from that install, or a letter; OpenCode's
+and Grok's logos, which their owners publish, are the two logos in the repository. The MIT License above does not cover any
+of these names or logos.
+
+Grok and the Grok logo are trademarks of SpaceXSI, used only to identify the Grok CLI that SicTerm starts. SicTerm is not
+affiliated with, endorsed by or sponsored by SpaceXSI.

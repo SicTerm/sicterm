@@ -28,10 +28,11 @@ public static class LimitColors
     {
         var surface = Over(theme.Rail, theme.Base);
         var dark = ThemeFiles.Luminance(surface) < 0.4;
-        var ink = Floor(Over(theme.RailText, surface), surface, TextContrast);
+        var needs = ContrastNeeds.Of(theme);
+        var ink = Floor(Over(theme.RailText, surface), surface, needs.Text);
         string[] states = [theme.Success, theme.Warning, theme.Danger];
         var standard = !Distinct(states);
-        var chosen = (standard ? StandardStates : states).Select(color => Floor(Vivid(color, dark), surface, MeterContrast)).ToArray();
+        var chosen = (standard ? StandardStates : states).Select(color => Floor(StateDots.Vivid(color, dark), surface, needs.Mark)).ToArray();
         return new Palette(surface, dark, ink, chosen[0], chosen[1], chosen[2], standard);
     }
 
@@ -98,13 +99,6 @@ public static class LimitColors
         var alpha = top.Length == 8 ? int.Parse(top.AsSpan(6, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture) / 255.0 : 1;
         static byte Mix(byte over, byte under, double alpha) => (byte)Math.Round(under + (over - under) * alpha);
         return Hex(Mix(tr, br, alpha), Mix(tg, bg, alpha), Mix(tb, bb, alpha));
-    }
-
-    private static string Vivid(string color, bool dark)
-    {
-        var (r, g, b) = Rgb(color);
-        var (vr, vg, vb) = StateDots.Vivid(r, g, b, dark);
-        return Hex(vr, vg, vb);
     }
 
     private static (byte R, byte G, byte B) Rgb(string color) => (Channel(color, 0), Channel(color, 2), Channel(color, 4));

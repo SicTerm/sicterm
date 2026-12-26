@@ -19,8 +19,8 @@ public sealed class ClaudeStatusLineTests : IDisposable
     [Fact]
     public void TheCommandUsesForwardSlashesAndAShortPathForASpace()
     {
-        Assert.Equal("C:/Users/chris/AppData/Local/SicTerm/current/SicTermStatusLine.exe",
-            ClaudeStatusLine.Command(@"C:\Users\chris\AppData\Local\SicTerm\current\SicTermStatusLine.exe", null));
+        Assert.Equal("C:/Users/sam/AppData/Local/SicTerm/current/SicTermStatusLine.exe",
+            ClaudeStatusLine.Command(@"C:\Users\sam\AppData\Local\SicTerm\current\SicTermStatusLine.exe", null));
         Assert.Equal("C:/PROGRA~1/SIC/SicTermStatusLine.exe --data-dir C:/temp/smoke",
             ClaudeStatusLine.Command(@"C:\Program Files\SIC\SicTermStatusLine.exe", @"C:\temp\smoke", path => path.Replace("Program Files", "PROGRA~1")));
     }
@@ -186,6 +186,46 @@ public sealed class ClaudeStatusLineTests : IDisposable
     {
         var output = ClaudeStatusLine.RunUserCommand("Start-Sleep -Seconds 10", "", TimeSpan.FromMilliseconds(150), bash: null);
         Assert.Null(output);
+    }
+
+    /// <summary>Runs a command of cmd.exe's and says how long it took.</summary>
+    private static (string? Output, TimeSpan Took) RunCmd(string command, string input, TimeSpan timeout)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c " + command)
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        return (ClaudeStatusLine.RunUserCommand(start, input, timeout), clock.Elapsed);
+    }
+
+    [Fact]
+    public void AUserCommandThatDoesNotReadItsInput_IsHeldToItsTime()
+    {
+        // More than a pipe holds, to a command that reads none of it.
+        var input = new string('x', 2_000_000);
+        var (output, took) = RunCmd("ping -n 30 127.0.0.1 >nul", input, TimeSpan.FromSeconds(1));
+        Assert.Null(output);
+        Assert.InRange(took, TimeSpan.Zero, TimeSpan.FromSeconds(10));
+        // One that ends without having read it is done all the same.
+        Assert.Equal("mine", RunCmd("echo mine", input, TimeSpan.FromSeconds(20)).Output?.Trim());
+    }
+
+    [Fact]
+    public void AUserCommandThatLeavesItsOutputOpen_IsNotWaitedFor()
+    {
+        // The command is done, and what it started goes on, holding the same output.
+        var (output, took) = RunCmd("echo mine& start /b ping -n 12 127.0.0.1", "", TimeSpan.FromSeconds(10));
+        Assert.StartsWith("mine", output);
+        Assert.InRange(took, TimeSpan.Zero, TimeSpan.FromSeconds(8));
+    }
+
+    [Fact]
+    public void AUserCommandThatPrintsWithoutEnd_IsEnded()
+    {
+        var (output, took) = RunCmd("for /l %i in (1,0,2) do @echo 0123456789012345678901234567890123456789012345678901234567890123456789", "", TimeSpan.FromSeconds(60));
+        Assert.Null(output);
+        Assert.InRange(took, TimeSpan.Zero, TimeSpan.FromSeconds(40));
+        // The same to its errors, which nobody reads, is only held to its time.
+        Assert.Null(RunCmd("for /l %i in (1,0,2) do @echo 0123456789 1>&2", "", TimeSpan.FromSeconds(1)).Output);
     }
 
     [Fact]

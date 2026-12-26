@@ -8,6 +8,7 @@ using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -16,6 +17,8 @@ namespace Sic.App;
 
 internal sealed partial class MainWindow
 {
+    private sealed record WelcomePlayerState(string Mode, int Now, double Speed, string Chapter, int Errors);
+
     private const string SmokeSessionId = "941efcc1-557b-4f8f-947a-b0fdb607d31c";
     /// <summary>A second fixture from three days earlier, so the grouped list has an Earlier group under Today; no query the smoke runs matches it.</summary>
     private const string SmokeOlderSessionId = "5d2c9a1e-3b7f-4c6a-9e8d-0f1a2b3c4d5e";
@@ -27,17 +30,10 @@ internal sealed partial class MainWindow
     private const int SmokeScrollback = 2000;
     /// <summary>The renderer background every theme must leave alone.</summary>
     private static readonly string FixedTerminalBackground = "#" + ThemeCatalog.Terminal.Background.ToLowerInvariant();
-    /// <summary>
-    /// The fixture's pet: a 16×16 PNG of one colour, <see cref="SmokePetColor"/>, in base64, cut where the PET verb splits its
-    /// transmission into two chunks (40 characters, then the rest). Synthetic, as every image the repository keeps.
-    /// </summary>
-    private const string SmokePetPngHead = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQ";
-    private const string SmokePetPngTail = "kWg2AAAAFklEQVR42mP4sECBJMQwqmFUw/DVAAB52rAQuKcD2QAAAABJRU5ErkJggg==";
-    private const string SmokePetColor = "#f0a020";
-    /// <summary>The fixture pet's image ID; its placeholder cells are drawn in the colour that encodes it, 38;2;0;18;52.</summary>
-    private const uint SmokePetId = 4660;
     private const string SmokeScript = "[Console]::WriteLine('READY'); while ($null -ne ($line = [Console]::ReadLine())) { " +
         "if ($line.StartsWith('PING:')) { [Console]::WriteLine('PONG:' + $line.Substring(5)) } " +
+        // A message to the Grok fixture, received with its Enter: the marker of its task file.
+        "elseif ($line.Contains('-> Grok follower]')) { [Console]::WriteLine('ASKED:' + ($line -replace '^.*-([^-]+)\\.md;.*$', '$1')) } " +
         "elseif ($line -eq 'SIZE') { [Console]::WriteLine(('COLS:{0};ROWS:{1}' -f [Console]::WindowWidth, [Console]::WindowHeight)) } " +
         "elseif ($line -eq 'BANNER') { 1..6 | ForEach-Object { [Console]::WriteLine(([char]27 + '[33m' + ('█' * 8) + [char]27 + '[0m')) } } " +
         // The banner after a pause longer than PresenceTracker.EchoWindow: work, where the banner at once is only an echo.
@@ -61,25 +57,20 @@ internal sealed partial class MainWindow
         "elseif ($line -eq 'ALTEXIT') { [Console]::Write([string][char]27 + '[?1049l') } " +
         // The row the console host's cursor is on, against the top of its window, and the rows it has, with the line's nonce.
         "elseif ($line.StartsWith('CURSOR:')) { [Console]::WriteLine(('ROW:{0};TOP:{1};ROWS:{2};{3}' -f [Console]::CursorTop, [Console]::WindowTop, [Console]::WindowHeight, $line.Substring(7))) } " +
-        // Hermes's pet as its TUI sends it in kitty mode (docs/decisions/pet-images.md): the PNG as a kitty transmission for image
-        // 4660 in a box of 4×2 cells, in two chunks (m=1, then m=0), then the 4×2 grid of placeholder cells (U+10EEEE, a row mark
-        // on each row's first cell) in 4660's colour, two columns in, with a blank row above and below and the nonce on either
-        // side. PETDEL deletes the image as Hermes does when its pet goes away; CLS clears the screen and the scrollback.
-        "elseif ($line.StartsWith('PET:')) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $e = [string][char]27; $n = [string][char]13 + [char]10; " +
-        "$p = [char]::ConvertFromUtf32(0x10EEEE); $c = $e + '[38;2;0;18;52m'; $t = $line.Substring(4); " +
-        "[Console]::Write('PETBOX:' + $t + $n + $n + $e + '_Ga=T,U=1,i=4660,c=4,r=2,f=100,q=2,m=1;" + SmokePetPngHead + "' + $e + '\\' + $e + '_Gm=0;" + SmokePetPngTail + "' + $e + '\\' + " +
-        "'  ' + $c + $p + [char]0x305 + ($p * 3) + $e + '[39m' + $n + '  ' + $c + $p + [char]0x30D + ($p * 3) + $e + '[39m' + $n + $n + 'PETEND:' + $t + $n) } " +
-        "elseif ($line -eq 'PETDEL') { [Console]::Write([char]27 + '_Ga=d,d=i,i=4660,q=2' + [char]27 + '\\'); [Console]::WriteLine('PETDEL:DONE') } " +
-        "elseif ($line -eq 'CLS') { [Console]::Write([char]27 + '[2J' + [char]27 + '[3J' + [char]27 + '[H') } " +
         "elseif ($line.StartsWith('TITLE:')) { [Console]::Title = [regex]::Unescape($line.Substring(6)) } " +
         // A Claude Code turn: its working title for the given milliseconds, then its idle one, with nothing typed in between.
         "elseif ($line.StartsWith('TURN:')) { [Console]::Title = ([string][char]0x25D0) + ' Fixture turn'; Start-Sleep -Milliseconds ([int]$line.Substring(5)); [Console]::Title = ([string][char]0x2733) + ' Fixture turn' } " +
         // An agent's status report (OSC 7501) with the given body, as Claude Code, Codex and OpenCode send theirs (docs/decisions/program-status.md).
         "elseif ($line.StartsWith('STATUS:')) { [Console]::Write([char]27 + ']7501;' + $line.Substring(7) + [char]27 + '\\') } " +
+        // What Codex asks as it starts, the terminal's text and background colors, and a title that says it did.
+        "elseif ($line -eq 'COLORS') { $e = [string][char]27; [Console]::Write($e + ']10;?' + $e + '\\' + $e + ']11;?' + $e + '\\' + $e + ']2;asked' + [char]7) } " +
         "elseif ($line -eq 'EXIT') { break } }";
     private static readonly string[] SmokeShellArguments = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SmokeScript];
     /// <summary>What the smoke's own direct starts say asked for them.</summary>
     private static StartRequest SmokeStart => new("the verification run", DateTimeOffset.UtcNow);
+
+    /// <summary>The id of the user's own theme the first process leaves chosen for the next.</summary>
+    private const string SmokeOwnTheme = "own-light";
 
     private async Task RunRestoreCheckAsync()
     {
@@ -92,8 +83,8 @@ internal sealed partial class MainWindow
                 && AllPanes.Any(pane => pane.Descriptor.AgentId == "claude" && pane.Descriptor.SessionId == SmokeSessionId
                     && pane.Descriptor.WorkingDirectory == _options.DataDirectory);
             if (!restoredWithoutProcesses) throw new InvalidOperationException("A new application process did not restore exact inactive placeholders.");
-            var themeRestored = _preferences.Theme == "fluent-light" && _theme.Definition.Id == "fluent-light" && _root.RequestedTheme == ElementTheme.Light;
-            if (!themeRestored) throw new InvalidOperationException("The selected light appearance was not restored in the next application process.");
+            var themeRestored = _preferences is { Theme: SmokeOwnTheme, MatchWindows: true } && _theme.Definition.Id == SmokeOwnTheme && _themes.SelectedId == SmokeOwnTheme && _root.RequestedTheme == ElementTheme.Light;
+            if (!themeRestored) throw new InvalidOperationException($"The user's own light theme was not restored in the next application process: saved {_preferences.Theme}, shown {_theme.Definition.Id}.");
             var nameRestored = _preferences.ConversationNames.GetValueOrDefault("claude:" + SmokeSessionId) == "Blue Maple migration"
                 && _open.Values.Any(host => host.Saved.CustomTitle == "Blue Maple migration" && host.Title.Text == "Blue Maple migration")
                 && _catalog.Search("blue map", aliases: _preferences.ConversationNames).Any(item => item.SessionId == SmokeSessionId);
@@ -190,9 +181,6 @@ internal sealed partial class MainWindow
             var soundRestored = Sound.SameId(_preferences.Sound, "long-tone.wav") && _preferences.FolderSound.GetValueOrDefault(PinnedFolders.Normalize(_options.DataDirectory)) == "ding"
                 && !SoundCatalog.Find("long-tone.wav").BuiltIn && SoundCatalog.Problems.Count == 1 && SoundFor(_options.DataDirectory).Id == "ding";
             if (!soundRestored) throw new InvalidOperationException($"The sounds did not come back after restarting: sound={_preferences.Sound} folder sounds={_preferences.FolderSound.Count} listed={SoundCatalog.All.Count} problems={SoundCatalog.Problems.Count}.");
-            // Stage 1 left Pet images off, against its default.
-            var petImagesRestored = !_preferences.PetImages;
-            if (!petImagesRestored) throw new InvalidOperationException("Pet images was not off after restarting.");
             // Stage 1 opened the welcome on request, which marked it seen; a restart shows no film of its own.
             var welcomeSeenRestored = _preferences.WelcomeSeen == WelcomeVersion && _welcomeFilm is null && !WelcomeCardShown;
             if (!welcomeSeenRestored) throw new InvalidOperationException("The welcome was not marked seen after restarting, or showed itself: " + _preferences.WelcomeSeen);
@@ -202,7 +190,7 @@ internal sealed partial class MainWindow
                 && string.Equals(_appIconPath, BrandFile(AppIcon.IconFor(AppIcon.Find(AppIcon.Default), ShellIcons.LightTaskbar()) + ".ico"), StringComparison.OrdinalIgnoreCase)
                 && WindowIdentity.Get(WinRT.Interop.WindowNative.GetWindowHandle(this)) is null;
             if (!appIconRestored) throw new InvalidOperationException("The shipped app icon was not on the taskbar after restarting, or the window kept an identity of its own: " + _preferences.AppIcon + ", " + _appIconPath + ".");
-            _options.WriteReport(new { success = true, restoredWithoutProcesses, workspacesRestored, themeRestored, nameRestored, collapsedRestored, panelWidthRestored, colorRestored, treeRestored, paneNameRestored, windowPlacementRestored, pinRestored, treeGroupRestored, foldersRestored, folderEmojiRestored, soundRestored, terminalOptionsRestored, alwaysExitCleanlyRestored, resumeAllOnLaunchRestored, sidebarRestored, tabBarRestored, paneBorderRestored, readyChimeRestored, petImagesRestored, appIconRestored, welcomeSeenRestored, windowPlacement = placement, windowPlacementFitted = fitted != SmokePlacement, restoredTabs = _tabs.TabItems.Count, restoredPanes = AllPanes.Count(), nativeTerminalsCreated = 0 });
+            _options.WriteReport(new { success = true, restoredWithoutProcesses, workspacesRestored, themeRestored, nameRestored, collapsedRestored, panelWidthRestored, colorRestored, treeRestored, paneNameRestored, windowPlacementRestored, pinRestored, treeGroupRestored, foldersRestored, folderEmojiRestored, soundRestored, terminalOptionsRestored, alwaysExitCleanlyRestored, resumeAllOnLaunchRestored, sidebarRestored, tabBarRestored, paneBorderRestored, readyChimeRestored, appIconRestored, welcomeSeenRestored, windowPlacement = placement, windowPlacementFitted = fitted != SmokePlacement, restoredTabs = _tabs.TabItems.Count, restoredPanes = AllPanes.Count(), nativeTerminalsCreated = 0 });
         }
         catch (Exception exception) { Environment.ExitCode = 1; _options.WriteReport(new { success = false, restoredWithoutProcesses = false, error = exception.ToString() }); }
         finally { await CloseAsync(force: true); }
@@ -285,20 +273,22 @@ internal sealed partial class MainWindow
             // question's path (answered Force under the smoke) until the setting's own check turns it on and leaves it on.
             _preferences.AlwaysExitCleanly = false;
             // Six rail buttons since November 8, 2026: Folders, Workspaces, Sessions, New session, Resume all and Settings (Consolidate tabs left
-            // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Four panels. The seeded folder list
+            // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Three panels above the Settings drawer. The seeded folder list
             // became the Folders list (Workspaces.AdoptFolders), its one folder the one workspace, and the list is gone from the settings in
             // memory and on disk.
-            var workspaceShell = _railItems.Count == 6 && _panels.Count == 4 && _workspaces.Count == 1 && ReferenceEquals(_workspace, _workspaces[0]) && PinnedFolders.Same(_workspace.Home, data)
+            var workspaceShell = _railItems.Count == 6 && _panels.Count == 3 && !_panels.ContainsKey("settings") && _settingsDrawer.Parent is not null && _workspaces.Count == 1 && ReferenceEquals(_workspace, _workspaces[0]) && PinnedFolders.Same(_workspace.Home, data)
                 && Folders.SequenceEqual([PinnedFolders.Normalize(data)]) && _preferences.Workplaces is null && SavedPreferences(() => new AppPreferences()).Workplaces is null && WorkspaceName(_workspace) == Paths.Leaf(data)
                 && !_railItems.ContainsKey("consolidate") && _panelOpen && _panel.Width == PanelLayout.DefaultWidth && _panelWidth == PanelLayout.DefaultWidth && _tabs.TabStripFooter is not null && _tabs.IsAddTabButtonVisible;
             if (!workspaceShell) throw new InvalidOperationException($"The rail, panel and tab shell were not populated, or the seeded folder did not become the Folders list: rail={_railItems.Count} panels={_panels.Count} folders=[{string.Join("; ", Folders)}].");
-            // The agents' tiles (docs/decisions/agent-icons.md): the only agent's logo published is OpenCode's, beside SIC's letter
+            var unnamedRail = _railItems.Where(item => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(item.Value.Button).Length == 0).Select(item => item.Key).ToList();
+            if (unnamedRail.Count > 0) throw new InvalidOperationException($"Rail buttons have no name for a screen reader: {string.Join(", ", unnamedRail)}.");
+            // The agents' tiles (docs/decisions/agent-icons.md): the only agents' logos published are OpenCode's and Grok's, beside SIC's letter
             // tiles for File Explorer's menu; detection has run, and each tile is the tool's own icon where one was found, read into the data
             // folder's cache at 32 and 48 px, or the agent's letter on its hue where none was. Claude Code found as an exe is its icon.
             var iconRoot = Path.Combine(AppContext.BaseDirectory, "Assets", "icons");
             static int PngWidth(string path) { var bytes = File.ReadAllBytes(path); return bytes.Length > 24 ? bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19] : 0; }
-            var tileIds = new[] { "agy", "hermes", "claude", "codex", "opencode" };
-            var agentIcons = Directory.EnumerateFiles(iconRoot, "*.png").Select(Path.GetFileName).SequenceEqual([AgentIcons.OpenCodeLogo]) && tileIds.All(id =>
+            var tileIds = new[] { "agy", "claude", "codex", "grok", "opencode" };
+            var agentIcons = Directory.EnumerateFiles(iconRoot, "*.png").Select(Path.GetFileName).Order(StringComparer.OrdinalIgnoreCase).SequenceEqual([AgentIcons.GrokLogo, AgentIcons.OpenCodeLogo]) && tileIds.All(id =>
                 File.Exists(Path.Combine(iconRoot, id + ".ico")) && _agentIconSources.ContainsKey(id) && ShowsAgentIcon(_theme.AgentTile(id), id, 24)
                 && (_agentIconSources[id] is null || AgentIconCache.Frames.All(frame => _theme.AgentIcons?.FramePath(id, frame == 32 ? 16 : 48) is { } cached && PngWidth(cached) == frame)));
             var claudeExe = _detection.GetValueOrDefault("claude")?.Path is { } claudePath && claudePath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? claudePath : null;
@@ -322,8 +312,32 @@ internal sealed partial class MainWindow
                 : string.Equals(_agentIconSources["agy"]?.Path, antigravityApp, StringComparison.OrdinalIgnoreCase) && AgentIconCache.Frames.All(frame => ExeIcons.Read(antigravityApp, frame) is { Length: var agyLength } && agyLength == frame * frame * 4);
             agentIcons &= _agentIconSources["opencode"] is { Plate: AgentIcons.OpenCodePlate } openCodeSource
                 && string.Equals(openCodeSource.Path, Path.Combine(iconRoot, AgentIcons.OpenCodeLogo), StringComparison.OrdinalIgnoreCase);
+            // Grok's is its own published icon as SIC ships it, byte for byte, on no plate and with nothing drawn over it.
+            agentIcons &= _agentIconSources["grok"] is { Plate: null } grokSource
+                && string.Equals(grokSource.Path, Path.Combine(iconRoot, AgentIcons.GrokLogo), StringComparison.OrdinalIgnoreCase)
+                && Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(grokSource.Path))) == AgentIcons.GrokLogoSha256
+                && new[] { 14.0, 16, 24, 28, 40 }.All(GrokTileUntouched);
             if (!agentIcons) throw new InvalidOperationException("An agent's tile is not the tool's own icon where one was found, or its letter where none was, or a logo is still published: "
                 + string.Join(", ", tileIds.Select(id => id + "=" + (_agentIconSources.GetValueOrDefault(id) is { } found ? found.Path + (found.Plate is null ? "" : " on #" + found.Plate) : "letter"))) + ".");
+            // Grok's logo, compared with the shipped file scaled once: the cached 32 and 48 px frames the tiles show and every size of
+            // its icon in the menu's library (read the way the shell reads it). A tint, fade, plate or overlay moves the colours and
+            // the coverage; resampling alone stays within a few levels.
+            var grokLogoFile = Path.Combine(iconRoot, AgentIcons.GrokLogo);
+            var grokPixelMisses = new List<string>();
+            foreach (var frame in AgentIconCache.Frames)
+                if (_theme.AgentIcons?.FramePath("grok", frame == 32 ? 16 : 48) is not { } cachedFrame) grokPixelMisses.Add("cached " + frame + ": none");
+                else if (Unlike(await ScaledPixelsAsync(grokLogoFile, frame), await ScaledPixelsAsync(cachedFrame, frame)) is { } miss) grokPixelMisses.Add("cached " + frame + ": " + miss);
+            await EventuallyAsync(() => LibraryIconFor("grok") is not null);
+            if (LibraryIconFor("grok") is not { } grokLibrary) grokPixelMisses.Add("menu library: none");
+            else
+                foreach (var size in AgentIconCache.MenuFrames)
+                    if (ExeIcons.ReadReference(grokLibrary, size) is not { } menuPixels) grokPixelMisses.Add("menu " + size + ": unread");
+                    else if (Unlike(await ScaledPixelsAsync(grokLogoFile, size), Premultiplied(menuPixels)) is { } miss) grokPixelMisses.Add("menu " + size + ": " + miss);
+            // The Sessions filter menu shows each agent's current 16 px frame, set again once detection has read the icons.
+            var filterIcons = await EventuallyAsync(() => _agentItems.Where(pair => pair.Key.Length > 0).All(pair => _theme.AgentImage(pair.Key, 16) is BitmapImage current
+                ? pair.Value.Icon is ImageIcon { Source: var shown } && ReferenceEquals(shown, current) : pair.Value.Icon is null));
+            if (grokPixelMisses.Count > 0 || !filterIcons)
+                throw new InvalidOperationException($"Grok's logo is not drawn as shipped, or the filter menu's icons are not the tiles' frames: {string.Join("; ", grokPixelMisses)} filter={filterIcons}.");
             // PowerShell's tile is the terminal window SIC draws for it (Theme.TerminalArt) at every size a tile is shown: the dark
             // window, then its title bar, its prompt and its rim.
             static bool Terminal(Border tile) => tile is { Background: Microsoft.UI.Xaml.Media.LinearGradientBrush, Child: Grid { Children.Count: 3 } art }
@@ -581,6 +595,12 @@ internal sealed partial class MainWindow
             var groupReopened = reopened is { Panes.Count: 2, Saved: { CustomTitle: "Pinned pair" } } && reopened.Saved.Id == groupId && reopened.Title.Text == "Pinned pair"
                 && reopened.Panes[0].Descriptor.SessionId == SmokeOlderSessionId && reopened.Panes[1].Descriptor.Title == "Claude Code · unlinked beside" && reopened.Panes[1].Descriptor.SessionId is null
                 && ReferenceEquals(_tabs.SelectedItem, reopened.Item) && reopened.Panes.All(pane => pane.PinShown) && GroupDotShown();
+            // A pane of it that could not start is the pinned tab's own mark in the list, red and in its words, whatever the other does.
+            bool GroupMarked(StatusMark mark, string words) => _groupMarks.Any(row => row.Group.Id == groupId && row.Slot.Child is StatusMarkView view && view.Shown == mark && ToolTipService.GetToolTip(row.Slot) as string == words + " in a tab");
+            var groupQuiet = GroupMarked(StatusMark.NotRunning, "Not running");
+            try { await reopened!.Panes[1].StartAsync(new TerminalLaunchRequest(Path.Combine(data, "missing-" + Guid.NewGuid().ToString("N") + ".exe"), [], data), new("the verification's failing start", DateTimeOffset.UtcNow)); } catch (Exception) { }
+            if (!groupQuiet || !GroupMarked(StatusMark.NeedsYou, "Error"))
+                throw new InvalidOperationException($"A pinned tab's mark in Sessions did not follow its panes: quiet={groupQuiet}, after a failed start {_groupMarks.Where(row => row.Group.Id == groupId).Select(row => (row.Slot.Child as StatusMarkView)?.Shown + " '" + ToolTipService.GetToolTip(row.Slot) + "'").FirstOrDefault()}.");
             // The header's pin on a pane of the pinned tab unpins the tab, as Unpin tab does.
             await TogglePinPaneAsync(reopened!.Panes[0]);
             var groupUnpinned = Group() is null && reopened.Panes.All(pane => !pane.PinShown) && GroupRow() is null && _open.ContainsKey(reopened.Item)
@@ -614,7 +634,7 @@ internal sealed partial class MainWindow
 
             var descriptor = new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · integration check", data, "");
             var shellHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), descriptor.Title, [descriptor]));
-            var harnessNameDropped = shellHost.Title.Text == "integration check" && ToolTipService.GetToolTip(shellHost.Item) is string tip && tip.StartsWith(descriptor.Title, StringComparison.Ordinal);
+            var harnessNameDropped = shellHost.Title.Text == "integration check" && shellHost.TipText is { Length: > 0 } tip && tip.StartsWith(descriptor.Title, StringComparison.Ordinal);
             if (!harnessNameDropped) throw new InvalidOperationException("The tab repeated the harness name its agent tile already shows, or its tooltip lost the full title.");
             var pane = shellHost.Panes[0];
             await pane.StartAsync(CreateShellRequest(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SmokeScript], data), SmokeStart);
@@ -852,7 +872,9 @@ internal sealed partial class MainWindow
                 var holding = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var holder = Task.Run(() =>
                 {
+                    // In a Remote Desktop session rdpclip may still have the clipboard open from the copy before: waited out for up to a second.
                     var opened = SmokeOpenClipboard(0);
+                    for (var tries = 1; !opened && tries <= 50; tries++) { Thread.Sleep(20); opened = SmokeOpenClipboard(0); }
                     holding.TrySetResult(opened);
                     Thread.Sleep(50);
                     if (opened) SmokeCloseClipboard();
@@ -927,8 +949,10 @@ internal sealed partial class MainWindow
             // next PING is answered, and by then the first answer would have been printed if the drop had pressed Enter.
             var dropFolder = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
             var dropQuoted = PathPaste.Quote(dropFolder);
+            var beforeDrop = pane.UserInput.Count;
             var drop = await terminal.DropTextAsync(dropFolder);
             await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains(dropQuoted));
+            if (pane.UserInput.Count != beforeDrop + 1) throw new InvalidOperationException("A text drop did not count once as input.");
             var dropUnsent = Guid.NewGuid().ToString("N");
             await terminal.SendFromRendererAsync("PING:" + dropUnsent + "\r");
             var dropAnswered = Guid.NewGuid().ToString("N");
@@ -995,6 +1019,22 @@ internal sealed partial class MainWindow
                 package.SetText(text);
                 Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
             }
+            var viaMenu = Guid.NewGuid().ToString("N");
+            ToClipboard("PING:" + viaMenu);
+            var beforeMenu = pane.UserInput.Count;
+            var pasteMenu = pane.ShowContextMenu(new(10, 10, false))!;
+            var menuPaste = pasteMenu.Items.OfType<MenuFlyoutItem>().Single(item => item.Text == "Paste");
+            try
+            {
+                await EventuallyAsync(() => menuPaste.IsLoaded);
+                new Microsoft.UI.Xaml.Automation.Peers.MenuFlyoutItemAutomationPeer(menuPaste).Invoke();
+                if (!await ShowsAsync("PING:" + viaMenu) || pane.UserInput.Count != beforeMenu + 1)
+                    throw new InvalidOperationException("The terminal menu's Paste did not count once as input.");
+            }
+            finally { pasteMenu.Hide(); }
+            await terminal.PressKeyAsync("Enter");
+            if (!await ShowsAsync("PONG:" + viaMenu) || pane.UserInput.Count != beforeMenu + 2)
+                throw new InvalidOperationException("Enter did not count once as input.");
             var viaKey = Guid.NewGuid().ToString("N");
             ToClipboard("PING:" + viaKey);
             var insertTaken = await terminal.PressKeyAsync("Insert", shift: true);
@@ -1159,7 +1199,7 @@ internal sealed partial class MainWindow
             pane.Editor!.Text = "First pane";
             await pane.EndRenameAsync(commit: true, refocus: true);
             var firstNamed = f2PaneTaken && f2RenamedPane && pane.Editor is null && pane.Descriptor.CustomTitle == "First pane" && pane.NameText == "First pane" && shellHost.Title.Text == "First pane"
-                && shellHost.Saved.CustomTitle is null && ToolTipService.GetToolTip(shellHost.Item) is string namedTip && namedTip.StartsWith("First pane\n", StringComparison.Ordinal);
+                && shellHost.Saved.CustomTitle is null && shellHost.TipText is { Length: > 0 } namedTip && namedTip.StartsWith("First pane\n", StringComparison.Ordinal);
             var ctrlF2TabTaken = await terminal.PressKeyAsync("F2", ctrl: true);
             await WaitForAsync(() => Task.FromResult(shellHost.Editor is not null));
             var ctrlF2RenamedTab = ctrlF2TabTaken && pane.Editor is null;
@@ -1302,6 +1342,7 @@ internal sealed partial class MainWindow
             if (!zoomTaken || !_zoomOn || shellHost.Content.Zoomed != pane.Descriptor.Id || !shellHost.Content.Dimmed || shellHost.Saved.Zoomed != pane.Descriptor.Id || !pane.IsZoomed || zoomB.IsZoomed)
                 zoomMisses.Add($"Ctrl+Shift+Z in the terminal did not zoom the pane (taken={zoomTaken} on={_zoomOn} zoomed={shellHost.Content.Zoomed} dimmed={shellHost.Content.Dimmed})");
             if (!ZoomedLast(shellHost)) zoomMisses.Add("zoomed, the pane was not the last pane among the canvas's children");
+            if (DimmedIcons(shellHost) is { Count: > 0 } dimmedIcons) zoomMisses.Add("zoomed, " + string.Join(", ", dimmedIcons));
             if (!await EventuallyAsync(() => pane.Terminal!.HasFocus)) zoomMisses.Add("zoomed, the card's terminal did not have the keyboard");
             shellHost.Content.UpdateLayout();
             var areaCard = PaneZoom.Card(new PaneRect(0, 0, shellHost.Content.ActualWidth, shellHost.Content.ActualHeight), PaneZoom.DefaultPercent);
@@ -1465,6 +1506,19 @@ internal sealed partial class MainWindow
                 && _history.Items.Count == 1 && RowConversation(_history, 0).SessionId == SmokeOlderSessionId && RowConversation(_history, 0).Title == "Older notes";
             _search.Text = ""; await SearchAsync();
             await ClosePaneAsync(shellHost, linkedPane);
+            // A tab wears its first pane's agent's icon: with that pane closed, the next one's, and a close further along leaves it.
+            var iconPanes = new[] { "claude", "codex", "shell" }.Select(agent => new SavedPane(Guid.NewGuid().ToString("N"), agent, "Icon " + agent, data, "")).ToList();
+            var iconHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), iconPanes[0].Title, iconPanes), select: false);
+            var iconFirst = (iconHost.TileAgent, Tile: iconHost.TileHost.Child);
+            await ClosePaneAsync(iconHost, iconHost.Panes[2]);
+            var iconKept = iconHost.TileAgent == iconFirst.TileAgent && ReferenceEquals(iconHost.TileHost.Child, iconFirst.Tile);
+            await ClosePaneAsync(iconHost, iconHost.Panes[0]);
+            var iconFollowed = iconFirst.TileAgent == "claude" && iconHost.TileAgent == "codex" && !ReferenceEquals(iconHost.TileHost.Child, iconFirst.Tile);
+            // Not started, a session is a hollow circle in all three places.
+            var iconHollow = iconHost.Status.Shown == StatusMark.NotRunning && iconHost.Panes[0].HeaderMark == StatusMark.NotRunning && iconHost.Dot is { Fill: null, Stroke: not null };
+            await CloseTabAsync(iconHost.Item);
+            _tabs.SelectedItem = shellHost.Item;
+            if (!iconKept || !iconFollowed || !iconHollow) throw new InvalidOperationException($"A tab's icon did not follow its first pane, or a session not started was not marked hollow: kept={iconKept} followed={iconFollowed} hollow={iconHollow}.");
             var paneRenamed = paneNamed && firstNamed && namesSaved && linkedPlaced && linkedNamed && shellHost.Panes.Count == 1 && pane.IsRunning;
             if (!paneRenamed) throw new InvalidOperationException($"A conversation opened in a split was not placed beside the focused pane, or renaming it did not name the conversation: placed={linkedPlaced} named={linkedNamed} panes={shellHost.Panes.Count}.");
 
@@ -1521,6 +1575,11 @@ internal sealed partial class MainWindow
             shellCanvas.ShowDrop(bottomDrop!.Area, "moving tab", allowed: true);
             shellCanvas.UpdateLayout();
             var markShown = shellCanvas.DropShown is { Allowed: true, Label: "moving tab" } shownMark && shownMark.Area == bottomDrop.Area && PanesTiled(shellHost);
+            // On the side the header's icon is on, allowed or refused, the fill leaves the icon out and nothing else.
+            shellCanvas.ShowDrop(leftDrop!.Area, "moving tab", allowed: false);
+            shellCanvas.UpdateLayout();
+            var dropCovers = CoveredIcons(shellHost);
+            markShown &= dropCovers.Count == 0 && shellCanvas.IconsOutOfDrop == pane.IconWells.Count(well => well.ShownIn(shellCanvas) is not null);
             shellCanvas.HideDrop();
             var markHidden = shellCanvas.DropShown is null;
             BeginTabDragForCheck(shellHost);
@@ -1709,12 +1768,36 @@ internal sealed partial class MainWindow
             OpenPanel("workspaces");
             await WaitForAsync(() => Task.FromResult(_workspaceRows.Count == 2 && _workspaceRows[wsSecond.Id].Row.ActualWidth > 0));
             Part("rows.first", _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Visible && _workspaceRows[wsFirstWorkspace.Id].TabRows.Count == wsStripBefore - 1 && _workspaceRows[wsFirstWorkspace.Id].Bar.Visibility == Visibility.Visible);
-            // Every pane after a tab's first has a row of its own under its tab's.
-            Part("rows.panes", _workspaceRows[wsFirstWorkspace.Id].PaneRows.Count == HostsOf(wsFirstWorkspace).Sum(host => host.Panes.Count - 1) && _workspaceRows[wsFirstWorkspace.Id].Guide.Visibility == Visibility.Visible && _workspaceRows[wsSecond.Id].PaneRows.Count == 0);
+            // A tab of several panes is a group: every pane of it, the first included, has a row of its own under its header (D2).
+            Part("rows.panes", _workspaceRows[wsFirstWorkspace.Id].PaneRows.Count == HostsOf(wsFirstWorkspace).Where(host => host.Panes.Count > 1).Sum(host => host.Panes.Count) && _workspaceRows[wsFirstWorkspace.Id].Guide.Visibility == Visibility.Visible && _workspaceRows[wsSecond.Id].PaneRows.Count == 0);
             // Both rows are open to their sessions: only a chevron folds one.
             Part("rows.second", _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible && _workspaceRows[wsSecond.Id].TabRows.Count == 1 && _workspaceRows[wsSecond.Id].Bar.Visibility == Visibility.Collapsed);
-            var wsSummaryNote = _workspaceRows[wsSecond.Id].Summary.Text + " | glyph " + _workspaceRows[wsSecond.Id].Glyph.Visibility + " | home " + wsSecond.Home;
-            Part("rows.summary", _workspaceRows[wsSecond.Id].Summary.Text == "1 tab · " + wsFolder && _workspaceRows[wsSecond.Id].Glyph.Visibility == Visibility.Visible);
+            // A row is its name and its tab count on one line; its folder is in the tooltip, and under the name only beside a namesake.
+            var wsSummaryNote = _workspaceRows[wsSecond.Id].Count.Text + " | where '" + _workspaceRows[wsSecond.Id].Where.Text + "' | glyph " + _workspaceRows[wsSecond.Id].Glyph.Visibility + " | home " + wsSecond.Home;
+            Part("rows.summary", _workspaceRows[wsSecond.Id] is { Count.Text: "1", Where.Visibility: Visibility.Collapsed, Glyph.Visibility: Visibility.Visible } wsOneLine
+                && (ToolTipService.GetToolTip(wsOneLine.Row) as string)?.Contains(wsFolder + "\n1 tab", StringComparison.Ordinal) == true);
+            // One session is lit: its row has the accented fill, the marker and the heavier name, and its workspace's open row none.
+            Part("rows.selected", await EventuallyAsync(() =>
+            {
+                var lit = _workspaceRows.Values.SelectMany(view => view.TabRows.Select(row => row.Parts).Concat(view.PaneRows.Select(row => row.Parts))).Where(parts => parts.Marker.Visibility == Visibility.Visible).ToList();
+                return lit.Count == 1 && ReferenceEquals(lit[0].Row.Background, _theme.SelectedRow) && lit[0].Name.FontWeight.Weight >= 600
+                    && AutomationProperties.GetName(lit[0].Row).EndsWith(", selected", StringComparison.Ordinal)
+                    && !ReferenceEquals(_workspaceRows[wsFirstWorkspace.Id].Row.Background, _theme.SelectedRow);
+            }));
+            // Every row takes the keyboard, with its own focus ring; Down and Up go from row to row.
+            Part("rows.keyboard", RowStops.Count == _workspaceRows.Values.Sum(view => 1 + view.TabRows.Count + view.PaneRows.Count)
+                && RowStops.All(stop => stop.Row.IsTabStop && stop.Row.UseSystemFocusVisuals && ReferenceEquals(stop.Row.FocusVisualPrimaryBrush, _theme.PanelAccent))
+                && RowKey(RowStops[0].Row, Windows.System.VirtualKey.Down, () => { }) && await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), RowStops[1].Row))
+                && RowKey(RowStops[1].Row, Windows.System.VirtualKey.Up, () => { }) && await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), RowStops[0].Row)));
+            // Rows built anew, as when a session opens elsewhere, leave the keyboard on the row it was on.
+            if (WorkspacePanelShown)
+            {
+                var wsHeldRow = RowStops[1];
+                wsHeldRow.Row.Focus(FocusState.Keyboard);
+                _workspacePanelSignature = "";
+                RefreshWorkspacePanel();
+                Part("rows.keyboard.kept", !ReferenceEquals(RowStops[1].Row, wsHeldRow.Row) && RowStops[1].Key == wsHeldRow.Key && await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), RowStops[1].Row)));
+            }
             SwitchWorkspace(wsSecond);
             await WaitForAsync(() => Task.FromResult(SelectedHost == wsGroupedHost && wsGroupedHost.Content.ActualWidth > 0 && wsGroupedPane.Terminal is not null));
             var wsGroupedNonce = Guid.NewGuid().ToString("N");
@@ -1724,8 +1807,41 @@ internal sealed partial class MainWindow
             // The switch folded nothing; the first workspace's chevron folds its row, which stays folded through a switch there and back and is saved, and opens it again.
             Part("switched.rows", _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Visible && _workspaceRows[wsFirstWorkspace.Id].Bar.Visibility == Visibility.Collapsed);
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_workspaceRows[wsFirstWorkspace.Id].Fold).Invoke();
-            var wsFolded = await EventuallyAsync(() => !WorkspaceExpanded(wsFirstWorkspace) && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Collapsed && _workspaceRows[wsFirstWorkspace.Id].Summary.Visibility == Visibility.Visible)
+            var wsFolded = await EventuallyAsync(() => !WorkspaceExpanded(wsFirstWorkspace) && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Collapsed && _workspaceRows[wsFirstWorkspace.Id].Where.Visibility == Visibility.Collapsed
+                && _workspaceRows[wsFirstWorkspace.Id].Count.Text == HostsOf(wsFirstWorkspace).Count(host => !host.Closing).ToString(System.Globalization.CultureInfo.InvariantCulture))
                 && SavedPreferences(() => new AppPreferences()).FoldedSections.Contains(SectionFolds.Tabs(wsFirstWorkspace.Id)) && _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible;
+            // The keyboard passes over a folded workspace's sessions, both ways, and End and Home are rows that can be seen.
+            if (WorkspacePanelShown)
+            {
+                bool On(string workspace) => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), _workspaceRows[workspace].Row);
+                async Task<bool> Goes(Windows.System.VirtualKey key, string to) => FocusManager.GetFocusedElement(_root.XamlRoot) is Grid from && RowKey(from, key, () => { }) && await EventuallyAsync(() => On(to));
+                _workspaceRows[wsFirstWorkspace.Id].Row.Focus(FocusState.Keyboard);
+                Part("folded.keyboard.down", await EventuallyAsync(() => On(wsFirstWorkspace.Id)) && await Goes(Windows.System.VirtualKey.Down, wsSecond.Id));
+                Part("folded.keyboard.up", await Goes(Windows.System.VirtualKey.Up, wsFirstWorkspace.Id));
+                // The second folded from its own session's row, as a click on its chevron does: the keyboard goes to the workspace's row, and End stops there.
+                var wsInside = RowStops.First(stop => !stop.Head && ReferenceEquals(stop.Workspace, wsSecond)).Row;
+                wsInside.Focus(FocusState.Keyboard);
+                Part("folded.keyboard.inside", await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), wsInside)));
+                ToggleWorkspaceFold(wsSecond);
+                Part("folded.keyboard.back", await EventuallyAsync(() => On(wsSecond.Id)));
+                Part("folded.keyboard.ends", await Goes(Windows.System.VirtualKey.Home, wsFirstWorkspace.Id) && await Goes(Windows.System.VirtualKey.End, wsSecond.Id));
+                ToggleWorkspaceFold(wsSecond);
+                await EventuallyAsync(() => _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible && _workspaceRows[wsSecond.Id].TabRows[0].Parts.Mark.IsLoaded);
+                // A ring turns only while it can be seen: folded away it stops, and shown again it goes on.
+                var wsRing = _workspaceRows[wsSecond.Id].TabRows[0].Parts.Mark;
+                wsRing.Show(StatusMark.Working, _theme.PanelMarks);
+                var wsTurns = wsRing.Ring.IsActive;
+                _workspaceRows[wsSecond.Id].Tabs.Visibility = Visibility.Collapsed;
+                var wsRests = !wsRing.Ring.IsActive;
+                _workspaceRows[wsSecond.Id].Tabs.Visibility = Visibility.Visible;
+                Part($"ring.seen({wsTurns} {wsRests} {wsRing.Ring.IsActive})", wsTurns && wsRests && wsRing.Ring.IsActive);
+                _panel.Visibility = Visibility.Collapsed;
+                Part("ring.panel", !wsRing.Ring.IsActive);
+                _panel.Visibility = Visibility.Visible;
+                RefreshWorkspaceStates();
+                // The list ends above Hide panel, wherever it is scrolled to.
+                Part("foot.clear", _workspaceScroll.TransformToVisual(_root).TransformPoint(new(0, _workspaceScroll.ActualHeight)).Y <= _panelFootHide.TransformToVisual(_root).TransformPoint(new(0, 0)).Y);
+            }
             SwitchWorkspace(wsFirstWorkspace); SwitchWorkspace(wsSecond);
             var wsStayedFolded = !WorkspaceExpanded(wsFirstWorkspace) && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Collapsed && _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible;
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_workspaceRows[wsFirstWorkspace.Id].Fold).Invoke();
@@ -1745,7 +1861,36 @@ internal sealed partial class MainWindow
             var wsPlacedHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "PowerShell · placed", [new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · placed", Path.Combine(wsFolder, "deeper"), "")]));
             var wsPlaced = PlaceTab(wsPlacedHost);
             Part("placed", ReferenceEquals(wsPlaced, wsSecond) && ReferenceEquals(_workspace, wsSecond) && HostsOf(wsSecond).SequenceEqual([wsGroupedHost, wsPlacedHost]) && SelectedHost == wsPlacedHost);
+            // A session there that could not start is a failure wherever its workspace shows from another one: the rail's badge, the other workspaces' mark, the blink, the folder's badge in words.
+            try { await wsPlacedHost.Panes[0].StartAsync(new TerminalLaunchRequest(Path.Combine(data, "missing-" + Guid.NewGuid().ToString("N") + ".exe"), [], data), new("the verification's failing start", DateTimeOffset.UtcNow)); } catch (Exception) { }
+            SwitchWorkspace(wsFirstWorkspace);
+            var wsFolderRow = _folderRows.GetValueOrDefault(wsFolder);
+            Part($"failed.elsewhere({wsPlacedHost.Presence} badge {_workspaceBadge?.Visibility} blinks {Blinks(wsPlacedHost)} folder '{(wsFolderRow is null ? "none" : AutomationProperties.GetName(wsFolderRow.Row))}')",
+                await EventuallyAsync(() => WorkspaceWantsUser(wsSecond) && _workspaceBadge is { Visibility: Visibility.Visible } && wsPlacedHost.Presence == PaneState.Error && Blinks(wsPlacedHost)
+                    && WorkspacePresence(wsSecond) == PaneState.Error && PaneStateText(wsPlacedHost.Panes[0]) == "Error"));
+            // Folded, the folder's row counts what is under it too.
+            var wsFolderOpen = !FolderFolded(wsFolder);
+            if (wsFolderOpen) ToggleFolderFold(wsFolder);
+            // Folding builds the rows anew.
+            wsFolderRow = _folderRows.GetValueOrDefault(wsFolder);
+            Part($"failed.folder('{(wsFolderRow is null ? "none" : AutomationProperties.GetName(wsFolderRow.Row))}')", wsFolderRow is not null && AutomationProperties.GetName(wsFolderRow.Row).Contains("1 failed", StringComparison.Ordinal)
+                && (ToolTipService.GetToolTip(wsFolderRow.Badge.Badge) as string)?.Contains("1 failed", StringComparison.Ordinal) == true);
+            if (wsFolderOpen) ToggleFolderFold(wsFolder);
+            wsFolderRow = _folderRows.GetValueOrDefault(wsFolder);
+            await SetPanelOpen(false, persist: false, animate: false);
+            Part("failed.chip", WorkspaceChipElsewhere is { Shown: "dot" } wsMarked && ReferenceEquals(wsMarked.Fill, _theme.DangerDot));
+            await SetPanelOpen(true, persist: false, animate: false);
+            SwitchWorkspace(wsSecond);
             await CloseTabAsync(wsPlacedHost.Item);
+            // Its last working session gone, a folder's badge leaves no ring turning.
+            if (wsFolderRow is not null)
+            {
+                PaintBadge(wsFolderRow.Badge, [wsGroupedPane]);
+                wsFolderRow.Badge.Mark.Show(StatusMark.Working, _theme.PanelMarks);
+                PaintBadge(wsFolderRow.Badge, []);
+                Part("badge.empty", wsFolderRow.Badge.Mark.Shown == StatusMark.None && !wsFolderRow.Badge.Mark.Ring.IsActive);
+                RefreshFolderStates();
+            }
             // A tab outside every listed folder: Scratch appears, last, holds it, is current, and goes once the tab closes and the strip has left it.
             var wsStrayFolder = Path.GetTempPath();
             var wsStrayHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "PowerShell · stray", [new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · stray", wsStrayFolder, "")]));
@@ -1768,7 +1913,7 @@ internal sealed partial class MainWindow
             await HandleShortcutAsync("workspace-list");
             var wsListShown = await EventuallyAsync(() => _workspaceChip.Visibility == Visibility.Visible ? _workspaceChip.Flyout.IsOpen : _panelOpen && _preferences.ActivePanel == "workspaces");
             var wsListState = $"switcher.key(chip {_workspaceChip.Visibility}, openings {wsListOpenings}, open {_workspaceChip.Flyout.IsOpen}, panel {_panelOpen} {_preferences.ActivePanel})";
-            // Each open row ends in its workspace's state mark, in the row, as the tabs stand: a running tab's green dot, or none.
+            // Each open row ends in its workspace's state mark, in the row, as the tabs stand: none for one that is ready, hollow while nothing in it runs.
             if (_workspaceChip.Visibility == Visibility.Visible)
             {
                 var wsStatesPlaced = await EventuallyAsync(() => SwitcherStates.Count == _workspaces.Count && SwitcherStates.All(state => state.Placed));
@@ -1779,7 +1924,7 @@ internal sealed partial class MainWindow
                     return state.Name == ((MenuFlyoutItem)wsSwitcher[_workspaces.IndexOf(workspace)]).Text && WorkspacePresence(workspace) switch
                     {
                         PaneState.Working => state.Shown == "ring",
-                        PaneState.Idle => running ? state.Shown == "dot" && ReferenceEquals(state.Fill, _theme.SuccessDot) : state.Shown == "none",
+                        PaneState.Idle => state.Shown == (running || !HostsOf(workspace).Any() ? "none" : "hollow"),
                         _ => state.Shown == "dot"
                     };
                 });
@@ -1848,6 +1993,9 @@ internal sealed partial class MainWindow
             Exception? failure = null;
             try { await failPane.StartAsync(new TerminalLaunchRequest(Path.Combine(data, "missing-" + Guid.NewGuid().ToString("N") + ".exe"), [], data), new("the verification's failing start", DateTimeOffset.UtcNow)); }
             catch (Exception exception) { failure = exception; }
+            var failTab = HostOf(failPane)!;
+            var failMarked = failTab.Status.Shown == StatusMark.NeedsYou && failPane.HeaderMark == StatusMark.NeedsYou && TabStateWord(failTab) == "Error" && failTab.Title.FontWeight.Weight == 600 && RowShows(failTab, StatusMark.NeedsYou, 700);
+            if (!failMarked) throw new InvalidOperationException($"A session that did not start was not marked as failed everywhere: tab={failTab.Status.Shown} '{TabStateWord(failTab)}' header={failPane.HeaderMark}.");
             var failedCleanly = failure is not null && failPane.Terminal is null && failPane.Status == PaneStatus.Failed && failPane.CurrentStart is null
                 && failPane.PreviewWarning is { } warning && warning.StartsWith("The terminal did not start: ", StringComparison.Ordinal) && warning.Contains(failure.Message, StringComparison.Ordinal);
             await ResumePaneAsync(failPane, new("the verification's retry", DateTimeOffset.UtcNow));
@@ -1906,13 +2054,32 @@ internal sealed partial class MainWindow
                 && !ReferenceEquals(_tabs.SelectedItem, backgroundHost.Item) && !_notice.IsOpen;
             var outputKept = startedUnseen && await EventuallyAsync(() => backgroundPane.Terminal is { HeadlessHeld: > 0 });
             var estimated = backgroundPane.Terminal?.PtySize ?? default;
+            // Its program asks for the terminal's colors with no page there: answered at once, and not again by the page as it is given the output,
+            // since Codex would take that for typed text.
+            var colorAnswers = new List<string>();
+            var colorsAsked = false;
+            void CountColors(TerminalInput sent) { if (sent.Data.StartsWith("\x1b]1", StringComparison.Ordinal)) colorAnswers.Add(sent.Data); }
+            void SeeAsked(string title) => colorsAsked |= title == "asked";
+            if (outputKept)
+            {
+                backgroundPane.Terminal!.Input += CountColors;
+                backgroundPane.Terminal.TitleChanged += SeeAsked;
+                await backgroundPane.Terminal.WriteAsync("COLORS\r");
+            }
+            var answeredUnseen = outputKept && await EventuallyAsync(() => colorsAsked && colorAnswers.Count == 2) && backgroundPane.Terminal!.Headless;
             _tabs.SelectedItem = backgroundHost.Item;
             await backgroundStart;
             await WaitForAsync(async () => backgroundPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("READY"));
             var shownTerminal = backgroundPane.Terminal!;
             var sizedToPage = await EventuallyAsync(() => !shownTerminal.Headless && shownTerminal.PtySize == shownTerminal.Grid);
-            var backgroundStartHeadless = startedUnseen && outputKept && shownTerminal.HeadlessFlushed > 0 && sizedToPage && backgroundPane.IsRunning && !_notice.IsOpen;
-            var backgroundParts = $"started={startedUnseen} kept={outputKept} flushed={shownTerminal.HeadlessFlushed} estimated={estimated} pty={shownTerminal.PtySize} page={shownTerminal.Grid} status={backgroundPane.Status} notice='{(_notice.IsOpen ? _notice.Message : "")}'";
+            // The page has parsed all it was given once it answers what is written after it.
+            await shownTerminal.ReadScreenAsync();
+            await Task.Delay(300);
+            var colorsOnce = answeredUnseen && colorAnswers.Count == 2;
+            shownTerminal.Input -= CountColors;
+            shownTerminal.TitleChanged -= SeeAsked;
+            var backgroundStartHeadless = startedUnseen && outputKept && colorsOnce && shownTerminal.HeadlessFlushed > 0 && sizedToPage && backgroundPane.IsRunning && !_notice.IsOpen;
+            var backgroundParts = $"started={startedUnseen} kept={outputKept} colors asked={colorsAsked} answered unseen={answeredUnseen} answers={colorAnswers.Count} flushed={shownTerminal.HeadlessFlushed} estimated={estimated} pty={shownTerminal.PtySize} page={shownTerminal.Grid} status={backgroundPane.Status} notice='{(_notice.IsOpen ? _notice.Message : "")}'";
             Diagnostics.Log("smoke: background start " + backgroundParts);
             await shownTerminal.SendFromRendererAsync("EXIT\r");
             await shownTerminal.StopAsync();
@@ -2036,6 +2203,13 @@ internal sealed partial class MainWindow
                 var lostStarted = await ResumePaneAsync(lostPane, new("the verification's resume of a conversation whose history is gone", DateTimeOffset.UtcNow), failure => lostFailure = failure);
                 lostRefused = notOfferedFirst && !lostStarted && lostPane.Terminal is null && lostFailure.Contains("The saved conversation was not found", StringComparison.Ordinal) && lostPane.Descriptor.SessionId == lostId;
                 lostOffered = await EventuallyAsync(() => Offers(lostPane, "Start new session here")) && lostPane.HistoryMissing is not null;
+                // The same where the pane still shows the terminal of an agent that has exited: it gives way to the placeholder.
+                lostPane.HistoryMissing = null;
+                await lostPane.StartAsync(CreateShellRequest(SmokeShellArguments, data), SmokeStart);
+                await lostPane.Terminal!.StopAsync();
+                var lostExited = await EventuallyAsync(() => lostPane.Terminal is { IsRunning: false });
+                var lostAgain = await ResumePaneAsync(lostPane, new("the verification's resume of a lost conversation in an exited pane", DateTimeOffset.UtcNow), failure => lostFailure = failure);
+                lostOffered &= lostExited && !lostAgain && lostPane.Terminal is null && lostPane.HistoryMissing is not null && await EventuallyAsync(() => Offers(lostPane, "Start new session here"));
                 await StartNewHereAsync(lostPane);
                 await WaitForAsync(async () => lostPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("STAND-IN-CLAUDE"));
                 hereScreen = Squashed(await lostPane.Terminal!.ReadScreenAsync());
@@ -2049,6 +2223,160 @@ internal sealed partial class MainWindow
             if (!unsavedStarted || !unsavedOffered || !unsavedInLayout || !lostRefused || !lostOffered || !newHere)
                 throw new InvalidOperationException($"A new session closed before its first message did not start again, or a lost conversation did not offer Start new session here: unsaved started={unsavedStarted} offered={unsavedOffered} inLayout={unsavedInLayout} screen='{unsavedScreen}'; lost refused={lostRefused} offered={lostOffered} failure='{lostFailure}' newHere={newHere} screen='{hereScreen}'.");
 
+            await CheckUnseenExitAsync(data);
+
+            // Grok, with a stand-in that prints what it was started with and the variables SicTerm sets, then reads keys and ends on
+            // the second Ctrl+Q: the smoke launches no real Grok. New session starts it under a new canonical id with the folder, the
+            // default permission mode, its absolute home, no shared agent host, no automatic continuation and Grok's own discovery
+            // left as it is; asked to exit, it gets Ctrl+Q twice and nothing else, through the real ConPTY. Its home here is a folder of the
+            // smoke's own, with synthetic sessions (GrokSessionFixture): resumed with no session yet, it starts again under the same id;
+            // with a verified session it resumes it with --resume and is saved; with one that holds no turn it starts under a new id
+            // (Grok refuses an id it has); with one that cannot be read it starts nothing and keeps its id, and Start new session here
+            // still gives it a new one, never --resume and never the old id.
+            var grokStandIn = Path.Combine(data, "stand-in-grok.cmd");
+            var grokKeys = Path.Combine(data, "stand-in-grok-keys.txt");
+            File.WriteAllText(grokStandIn, "@echo off\r\necho STAND-IN-GROK %*\r\necho HOME=%GROK_HOME%\r\necho SHARED=%GROK_SHARED_DAEMON% CUT=%GROK_RESUME_CUT_OFF_TURN%\r\n"
+                + "if defined GROK_CODEX_SESSIONS_ENABLED (echo DISCOVERY=off) else (echo DISCOVERY=on)\r\n"
+                + "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in-grok.ps1\"\r\n");
+            File.WriteAllText(Path.Combine(data, "stand-in-grok.ps1"), "$codes = @(); Write-Host 'KEYS-READY'\r\n"
+                + "while ($true) { $key = [Console]::ReadKey($true); $codes += [int]$key.KeyChar; Set-Content -LiteralPath '" + grokKeys.Replace("'", "''") + "' -Value ($codes -join ',')\r\n"
+                + "  if (@($codes | Where-Object { $_ -eq 17 }).Count -ge 2) { exit 0 } }\r\n");
+            var grokAsSet = _preferences.Agents.Single(agent => agent.Id == "grok");
+            var grokHome = Path.Combine(data, "grok-home");
+            bool grokLaunch = false, grokExit = false, grokResumeRefused = false, grokStartNewHere = false, grokResumed = false, grokEmptyRenewed = false;
+            string grokScreen = "", grokKeysSeen = "", grokRefusal = "", grokHereScreen = "", grokResumeScreen = "", grokEmptyScreen = "";
+            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "grok" ? agent with { Executable = grokStandIn, HistoryDirectory = grokHome } : agent).ToList();
+            try
+            {
+                // A tile drawn before detection has read its agent's icon shows that icon once it has, with nothing in C# holding the
+                // tile: Grok's cached frames are taken away first, so the pane's header gets the letter, and the tile's C# object is
+                // let go before the refresh detection runs.
+                await _theme.AgentIcons!.UpdateAsync("grok", null);
+                var grokPane = await StartNewAsync("grok", data) ?? throw new InvalidOperationException("The Grok stand-in did not start.");
+                await WaitForAsync(async () => grokPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("KEYS-READY"));
+                var headerLetterFirst = grokPane.HeaderTile is { Child: TextBlock };
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                await RefreshAgentIconsAsync();
+                var headerFollowed = await EventuallyAsync(() => grokPane.HeaderTile is { Child: Image { Source: BitmapImage } });
+                // A tile is held only while it is on screen: one shown and taken away again leaves nothing held.
+                var heldBefore = _theme.ShownTileCount;
+                var probeHost = new Border { Width = 14, Height = 14, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
+                var probeTile = _theme.AgentTile("grok", 14);
+                probeHost.Child = probeTile;
+                _root.Children.Add(probeHost);
+                var probeHeld = await EventuallyAsync(() => _theme.ShownTileCount == heldBefore + 1);
+                _root.Children.Remove(probeHost);
+                var probeLetGo = await EventuallyAsync(() => _theme.ShownTileCount == heldBefore);
+                // Off screen when its agent's icon changes, the tile is left as it is, and redrawn for the new icon when it comes back.
+                var drawnBefore = probeTile.Child;
+                _theme.RefreshAgentTiles(["grok"]);
+                var leftOffScreen = ReferenceEquals(probeTile.Child, drawnBefore);
+                _root.Children.Add(probeHost);
+                var redrawnOnReturn = await EventuallyAsync(() => !ReferenceEquals(probeTile.Child, drawnBefore) && probeTile.Child is Image);
+                _root.Children.Remove(probeHost);
+                probeLetGo = probeLetGo && await EventuallyAsync(() => _theme.ShownTileCount == heldBefore);
+                if (!headerLetterFirst || !headerFollowed || !probeHeld || !probeLetGo || !leftOffScreen || !redrawnOnReturn)
+                    throw new InvalidOperationException("A tile drawn before detection did not follow it, or a tile is held off screen: letter first=" + headerLetterFirst
+                        + " icon after=" + headerFollowed + " held while shown=" + probeHeld + " let go=" + probeLetGo + " left off screen=" + leftOffScreen + " redrawn on return=" + redrawnOnReturn + " (held " + _theme.ShownTileCount + ", " + heldBefore + " before).");
+                grokScreen = Squashed(await grokPane.Terminal!.ReadScreenAsync());
+                var grokFirstId = grokPane.Descriptor.SessionId;
+                grokLaunch = grokPane.Descriptor is { AgentId: "grok", Unsaved: true } && CanonicalGuid.IsValid(grokFirstId)
+                    && grokScreen.Contains("STAND-IN-GROK--cwd.--permission-modedefault--session-id" + grokFirstId + "HOME=" + Squashed(grokHome)
+                        + "SHARED=falseCUT=falseDISCOVERY=onKEYS-READY", StringComparison.Ordinal)
+                    && !grokScreen.Contains("--resume", StringComparison.Ordinal);
+                var grokEnded = await grokPane.TryExitAsync(TimeSpan.FromSeconds(8));
+                grokKeysSeen = File.Exists(grokKeys) ? File.ReadAllText(grokKeys).Trim() : "";
+                grokExit = grokEnded && grokPane.ExitedOnRequest && !grokPane.IsRunning && grokKeysSeen == "17,17";
+                // Resumed once it has exited (F5), with no session in its home yet: nothing to resume, so it starts again under the same id.
+                string exitedFailure = "";
+                var exitedWaits = WaitsToResume(grokPane);
+                var exitedResumed = !grokPane.IsRunning && await ResumePaneAsync(grokPane, new("the verification's resume of an exited Grok pane", DateTimeOffset.UtcNow), failure => exitedFailure = failure);
+                var againScreen = "";
+                if (exitedResumed) { await WaitForAsync(async () => grokPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("KEYS-READY")); againScreen = Squashed(await grokPane.Terminal!.ReadScreenAsync()); }
+                grokExit = grokExit && exitedWaits && exitedResumed && grokPane.Descriptor is { Unsaved: true } && grokPane.Descriptor.SessionId == grokFirstId
+                    && againScreen.Contains("--session-id" + grokFirstId, StringComparison.Ordinal) && !againScreen.Contains("--resume", StringComparison.Ordinal);
+                if (!grokExit) grokKeysSeen += " exited resume: failure='" + exitedFailure + "' screen='" + againScreen + "'";
+                if (grokPane.IsRunning) await grokPane.Terminal!.StopAsync();
+                if (HostOf(grokPane) is { } grokNewHost) await CloseTabAsync(grokNewHost.Item);
+
+                // The same session restored in a tab once Grok has written a turn in it: verified, it resumes with --resume and is saved.
+                var grokFirstSession = GrokSessionFixture.Create(grokHome, grokFirstId!, [new("Smoke request", "Smoke reply.")]);
+                grokFirstSession.Dispose();
+                var resumedHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "Grok · resumed", [new SavedPane(Guid.NewGuid().ToString("N"), "grok", "Grok · resumed", data, grokHome, grokFirstId, Unsaved: true)]));
+                var resumedPane = resumedHost.Panes[0];
+                string resumeFailure = "";
+                if (await ResumePaneAsync(resumedPane, new("the verification's resume of a saved Grok session", DateTimeOffset.UtcNow), failure => resumeFailure = failure))
+                {
+                    await WaitForAsync(async () => resumedPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("KEYS-READY"));
+                    grokResumeScreen = Squashed(await resumedPane.Terminal!.ReadScreenAsync());
+                }
+                grokResumed = resumedPane.IsRunning && resumedPane.Descriptor is { Unsaved: false } && resumedPane.Descriptor.SessionId == grokFirstId
+                    && grokResumeScreen.Contains("--resume" + grokFirstId, StringComparison.Ordinal) && !grokResumeScreen.Contains("--session-id", StringComparison.Ordinal);
+                if (!grokResumed) grokResumeScreen += " failure='" + resumeFailure + "'";
+                if (resumedPane.IsRunning) await resumedPane.Terminal!.StopAsync();
+                // The same session damaged after that good read, meta.json unchanged (a blob no longer matches its hash), and the exited
+                // pane resumed again: the database is verified afresh, never taken from the read before, so nothing starts; the exited
+                // terminal gives way to the placeholder, whose Start new session here is then in reach, and the pane keeps its id.
+                var exitedKept = await EventuallyAsync(() => resumedPane.Terminal is { IsRunning: false });
+                grokFirstSession.Tamper(grokFirstSession.Records[0]);
+                string damagedFailure = "";
+                _notice.IsOpen = false;
+                var damagedResumed = await ResumePaneAsync(resumedPane, new("the verification's resume of a damaged Grok session in an exited pane", DateTimeOffset.UtcNow), failure => damagedFailure = failure);
+                var damagedRefused = exitedKept && !damagedResumed && resumedPane.Terminal is null && resumedPane.Descriptor.SessionId == grokFirstId
+                    && damagedFailure == ResumeSource.Describe(ResumeVerdict.Unavailable)
+                    && await EventuallyAsync(() => Offers(resumedPane, "Start new session here")) && resumedPane.HistoryUnreadable && resumedPane.HistoryMissing is null;
+                if (!damagedRefused) grokResumeScreen += $" damaged after a good read: exited kept={exitedKept} resumed={damagedResumed} terminal={(resumedPane.Terminal is null ? "gone" : "still there")} failure='{damagedFailure}'";
+                grokResumed &= damagedRefused;
+                await CloseTabAsync(resumedHost.Item);
+
+                // A session Grok made but holds no turn yet: nothing to resume, and Grok refuses its id, so it starts under a new one.
+                var emptyId = CanonicalGuid.New();
+                using (GrokSessionFixture.Create(grokHome, emptyId, [])) { }
+                var emptyHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "Grok · empty", [new SavedPane(Guid.NewGuid().ToString("N"), "grok", "Grok · empty", data, grokHome, emptyId, Unsaved: true)]));
+                var emptyPane = emptyHost.Panes[0];
+                if (await ResumePaneAsync(emptyPane, new("the verification's resume of an empty Grok session", DateTimeOffset.UtcNow), failure => grokEmptyScreen = "failure='" + failure + "'"))
+                {
+                    await WaitForAsync(async () => emptyPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("KEYS-READY"));
+                    grokEmptyScreen = Squashed(await emptyPane.Terminal!.ReadScreenAsync());
+                }
+                var renewedId = emptyPane.Descriptor.SessionId;
+                grokEmptyRenewed = emptyPane.IsRunning && emptyPane.Descriptor.Unsaved && CanonicalGuid.IsValid(renewedId) && renewedId != emptyId
+                    && grokEmptyScreen.Contains("--session-id" + renewedId, StringComparison.Ordinal) && !grokEmptyScreen.Contains(emptyId, StringComparison.Ordinal)
+                    && !grokEmptyScreen.Contains("--resume", StringComparison.Ordinal);
+                if (emptyPane.IsRunning) await emptyPane.Terminal!.StopAsync();
+                await CloseTabAsync(emptyHost.Item);
+
+                // A saved session whose database cannot be read (a blob that does not match its hash): it starts nothing and keeps its id,
+                // and is not marked missing, since nothing says the conversation is gone; Start new session here is offered as a choice.
+                var unreadableId = CanonicalGuid.New();
+                using (var unreadable = GrokSessionFixture.Create(grokHome, unreadableId, [new("Smoke request", "Smoke reply.")])) unreadable.Tamper(unreadable.Records[0]);
+                var grokHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "Grok · kept", [new SavedPane(Guid.NewGuid().ToString("N"), "grok", "Grok · kept", data, grokHome, unreadableId)]));
+                var keptPane = grokHost.Panes[0];
+                _notice.IsOpen = false;
+                var keptResumed = await ResumePaneAsync(keptPane, new("the verification's resume of an unreadable Grok session", DateTimeOffset.UtcNow), failure => grokRefusal = failure);
+                grokResumeRefused = !keptResumed && keptPane.Terminal is null && keptPane.Descriptor.SessionId == unreadableId
+                    && grokRefusal == ResumeSource.Describe(ResumeVerdict.Unavailable)
+                    && CurrentLayout().Tabs.SelectMany(tab => tab.Panes).Any(pane => pane.SessionId == unreadableId)
+                    && await EventuallyAsync(() => Offers(keptPane, "Start new session here")) && keptPane.HistoryUnreadable && keptPane.HistoryMissing is null;
+                await StartNewHereAsync(keptPane);
+                await WaitForAsync(async () => keptPane.Terminal is { } shown && (await shown.ReadScreenAsync()).Contains("KEYS-READY"));
+                grokHereScreen = Squashed(await keptPane.Terminal!.ReadScreenAsync());
+                var grokNewId = keptPane.Descriptor.SessionId;
+                grokStartNewHere = keptPane.Descriptor.Unsaved && CanonicalGuid.IsValid(grokNewId) && grokNewId != unreadableId
+                    && grokHereScreen.Contains("--session-id" + grokNewId, StringComparison.Ordinal) && !grokHereScreen.Contains(unreadableId, StringComparison.Ordinal)
+                    && !grokHereScreen.Contains("--resume", StringComparison.Ordinal);
+                await keptPane.Terminal.StopAsync();
+                await CloseTabAsync(grokHost.Item);
+            }
+            finally { _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "grok" ? grokAsSet : agent).ToList(); }
+            // Light terminals beside dark ones (MainWindow.Smoke.Light.cs).
+            await SmokeLightTerminalsAsync(data);
+            _tabs.SelectedItem = shellHost.Item;
+            grokLaunch &= grokResumeRefused && grokStartNewHere && grokResumed && grokEmptyRenewed;
+            if (!grokLaunch || !grokExit)
+                throw new InvalidOperationException($"Grok did not start, exit, resume, refuse an unreadable resume or start a new session as SicTerm launches it: launch={grokLaunch} screen='{grokScreen}'; exit={grokExit} keys='{grokKeysSeen}'; "
+                    + $"resumed={grokResumed} screen='{grokResumeScreen}'; empty renewed={grokEmptyRenewed} screen='{grokEmptyScreen}'; "
+                    + $"unreadable refused={grokResumeRefused} failure='{grokRefusal}'; start new here={grokStartNewHere} screen='{grokHereScreen}'.");
             // The rail's Resume all button: greyed while every open pane runs, lit once a placeholder appears (here a conversation
             // opened as a tab would do the same), greyed again for the run it starts and after it. The clean run's notice is a
             // brief one: with its hold cut to a second, it is seen closing on its own. Then the launch setting, driven the way the
@@ -2179,43 +2507,97 @@ internal sealed partial class MainWindow
             var keyboardHelp = f1Taken && helpOpened && helpListed && helpSingle && helpClosed;
             if (!keyboardHelp) throw new InvalidOperationException($"F1 inside a live terminal did not show the keyboard reference under the mark and the name, once, and close it: taken={f1Taken} opened={helpOpened} listed={helpListed} single={helpSingle} closed={helpClosed}.");
 
-            // The first-run welcome (docs/decisions/first-run.md): never on its own in the smoke, whose data folder is new; asked for,
-            // its page loads over the tab area, a skip brings the card up, and closing takes it away. Then the tour steps through its
-            // stops: the drop mark flashed over the shell pane at the split stop, the sample meters and context reading painted at the
-            // limits stop, and everything put back when it ends.
+            // The smoke starts without a welcome. Opening it on request shows the card before the demo.
             var welcomeSkipped = _welcomeFilm is null && _preferences.WelcomeSeen == 0 && !WelcomeCardShown;
             await ShowWelcomeAsync();
-            var welcomeFilm = _welcomeFilm;
-            var welcomeOpened = welcomeFilm is not null && _welcomeHost.Visibility == Visibility.Visible && _preferences.WelcomeSeen == WelcomeVersion
-                && await EventuallyAsync(() => welcomeFilm.Ready.IsCompletedSuccessfully);
-            welcomeFilm?.Send(new { type = "skip" });
-            var welcomeCard = await EventuallyAsync(() => WelcomeCardShown);
-            string? welcomeImage = null;
-            if (welcomeFilm is not null && welcomeCard)
-            {
-                await Task.Delay(700);
-                welcomeImage = Path.Combine(data, "welcome-card.png");
-                try { await welcomeFilm.CaptureAsync(welcomeImage); }
-                catch (Exception exception) { welcomeImage = "not captured: " + exception.Message; }
-            }
-            CloseWelcome();
-            var welcomeClosed = _welcomeFilm is null && _welcomeHost.Visibility == Visibility.Collapsed;
-            if (!(welcomeSkipped && welcomeOpened && welcomeCard && welcomeClosed))
-                throw new InvalidOperationException($"The welcome did not stay away on its own, open on request, show its card on a skip and close: skipped={welcomeSkipped} opened={welcomeOpened} card={welcomeCard} closed={welcomeClosed}.");
+            var welcomeFilm = _welcomeFilm ?? throw new InvalidOperationException("The welcome did not open on request.");
+            var welcomeOpened = _welcomeHost.Visibility == Visibility.Visible && _preferences.WelcomeSeen == WelcomeVersion && welcomeFilm.Ready.IsCompletedSuccessfully;
+            var welcomeCard = await EventuallyAsync(() => WelcomeCardShown && WelcomeCardCount == 1);
+            if (!(welcomeSkipped && welcomeOpened && welcomeCard))
+                throw new InvalidOperationException($"The welcome did not open card first: skipped={welcomeSkipped} opened={welcomeOpened} cards={WelcomeCardCount}.");
+            await Task.Delay(700);
+            var welcomeImage = Path.Combine(data, "welcome-card.png");
+            try { await welcomeFilm.CaptureAsync(welcomeImage); }
+            catch (Exception exception) { welcomeImage = "not captured: " + exception.Message; }
+
+            // Host messages are asynchronous. Wait for the page to acknowledge each move before testing the next.
+            async Task<WelcomePlayerState> ReadWelcomeAsync() =>
+                JsonSerializer.Deserialize<WelcomePlayerState>(await welcomeFilm.EvalAsync("window.__welcomeState()"), JsonSerializerOptions.Web)
+                    ?? throw new InvalidOperationException("The welcome player returned no state.");
+            Task<bool> WelcomeAtAsync(Func<WelcomePlayerState, bool> test) => WaitUntilAsync(async () => test(await ReadWelcomeAsync()));
+
+            // Skip while the opening mark still hides the miniature. The card must have a visible backdrop again.
+            welcomeFilm.Send(new { type = "replay" });
+            var welcomePlaying = await WelcomeAtAsync(s => s is { Mode: "playing", Now: < 1300 })
+                && await welcomeFilm.EvalAsync("!!document.querySelector('.mini.unseen')") == "true";
+            welcomeFilm.Send(new { type = "skip" });
+            var welcomeEarlySkip = await EventuallyAsync(() => WelcomeCardCount == 2)
+                && (await ReadWelcomeAsync()).Mode == "card"
+                && await welcomeFilm.EvalAsync("!!document.querySelector('.mini:not(.unseen)')") == "true";
+
+            welcomeFilm.Send(new { type = "replay" });
+            var welcomeReplayed = await WelcomeAtAsync(s => s is { Mode: "playing", Now: > 0 });
+            welcomeFilm.Send(new { type = "pause" });
+            var welcomePaused = await WelcomeAtAsync(s => s.Mode == "paused");
+            var pausedAt = (await ReadWelcomeAsync()).Now;
+            await Task.Delay(200);
+            var held = await ReadWelcomeAsync();
+            welcomePaused = welcomePaused && held.Mode == "paused" && held.Now == pausedAt;
+            welcomeFilm.Send(new { type = "speed", rate = 2 });
+            var welcomeSpeed = await WelcomeAtAsync(s => s is { Mode: "paused", Speed: 2 });
+            welcomeFilm.Send(new { type = "chapter", name = "SicTeams" });
+            var welcomeChapter = await WelcomeAtAsync(s => s is { Mode: "playing", Chapter: "SicTeams", Speed: 2 });
+            welcomeFilm.Send(new { type = "pause" });
+            welcomeFilm.Send(new { type = "seek", ms = 10000 });
+            var welcomeSeek = await WelcomeAtAsync(s => s is { Mode: "paused", Now: 10000, Chapter: "Get set up" });
+
+            // The Panes chapter starts at 64 s. Only playing through the ready dot 8.3 s later may ring the chime.
+            const int chimeAt = 72300;
+            welcomeFilm.Send(new { type = "seek", ms = chimeAt + 500 });
+            var welcomeSilentSeek = await WelcomeAtAsync(s => s.Mode == "paused" && s.Now == chimeAt + 500) && WelcomeChimeCount == 0;
+            welcomeFilm.Send(new { type = "seek", ms = chimeAt - 500 });
+            var beforeChime = await WelcomeAtAsync(s => s is { Mode: "paused", Speed: 2 } && s.Now == chimeAt - 500) && WelcomeChimeCount == 0;
+            welcomeFilm.Send(new { type = "play" });
+            var welcomeChime = beforeChime && await WelcomeAtAsync(s => s.Mode == "playing" && s.Now > chimeAt)
+                && await EventuallyAsync(() => WelcomeChimeCount == 1);
+
+            welcomeFilm.Send(new { type = "skip" });
+            var welcomeReturned = await EventuallyAsync(() => WelcomeCardCount == 3);
+            var finalWelcome = await ReadWelcomeAsync();
+            var welcomeNoErrors = finalWelcome.Errors == 0;
+            if (!(welcomePlaying && welcomeEarlySkip && welcomeReplayed && welcomePaused && welcomeSpeed && welcomeChapter && welcomeSeek
+                && welcomeSilentSeek && welcomeChime && WelcomeChimeCount == 1 && welcomeReturned && finalWelcome.Mode == "card" && welcomeNoErrors))
+                throw new InvalidOperationException($"Welcome player: playing={welcomePlaying} earlySkip={welcomeEarlySkip} replay={welcomeReplayed} paused={welcomePaused} speed={welcomeSpeed} chapter={welcomeChapter} seek={welcomeSeek} silent={welcomeSilentSeek} chime={welcomeChime} chimes={WelcomeChimeCount} cards={WelcomeCardCount} state={finalWelcome}.");
+
+            // Esc closes the card without taking the Start using SicTerm path, even when the guide is already marked seen.
+            var welcomeStartRequested = false;
+            welcomeFilm.StartRequested += () => welcomeStartRequested = true;
+            await welcomeFilm.EvalAsync("window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))");
+            var welcomeClosed = await EventuallyAsync(() => _welcomeFilm is null && _welcomeHost.Visibility == Visibility.Collapsed)
+                && !welcomeStartRequested && !_setupGuideOpening && _setupGuide is null && !_wizardOpening && _folderWizard is null && _dialogsOpen == 0;
+            if (!welcomeClosed) throw new InvalidOperationException("Esc did not dismiss the welcome cleanly or started setup.");
+
             await StartTourAsync();
-            var tourStops = TourRunning && TourStep == 0 && TourStepCount == 8 && _dialogsOpen == 1;
+            var tourStops = TourRunning && TourStep == 0 && TourStepTitle == "Any agent, any folder" && TourStepCount == 8 && _dialogsOpen == 1;
             for (var step = 0; step < 4; step++) await TourNextAsync();
             var tourDropMark = TourStep == 4 && TourStepTitle == "Split, drag, tile" && TourDropMarkShown;
             await TourNextAsync();
-            var tourLimits = TourStep == 5 && TourLimitsPreviewed && !TourDropMarkShown && SelectedHost is { } tourHost && FocusedPane(tourHost).Context is { Model: "Opus 4.5", UsedPercent: 72 };
+            var tourLimits = TourStep == 5 && TourStepTitle == "Limits and context, in view" && TourLimitsPreviewed && !TourDropMarkShown && SelectedHost is { } tourHost && FocusedPane(tourHost).Context is { Model: "Opus 4.5", UsedPercent: 72 };
             await Task.Delay(400);
             var tourImage = Path.Combine(data, "tour-native.png");
             try { await CaptureAsync(_root, tourImage); }
             catch (Exception exception) { tourImage = "not captured: " + exception.Message; }
-            EndTour();
-            var tourEnded = !TourRunning && !TourLimitsPreviewed && !TourDropMarkShown && _dialogsOpen == 0 && (SelectedHost is not { } endedHost || FocusedPane(endedHost).Context is null);
-            if (!(tourStops && tourDropMark && tourLimits && tourEnded))
-                throw new InvalidOperationException($"The tour did not step through its stops with the drop mark and the sample meters, and end clean: stops={tourStops} dropMark={tourDropMark} limits={tourLimits} ended={tourEnded} step={TourStep} title='{TourStepTitle}'.");
+            await TourNextAsync();
+            var tourTeams = TourStep == 6 && TourStepTitle == "SicTeams and Team Comms" && !TourLimitsPreviewed
+                && await EventuallyAsync(() => TourTargetBounds() is { Width: > 0, Height: > 0 });
+            await TourNextAsync();
+            var tourLast = TourStep == 7 && TourStepTitle is "Ready" or "Next: add folders" or "Next: install a coding agent"
+                && Equals(_tourNext.Content, "Done") && _dialogsOpen == 1;
+            await TourNextAsync();
+            var tourEnded = !TourRunning && _tourLayer.Visibility == Visibility.Collapsed && !TourLimitsPreviewed && !TourDropMarkShown
+                && _dialogsOpen == 0 && (SelectedHost is not { } endedHost || FocusedPane(endedHost).Context is null);
+            if (!(tourStops && tourDropMark && tourLimits && tourTeams && tourLast && tourEnded))
+                throw new InvalidOperationException($"Tour stops: stops={tourStops} dropMark={tourDropMark} limits={tourLimits} teams={tourTeams} last={tourLast} ended={tourEnded} step={TourStep} title='{TourStepTitle}'.");
             // The tour left Workspaces showing; the checks below expect Sessions.
             OpenPanel("sessions", persist: false, animate: false);
             SetResumeAllOnLaunch(true);
@@ -2233,7 +2615,11 @@ internal sealed partial class MainWindow
             await launchHost.Panes[0].Terminal!.WriteAsync("WORK\r");
             await WaitForAsync(() => Task.FromResult(launchHost.Presence == PaneState.Working));
             await WaitForAsync(() => Task.FromResult(launchHost.Presence != PaneState.Working));
-            var resumeSettlesQuiet = launchHost.Presence == PaneState.Idle && ReferenceEquals(launchHost.Dot.Fill, _theme.SuccessDot) && TabStateWord(launchHost) == "Running";
+            var resumeSettlesQuiet = launchHost.Presence == PaneState.Idle && launchHost.Status.Shown == StatusMark.None && TabStateWord(launchHost) == "Running"
+                && AutomationProperties.GetName(launchHost.Item).EndsWith(", Running", StringComparison.Ordinal);
+            // Ready has no mark in the pane's header either, and the tab's slot keeps its width without one.
+            var readyUnmarked = await EventuallyAsync(() => launchHost.Status.Shown == StatusMark.None && launchHost.Panes[0].HeaderMark == StatusMark.None && launchHost.Status.Width == InterfaceSizes.Default.StatusSlot);
+            if (!readyUnmarked) throw new InvalidOperationException($"A ready session was marked: tab={launchHost.Status.Shown} header={launchHost.Panes[0].HeaderMark} slot={launchHost.Status.Width}.");
             if (!resumeSettlesQuiet) throw new InvalidOperationException($"A session resumed in a background tab did not settle to running: presence={launchHost.Presence} state='{TabStateWord(launchHost)}'.");
             if (launchHost.Panes[0].Terminal is { Headless: false } pagedlaunchHost) await pagedlaunchHost.SendFromRendererAsync("EXIT\r"); await launchHost.Panes[0].Terminal!.StopAsync();
             await CloseTabAsync(launchHost.Item);
@@ -2257,23 +2643,23 @@ internal sealed partial class MainWindow
             await terminal.SendFromRendererAsync("WORK\r");
             await WaitForAsync(() => Task.FromResult(pane.PresenceState == PaneState.Working && shellHost.Presence == PaneState.Working));
             var workingAfter = bannerSent.ElapsedMilliseconds;
-            var workingShown = SpinnerShown(shellHost) && TabStateWord(shellHost) == "Working…" && pane.StatusText == "Working…" && _statusText.Text.Contains(" · 1 working · ", StringComparison.Ordinal);
+            var workingShown = SpinnerShown(shellHost) && TabStateWord(shellHost) == "Working…" && pane.StatusText == "Working…" && pane.HeaderMark == StatusMark.Working && RowShows(shellHost, StatusMark.Working, null) && _statusText.Text.Contains(" · 1 working · ", StringComparison.Ordinal);
             if (!workingShown) _options.Trace($"presence-working spinner={SpinnerShown(shellHost)} tab='{TabStateWord(shellHost)}' pane='{pane.StatusText}' status='{_statusText.Text}'");
             await WaitForAsync(() => Task.FromResult(pane.PresenceState == PaneState.Idle));
             var quietFor = bannerSent.ElapsedMilliseconds - workingAfter;
             var idleShown = shellHost.Presence == PaneState.Idle && shellHost.Ring.Visibility == Visibility.Collapsed && TabStateWord(shellHost) == "Running" && pane.StatusText == "Running"
-                && !_statusText.Text.Contains("working", StringComparison.Ordinal);
+                && pane.HeaderMark == StatusMark.None && RowShows(shellHost, StatusMark.None, null) && !_statusText.Text.Contains("working", StringComparison.Ordinal) && _statusMark.Visibility == Visibility.Collapsed;
             var presencePane = new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · presence", data, "");
             var presenceHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), presencePane.Title, [presencePane]));
             await terminal.SendFromRendererAsync("WORK\r");
             await WaitForAsync(() => Task.FromResult(shellHost.Presence == PaneState.Attention));
-            var attentionShown = shellHost.Dot.Visibility == Visibility.Visible && ReferenceEquals(shellHost.Dot.Fill, _theme.WarningDot) && shellHost.Title.FontWeight.Weight == 600
+            var attentionShown = shellHost.Dot.Visibility == Visibility.Visible && ReferenceEquals(shellHost.Dot.Fill, shellHost.Paint.YourTurn) && shellHost.Paint.YourTurn.Color == _theme.WarningDot.Color && RowShows(shellHost, StatusMark.YourTurn, 700) && shellHost.Title.FontWeight.Weight == 600
                 && TabStateWord(shellHost) == "Your turn";
             // The Your turn dot blinks at the cursor's cadence, dimming rather than vanishing, whatever Menu Animation says.
             var motionBefore = _preferences.Motion;
             SetMotion(MotionSetting.Off);
             // Opacity comes back as a float, so the dim is read with a tolerance.
-            var blinkDims = Blinking && await EventuallyAsync(() => Math.Abs(shellHost.Dot.Opacity - StateDots.BlinkDim) < 0.01);
+            var blinkDims = Blinking && await EventuallyAsync(() => Math.Abs(shellHost.Dot.Opacity - shellHost.Paint.YourTurnDim) < 0.01 && shellHost.Paint.YourTurnDim is >= StateDots.BlinkDim and < 1);
             SetMotion(motionBefore);
             if (!blinkDims) throw new InvalidOperationException($"The Your turn dot did not blink with Menu Animation off: blinking={Blinking} opacity={shellHost.Dot.Opacity}.");
             _tabs.SelectedItem = shellHost.Item;
@@ -2308,6 +2694,48 @@ internal sealed partial class MainWindow
             _tabs.SelectedItem = claudeHost.Item;
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Idle));
             var presenceTitle = titleHoldsWorking && idleTitleWins && agentPane.StatusText == "Running";
+            // The fixture's title, standing three seconds, names the pane SicTerm named (LiveTitleFence): in memory only, its saved
+            // title unchanged, and not with Settings → Layout → Auto-name sessions off.
+            for (var waited = 0; waited < 80 && claudeHost.Title.Text != "Fixture turn"; waited++) await Task.Delay(100);
+            var liveTitleAdopted = claudeHost.Title.Text == "Fixture turn" && agentPane.DisplayName == "Fixture turn"
+                && agentPane.Descriptor.Title == claudePane.Title && claudeHost.Saved.Panes[0].Title == claudePane.Title;
+            SetLayoutPreference(preferences => preferences.AutoNameSessions = false);
+            var liveTitleOff = claudeHost.Title.Text == "presence fixture" && agentPane.DisplayName == claudePane.Title;
+            SetLayoutPreference(preferences => preferences.AutoNameSessions = true);
+            var liveTitle = liveTitleAdopted && liveTitleOff;
+            // The team spine (MainWindow.TeamSpine.cs): a lead with six sub-agents shows Lead · 6, four pips and +2 on an accent spine,
+            // with its Direct switch; a sub-agent waiting on the user a danger spine and a danger dot; an orphan its role and no spine.
+            agentPane.ShowTeam(new SessionPane.TeamBadges(true, true, null, null, null, false, null, Spine: Sic.Core.Teams.SpineState.Lead,
+                Pips: Sic.Core.Teams.TeamSpine.Summarize([Sic.Core.Teams.PipState.Working, Sic.Core.Teams.PipState.Blocked, Sic.Core.Teams.PipState.TakenOver,
+                    Sic.Core.Teams.PipState.Exited, Sic.Core.Teams.PipState.Working, Sic.Core.Teams.PipState.Working])));
+            var leadSpine = agentPane.SpineShown;
+            var spineLead = leadSpine.Spine == Sic.Core.Teams.SpineState.Lead && ReferenceEquals(leadSpine.Fill, _theme.Accent) && leadSpine.Chip == "Lead · 6" && leadSpine.Pips == 4
+                && leadSpine.More == "+2" && agentPane.TeamShown is { DirectShown: true, DirectOn: true } && !ReferenceEquals(agentPane.HeaderDotFill, leadSpine.Fill);
+            // Direct is a pill with its word at a header's usual width; only a narrow one leaves the glyph alone (HeaderFit).
+            // The header is fitted once its tab, selected just above, is laid out.
+            var directWorded = await EventuallyAsync(() => agentPane.DirectLabelShown);
+            var directIn = agentPane.Header.ActualWidth + " wide, " + agentPane.HeaderShows;
+            agentPane.ShowTeam(new SessionPane.TeamBadges(false, false, "Reviewer", null, null, false, false, "Waiting on prompt", Sic.Core.Teams.SpineState.Blocked));
+            var blockedSpine = agentPane.SpineShown;
+            var spineBlocked = blockedSpine.Spine == Sic.Core.Teams.SpineState.Blocked && blockedSpine.Fill is not null && ReferenceEquals(agentPane.HeaderDotFill, blockedSpine.Fill)
+                && blockedSpine.Chip == "" && agentPane.TeamShown.Waiting == "Waiting on prompt";
+            agentPane.ShowTeam(new SessionPane.TeamBadges(false, false, "Reviewer", null, null, false, null, Spine: Sic.Core.Teams.SpineState.Orphaned));
+            var spineOrphan = agentPane.SpineShown.Fill is null && agentPane.TeamShown is { Role: "Reviewer · Not joined to its lead", Control: "", Waiting: "" };
+            // A role the title already says is not said twice; one of several parts stays whole beside another title, joined or not.
+            string RoleShown(string role, Sic.Core.Teams.SpineState spine)
+            {
+                agentPane.ShowTeam(new SessionPane.TeamBadges(false, false, role, null, null, false, null, Spine: spine));
+                return agentPane.TeamShown.Role;
+            }
+            var roleOnce = RoleShown(agentPane.Label, Sic.Core.Teams.SpineState.Follower) == "" && RoleShown("Docs · API", Sic.Core.Teams.SpineState.Follower) == "Docs · API"
+                && RoleShown("Docs · API", Sic.Core.Teams.SpineState.Orphaned) == "Docs · API · " + Sic.Core.Teams.TeamRejoin.NotJoined
+                && RoleShown(agentPane.Label, Sic.Core.Teams.SpineState.Orphaned) == Sic.Core.Teams.TeamRejoin.NotJoined && RoleShown("Reviewer", Sic.Core.Teams.SpineState.Follower) == "Reviewer";
+            if (!roleOnce) throw new InvalidOperationException($"A sub-agent's role was shown beside a title that says it, or was not shown whole beside another: title '{agentPane.Label}', shown '{agentPane.TeamShown.Role}'.");
+            agentPane.ShowTeam(null);
+            var spineCleared = agentPane.SpineShown.Fill is null && !agentPane.TeamShown.Shown;
+            var teamSpine = spineLead && directWorded && spineBlocked && spineOrphan && spineCleared;
+            if (!teamSpine) throw new InvalidOperationException($"The team spine did not follow the pane's part: lead={spineLead} ('{leadSpine.Chip}', {leadSpine.Pips} pips, '{leadSpine.More}'), direct worded={directWorded} ({directIn}), blocked={spineBlocked}, orphan={spineOrphan}, cleared={spineCleared}.");
+            if (!liveTitle) throw new InvalidOperationException($"The terminal title did not name the pane in memory only: adopted={liveTitleAdopted} (tab '{claudeHost.Title.Text}', saved '{claudeHost.Saved.Panes[0].Title}'), off={liveTitleOff}.");
 
             // By report. The agent's own status (OSC 7501, docs/decisions/program-status.md) outranks its titles: working holds
             // under an idle title. Blocked is Needs you, in the danger hue, blinking out of view and steady in view, where the pane
@@ -2320,7 +2748,7 @@ internal sealed partial class MainWindow
             var reportsHeard = 0;
             var answersSent = 0;
             void CountReport(string body) => reportsHeard++;
-            void CountAnswer(string sent) { if (sent == TerminalOscScanner.ProgramStatusQueryResponse) answersSent++; }
+            void CountAnswer(TerminalInput sent) { if (!sent.IsUserInput && sent.Data == TerminalOscScanner.ProgramStatusQueryResponse) answersSent++; }
             agentTerminal.StatusReported += CountReport;
             agentTerminal.Input += CountAnswer;
             await agentTerminal.SendFromRendererAsync("STATUS:?\r");
@@ -2340,35 +2768,80 @@ internal sealed partial class MainWindow
             var reportHoldsWorking = claudeHost.Presence == PaneState.Working && SpinnerShown(claudeHost) && agentPane.Presence.Reporting;
             await agentTerminal.SendFromRendererAsync("STATUS:state=blocked:kind=permission\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Blocked));
-            var blockedShown = ReferenceEquals(claudeHost.Dot.Fill, _theme.DangerDot) && TabStateWord(claudeHost) == "Needs you (permission)" && Blinking
-                && claudeHost.Title.FontWeight.Weight == 600 && _statusText.Text.Contains(" · 1 needs you · ", StringComparison.Ordinal);
+            var blockedShown = ReferenceEquals(claudeHost.Dot.Fill, claudeHost.Paint.NeedsYou) && claudeHost.Paint.NeedsYou.Color == _theme.DangerDot.Color && RowShows(claudeHost, StatusMark.NeedsYou, 700) && TabStateWord(claudeHost) == "Needs you (permission)" && Blinking
+                && claudeHost.Title.FontWeight.Weight == 600 && _statusText.Text.Contains(" · 1 waiting · ", StringComparison.Ordinal) && _statusMark.Shown == StatusMark.NeedsYou && ReferenceEquals(_statusMark.Dot.Fill, _theme.DangerDot);
             _tabs.SelectedItem = claudeHost.Item;
             await WaitForAsync(() => Task.FromResult(agentPane.StatusText == "Needs you"));
-            var blockedInView = claudeHost.Presence == PaneState.Blocked && !Blinking && claudeHost.Dot.Opacity == 1 && ReferenceEquals(claudeHost.Dot.Fill, _theme.DangerDot);
+            var blockedInView = claudeHost.Presence == PaneState.Blocked && !Blinking && claudeHost.Dot.Opacity == 1 && ReferenceEquals(claudeHost.Dot.Fill, claudeHost.Paint.NeedsYou) && claudeHost.Paint.NeedsYou.Color == claudeHost.Paint.HeaderDanger.Color
+                && ReferenceEquals(agentPane.HeaderDotFill, claudeHost.Paint.HeaderDanger);
             await agentTerminal.SendFromRendererAsync("STATUS:state=working\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working && agentPane.StatusText == "Working…"));
+            blockedInView &= agentPane.HeaderMark == StatusMark.Working;
+            // Its mark swells once as a turn ends out of view, and only then: not for one watched to its end, nor with animations off.
+            // The row's mark swells only where it is seen, so its panel shows meanwhile.
+            WindowsAnimatesOverride = true;
+            var panelBeforePulse = _preferences.ActivePanel;
+            OpenPanel("workspaces", persist: false, animate: false);
+            await WaitForAsync(() => Task.FromResult(MarksOf(claudeHost, agentPane) is { Count: > 1 } marks && marks[1].IsLoaded));
+            var pulsesBefore = PulsesOf(agentPane);
             await agentTerminal.SendFromRendererAsync("STATUS:state=done\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence != PaneState.Working));
+            var pulsesWatched = PulsesOf(agentPane);
             var doneInViewSeen = claudeHost.Presence == PaneState.Idle && agentPane.StatusText == "Running";
             _tabs.SelectedItem = presenceHost.Item;
             await agentTerminal.SendFromRendererAsync("STATUS:state=working\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working));
             await agentTerminal.SendFromRendererAsync("STATUS:state=done\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Done));
-            var doneShown = ReferenceEquals(claudeHost.Dot.Fill, _theme.WarningDot) && TabStateWord(claudeHost) == "Done" && Blinking && claudeHost.Title.FontWeight.Weight == 600;
+            var doneShown = ReferenceEquals(claudeHost.Dot.Fill, claudeHost.Paint.YourTurn) && RowShows(claudeHost, StatusMark.YourTurn, 700) && TabStateWord(claudeHost) == "Done" && Blinking && claudeHost.Title.FontWeight.Weight == 600;
+            var pulsesDone = PulsesOf(agentPane);
+            var pulsedRow = _workspaceRows.Values.SelectMany(view => view.TabRows).First(row => ReferenceEquals(row.Host, claudeHost)).Parts;
+            var iconsStill = IconsStandStill(pulsedRow.Row);
+            var caughtUpWhileDone = _statusText.Text.Contains(StatusMarks.AllCaughtUp, StringComparison.Ordinal);
+            // Steady dots: the same dot, at its full strength, and blinking again once they are off.
+            _steadyDots!.IsOn = true;
+            await Task.Delay(StateDots.BlinkHalf + TimeSpan.FromMilliseconds(150));
+            var dotsSteady = !Blinking && claudeHost.Dot is { Opacity: 1, Visibility: Visibility.Visible } && SavedPreferences(() => new AppPreferences()).SteadyDots;
+            _steadyDots.IsOn = false;
+            dotsSteady &= Blinking;
+            _tabs.SelectedItem = claudeHost.Item;
+            await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Idle));
+            // A bell during the work marks the tab before its turn ends; the end pulses all the same.
+            _tabs.SelectedItem = presenceHost.Item;
+            await agentTerminal.SendFromRendererAsync("STATUS:state=working\r");
+            await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working));
+            agentPane.Presence.Bell(DateTimeOffset.UtcNow);
+            RefreshPresence(claudeHost);
+            var markedByBell = claudeHost.Presence == PaneState.Attention && PulsesOf(agentPane) == pulsesDone;
+            await agentTerminal.SendFromRendererAsync("STATUS:state=done\r");
+            var pulsesWanted = (pulsesDone.Tab + 1, pulsesDone.Rows + 1);
+            var pulsesAfterBell = markedByBell && await EventuallyAsync(() => PulsesOf(agentPane) == pulsesWanted) ? pulsesDone = pulsesWanted : (-1, -1);
             _tabs.SelectedItem = claudeHost.Item;
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Idle));
             _tabs.SelectedItem = presenceHost.Item;
             await agentTerminal.SendFromRendererAsync("STATUS:state=error\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Error));
-            var errorShown = ReferenceEquals(claudeHost.Dot.Fill, _theme.DangerDot) && TabStateWord(claudeHost) == "Failed" && Blinking;
+            var errorShown = ReferenceEquals(claudeHost.Dot.Fill, claudeHost.Paint.NeedsYou) && RowShows(claudeHost, StatusMark.NeedsYou, 700) && TabStateWord(claudeHost) == "Failed" && Blinking;
+            WindowsAnimatesOverride = false;
+            await agentTerminal.SendFromRendererAsync("STATUS:state=working\r");
+            await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Working));
+            await agentTerminal.SendFromRendererAsync("STATUS:state=done\r");
+            await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Done));
+            var pulsesStill = PulsesOf(agentPane);
+            WindowsAnimatesOverride = null;
+            OpenPanel(panelBeforePulse, persist: false, animate: false);
             _tabs.SelectedItem = claudeHost.Item;
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Idle));
             await agentTerminal.SendFromRendererAsync("STATUS:state=clear\r");
             await WaitForAsync(() => Task.FromResult(!agentPane.Presence.Reporting));
+            var caughtUp = _open.Values.All(host => host.Presence is PaneState.Idle or PaneState.Working) && !_statusCompact
+                ? await EventuallyAsync(() => _statusText.Text.EndsWith(" · " + StatusMarks.AllCaughtUp, StringComparison.Ordinal)) : (bool?)null;
+            if (await WrongUnseenEndAsync(data) is { } unseenEnd) throw new InvalidOperationException("A session that finished and ended unseen: " + unseenEnd + ".");
+            if (pulsesWatched != pulsesBefore || pulsesAfterBell == (-1, -1) || pulsesDone != (pulsesBefore.Tab + 2, pulsesBefore.Rows + 2) || pulsesStill != pulsesDone || !iconsStill || !dotsSteady || caughtUpWhileDone || caughtUp == false)
+                throw new InvalidOperationException($"A finished session's pulse, Steady dots or All caught up was not as expected: pulses before={pulsesBefore}, watched={pulsesWatched}, out of view={pulsesDone}, animations off={pulsesStill}, icons still={iconsStill}, steady={dotsSteady}, caught up with a result unseen={caughtUpWhileDone}, after={caughtUp} ('{_statusText.Text}').");
             var presenceReport = reportHoldsWorking && blockedShown && blockedInView && doneInViewSeen && doneShown && errorShown && claudeHost.Presence == PaneState.Idle;
             if (!presenceReport)
-                throw new InvalidOperationException($"The agent's status reports did not decide the pane's state: working held under an idle title={reportHoldsWorking}, blocked shown={blockedShown} and steady in view={blockedInView}, done seen in view={doneInViewSeen} and shown out of it={doneShown}, error shown={errorShown}, cleared={claudeHost.Presence}.");
+                throw new InvalidOperationException($"The agent's status reports did not decide the pane's state: working held under an idle title={reportHoldsWorking}, blocked shown={blockedShown} and steady in view with the header dot in danger, then running again={blockedInView}, done seen in view={doneInViewSeen} and shown out of it={doneShown}, error shown={errorShown}, cleared={claudeHost.Presence}.");
 
             // Ctrl+Shift+J (next-wanted): with the agent pane in another tab reporting Needs you, the key pressed in the shell
             // pane's terminal shows that tab and gives the agent pane the keyboard; with nothing wanted anywhere, nothing moves and
@@ -2548,10 +3021,13 @@ internal sealed partial class MainWindow
                 if (!suggestedWorkspaces) throw new InvalidOperationException($"Folders from history did not add the expected folder once: made={commonMade} first=[{string.Join("; ", firstRun)}] second=[{string.Join("; ", secondRun)}] folders=[{string.Join("; ", Folders)}].");
             }
             finally { Directory.Delete(commonFolder); }
+            // Deleted Sessions (December 21, 2026): conversations removed in their agent, kept, marked and removed from SicTerm
+            // (MainWindow.Smoke.RemovedSessions.cs). Before the context fixtures below, which the catalog keeps out of any agent home.
+            var removedSessions = await CheckRemovedSessionsAsync(data);
             // Usage limits (docs/decisions/usage-limits.md). First SicTermStatusLine.exe, Claude Code's status line, started as Claude
             // Code starts it, with the session's JSON on standard input: it keeps the reading in the data folder and exits. Then the
             // status bar's groups, drawn from that reading and a ChatGPT one: Claude's 5-hour window on pace and its week near the
-            // limit, ChatGPT's (used by Codex and Hermes, both marks shown) 5-hour window ahead of pace and its week on pace, each
+            // limit, ChatGPT's (used by Codex and OpenCode, both marks shown) 5-hour window ahead of pace and its week on pace, each
             // meter in its state's colour, in that order.
             var limitsNow = DateTimeOffset.Now;
             // The session's context window rides along (docs/decisions/context-window.md): a session of its own, filling, under a named model.
@@ -2593,7 +3069,7 @@ internal sealed partial class MainWindow
             _limitReadings["chatgpt"] = new Sic.Core.Limits.LimitReading(
                 new Sic.Core.Limits.LimitWindow(58, limitsNow + Sic.Core.Limits.UsageLimits.FiveHours * 0.65, Sic.Core.Limits.UsageLimits.FiveHours),
                 new Sic.Core.Limits.LimitWindow(8, limitsNow + Sic.Core.Limits.UsageLimits.SevenDays * 0.7, Sic.Core.Limits.UsageLimits.SevenDays), limitsNow);
-            RenderLimits([("claude", ["claude"]), ("chatgpt", ["codex", "hermes"])]);
+            RenderLimits([("claude", ["claude"]), ("chatgpt", ["codex", "opencode"])]);
             var limitGroups = _limitsPanel.Children.OfType<StackPanel>().ToArray();
             // A group is click-only: no tooltip, and the flyout its click opens says when each window resets (its words, in order).
             List<string> FlyoutWords(StackPanel group)
@@ -2833,7 +3309,7 @@ internal sealed partial class MainWindow
             await CaptureAsync(_root, chipImage);
             var chipFlat = chipBox is not { } box || (Math.Abs(box.Height - StripHeightNow) < 1 && Math.Abs(box.Top - StripBand.Top) < 1
                 && _workspaceChip.BorderThickness == new Thickness(0) && _workspaceChip.CornerRadius == new CornerRadius(0)
-                && WorkspaceChipFace is { Corner.TopLeft: 6, Height: TabContentHeight, ChevronUp: false, Divider: true });
+                && WorkspaceChipFace is { Corner.TopLeft: 6, ChevronUp: false, Divider: true } chipFace && Near(chipFace.Height, TabContentHeight));
             if (!chipFlat) throw new InvalidOperationException($"The workspace indicator does not fill the strip's height: {chipBox}, strip {StripHeightNow}; see {chipImage}.");
             var tabUncolored = EffectiveColor(terminalHost.Saved) is null && terminalHost.Paint.Bar.Visibility == Visibility.Collapsed;
             SetTabColor(terminalHost, "orange");
@@ -2852,12 +3328,12 @@ internal sealed partial class MainWindow
             var colorFolderView = _folderRows.GetValueOrDefault(PinnedFolders.Normalize(data));
             var swatchShade = Theme.Parse(TabColors.Resolve("green", _theme.StripDark)!);
             bool Inked(Microsoft.UI.Xaml.Media.Brush brush) => RowColor(data) is { } shade && brush is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 255 } ink && ink.Color == shade;
-            bool Unfilled(Grid row) => row.Background is null || ReferenceEquals(row.Background, _theme.Transparent) || ReferenceEquals(row.Background, _theme.Hover) || ReferenceEquals(row.Background, _theme.Layer);
+            bool Unfilled(Grid row) => row.Background is null || ReferenceEquals(row.Background, _theme.Transparent) || ReferenceEquals(row.Background, _theme.Hover);
             var rowsInked = colorRowView is not null && colorFolderView is not null && (_theme.Light || RowColor(data) == swatchShade)
                 && await EventuallyAsync(() => Inked(colorRowView!.Name.Foreground) && Inked(colorRowView.Glyph.Foreground) && Inked(colorFolderView!.Name.Foreground) && Inked(colorFolderView.Glyph.Foreground)
                     && Unfilled(colorRowView.Row) && Unfilled(colorFolderView.Row) && Inked(colorRowView.Bar.Background));
             SetFolderColor(data, null);
-            var rowsPlain = colorRowView is not null && colorFolderView is not null && RowColor(data) is null && await EventuallyAsync(() => ReferenceEquals(colorRowView!.Bar.Background, _theme.Accent)
+            var rowsPlain = colorRowView is not null && colorFolderView is not null && RowColor(data) is null && await EventuallyAsync(() => ReferenceEquals(colorRowView!.Bar.Background, _theme.PanelAccent)
                 && (ReferenceEquals(colorRowView.Name.Foreground, _theme.Text) || ReferenceEquals(colorRowView.Name.Foreground, _theme.TextSecondary)) && ReferenceEquals(colorRowView.Glyph.Foreground, _theme.TextSecondary)
                 && ReferenceEquals(colorFolderView!.Name.Foreground, _theme.Text) && ReferenceEquals(colorFolderView.Glyph.Foreground, _theme.TextSecondary));
             if (!rowsInked || !rowsPlain) throw new InvalidOperationException($"A folder's color did not show as the ink of its name and glyph on its rows in the panels, or stayed once cleared: inked={rowsInked} plain={rowsPlain}.");
@@ -3016,7 +3492,7 @@ internal sealed partial class MainWindow
             var madeHere = AddFolder(addedFolder.ToUpperInvariant() + "\\");
             var savedAfterAdd = SavedPreferences(() => new AppPreferences());
             var workspaceAdded = Folders.Count == foldersBeforeAdd + 1 && IsFolder(addedFolder) && PinnedFolders.Same(madeHere.Home, addedFolder) && string.Equals(WorkspaceName(madeHere), "tree-a", StringComparison.OrdinalIgnoreCase)
-                && _workspaceRows.ContainsKey(madeHere.Id) && ReferenceEquals(_workspace, _workspaces[0]) && savedAfterAdd.Folders is { } savedList && savedList.Any(saved => PinnedFolders.Same(saved, addedFolder))
+                && _workspaces.Any(workspace => workspace.Id == madeHere.Id) && (_preferences.HideEmptyWorkspaces ? !_workspaceRows.ContainsKey(madeHere.Id) : _workspaceRows.ContainsKey(madeHere.Id)) && ReferenceEquals(_workspace, _workspaces[0]) && savedAfterAdd.Folders is { } savedList && savedList.Any(saved => PinnedFolders.Same(saved, addedFolder))
                 && SavedLayout(() => new WorkspaceLayout()).Workspaces is { } savedWithFolder && savedWithFolder.Any(saved => saved.Id == madeHere.Id && PinnedFolders.Same(saved.Home, addedFolder));
             var addedTree = await EventuallyAsync(() => FolderRowOf(addedFolder) is { ActualWidth: > 0 } && FolderTreeOf(addedFolder) is { Visibility: Visibility.Visible } addedTreeView && addedTreeView.RootNodes.Count == 0 && _folderTreesListed.Contains(PinnedFolders.Normalize(addedFolder)));
             ToggleFolderFold(addedFolder);
@@ -3060,32 +3536,429 @@ internal sealed partial class MainWindow
             SavePreferences(); FlushState();
             // Choosing a theme in Settings leaves the panel where it was: a theme change once left it scrolled to its end. The
             // theme is chosen the way a click chooses it, through its row with the focus on it, and then put back.
+            // Settings opens as a drawer along the side panel's foot (December 18, 2026), the panel shown above it staying in view and its
+            // rail pill lit beside Settings'; Hide panel at the foot is put away for the drawer's search bar. It opens on the category
+            // last shown (no hub since December 18, 2026): its page, and at the foot a title bar with that category's glyph and name and
+            // ✕ over a strip of the eight categories over the search box.
+            // Never dragged yet, it opens over all of the panel but a strip at the top (PanelLayout.OpenSettingsHeight), so it is shut
+            // first to be opened here.
+            var upperBefore = _preferences.ActivePanel;
+            if (SettingsOpen) SetSettingsOpen(false, animate: false);
+            // Settings opened over a shut panel borrows it: the rail's Settings button, or ✕, closes both in one slide, the drawer
+            // held in place until the panel is shut (no glimpse of the panel above alone) and both saved shut; a panel chosen on
+            // the rail meanwhile claims the panel, which then stays open as Settings closes; and hiding the panel closes Settings
+            // with it, so a panel opened next shows without the drawer.
+            var borrowPanelWasOpen = _panelOpen;
+            async Task<bool> BorrowOpened()
+            {
+                await SetPanelOpen(false, animate: false);
+                ToggleSettings();
+                return await EventuallyAsync(() => _panelOpen && SettingsOpen && _panel.Visibility == Visibility.Visible && _settingsDrawer.Visibility == Visibility.Visible
+                    && _panelMotion is null && _settingsMotion is null);
+            }
+            Task<bool> BothShut() => EventuallyAsync(() => !_panelOpen && !SettingsOpen && _panel.Visibility == Visibility.Collapsed && _settingsDrawer.Visibility == Visibility.Collapsed
+                && RailPillsLit.Count == 0 && SavedPreferences(() => new AppPreferences()) is { PanelOpen: false, SettingsOpen: false });
+            var borrowOpened = await BorrowOpened();
+            ToggleSettings();
+            var borrowHeld = !PanelSlides || _settingsDrawer.Visibility == Visibility.Visible && _settingsDrawer.Height > 0;
+            var borrowToggled = borrowOpened && borrowHeld && await BothShut();
+            var claimOpened = await BorrowOpened();
+            OpenPanel("workspaces");
+            ToggleSettings();
+            var borrowClaimed = claimOpened && await EventuallyAsync(() => _panelOpen && !SettingsOpen && _preferences.ActivePanel == "workspaces"
+                && _settingsDrawer.Visibility == Visibility.Collapsed && RailPillsLit.SequenceEqual(["workspaces"]));
+            var crossOpened = await BorrowOpened();
+            CloseSettingsDrawer();
+            var borrowCrossed = crossOpened && await BothShut();
+            var hideOpened = await BorrowOpened();
+            await SetPanelOpen(false);
+            OpenPanel("workspaces");
+            var borrowHidden = hideOpened && await EventuallyAsync(() => _panelOpen && !SettingsOpen && _preferences.ActivePanel == "workspaces"
+                && _settingsDrawer.Visibility == Visibility.Collapsed && RailPillsLit.SequenceEqual(["workspaces"]) && !SavedPreferences(() => new AppPreferences()).SettingsOpen);
+            if (!borrowToggled || !borrowClaimed || !borrowCrossed || !borrowHidden)
+                throw new InvalidOperationException($"Settings opened over a shut panel did not close it with Settings, leave it to a panel chosen, or close with it: toggled={borrowToggled} (opened={borrowOpened} held={borrowHeld}) claimed={borrowClaimed} crossed={borrowCrossed} hidden={borrowHidden} panel={_panelOpen} settings={SettingsOpen} pills={string.Join(",", RailPillsLit)}.");
+            // Back as the checks found it: the panel open or shut on the panel shown, Settings shut.
+            if (borrowPanelWasOpen) OpenPanel(upperBefore, animate: false); else await SetPanelOpen(false, animate: false);
+            if (SettingsOpen) SetSettingsOpen(false, animate: false);
+            await EventuallyAsync(() => _settingsMotion is null && _panelMotion is null);
             OpenPanel("settings");
-            // Five tabs along the panel's bottom, each showing its own page from the top, the one shown saved for next time.
+            await Task.Delay(150);
+            await CaptureAsync(_root, Path.Combine(data, "settings-drawer-native.png"));
+            // On the category saved, as a start restores it (BuildSettingsPanel shows the saved one), its cell lit and the bar under it.
+            var savedTab = SettingsTabs.Normalize(SavedPreferences(() => new AppPreferences()).SettingsTab);
+            var openedOnSaved = await EventuallyAsync(() => _settingsCategory == savedTab && ReferenceEquals(SettingsShown, _settingsPages[savedTab])
+                && SettingsStripMarked == (savedTab, true) && _settingsHeaderLabel.Text == SettingsTabs.Label(savedTab));
+            var drawerShown = await EventuallyAsync(() => SettingsDrawerHeights.Drawer > 150 && SettingsDrawerHeights.Above > 0 && Math.Abs(SettingsDrawerHeights.Drawer - OpenSettingsHeight()) < 1)
+                && !_preferences.SettingsHeightDragged && SettingsDrawerHeights.Drawer >= SettingsRoom * 0.6;
+            var drawerOpen = SettingsOpen && drawerShown && _preferences.ActivePanel == upperBefore && _preferences.ActivePanel != "settings"
+                && ReferenceEquals(_panelContent.Content, _panels[_preferences.ActivePanel].Content) && RailPillsLit.Contains("settings") && RailPillsLit.Contains(_preferences.ActivePanel)
+                && _panelFoot.Visibility == Visibility.Collapsed && SavedPreferences(() => new AppPreferences()).SettingsOpen;
+            // Another panel chosen on the rail takes the place above, the drawer staying open under it.
+            OpenPanel("workspaces", animate: false);
+            var drawerKept = SettingsOpen && _preferences.ActivePanel == "workspaces" && ReferenceEquals(_panelContent.Content, _panels["workspaces"].Content)
+                && RailPillsLit.Contains("settings") && RailPillsLit.Contains("workspaces");
+            // Its edge drags within its bounds and saves the height as dragged; a double-click forgets it and goes back to the height
+            // it opened at. It is then left at a height dragged, which the checks that follow have the panel above it at.
+            var drawerTall = SetSettingsHeight(100000);
+            var drawerShort = SetSettingsHeight(10);
+            var drawerDragged = SavedPreferences(() => new AppPreferences()).DraggedSettingsHeight == drawerShort && OpenSettingsHeight() == drawerShort;
+            ResetSettingsHeight();
+            var drawerReset = SavedPreferences(() => new AppPreferences()).DraggedSettingsHeight is null && Math.Abs(_settingsDrawer.Height - OpenSettingsHeight()) < 1 && _settingsDrawer.Height > drawerShort;
+            var drawerBounds = drawerShort == Sic.Core.State.PanelLayout.MinSettingsHeight && drawerTall >= drawerShort && SetSettingsHeight(Sic.Core.State.PanelLayout.DefaultSettingsHeight) <= Sic.Core.State.PanelLayout.DefaultSettingsHeight;
+            if (!drawerOpen || !drawerKept || !drawerDragged || !drawerReset || !drawerBounds)
+                throw new InvalidOperationException($"The Settings drawer did not open under the panel, keep it, or keep its height: open={drawerOpen} shown={drawerShown} room={SettingsRoom} kept={drawerKept} dragged={drawerDragged} reset={drawerReset} bounds={drawerBounds} (tall={drawerTall} short={drawerShort}) heights={SettingsDrawerHeights} pills={string.Join(",", RailPillsLit)} panel={_preferences.ActivePanel}.");
+            // The strip: a cell per category, in order, in one row of equal cells, none wearing a glyph of the rail beside it; Quit
+            // at General's foot and on the rail's Settings button's right-click menu, and found by search. From the drawer's edge
+            // down: the page (or search hits), then at the foot the title bar, directly over the strip, directly over the search box.
+            double SettingsY(FrameworkElement element) => element.TransformToVisual(_settingsRoot).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
+            double SettingsX(FrameworkElement element) => element.TransformToVisual(_settingsRoot).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
+            bool StripPlaced()
+            {
+                if (_settingsScroll.ActualHeight <= 0 || _settingsStrip.ActualHeight <= 0 || _settingsSearch.ActualHeight <= 0 || _settingsHeader.ActualHeight <= 0) return false;
+                var headerTop = SettingsY(_settingsHeader);
+                var stripTop = SettingsY(_settingsStrip);
+                var searchGap = SettingsY(_settingsSearch) - (stripTop + _settingsStrip.ActualHeight);
+                return SettingsY(_settingsScroll) < 0.5 && SettingsY(_settingsScroll) + _settingsScroll.ActualHeight <= headerTop + 0.5
+                    && Math.Abs(stripTop - (headerTop + _settingsHeader.ActualHeight)) < 0.5
+                    && searchGap >= -0.5 && searchGap <= _settingsSearch.Margin.Top + 0.5;
+            }
+            string StripLefts() => string.Join(",", SettingsTabs.Choices.Select(id => Math.Round(SettingsX(_settingsStripCells[id].Cell), 1)));
+            // The bar's middle under the shown cell's, once a slide has ended.
+            async Task<bool> BarUnderAsync(string tab)
+            {
+                if (!await EventuallyAsync(() => Math.Abs(_settingsStripBarShift.X - _settingsStripBarTarget) < 0.5)) return false;
+                var cell = _settingsStripCells[tab].Cell;
+                var barMiddle = SettingsX(_settingsStrip) + _settingsStrip.Padding.Left + _settingsStripBarShift.X + _settingsStripBar.Width / 2;
+                return Math.Abs(barMiddle - (SettingsX(cell) + cell.ActualWidth / 2)) < 1.5;
+            }
+            var stripCells = SettingsTabs.Choices.Select(id => _settingsStripCells[id].Cell).ToList();
+            // Read once the drawer has laid out at the height set just before; layout rounding can leave a cell a pixel or two wider
+            // than another.
+            bool StripRowEven() => stripCells.All(cell => cell.ActualWidth > 20 && Math.Abs(cell.ActualWidth - stripCells[0].ActualWidth) <= 2 && Math.Abs(SettingsY(cell) - SettingsY(stripCells[0])) < 0.5)
+                && stripCells.Zip(stripCells.Skip(1)).All(pair => SettingsX(pair.Second) > SettingsX(pair.First));
+            var stripShown = _settingsStripCells.Count == SettingsTabs.Choices.Count
+                && await EventuallyAsync(() => StripPlaced() && StripRowEven())
+                && SettingsTabs.Choices.All(id => !SettingsTabs.RailGlyphs.Contains(_settingsStripCells[id].Icon.Glyph));
+            var stripDetail = $"placed={StripPlaced()} even={StripRowEven()} widths={string.Join(",", stripCells.Select(cell => Math.Round(cell.ActualWidth, 1)))} tops={string.Join(",", stripCells.Select(cell => Math.Round(SettingsY(cell), 1)))}"
+                + $" scroll={Math.Round(SettingsY(_settingsScroll), 1)}+{Math.Round(_settingsScroll.ActualHeight, 1)} strip={Math.Round(SettingsY(_settingsStrip), 1)}+{Math.Round(_settingsStrip.ActualHeight, 1)} header={Math.Round(SettingsY(_settingsHeader), 1)}+{Math.Round(_settingsHeader.ActualHeight, 1)} search={Math.Round(SettingsY(_settingsSearch), 1)}"
+                + $" glyphs={string.Join(",", SettingsTabs.Choices.Select(id => ((int)_settingsStripCells[id].Icon.Glyph[0]).ToString("X4")))}";
+            var stripLefts = StripLefts();
+            var generalQuits = _settingsPages[SettingsTabs.General].Children.LastOrDefault() is Button generalLast
+                && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(generalLast) == "Quit SicTerm";
+            var railQuits = _railItems["settings"].Button.ContextFlyout is MenuFlyout railMenu && railMenu.Items.OfType<MenuFlyoutItem>().Any(item => item.Text == "Quit SicTerm");
+            var quitFound = SettingsSearchHits("quit").Contains((SettingsTabs.General, "Quit SicTerm")) && SettingsSearchHits("exit").Contains((SettingsTabs.General, "Quit SicTerm"));
+            // Each category's page from its top, the title bar its glyph and name, its cell lit with the bar under it, every cell
+            // where it was, and the one shown saved for next time.
             var tabPages = new List<string>();
             foreach (var tab in SettingsTabs.Choices.Reverse())
             {
                 ShowSettingsTab(tab);
                 await Task.Delay(150);
                 await CaptureAsync(_root, Path.Combine(data, "settings-" + tab + "-native.png"));
-                tabPages.Add(tab + ":" + (ReferenceEquals(_settingsScroll.Content, _settingsTabs[tab].Page) && _settingsTabs[tab].Pill.Visibility == Visibility.Visible
-                    && _settingsTabs.Count(pair => pair.Value.Pill.Visibility == Visibility.Visible) == 1 && _preferences.SettingsTab == tab
-                    && SavedPreferences(() => new AppPreferences()).SettingsTab == tab && _settingsTabs[tab].Button.ActualHeight > 40));
+                tabPages.Add(tab + ":" + (ReferenceEquals(SettingsShown, _settingsPages[tab]) && SettingsStripMarked == (tab, true) && await BarUnderAsync(tab)
+                    && _settingsHeaderLabel.Text == SettingsTabs.Label(tab) && _settingsHeaderIcon.Glyph == SettingsTabs.Glyph(tab) && _settingsHeaderIcon.Visibility == Visibility.Visible
+                    && _settingsPages[tab].Children.Count > 0 && _preferences.SettingsTab == tab && SavedPreferences(() => new AppPreferences()).SettingsTab == tab
+                    && StripPlaced() && StripLefts() == stripLefts));
             }
-            // The checks from here on that take the keyboard to a control (the indicator's slider, the theme list) find it on
-            // Appearance, which was General's first section when they were written.
+            // Search: hits from every category, best first, two words narrowing them, each with its category's glyph; while they show,
+            // the title bar says what they answer, no cell is lit and the bar is hidden, and the strip stays where it was. Escape (an
+            // emptied box) goes back to the category shown before, not General; a strip cell clicked while hits show opens its
+            // category and clears the search; a hit inside a folded card opens its category and the fold, clears the search, and
+            // marks the control once it is in view.
+            ShowSettingsTab(SettingsTabs.Layout);
+            var scrollbackHits = SettingsSearchHits("scrollback");
+            var copyHits = SettingsSearchHits("copy select");
+            SearchSettings("scrollback");
+            await Task.Delay(150);
+            await CaptureAsync(_root, Path.Combine(data, "settings-search-native.png"));
+            var hitsListed = SettingsShown is StackPanel hitList && !_settingsPages.Values.Contains(hitList)
+                && hitList.Children.OfType<Button>().All(hit => hit.Content is Grid hitFace && hitFace.Children.FirstOrDefault() is FontIcon)
+                && SettingsStripMarked == (null, false) && _settingsHeaderIcon.Visibility == Visibility.Collapsed && _settingsHeaderLabel.Text == "Results for “scrollback”"
+                && StripPlaced() && StripLefts() == stripLefts && _settingsShown.VerticalAlignment == VerticalAlignment.Bottom;
+            LeaveSettingsSearch();
+            var searchLeft = _settingsCategory == SettingsTabs.Layout && ReferenceEquals(SettingsShown, _settingsPages[SettingsTabs.Layout])
+                && SettingsStripMarked == (SettingsTabs.Layout, true) && _settingsHeaderIcon.Visibility == Visibility.Visible && _settingsSearch.Text.Length == 0;
+            _settingsSearch.Text = "scrollback";
+            SearchSettings(_settingsSearch.Text);
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_settingsStripCells[SettingsTabs.Alerts].Cell).Invoke();
+            var cellLeftSearch = _settingsCategory == SettingsTabs.Alerts && ReferenceEquals(SettingsShown, _settingsPages[SettingsTabs.Alerts])
+                && SettingsStripMarked == (SettingsTabs.Alerts, true) && _settingsSearch.Text.Length == 0 && !_settingsSearchState.Searching;
+            SearchSettings("scrollback");
+            var scrollbackBox = _settingsEntries.Single(item => item.Entry.Header == "Scrollback lines per pane").Target;
+            var jumped = JumpToSetting(SettingsTabs.Terminal, "Scrollback lines per pane")
+                && await EventuallyAsync(() => ReferenceEquals(SettingsMarked, scrollbackBox) && scrollbackBox.ActualHeight > 0)
+                && ReferenceEquals(SettingsShown, _settingsPages[SettingsTabs.Terminal]) && _settingsSearch.Text.Length == 0 && SettingsStripMarked == (SettingsTabs.Terminal, true)
+                && _settingsShown.VerticalAlignment == VerticalAlignment.Top;
+            // An agent's card a search goes to is outlined, with nothing drawn over its icon: Grok's logo, found by name, has above it
+            // only its own ancestors and nothing that paints where it is, the search's mark included.
+            var grokHit = SettingsSearchHits("Grok").Any(hit => hit.Header == "Grok");
+            SearchSettings("Grok");
+            var grokCard = _settingsEntries.Single(item => item.Entry.CategoryId == SettingsTabs.Agents && item.Entry.Header == "Grok").Target;
+            var grokCovers = await CoversMarkedAsync(SettingsTabs.Agents, "Grok", grokCard, () => _agentRows["grok"].Tile.Child is Image logo ? [logo] : []);
+            var searchWorksGrok = grokHit && grokCovers.Count == 0;
+            if (!searchWorksGrok) throw new InvalidOperationException("Searching Settings for Grok did not outline its card with its logo uncovered: found=" + grokHit
+                + " over the logo: " + string.Join(", ", grokCovers) + ".");
+            var searchWorks = scrollbackHits is [(SettingsTabs.Terminal, "Scrollback lines per pane"), ..] && copyHits.Any(hit => hit.Header == "Copy on select")
+                && SettingsSearchHits("").Count == 0 && hitsListed && searchLeft && cellLeftSearch && jumped;
+            // The checks from here on that take the keyboard to a control (the theme list) find it on Appearance.
             ShowSettingsTab(SettingsTabs.Appearance);
             await Task.Delay(150);
             var agentsPageHasEveryAgent = _agentRows.Count == _preferences.Agents.Count && _preferences.Agents.All(agent => _agentRows[agent.Id].Switch.IsOn == agent.IsOn);
-            var aboutPageHasUpdates = _settingsTabs[SettingsTabs.About].Page.Children.Count > 4;
+            var aboutPageHasUpdates = _settingsPages[SettingsTabs.About].Children.OfType<TextBlock>().Any(text => text.Text == "UPDATES");
+            // Agent teams' settings are on SicTeams since December 16, 2026, and Agents holds none of them; the sub-agent
+            // notification is on Alerts too, in step with SicTeams'.
+            static bool HasSwitch(StackPanel page, string header) => Logical(page).OfType<ToggleSwitch>().Any(toggle => SettingHeader(toggle) == header);
+            var teamsMoved = HasSwitch(_settingsPages[SettingsTabs.Teams], "Let agents direct other panes") && !HasSwitch(_settingsPages[SettingsTabs.Agents], "Let agents direct other panes")
+                && HasSwitch(_settingsPages[SettingsTabs.Alerts], "Notify when a sub-agent waits") && _teamNotifySwitches.Count == 2;
+            // Layout holds the sidebar and tab switches.
+            var layoutSwitches = new[] { "Auto-name sessions", "Show agent names", "Show subfolder names", "Hide inactive workspaces", "Expand selected tab" }
+                .All(header => HasSwitch(_settingsPages[SettingsTabs.Layout], header))
+                && new[] { "Interface density", "Sidebar details" }.All(header => Logical(_settingsPages[SettingsTabs.Layout]).OfType<ComboBox>().Any(box => SettingHeader(box) == header && box.SelectedItem is not null))
+                && !_settingsPages[SettingsTabs.Layout].Children.OfType<Border>().Any(card => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(card) == "Sidebar live preview");
+            // SicTeams → Mode (December 16, 2026): a new install is Safe (Ask); Safe Auto turns on the vetted Auto-edit profiles and
+            // their switches follow; a switch turned by hand shows Custom; Safe (Ask) puts them back.
+            static IEnumerable<FrameworkElement> Logical(UIElement element) => element switch
+            {
+                Panel panel => panel.Children.OfType<FrameworkElement>().SelectMany(child => Logical(child).Prepend(child)),
+                Border { Child: FrameworkElement child } => Logical(child).Prepend(child),
+                _ => []
+            };
+            var teamsPage = _settingsPages[SettingsTabs.Teams];
+            var modeBox = Logical(teamsPage).OfType<ComboBox>().Single(box => box.Header as string == "Mode");
+            string ShownMode() => modeBox.SelectedItem is ComboBoxItem { Tag: string word } ? word : "";
+            // A profile's switch has no header since December 21, 2026: its short label sits beside it, and its full label is its name.
+            ToggleSwitch ProfileSwitch(string id) => Logical(teamsPage).OfType<ToggleSwitch>()
+                .Single(toggle => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(toggle) == Sic.Core.Teams.TeamProfiles.Defaults().Single(profile => profile.Id == id).Label);
+            string SavedMode() => Sic.Core.Teams.TeamModes.Of(Sic.Core.Teams.TeamProfiles.Merge(SavedPreferences(() => new AppPreferences()).TeamProfiles));
+            void PickMode(string word) => modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == word);
+            var modes = new List<string> { "fresh " + ShownMode() };
+            PickMode(Sic.Core.Teams.TeamModes.SafeAuto);
+            modes.Add("auto " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-auto-edit").IsOn + ProfileSwitch("agy-accept-edits").IsOn + ProfileSwitch("opencode-auto").IsOn);
+            ProfileSwitch("agy-accept-edits").IsOn = false;
+            modes.Add("hand " + ShownMode() + " " + SavedMode());
+            // Auto (walk away), December 18, 2026: adds Claude Code · Auto, Antigravity · Auto and Antigravity · Opus; OpenCode stays Manual only.
+            PickMode(Sic.Core.Teams.TeamModes.Auto);
+            modes.Add("walk " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-auto").IsOn + ProfileSwitch("agy-opus").IsOn + ProfileSwitch("agy-auto").IsOn + ProfileSwitch("opencode-auto").IsOn);
+            PickMode(Sic.Core.Teams.TeamModes.SafeAsk);
+            modes.Add("ask " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-ask").IsOn + ProfileSwitch("claude-auto-edit").IsOn + ProfileSwitch("claude-auto").IsOn);
+            var modeExpected = new[] { "fresh safe-ask", "auto safe-auto safe-auto TrueTrueFalse", "hand custom custom", "walk auto auto TrueTrueTrueFalse", "ask safe-ask safe-ask TrueFalseFalse" };
+            if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode did not follow the profiles: " + string.Join(", ", modes) + ".");
+            // SicTeams, compact (December 21, 2026): the lead agents found here right under the switch, Claude Code, Codex and OpenCode
+            // Ready; one line under Mode for the mode picked alone, the account of all of them behind its (i) and in no tooltip; wake and the
+            // notification in view; three folded cards and no Connectors & alerts; the profiles under each agent's icon and name, a
+            // short label beside a switch with no words; and nothing on the page dimmed, so every agent icon is drawn as it is.
+            ShowSettingsTab(SettingsTabs.Teams);
+            await Task.Delay(150);
+            var teamsElements = Logical(teamsPage).ToList();
+            var leadStrip = teamsElements.OfType<Border>().FirstOrDefault(border => border.Tag is List<LeadAgentRow>);
+            var leadFacts = leadStrip is null ? [] : LeadAgentFacts(leadStrip);
+            var leadsFound = SetupGuide.LeadAgents.Where(id => _detection.GetValueOrDefault(id)?.Available == true).ToList();
+            var leadsInView = leadStrip is not null && teamsPage.Children.IndexOf(leadStrip) == 2 && leadFacts.Select(fact => fact.Id).SequenceEqual(leadsFound)
+                && leadFacts.Where(fact => fact.Id != "agy").All(fact => fact.Status == SetupGuide.LeadStatus(fact.Id, true, AgentOn(fact.Id), AgyPluginHere) && fact.Action is null)
+                && leadFacts.Where(fact => fact.Id == "agy").All(fact => fact.Status == SetupGuide.LeadStatus("agy", true, AgentOn("agy"), AgyPluginHere)
+                    && fact.Action == (AgentOn("agy") ? SetupGuide.PluginAction(AgyPluginHere) : null));
+            var modeLine = teamsElements.OfType<TextBlock>().Count(text => text.Text == Sic.Core.Teams.TeamModes.Caption(ShownMode())) == 1
+                && !teamsElements.OfType<TextBlock>().Any(text => text.Text == Sic.Core.Teams.TeamModes.Details) && ToolTipService.GetToolTip(modeBox) is null;
+            var cardTitles = teamsElements.OfType<Button>().Select(Microsoft.UI.Xaml.Automation.AutomationProperties.GetName).ToHashSet();
+            var cardsCompact = cardTitles.IsSupersetOf(["Sub-agent profiles", "Limits & plan budgets", "Team voice & instructions"])
+                && !cardTitles.Contains("Connectors & alerts") && !cardTitles.Contains("Sub-agent profiles & limits") && !cardTitles.Contains("Custom instructions & preview");
+            var topInView = teamsPage.Children.OfType<Grid>().Any(row => row.Children.OfType<ToggleSwitch>().Any(toggle => SettingHeader(toggle) == "Notify when a sub-agent waits"))
+                && teamsPage.Children.OfType<StackPanel>().Any(both => both.Children.OfType<ToggleSwitch>().Any(toggle => toggle.Header as string == "Wake leads when teammates finish"))
+                && teamsPage.Children.OfType<Button>().Any(button => button.Content as string == SetupGuide.OpenButton);
+            var profilesCompact = Sic.Core.Teams.TeamProfiles.Defaults().Select(profile => ProfileSwitch(profile.Id))
+                    .All(toggle => toggle.Header is null && toggle.OnContent as string == "" && toggle.OffContent as string == "" && toggle.MinWidth == 0)
+                && teamsElements.OfType<TextBlock>().Any(text => text.Text == "Opus 5.5 · Auto") && !teamsElements.OfType<TextBlock>().Any(text => text.Text.StartsWith("Claude Code · ", StringComparison.Ordinal))
+                && teamsElements.OfType<TextBlock>().Count(text => text.Text == "Claude Code") >= 1;
+            var nothingDimmed = teamsElements.All(element => element.Opacity == 1) && teamsPage.Opacity == 1;
+            var budgetsBranded = teamsElements.OfType<NumberBox>().Count(box => box.Header is StackPanel { Children: [Border, TextBlock] }) == Sic.Core.Teams.TeamBudget.Plans.Count;
+            await CaptureAsync(_root, Path.Combine(data, "settings-sicteams-compact-native.png"));
+            // Search's mark on SicTeams' targets that hold agent icons is the outline alone, as on an agent's card: the Lead agents
+            // card and each plan budget are outlined, and Grok's budget logo and every lead agent's icon in view have nothing over them.
+            var budgetTargets = _settingsEntries.Where(item => item.Entry.CategoryId == SettingsTabs.Teams && item.Entry.Header.EndsWith(" budget", StringComparison.Ordinal)).Select(item => item.Target).ToList();
+            var iconTargetsOutlined = leadStrip is not null && _outlinedMarks.Contains(leadStrip) && budgetTargets.Count == Sic.Core.Teams.TeamBudget.Plans.Count && budgetTargets.All(_outlinedMarks.Contains);
+            var grokBudget = budgetTargets.FirstOrDefault(target => target is NumberBox { Header: StackPanel { Children: [_, TextBlock { Text: "Grok" }] } });
+            var grokBudgetCovers = grokBudget is not null ? await CoversMarkedAsync(SettingsTabs.Teams, "Grok budget", grokBudget,
+                () => (grokBudget as NumberBox)?.Header is StackPanel { Children: [Border { Child: FrameworkElement art }, ..] } ? [art] : []) : ["no budget"];
+            IReadOnlyList<FrameworkElement> LeadArt() => leadStrip?.Tag is List<LeadAgentRow> leadRows
+                ? leadRows.Where(row => row.Root.Visibility == Visibility.Visible)
+                    .Select(row => row.Root is StackPanel { Children: [Grid { Children: [Border { Child: FrameworkElement art }, ..] }, ..] } ? art : null).OfType<FrameworkElement>().ToList()
+                : [];
+            var leadCovers = leadStrip is not null ? await CoversMarkedAsync(SettingsTabs.Teams, "Lead agents", leadStrip, LeadArt) : ["no lead agents"];
+            var iconsUncovered = iconTargetsOutlined && grokBudgetCovers.Count == 0 && leadCovers.Count == 0;
+            ShowSettingsTab(SettingsTabs.Appearance);
+            if (!(leadsInView && modeLine && cardsCompact && topInView && profilesCompact && nothingDimmed && budgetsBranded && iconsUncovered))
+                throw new InvalidOperationException($"Settings → SicTeams was not the compact branded page: leads={leadsInView} ({string.Join(", ", leadFacts.Select(fact => fact.Id + " " + fact.Status + " " + fact.Action))}) modeLine={modeLine} cards={cardsCompact} top={topInView} profiles={profilesCompact} undimmed={nothingDimmed} budgets={budgetsBranded}"
+                    + $" outlined={iconTargetsOutlined} over Grok's budget logo: {string.Join(", ", grokBudgetCovers)}; over the lead icons: {string.Join(", ", leadCovers)}.");
+            await CheckSettingsInfoAsync();
             // An agent's switch, as the card's toggle sets it: saved at once, and the card follows.
             bool? SavedSwitch(string id) => SavedPreferences(() => new AppPreferences()).Agents.Single(agent => agent.Id == id).Enabled;
             SetAgentEnabled("opencode", false);
-            var switchedOff = !_agentRows["opencode"].Switch.IsOn && SavedSwitch("opencode") == false && _agentRows["opencode"].Identity.Opacity < 1;
+            var switchedOff = !_agentRows["opencode"].Switch.IsOn && SavedSwitch("opencode") == false && _agentRows["opencode"].Labels.Opacity < 1;
             _agentRows["opencode"].Switch.IsOn = true;
-            var switchedOn = SavedSwitch("opencode") == true && _agentRows["opencode"].Identity.Opacity == 1;
-            if (tabPages.Any(page => page.EndsWith(":False", StringComparison.Ordinal)) || !agentsPageHasEveryAgent || !aboutPageHasUpdates || !switchedOff || !switchedOn)
-                throw new InvalidOperationException($"The Settings tabs did not each show their page: {string.Join(", ", tabPages)} agents={agentsPageHasEveryAgent} about={aboutPageHasUpdates} switch off={switchedOff} on={switchedOn}.");
+            var switchedOn = SavedSwitch("opencode") == true && _agentRows["opencode"].Labels.Opacity == 1;
+            // Switched off, a card dims its name and status and never its icon, for every agent: Grok's logo and OpenCode's on its plate
+            // stay at full opacity, counting every element above them up to the window.
+            ShowSettingsTab(SettingsTabs.Agents);
+            var iconMisses = new List<string>();
+            foreach (var offId in new[] { "grok", "opencode" })
+            {
+                var offBefore = _preferences.Agents.Single(agent => agent.Id == offId);
+                SetAgentEnabled(offId, false);
+                var wordsDimmed = await EventuallyAsync(() => _agentRows[offId].Labels.Opacity < 1 && !_agentRows[offId].Switch.IsOn);
+                var offIcon = _agentRows[offId].Tile.Child as Image;
+                await EventuallyAsync(() => offIcon is not null && EffectiveOpacity(offIcon) is not null);
+                var offIconOpacity = offIcon is null ? null : EffectiveOpacity(offIcon);
+                _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == offId ? offBefore : agent).ToList();
+                SavePreferences();
+                await ApplyAgentSwitchesAsync(refreshHistory: false);
+                if (!wordsDimmed || offIconOpacity != 1.0)
+                    iconMisses.Add(offId + ": words dimmed=" + wordsDimmed + ", icon's opacity with its ancestors=" + (offIconOpacity?.ToString() ?? "none")
+                        + (offIcon is null ? " (the tile holds " + (_agentRows[offId].Tile.Child?.GetType().Name ?? "nothing") + ")" : ""));
+            }
+            ShowSettingsTab(SettingsTabs.Appearance);
+            if (iconMisses.Count > 0) throw new InvalidOperationException("A card switched off did not dim its words alone: " + string.Join("; ", iconMisses) + ".");
+            if (!openedOnSaved || !stripShown || !generalQuits || !railQuits || !quitFound || tabPages.Any(page => page.EndsWith(":False", StringComparison.Ordinal)) || !searchWorks || !agentsPageHasEveryAgent || !aboutPageHasUpdates || !teamsMoved || !layoutSwitches || !switchedOff || !switchedOn)
+                throw new InvalidOperationException($"Settings did not show its strip, pages, Quit and search as expected: saved={openedOnSaved} ({savedTab}, shown={_settingsCategory}) strip={stripShown} (lefts={stripLefts} {stripDetail}) quit general={generalQuits} rail={railQuits} found={quitFound} pages={string.Join(", ", tabPages)} search={searchWorks} (scrollback={string.Join("; ", scrollbackHits)} copy={string.Join("; ", copyHits)} listed={hitsListed} left={searchLeft} cell={cellLeftSearch} jumped={jumped}) agents={agentsPageHasEveryAgent} about={aboutPageHasUpdates} teams={teamsMoved} layout={layoutSwitches} switch off={switchedOff} on={switchedOn}.");
+            // Layout's sidebar switches, watched in the real Agent Workspaces panel above the drawer (its preview card is gone).
+            // A row says the most important of a session's details, two at most under Smart, and with Show subfolder names on the
+            // subfolder it works in; on a second line, or with the compact density its first at the right; and never the workspace's own folder.
+            var layoutBefore = (_preferences.AutoNameSessions, _preferences.InterfaceDensity, _preferences.ShowSubfolderNames, _preferences.HideEmptyWorkspaces, _preferences.ExpandSelectedTab);
+            ShowSettingsTab(SettingsTabs.Layout);
+            var rowChecks = new List<string>();
+            if (_activePane is { } metaPane && HostOf(metaPane) is { } metaHost && WorkspaceOf(metaHost) is { } metaWorkspace)
+            {
+                var metaFolder = metaPane.Descriptor.WorkingDirectory;
+                var sub = SidebarRows.Subfolder(metaWorkspace.Home, metaFolder, show: true);
+                var deeper = metaWorkspace.Home is { } metaHome ? Path.Combine(metaHome, "smoke-subfolder") : null;
+                SetLayoutPreference(preferences => { preferences.InterfaceDensity = InterfaceDensity.Comfortable; preferences.ShowSubfolderNames = true; });
+                (string Right, string Line) RowSays() => _workspaceRows.Values.SelectMany(view => view.TabRows.Where(row => !row.Group && ReferenceEquals(row.Host, metaHost)).Select(row => row.Parts)
+                    .Concat(view.PaneRows.Where(row => ReferenceEquals(row.Pane, metaPane)).Select(row => row.Parts))).Select(parts => (parts.Detail.Text, parts.Meta.Text)).FirstOrDefault(("no row", "no row"));
+                var smartItems = RowItems(metaPane, metaWorkspace);
+                if (smartItems.Contains(SidebarRows.Ready)) rowChecks.Add("ready shown: " + string.Join(" · ", smartItems));
+                if (smartItems.Count > SidebarDetail.SmartItems) rowChecks.Add("more than two details: " + string.Join(" · ", smartItems));
+                if (sub is not null && !smartItems.Contains(sub)) rowChecks.Add("subfolder not among the details: " + string.Join(" · ", smartItems));
+                var twoLined = RowSays();
+                if ((twoLined.Right != "" || twoLined.Line == "no row")) rowChecks.Add("a detail at the right of a two-line row: " + twoLined);
+                SetInterfaceDensity(InterfaceDensity.Compact);
+                if (RowSays() is var oneLine && (oneLine.Line != "" || oneLine.Right != twoLined.Line.Split(" · ")[0])) rowChecks.Add("one-line row: " + oneLine + " after " + twoLined);
+                if (metaPane.Header.MinHeight != InterfaceSizes.For(InterfaceDensity.Compact).HeaderHeight) rowChecks.Add("compact header " + metaPane.Header.MinHeight);
+                SetInterfaceDensity(InterfaceDensity.Comfortable);
+                if (deeper is not null && SidebarRows.Subfolder(metaWorkspace.Home, deeper, _preferences.ShowSubfolderNames) != "smoke-subfolder") rowChecks.Add("subfolder not named");
+                if (metaWorkspace.Home is { } own && SidebarRows.Subfolder(metaWorkspace.Home, own, _preferences.ShowSubfolderNames) is not null) rowChecks.Add("the workspace's own folder named");
+                SetLayoutPreference(preferences => preferences.ShowSubfolderNames = false);
+                if (SubfolderOf(metaPane, metaWorkspace.Home) is not null) rowChecks.Add("subfolder among the details while off");
+                var agentName = Theme.PaneAgentName(metaPane.Descriptor, _preferences.Agents);
+                SetShowAgentNames(true);
+                if (!RowItems(metaPane, metaWorkspace).Contains(agentName)) rowChecks.Add("agent not named: " + string.Join(" · ", RowItems(metaPane, metaWorkspace)));
+                SetShowAgentNames(false);
+                SetSidebarDetail(SidebarDetail.Minimal);
+                if (!StatusMarks.Wanted(MarkOf([metaPane])) && RowSays() is var minimal && minimal != ("", "")) rowChecks.Add("a detail under Minimal: " + minimal);
+                SetSidebarDetail(SidebarDetail.Smart);
+            }
+            else rowChecks.Add("no active pane in a workspace");
+            // Hide inactive workspaces: those with no open tab left out but the one shown, all listed when none has a tab, and no
+            // line at the foot: the list holds the workspaces' rows and nothing else.
+            OpenPanel("workspaces", animate: false);
+            SetLayoutPreference(preferences => preferences.HideEmptyWorkspaces = true);
+            var openCounts = _workspaces.Select(workspace => (HostsOf(workspace).Count(host => !host.Closing), ReferenceEquals(workspace, _workspace))).ToList();
+            var expectedHidden = openCounts.Any(item => item.Item1 > 0) ? openCounts.Count(item => item.Item1 == 0 && !item.Item2) : 0;
+            var hiding = WorkspacesListed;
+            var footLine = _workspaceList.Children.Count != _workspaceRows.Count || _workspaceList.Children.OfType<StackPanel>().Any(panel => panel.Children.OfType<HyperlinkButton>().Any());
+            if (hiding.Hidden != expectedHidden || hiding.Listed.Count != _workspaces.Count - expectedHidden || !hiding.Listed.Contains(WorkspaceName(_workspace!))
+                || footLine || _workspaceRows.Count != hiding.Listed.Count)
+                rowChecks.Add($"hidden {hiding.Hidden} of {_workspaces.Count}, expected {expectedHidden}, foot {footLine}, rows {_workspaceRows.Count}, children {_workspaceList.Children.Count}");
+            SetLayoutPreference(preferences => preferences.HideEmptyWorkspaces = false);
+            if (WorkspacesListed.Hidden != 0 || _workspaceRows.Count != _workspaces.Count) rowChecks.Add("workspaces left out while off");
+            // Expand selected tab: with room for all, the selected tab widens to 360 px and 60 characters and the others have 200 px, on
+            // or off; without, none is wider than that, the others are cut before the strip scrolls, and no name is under its least,
+            // which is the others' for the selected tab too where the strip is narrower than that tab alone.
+            SetLayoutPreference(preferences => preferences.ExpandSelectedTab = true);
+            OnTabSelected();
+            IEnumerable<string> WrongWidths(double selectedMost)
+            {
+                FitTabs();
+                var tabs = StripHosts.Where(host => host.Panes.Count > 0).ToList();
+                foreach (var host in tabs)
+                {
+                    var selected = IsSelectedTab(host);
+                    var (least, most) = selected ? (_tabRoom - TabArrows(_tabRoom) < TabBeside(host) + TabFit.SelectedLeast ? 0 : TabFit.SelectedLeast, selectedMost) : (TabFit.Least, TabFit.Usual);
+                    if (host.TitleRoom < least || host.TitleRoom > most || !host.CloseOverName && host.TitleRoom != most) yield return host.Title.Text + (selected ? " (selected) " : " ") + host.TitleRoom;
+                    // In a strip narrower than the selected tab, the name gives way until the close button is in sight.
+                    host.Item.UpdateLayout();
+                    if (selected && _tabRoom > 0 && host.Item.ActualWidth > _tabRoom - TabArrows(_tabRoom) + 1) yield return $"{host.Title.Text} is {host.Item.ActualWidth} wide with {_tabRoom - TabArrows(_tabRoom)} to show its icon and its close button in";
+                    // No tab is wider than it was counted as, or a strip that has the room for all would scroll.
+                    var counted = TabBeside(host) + TitleColumn(host).ActualWidth + (!selected && !host.CloseOverName ? TabCloseWidth : 0);
+                    if (host.Item.ActualWidth > counted + 1) yield return $"{host.Title.Text} is {host.Item.ActualWidth} wide, counted as {counted}";
+                    // Under the pointer a tab stays as wide as it is, whatever its name, and the button takes clicks only while it shows.
+                    if (FindNamed<Button>(host.Item, "CloseButton") is { } button && !selected)
+                    {
+                        host.Item.UpdateLayout();
+                        var (width, dead) = (host.Item.ActualWidth, !button.IsHitTestVisible || button.Visibility == Visibility.Collapsed);
+                        host.Hovered = true; ShowTabClose(host); host.Item.UpdateLayout();
+                        if (Math.Abs(host.Item.ActualWidth - width) >= 1 || !dead || !button.IsHitTestVisible) yield return $"{host.Title.Text} under the pointer: {width} to {host.Item.ActualWidth}, dead before {dead}";
+                        host.Hovered = false; ShowTabClose(host); host.Item.UpdateLayout();
+                    }
+                    if (FindNamed<Button>(host.Item, "CloseButton") is { } close && (close.Visibility == Visibility.Visible && close.Opacity > 0) != (selected || host.Hovered)) yield return host.Title.Text + "'s close button";
+                }
+                // What fits by the names' least widths does fit as drawn.
+                if (_tabListParts?.Items is { } list)
+                {
+                    list.UpdateLayout();
+                    if (LeastStrip() <= _tabRoom && list.DesiredSize.Width > _tabRoom) yield return $"the strip scrolls: {list.DesiredSize.Width} in {_tabRoom}, {LeastStrip()} needed";
+                }
+            }
+            // The narrowest strip that holds every tab.
+            double LeastStrip()
+            {
+                var hosts = StripHosts.Where(host => host.Panes.Count > 0).ToList();
+                return TabListEnds + hosts.Sum(host => TabBeside(host) + (IsSelectedTab(host) ? Math.Min(TabNameWidth(host), TabFit.SelectedLeast) : Math.Min(Math.Max(TabNameWidth(host), TabCloseWidth + TabFit.NameBesideClose), TabFit.Least)));
+            }
+            var fullRoom = _tabRoom;
+            rowChecks.AddRange(WrongWidths(360).Select(wrong => "expanded: " + wrong));
+            // A strip half as wide as the tabs would like, ones that no fit can hold, and the narrowest that holds the selected tab's icon and close
+            // button with the scroll arrows and without. A window can be made as narrow as Windows lets it be, and leave the strip nothing at all.
+            var bare = Math.Ceiling(TabBeside(SelectedHost!) - TabSpare(SelectedHost!) - TabMarks(SelectedHost!));
+            foreach (var room in new[] { Math.Ceiling(LeastStrip()), Math.Ceiling(LeastStrip()) + 30, 420d, bare + TabArrowsWidth, bare + TabArrowsWidth - 1, 120d, bare }) { _tabRoom = room; rowChecks.AddRange(WrongWidths(360).Select(wrong => "in " + room + " px: " + wrong)); }
+            _tabRoom = fullRoom;
+            SetLayoutPreference(preferences => preferences.ExpandSelectedTab = false);
+            rowChecks.AddRange(WrongWidths(200).Select(wrong => "with Expand selected tab off: " + wrong));
+            if (rowChecks.Count > 0)
+                throw new InvalidOperationException("Agent Workspaces' rows or the tabs did not follow Layout's switches: " + string.Join("; ", rowChecks) + ".");
+            // The Agent Workspaces panel's View menu and Layout's switches turn the same preferences, and each shows the other's turn.
+            var viewSync = new List<string>();
+            foreach (var key in new[] { nameof(AppPreferences.ShowAgentNames), nameof(AppPreferences.ShowSubfolderNames), nameof(AppPreferences.HideEmptyWorkspaces), nameof(AppPreferences.AutoNameSessions), nameof(AppPreferences.ExpandSelectedTab) })
+            {
+                var was = LayoutPreference(key);
+                ClickWorkspaceViewItem(key);
+                var fromMenu = LayoutPreference(key) != was && LayoutSwitchesShown[key] == !was && WorkspaceViewItemsShown[key] == !was;
+                _layoutSwitches[key].IsOn = was;
+                var fromPage = LayoutPreference(key) == was && WorkspaceViewItemsShown[key] == was && SavedPreferences(() => new AppPreferences()) is var stored
+                    && (key switch
+                    {
+                        nameof(AppPreferences.ShowAgentNames) => stored.ShowAgentNames,
+                        nameof(AppPreferences.ShowSubfolderNames) => stored.ShowSubfolderNames,
+                        nameof(AppPreferences.HideEmptyWorkspaces) => stored.HideEmptyWorkspaces,
+                        nameof(AppPreferences.AutoNameSessions) => stored.AutoNameSessions,
+                        _ => stored.ExpandSelectedTab
+                    }) == was;
+                if (!fromMenu || !fromPage) viewSync.Add(key + " menu=" + fromMenu + " page=" + fromPage);
+            }
+            foreach (var (header, word, now) in new (string, string, Func<string>)[] { ("Interface density", InterfaceDensity.Spacious, () => _preferences.InterfaceDensity), ("Sidebar details", SidebarDetail.Detailed, () => _preferences.SidebarDetail) })
+            {
+                var (choices, was) = (_choiceBoxes[header].Box, now());
+                if (header == "Interface density") SetInterfaceDensity(word); else SetSidebarDetail(word);
+                var shown = (choices.SelectedItem as ComboBoxItem)?.Tag as string;
+                choices.SelectedItem = choices.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == was);
+                if (shown != word || now() != was) viewSync.Add(header + " shown=" + shown + " after=" + now());
+            }
+            SetLayoutPreference(preferences => (preferences.AutoNameSessions, preferences.InterfaceDensity, preferences.ShowSubfolderNames, preferences.HideEmptyWorkspaces, preferences.ExpandSelectedTab) = layoutBefore);
+            OnTabSelected();
+            if (viewSync.Count > 0 || !LayoutSwitchesShown.All(item => item.Value == LayoutPreference(item.Key)))
+                throw new InvalidOperationException($"The Agent Workspaces View menu and Layout's switches did not keep in step: {string.Join("; ", viewSync)}.");
+            ApplyDensity();
+            ShowSettingsTab(SettingsTabs.Appearance);
+            await CheckInterfaceAsync();
+            await CheckCalmLooksAsync(data);
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not
@@ -3114,7 +3987,7 @@ internal sealed partial class MainWindow
                 RefreshSetupAdvice();
                 // The home panel is built for the same gaps, though a tab covers it here: every row with Install alone.
                 var setupRowsBoth = SetupRowFacts() is { Count: 6 } rows && rows.All(row => row.Visible && row.Status == "Not found" && row.Buttons.SequenceEqual(["Install"]))
-                    && rows.Select(row => row.Id).SequenceEqual(["powershell", "agy", "claude", "codex", "hermes", "opencode"]) && !SetupHomeShown;
+                    && rows.Select(row => row.Id).SequenceEqual(["powershell", "agy", "claude", "codex", "grok", "opencode"]) && !SetupHomeShown;
                 // Settings: Install on every agent card, and the PowerShell card on 5.1 with Install.
                 var setupCards = await EventuallyAsync(() => _agentRows.Values.All(row => row.Install.Visibility == Visibility.Visible && row.AddPath.Visibility == Visibility.Collapsed)
                     && ShellCardFacts is { Install: true, Status: "Windows PowerShell 5.1" } shellCard && shellCard.Arguments == JsonSerializer.Serialize(_preferences.ShellArguments));
@@ -3242,6 +4115,7 @@ internal sealed partial class MainWindow
                 ShowSettingsTab(SettingsTabs.Appearance);
                 await Task.Delay(150);
             }
+            await SmokeSetupGuideAsync(data);
             // Add folders (MainWindow.FolderWizard.cs; November 27, 2026): the popup lists folders with a tick, a color and an emoji,
             // its button counts the ticked ones, and closing it with that button adds the ticked folders with their color and
             // emoji, and not the unticked ones. The history's suggestions here are the fixtures', unticked so nothing else is added.
@@ -3290,9 +4164,12 @@ internal sealed partial class MainWindow
             var lonePane = loneHost.Panes[0];
             bool Ringed(SessionPane item) => item.RingLine.BorderBrush is Microsoft.UI.Xaml.Media.SolidColorBrush { Color: var color } && color == _theme.Accent.Color;
             var loneBare = await EventuallyAsync(() => _activePane == lonePane) && !Ringed(lonePane);
+            // The slider is on Layout; the strip's Layout cell at the drawer's foot is where the keyboard moves on to.
+            ShowSettingsTab(SettingsTabs.Layout);
+            await Task.Delay(150);
             var sliderFocused = _paneBorderSlider!.Focus(FocusState.Keyboard);
             var borderShownAlone = sliderFocused && await EventuallyAsync(() => Ringed(lonePane));
-            _themePicker.Focus(FocusState.Keyboard);
+            _settingsStripCells[SettingsTabs.Layout].Cell.Focus(FocusState.Keyboard);
             var previewGone = await EventuallyAsync(() => !Ringed(lonePane));
             await CloseTabAsync(loneHost.Item);
             _tabs.SelectedItem = tabBeforeLone;
@@ -3327,9 +4204,11 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Switching Claude Code off did not take it out of sight, or on did not bring it back: listed={claudeListedBefore} rowsGone={claudeRowsGone} filterGone={claudeFilterGone} placeholders={claudePlaceholdersOff} refused={claudeStartRefused} back={claudeBack}.");
             // An agent installed since detection last looked (October 19, 2026): undecided, OpenCode has no tile when New session
             // opens; the detection the dialog starts finds it, turns it on, says so, and adds its tile before PowerShell's while
-            // the dialog is up. Windows PowerShell stands in for the install, since every PC that runs SicTerm has it.
+            // the dialog is up. Windows PowerShell stands in for the install, since every PC that runs SicTerm has it. Grok, found in the
+            // same pass, goes in among the others in their order, not beside PowerShell.
             var openCodeBefore = _preferences.Agents.Single(agent => agent.Id == "opencode");
-            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "opencode" ? agent with { Enabled = null, Executable = "powershell" } : agent).ToList();
+            var grokBefore = _preferences.Agents.Single(agent => agent.Id == "grok");
+            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id is "opencode" or "grok" ? agent with { Enabled = null, Executable = "powershell" } : agent).ToList();
             RefreshAgentRows();
             _detectedAt = DateTimeOffset.MinValue;
             string[] TileIds() => _newSessionTiles?.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().Select(button => (string)button.Tag).ToArray() ?? [];
@@ -3337,30 +4216,45 @@ internal sealed partial class MainWindow
             var dialogUp = await EventuallyAsync(() => _newSessionTiles is not null);
             var tilesAtOpen = TileIds();
             var foundDeadline = DateTime.UtcNow.AddSeconds(25);
-            while (DateTime.UtcNow < foundDeadline && !TileIds().Contains("opencode")) await Task.Delay(100);
+            while (DateTime.UtcNow < foundDeadline && !(TileIds().Contains("opencode") && TileIds().Contains("grok"))) await Task.Delay(100);
             var tilesFound = TileIds();
-            var foundTurnedOn = SavedSwitch("opencode") == true && LastNotice is { Brief: true, Title: "Agent turned on" } foundNotice && foundNotice.Message == "OpenCode detected on this PC.";
+            // Grok's tile among the others is its logo as shipped, on no plate; captured for review once its picture has loaded.
+            var chooserGrokLogo = _newSessionTiles?.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().FirstOrDefault(button => (string)button.Tag == "grok")
+                is { Content: StackPanel chosen } && chosen.Children.Count > 0 && chosen.Children[0] is Border { Background: null, Child: Image { Source: BitmapImage } };
+            await Task.Delay(400);
+            var launchLineWrong = await WrongLaunchLineAsync(data);
+            if (_newSessionDialog is { } chooser)
+                try { await CaptureAsync(chooser, Path.Combine(data, "new-session-chooser-native.png")); }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("smoke chooser capture: " + exception.Message); }
+            var foundTurnedOn = SavedSwitch("opencode") == true && SavedSwitch("grok") == true
+                && LastNotice is { Brief: true, Title: "Agents turned on" } foundNotice && foundNotice.Message == "Grok and OpenCode detected on this PC.";
             _newSessionDialog?.Hide();
             await newSession;
-            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "opencode" ? openCodeBefore : agent).ToList();
+            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id switch { "opencode" => openCodeBefore, "grok" => grokBefore, _ => agent }).ToList();
             SavePreferences();
             await ApplyAgentSwitchesAsync(refreshHistory: false);
-            var installedAgentFound = dialogUp && !tilesAtOpen.Contains("opencode") && tilesFound.Length == tilesAtOpen.Length + 1
-                && tilesFound[^2] == "opencode" && tilesFound[^1] == "shell" && foundTurnedOn;
+            var agentOrder = tilesFound.SkipLast(1).Select(id => _preferences.Agents.FindIndex(agent => agent.Id == id)).ToArray();
+            var installedAgentFound = dialogUp && !tilesAtOpen.Contains("opencode") && !tilesAtOpen.Contains("grok") && tilesFound.Length == tilesAtOpen.Length + 2
+                && tilesFound[^2] == "opencode" && tilesFound[^1] == "shell" && agentOrder.All(index => index >= 0) && agentOrder.Zip(agentOrder.Skip(1)).All(pair => pair.First < pair.Second) && foundTurnedOn && chooserGrokLogo;
+            if (launchLineWrong is not null) throw new InvalidOperationException("New session's line over Start did not say what Start would do: " + launchLineWrong + ".");
             if (!installedAgentFound)
-                throw new InvalidOperationException($"New session did not find an agent installed since the last detection: up={dialogUp} at open={string.Join(",", tilesAtOpen)} after={string.Join(",", tilesFound)} on and noticed={foundTurnedOn} ({LastNotice?.Title}: {LastNotice?.Message}).");
+                throw new InvalidOperationException($"New session did not find an agent installed since the last detection: up={dialogUp} grok logo={chooserGrokLogo} at open={string.Join(",", tilesAtOpen)} after={string.Join(",", tilesFound)} on and noticed={foundTurnedOn} ({LastNotice?.Title}: {LastNotice?.Message}).");
             // The theme rows below are on Appearance, General's first section until November 12, 2026.
             ShowSettingsTab(SettingsTabs.Appearance);
             await Task.Delay(150);
-            // Appearance alone may fit the panel with nothing to scroll; then the scroll is none, and the check is that it stays so.
+            // The themes are the page's last, so it is scrolled to the one chosen, as a person choosing it has it; a page that fits the
+            // panel has nothing to scroll, and the check is that it stays so.
             await EventuallyAsync(() => _settingsScroll.ScrollableHeight > 100);
-            var themeScroll = _settingsScroll.ScrollableHeight > 100 ? 60d : 0d;
+            var themeBeforeScroll = _preferences.Theme;
+            var otherTheme = _themes.Ids.First(id => id != themeBeforeScroll);
+            var otherSwatch = _themes.ButtonOf(otherTheme);
+            var themeScroll = Math.Clamp(otherSwatch.TransformToVisual(_settingsShown).TransformPoint(new Windows.Foundation.Point(0, 0)).Y - 60, 0, _settingsScroll.ScrollableHeight);
             _settingsScroll.ChangeView(null, themeScroll, null, true);
             await EventuallyAsync(() => Math.Abs(_settingsScroll.VerticalOffset - themeScroll) < 1);
-            var themeBeforeScroll = _preferences.Theme;
-            var otherTheme = _themeItems.Keys.First(id => id != themeBeforeScroll);
-            _themePicker.Focus(FocusState.Pointer);
-            _themePicker.SelectedItem = _themeItems[otherTheme];
+            otherSwatch.Focus(FocusState.Pointer);
+            await Task.Delay(300);
+            themeScroll = _settingsScroll.VerticalOffset;
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(otherSwatch).Invoke();
             await Task.Delay(600);
             var offsetAfterTheme = _settingsScroll.VerticalOffset;
             var focusAfterTheme = FocusManager.GetFocusedElement(_root.XamlRoot) is FrameworkElement focusedAfterTheme ? focusedAfterTheme.GetType().Name : "none";
@@ -3371,6 +4265,8 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Choosing a theme moved the Settings panel from {themeScroll} px to {offsetAfterTheme} px of {_settingsScroll.ScrollableHeight} (theme changed: {themeChanged}, focus then: {focusAfterTheme}).");
             OpenPanel("workspaces");
             OpenPanel("sessions");
+            // The Settings drawer stayed open under both; shut now, so Hide panel is at the foot again for the checks that follow.
+            SetSettingsOpen(false, animate: false);
             if (!panelCollapsed || !panelExpanded || !workspacesPanel) throw new InvalidOperationException("Collapsing, restoring, or switching the panel did not preserve the live terminal.");
             if (!panelSlid) throw new InvalidOperationException("The panel did not slide closed in its own time: " + slide.ElapsedMilliseconds + " ms.");
             if (!motionSetting) throw new InvalidOperationException($"Settings → Menu Animation did not decide the slide: slid={panelSlid} snapped={panelSnapped} ({snap.ElapsedMilliseconds} ms) motion={_preferences.Motion}.");
@@ -3426,6 +4322,21 @@ internal sealed partial class MainWindow
             Drag("open-hide", _panelHide, _panelHide.ActualWidth / 2, _panelHide.ActualHeight / 2, false);
             Drag("open-grip", _panelEdge, PaneSplitter.GrabSize / 2.0, StripHeight / 2, false);
             Drag("open-search", _search, 20, _search.ActualHeight / 2, false);
+            // View is in the header beside Hide panel while Agent Workspaces shows, and takes its own press; under another panel its
+            // place drags again (open-header, above).
+            async Task<bool> ViewInHeaderAsync(bool right)
+            {
+                var shownPanel = _preferences.ActivePanel;
+                OpenPanel("workspaces", animate: false);
+                var view = _workspaceViewButton;
+                var placed = await EventuallyAsync(() => view.ActualWidth > 0 && Math.Abs(LeftEdge(view) - (right ? LeftEdge(_panelHide) + _panelHide.ActualWidth : LeftEdge(_panelHide) - view.ActualWidth)) < 1.5
+                    && !IsDragPoint(view, view.ActualWidth / 2, view.ActualHeight / 2) && !IsDragPoint(_panelHide, _panelHide.ActualWidth / 2, _panelHide.ActualHeight / 2) && IsDragPoint(_panelTitle, 4, _panelTitle.ActualHeight / 2));
+                OpenPanel(shownPanel, animate: false);
+                return placed && _workspaceViewButton.Visibility == (shownPanel == "workspaces" ? Visibility.Visible : Visibility.Collapsed)
+                    && await EventuallyAsync(() => shownPanel == "workspaces" || IsDragPoint(_panelHide, right ? _panelHide.ActualWidth + 6 : -12, _panelHide.ActualHeight / 2));
+                double LeftEdge(FrameworkElement element) => element.TransformToVisual(_root).TransformPoint(default).X;
+            }
+            dragChecks["open-view"] = await ViewInHeaderAsync(right: false);
             // The areas follow the layout pass that moves things, not the call that asked for the move.
             var headerOpenAt = _stripHeader.TransformToVisual(null).TransformPoint(default).X;
             var openAreas = _dragRects;
@@ -3506,6 +4417,7 @@ internal sealed partial class MainWindow
             RightDrag("strip", _titleBar, _titleBar.ActualWidth / 2, StripHeight / 2, true);
             RightDrag("title", _panelTitle, 4, _panelTitle.ActualHeight / 2, true);
             RightDrag("hide", _panelHide, _panelHide.ActualWidth / 2, _panelHide.ActualHeight / 2, false);
+            rightChecks["view"] = await ViewInHeaderAsync(right: true);
             RightDrag("grip", _panelEdge, PaneSplitter.GrabSize / 2.0, StripHeight / 2, false);
             RightDrag("close-button", _rail, RailWidth / 2, 16, false);
             RightDrag("minimize-button", _panelHeader, _panelHeader.ActualWidth - (captionWidth - RailWidth) + 12, 16, false);
@@ -3515,6 +4427,8 @@ internal sealed partial class MainWindow
             var rightImage = await CaptureShellAsync(Path.Combine(data, "sidebar-right-native.png"), terminal);
             ApplyTheme("sic-light");
             var rightLightImage = await CaptureShellAsync(Path.Combine(data, "sidebar-right-light-native.png"), terminal);
+            // Grok's logo is drawn as it is on a light theme too: no plate, tint or overlay.
+            rightChecks["grok-logo-light"] = new[] { 14.0, 16, 24, 28, 40 }.All(GrokTileUntouched);
             ApplyTheme(themeBeforeRight);
             // Shut, the strip reaches under the minimize and maximize buttons and keeps that much clear; the last tab stays out.
             await SetPanelOpen(false);
@@ -3551,6 +4465,10 @@ internal sealed partial class MainWindow
                 AppWindow.ResizeClient(new((int)Math.Round((RailWidth + _panel.ActualWidth + workWidth) * narrowScale), AppWindow.ClientSize.Height));
                 rightChecks[$"narrow-{workWidth}"] = await EventuallyAsync(() => _work.ActualWidth < workWidth + 2 && StripFits($"narrow-{workWidth}"));
                 if (workWidth != 300) continue;
+                // The window itself narrow: the selected tab's icon and close button are both in sight, between the arrows if there are any.
+                string? squeezed = null;
+                rightChecks["narrow-close"] = await EventuallyAsync(() => (squeezed = WrongSqueezedTab()) is null);
+                if (squeezed is not null) narrowTrace["narrow-close"] = squeezed;
                 // Full screen returns to the bounds placement tracking keeps, which the smoke turns on only at its end.
                 _restoredBounds = new(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
                 SetFullScreen(true);
@@ -3820,14 +4738,47 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Full screen was wrong at: {string.Join(", ", fullScreenChecks.Where(check => !check.Value).Select(check => check.Key))}. "
                     + $"F11 taken {f11Taken}, presenter {AppWindow.Presenter.Kind}, size {AppWindow.Size.Width}x{AppWindow.Size.Height}, display {display.Width}x{display.Height}, sidebar out {_sidebarOut}, areas: {DragAreaText(_dragRects)}.");
 
-            // Autohide sidebar, in the window: with the panel open nothing changes; the panel shut puts the rail away and the
-            // terminals across its column; the pointer at the edge brings it out over them, and leaving sends it away; a panel
-            // opening docks the sidebar in its column; turned off, the rail is back in its column, and the setting is saved.
+            // Autohide sidebar, in the window. Rail only: with the panel open nothing changes; the panel shut puts the rail away
+            // and the terminals across its column; the pointer at the edge brings it out over them, and leaving sends it away; a
+            // panel opening docks the sidebar in its column. Rail & open panel: chosen with the panel open, the sidebar stays out,
+            // over the terminals, until the pointer has left it; the edge brings both back with the terminals' width kept; and
+            // Ctrl+Shift+S brings an open panel back rather than shut it unseen, out until its next press. Rail only and Off dock
+            // the open panel from there, out or away; full screen and back leaves it away. Off, the rail is back in its column.
+            // Each choice is saved. Search opened from the keyboard goes when the keyboard goes back to the terminal, the pointer
+            // never having been there; the pointer at the strip's edge brings nothing out; the tour's first stop brings the rail
+            // out for its New session button; and the sidebar on the right, with the tabs on either edge, does the same.
             var autoHideChecks = new Dictionary<string, bool>();
             var panelWasOpen = _panelOpen;
+            bool Docked() => _sidebarOut && _rail.Visibility == Visibility.Visible && _sidebarBacking.Visibility == Visibility.Collapsed && Grid.GetColumnSpan(_work) == 1
+                && (!_panelOpen || _panel.Visibility == Visibility.Visible && Near(_panel.ActualWidth, _panelWidth)) && Near(LeftOf(_work), SidebarRight ? 0 : RailWidth + (_panelOpen ? _panel.ActualWidth : 0));
+            bool PanelOver() => _panelOpen && _sidebarOut && _rail.Visibility == Visibility.Visible && _panel.Visibility == Visibility.Visible && _panelEdge.Visibility == Visibility.Visible
+                && _sidebarBacking.Visibility == Visibility.Visible && Grid.GetColumnSpan(_work) == 3 && Near(LeftOf(_work), 0) && Near(_work.ActualWidth, _root.ActualWidth)
+                && Near(LeftOf(_panel), SidebarRight ? _root.ActualWidth - RailWidth - _panel.ActualWidth : RailWidth) && Near(_panel.ActualWidth, _panelWidth)
+                && (TabsBottom ? Near(TopOf(_panel), 0) && Near(TopOf(_panel) + _panel.ActualHeight, TopOf(_stripBackdrop)) : Near(TopOf(_panel), TopOf(_stripBackdrop) + _stripBackdrop.ActualHeight));
+            bool PanelAway() => _panelOpen && !_sidebarOut && _rail.Visibility == Visibility.Collapsed && _panel.Visibility == Visibility.Collapsed && _panelEdge.Visibility == Visibility.Collapsed
+                && _sidebarBacking.Visibility == Visibility.Collapsed && Grid.GetColumnSpan(_work) == 3 && Near(LeftOf(_work), 0) && Near(_work.ActualWidth, _root.ActualWidth);
+            // The far side of the terminal area, clear of an open panel lying over it.
+            NativePoint AwayPoint() => ScreenPoint(_work, SidebarRight ? 60 : _work.ActualWidth - 60, _work.ActualHeight / 2);
+            NativePoint EdgePoint() => ScreenPoint(_work, SidebarRight ? _work.ActualWidth - 2 : 1, _work.ActualHeight / 2);
+            // On the strip as it is laid out, just inside its edge towards the terminals.
+            NativePoint StripEdgePoint() => ScreenPoint(_stripBackdrop, SidebarRight ? _stripBackdrop.ActualWidth - 2 : 1, TabsBottom ? 3 : _stripBackdrop.ActualHeight - 3);
+            // At the strip's edge with the sidebar away, then at the terminals' edge, then in the panel and out of it.
+            async Task<bool> EdgesAnswerAsync()
+            {
+                var away = await EventuallyAsync(PanelAway);
+                TendSidebar(StripEdgePoint());
+                var stripQuiet = PanelAway();
+                TendSidebar(EdgePoint());
+                var revealed = await EventuallyAsync(PanelOver);
+                TendSidebar(PanelPoint());
+                TendSidebar(AwayPoint());
+                return away && stripQuiet && revealed && await EventuallyAsync(PanelAway);
+            }
+            NativePoint PanelPoint() => ScreenPoint(_panel, _panel.ActualWidth / 2, _panel.ActualHeight / 2);
             await SetPanelOpen(true);
-            SetSidebarAutoHide(true);
-            autoHideChecks["open-docked"] = _sidebarOut && _rail.Visibility == Visibility.Visible && Grid.GetColumnSpan(_work) == 1 && SavedPreferences(() => new AppPreferences()).SidebarAutoHide;
+            SetSidebarAutoHide(SidebarAutoHideMode.Rail);
+            autoHideChecks["open-docked"] = _sidebarOut && _rail.Visibility == Visibility.Visible && Grid.GetColumnSpan(_work) == 1
+                && SavedPreferences(() => new AppPreferences()) is { SidebarAutoHideMode: SidebarAutoHideMode.Rail, SidebarAutoHide: true };
             await SetPanelOpen(false);
             autoHideChecks["shut-away"] = await EventuallyAsync(() => !_sidebarOut && _rail.Visibility == Visibility.Collapsed && Grid.GetColumnSpan(_work) == 3
                 && Near(LeftOf(_work), 0) && Near(_work.ActualWidth, _root.ActualWidth));
@@ -3839,11 +4790,106 @@ internal sealed partial class MainWindow
             await SetPanelOpen(true);
             autoHideChecks["panel-docks"] = await EventuallyAsync(() => _sidebarOut && _rail.Visibility == Visibility.Visible && _sidebarBacking.Visibility == Visibility.Collapsed
                 && Grid.GetColumnSpan(_work) == 1 && Near(LeftOf(_work), RailWidth + _panel.ActualWidth));
+            pane.FocusInput();
+            await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
+            SetSidebarAutoHide(SidebarAutoHideMode.All);
+            autoHideChecks["all-stays-out"] = await EventuallyAsync(PanelOver)
+                && SavedPreferences(() => new AppPreferences()) is { SidebarAutoHideMode: SidebarAutoHideMode.All, SidebarAutoHide: true };
+            TendSidebar(PanelPoint());
+            autoHideChecks["all-pointer-keeps"] = PanelOver();
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-leaving-hides"] = await EventuallyAsync(PanelAway);
+            TendSidebar(EdgePoint());
+            autoHideChecks["all-edge-reveals"] = await EventuallyAsync(PanelOver);
+            TendSidebar(PanelPoint());
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-away-again"] = await EventuallyAsync(PanelAway);
+            await HandleShortcutAsync("toggle-panel");
+            var keyBrought = await EventuallyAsync(PanelOver);
+            TendSidebar(AwayPoint());
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-key-brings-back"] = keyBrought && PanelOver();
+            await HandleShortcutAsync("toggle-panel");
+            autoHideChecks["all-key-shuts"] = await EventuallyAsync(() => !_panelOpen && !_sidebarOut && _rail.Visibility == Visibility.Collapsed && _panel.Visibility == Visibility.Collapsed && Grid.GetColumnSpan(_work) == 3);
+            // The pointer over the terminal throughout: seen there while the search box has the keyboard, and only once it is back in the terminal.
+            foreach (var looked in new[] { true, false })
+            {
+                await HandleShortcutAsync("search");
+                var keySearchOut = await EventuallyAsync(() => PanelOver() && FocusInSidebar(_root.XamlRoot!));
+                if (looked) { TendSidebar(AwayPoint()); keySearchOut = keySearchOut && PanelOver(); }
+                pane.FocusInput();
+                await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
+                TendSidebar(AwayPoint());
+                autoHideChecks[looked ? "all-key-search-leaves" : "all-key-search-leaves-unseen"] = keySearchOut && await EventuallyAsync(PanelAway);
+            }
+            await HandleShortcutAsync("search");
+            var searchOut = await EventuallyAsync(() => PanelOver() && FocusInSidebar(_root.XamlRoot!));
+            // The pointer visiting ends the hold a key gave it; the search box with the keyboard still keeps the panel.
+            TendSidebar(PanelPoint());
+            TendSidebar(AwayPoint());
+            var typingKept = PanelOver();
+            pane.FocusInput();
+            await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-typing-keeps"] = searchOut && typingKept && await EventuallyAsync(PanelAway);
+            SetFullScreen(true);
+            var fullWithAll = await EventuallyAsync(() => _fullScreen && AppWindow.Presenter.Kind == Microsoft.UI.Windowing.AppWindowPresenterKind.FullScreen && PanelAway());
+            SetFullScreen(false);
+            autoHideChecks["all-after-full-screen"] = fullWithAll
+                && await EventuallyAsync(() => !_fullScreen && AppWindow.Size.Width == sizeBeforeFull.Width && AppWindow.Size.Height == sizeBeforeFull.Height && PanelAway());
+            autoHideChecks["all-edges"] = await EdgesAnswerAsync();
+            // The tour's first stop is the rail's New session button, which is away: it comes out for it and stays, and goes after.
+            await StartTourAsync();
+            var tourTarget = TourTargetBounds();
+            TendSidebar(AwayPoint());
+            var tourOut = TourStep == 0 && PanelOver() && tourTarget is { Width: > 0 } framed && framed.X < RailWidth;
+            await TourNextAsync();
+            EndTour();
+            await WaitForAsync(() => Task.FromResult(terminal.HasFocus));
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-tour"] = tourOut && await EventuallyAsync(PanelAway);
+            // The sidebar on the right: the strip keeps clear of all the caption buttons and the panel's header of none; then the tabs at the bottom too.
+            TendSidebar(EdgePoint());
+            var outForRight = await EventuallyAsync(PanelOver);
+            SetSidebarSide(SidebarSide.Right);
+            autoHideChecks["all-right-stays-out"] = outForRight && await EventuallyAsync(() => PanelOver() && Near(_captionSpacer.Width, captionWidth) && _panelHeader.Padding == new Thickness(6, 0, 8, 0));
+            TendSidebar(PanelPoint());
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-right-edges"] = await EdgesAnswerAsync();
+            SetTabBarSide(TabBarSide.Bottom);
+            await EventuallyAsync(() => TopOf(_stripBackdrop) > _work.ActualHeight / 2 && Near(_stripBackdrop.ActualHeight, BottomStripHeight));
+            autoHideChecks["all-bottom-edges"] = await EdgesAnswerAsync();
+            // A notice lifts the strip at the bottom: the panel that is out gives way to it, and the edges answer where the strip is now.
+            var noticeBefore = LastNotice;
+            var stripRested = TopOf(_stripBackdrop);
+            TendSidebar(EdgePoint());
+            var outForNotice = await EventuallyAsync(PanelOver);
+            Notify(InfoBarSeverity.Informational, "Autohide sidebar", "The strip above this notice brings nothing out.");
+            autoHideChecks["all-notice-lifts"] = outForNotice && await EventuallyAsync(() => TopOf(_stripBackdrop) < stripRested - 20 && PanelOver());
+            TendSidebar(PanelPoint());
+            TendSidebar(AwayPoint());
+            autoHideChecks["all-notice-edges"] = await EdgesAnswerAsync();
+            _notice.IsOpen = false; LastNotice = noticeBefore;
+            autoHideChecks["all-notice-gone"] = await EventuallyAsync(() => Near(TopOf(_stripBackdrop), stripRested)) && await EdgesAnswerAsync();
+            SetTabBarSide(TabBarSide.Top);
+            SetSidebarSide(SidebarSide.Left);
+            await EventuallyAsync(() => Near(TopOf(_stripBackdrop), 0) && Near(_stripBackdrop.ActualHeight, StripHeight) && Near(_captionSpacer.Width, captionWidth));
+            TendSidebar(EdgePoint());
+            var outForRail = await EventuallyAsync(PanelOver);
+            SetSidebarAutoHide(SidebarAutoHideMode.Rail);
+            autoHideChecks["all-to-rail-docks"] = outForRail && await EventuallyAsync(Docked);
+            SetSidebarAutoHide(SidebarAutoHideMode.All);
+            TendSidebar(PanelPoint());
+            TendSidebar(AwayPoint());
+            var awayForOff = await EventuallyAsync(PanelAway);
+            SetSidebarAutoHide(SidebarAutoHideMode.Off);
+            autoHideChecks["all-to-off-docks"] = awayForOff && await EventuallyAsync(Docked);
+            SetSidebarAutoHide(SidebarAutoHideMode.Rail);
             await SetPanelOpen(false);
             var awayAgain = await EventuallyAsync(() => !_sidebarOut && _rail.Visibility == Visibility.Collapsed);
-            SetSidebarAutoHide(false);
+            SetSidebarAutoHide(SidebarAutoHideMode.Off);
             autoHideChecks["off-docks"] = awayAgain && await EventuallyAsync(() => _sidebarOut && _rail.Visibility == Visibility.Visible && Grid.GetColumnSpan(_work) == 1 && Near(LeftOf(_work), RailWidth))
-                && !SavedPreferences(() => new AppPreferences()).SidebarAutoHide;
+                && SavedPreferences(() => new AppPreferences()) is { SidebarAutoHideMode: SidebarAutoHideMode.Off, SidebarAutoHide: false };
             await SetPanelOpen(panelWasOpen);
             if (autoHideChecks.Values.Any(passed => !passed))
                 throw new InvalidOperationException($"Autohide sidebar was wrong at: {string.Join(", ", autoHideChecks.Where(check => !check.Value).Select(check => check.Key))}; sidebar out {_sidebarOut}, rail {_rail.Visibility}, work at {LeftOf(_work)} spanning {Grid.GetColumnSpan(_work)}.");
@@ -3990,15 +5036,23 @@ internal sealed partial class MainWindow
             File.WriteAllText(Path.Combine(themesFolder, "broken.json"), "{ \"id\": \"broken\"");
             ReloadThemes(notify: false);
             ApplyTheme("ocean-dark");
-            var userThemeApplied = _themeItems.ContainsKey("ocean-dark") && !_themeItems.ContainsKey("broken") && _preferences.Theme == "ocean-dark" && _theme.Definition.Id == "ocean-dark"
+            var userThemeApplied = _themes.Ids.Contains("ocean-dark") && !_themes.Ids.Contains("broken") && _preferences.Theme == "ocean-dark" && _theme.Definition.Id == "ocean-dark"
                 && _theme.Base.Color == Theme.Parse("101820") && _theme.Accent.Color == Theme.Parse("4CC2FF") && _theme.Definition.Family == "Ocean dark"
                 && ThemeCatalog.Problems.Count == 1 && ThemeCatalog.Problems[0].File == "broken.json"
                 && _themeProblems.Visibility == Visibility.Visible && _themeProblems.Text.StartsWith("broken.json: ", StringComparison.Ordinal)
                 && SavedPreferences(() => new AppPreferences()).Theme == "ocean-dark";
+            // A slip in its file, then the file put right: another theme shows meanwhile, and the choice stays.
+            var ocean = File.ReadAllText(Path.Combine(themesFolder, "ocean.json"));
+            File.WriteAllText(Path.Combine(themesFolder, "ocean.json"), ocean[..^3]);
+            ReloadThemes(notify: false);
+            userThemeApplied &= _theme.Definition.Id == ThemeCatalog.Default.Id && _preferences.Theme == "ocean-dark" && SavedPreferences(() => new AppPreferences()).Theme == "ocean-dark";
+            File.WriteAllText(Path.Combine(themesFolder, "ocean.json"), ocean);
+            ReloadThemes(notify: false);
+            userThemeApplied &= _theme.Definition.Id == "ocean-dark" && _preferences.Theme == "ocean-dark";
             File.Delete(Path.Combine(themesFolder, "ocean.json"));
             File.Delete(Path.Combine(themesFolder, "broken.json"));
             ReloadThemes(notify: false);
-            var userThemeGone = ThemeCatalog.All.Count == ThemeCatalog.BuiltIn.Count && !_themeItems.ContainsKey("ocean-dark") && _theme.Definition.Id == ThemeCatalog.Default.Id
+            var userThemeGone = ThemeCatalog.All.Count == ThemeCatalog.BuiltIn.Count && !_themes.Ids.Contains("ocean-dark") && _theme.Definition.Id == ThemeCatalog.Default.Id
                 && _preferences.Theme == ThemeCatalog.Default.Id && _themeProblems.Visibility == Visibility.Collapsed;
             var userThemes = userThemeApplied && userThemeGone;
             if (!userThemes) throw new InvalidOperationException($"A theme file was not listed, applied and reported, or did not go when its file went: applied={userThemeApplied} gone={userThemeGone} theme={_theme.Definition.Id} problems={ThemeCatalog.Problems.Count}.");
@@ -4011,7 +5065,7 @@ internal sealed partial class MainWindow
                 ApplyTheme(theme.Id);
                 var appearance = await terminal.ReadAppearanceAsync();
                 var applied = _root.RequestedTheme == (theme.Light ? ElementTheme.Light : ElementTheme.Dark) && _preferences.Theme == theme.Id && pane.IsRunning
-                    && _themePicker.SelectedItem is ComboBoxItem { Tag: string pickedTheme } && pickedTheme == theme.Id;
+                    && _themes.SelectedId == theme.Id;
                 var fixedPalette = appearance.Background == FixedTerminalBackground && appearance.Foreground == "#" + ThemeCatalog.Terminal.Foreground.ToLowerInvariant()
                     && terminal.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color: var canvas } && canvas == Theme.Parse(ThemeCatalog.Terminal.Background);
                 // The mark follows the theme too: the rail's draws the set for the rail's tone (the white >_ on a dark rail, SIC
@@ -4052,7 +5106,7 @@ internal sealed partial class MainWindow
                 // No band of the base color under the tabs, and the active tab filled exactly like the pane header it meets.
                 var joined = FindNamed<Grid>(_tabs, "TabContainerGrid") is { ActualHeight: > 0 } strip && Math.Abs(_stripBackdrop.Height - strip.ActualHeight) < 0.5
                     && SelectedHost is { } active && active.Panes.All(item => ReferenceEquals(item.HeaderFill, active.Paint.Selected))
-                    && (Theme.Contrast(_theme.SelectedTab.Color, _theme.StripSurface) >= Theme.ActiveTabLift - 0.01 || theme.Light);
+                    && (Theme.Contrast(_theme.SelectedTab.Color, _theme.StripSurface) >= PanelColors.SelectedTabLift - 0.01 || theme.Light);
                 if (!joined) _options.Trace("active-tab-seam " + theme.Id + " backdrop=" + _stripBackdrop.Height);
                 activeTabJoinsPane &= joined;
                 // The selected tab (pink) carries its color, the inactive blue tab only its stripe, the plain tab none.
@@ -4235,91 +5289,16 @@ internal sealed partial class MainWindow
             var image = Path.Combine(data, "terminal.png");
             await terminal.CaptureAsync(image);
             var shellImage = await CaptureShellAsync(Path.Combine(data, "shell-native.png"), terminal);
-
-            // Hermes's pet as an image (docs/decisions/pet-images.md), last on this pane because it clears the screen. The fixture's
-            // PET verb writes a kitty transmission and its 4×2 placeholder grid through the real pseudoconsole; the packaged console
-            // host passes the APC through, the splitter takes it out, and the page draws the image over the cells. Windows' own host
-            // drops the APC, so under the fallback this fails (petConsoleHost records which ran). The capture must show the image's
-            // colour inside the box and the background just outside it; then a clear hides the overlay, the delete Hermes sends when
-            // its pet goes away forgets the image, and with Pet images off the same output leaves no image and still renders.
-            async Task<JsonElement> PetWhen(Func<JsonElement, bool> condition)
-            {
-                var check = await terminal.ReadPetImagesAsync();
-                for (var waited = 0; waited < 8000 && !condition(check); waited += 75)
-                {
-                    await Task.Delay(75);
-                    check = await terminal.ReadPetImagesAsync();
-                }
-                return check;
-            }
-            static bool Holds(JsonElement check) => check.GetProperty("ids").EnumerateArray().Any(id => id.GetUInt32() == SmokePetId);
-            static bool Hidden(JsonElement check) => check.GetProperty("canvas").GetProperty("hidden").GetBoolean();
-            var petConsoleHost = terminal.PseudoconsoleHost;
-            var petNonce = Guid.NewGuid().ToString("N")[..12];
-            await terminal.SendFromRendererAsync("PET:" + petNonce + "\r");
-            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PETEND:" + petNonce));
-            var petShown = await PetWhen(check => Holds(check) && check.GetProperty("placementsDrawn").GetInt32() == 1 && check.GetProperty("runsDrawn").GetInt32() == 2 && !Hidden(check));
-            var petRuns = petShown.GetProperty("runs").EnumerateArray().Where(run => run.GetProperty("id").GetUInt32() == SmokePetId)
-                .Select(run => (X: run.GetProperty("x").GetDouble(), Y: run.GetProperty("y").GetDouble(), Width: run.GetProperty("width").GetDouble(), Height: run.GetProperty("height").GetDouble())).ToArray();
-            if (!Holds(petShown) || petRuns.Length != 2)
-                throw new InvalidOperationException($"The fixture's pet image was not drawn over its two rows of placeholder cells (console host {petConsoleHost}; Windows' own drops the image): {petShown}");
-            // The box in CSS pixels, and the colours a capture shows inside it (the middle of each row) and 3 px outside each edge.
-            var (petLeft, petTop) = (petRuns.Min(run => run.X), petRuns.Min(run => run.Y));
-            var (petRight, petBottom) = (petRuns.Max(run => run.X + run.Width), petRuns.Max(run => run.Y + run.Height));
-            var (petMiddleX, petMiddleY, petRow) = ((petLeft + petRight) / 2, (petTop + petBottom) / 2, petRuns[0].Height);
-            var petImage = Path.Combine(data, "pet-image.png");
-            await terminal.CaptureAsync(petImage);
-            var petPixels = await ReadPixelsAsync(petImage);
-            var petScale = petPixels.Width / petShown.GetProperty("viewport").GetProperty("width").GetDouble();
-            var petInside = new[] { ColorAt(petPixels, petScale, petMiddleX, petTop + petRow / 2), ColorAt(petPixels, petScale, petMiddleX, petTop + petRow * 1.5) };
-            var petOutside = new[]
-            {
-                ColorAt(petPixels, petScale, petLeft - 3, petMiddleY), ColorAt(petPixels, petScale, petRight + 3, petMiddleY),
-                ColorAt(petPixels, petScale, petMiddleX, petTop - 3), ColorAt(petPixels, petScale, petMiddleX, petBottom + 3)
-            };
-            var petImageDrawn = petConsoleHost == ConsoleHost.Packaged && petInside.All(color => ColorsNear(color, SmokePetColor))
-                && petOutside.All(color => ColorsNear(color, FixedTerminalBackground));
-            if (!petImageDrawn) throw new InvalidOperationException($"The pet image was not drawn in its box alone: inside [{string.Join(", ", petInside)}] (expected {SmokePetColor}), outside [{string.Join(", ", petOutside)}] (expected {FixedTerminalBackground}), box {petLeft:0.#},{petTop:0.#}–{petRight:0.#},{petBottom:0.#} at {petScale:0.##}, host {petConsoleHost}.");
-            // Cleared, as an agent clears its screen: the placeholders are gone, so the overlay is hidden though the image is still held.
-            await terminal.SendFromRendererAsync("CLS\r");
-            var petAfterClear = await PetWhen(check => Hidden(check) && check.GetProperty("placeholderRows").GetInt32() == 0);
-            var petImageCleared = Hidden(petAfterClear) && petAfterClear.GetProperty("placeholderRows").GetInt32() == 0 && Holds(petAfterClear);
-            if (!petImageCleared) throw new InvalidOperationException("Clearing the screen and scrollback did not hide the pet image: " + petAfterClear);
-            // The delete Hermes writes when its pet goes away (a=d,d=i), through the splitter's kitty-delete.
-            await terminal.SendFromRendererAsync("PETDEL\r");
-            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PETDEL:DONE"));
-            var petAfterDelete = await PetWhen(check => !Holds(check));
-            var petImageDeleted = !Holds(petAfterDelete) && petAfterDelete.GetProperty("frames").GetInt32() == 0;
-            if (!petImageDeleted) throw new InvalidOperationException("The kitty delete did not remove the pet image: " + petAfterDelete);
-            // Settings → Pet images off, through the Settings code path, on the running pane: the output goes through untouched,
-            // xterm swallows the APC unread (none of it on screen), the cells show what xterm draws for them, and the page holds and
-            // draws nothing. Left off for the restore stage and for the pane started next.
-            await ApplyTerminalOptionsAsync(preferences => preferences.PetImages = false);
-            var petOffNonce = Guid.NewGuid().ToString("N")[..12];
-            await terminal.SendFromRendererAsync("PET:" + petOffNonce + "\r");
-            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PETEND:" + petOffNonce));
-            await Task.Delay(300);
-            var petOff = await terminal.ReadPetImagesAsync();
-            var petOffScreen = await terminal.ReadScreenAsync();
-            var petOffImage = Path.Combine(data, "pet-images-off.png");
-            await terminal.CaptureAsync(petOffImage);
-            var petOffRow = await terminal.RowOfAsync("PETBOX:" + petOffNonce);
-            var petOffPixels = await ReadPixelsAsync(petOffImage);
-            var petOffCell = (Width: petOff.GetProperty("cell").GetProperty("width").GetDouble(), Height: petOff.GetProperty("cell").GetProperty("height").GetDouble());
-            var petOffScreenAt = (Left: petOff.GetProperty("screen").GetProperty("left").GetDouble(), Top: petOff.GetProperty("screen").GetProperty("top").GetDouble());
-            var petOffScale = petOffPixels.Width / petOff.GetProperty("viewport").GetProperty("width").GetDouble();
-            // Where the image would be: the middle of the grid's first row (two columns in, two rows under the PETBOX line); only
-            // checked not to be the image's colour, since what xterm draws for a placeholder depends on its fonts.
-            var petOffInside = ColorAt(petOffPixels, petOffScale, petOffScreenAt.Left + petOffCell.Width * 4, petOffScreenAt.Top + petOffCell.Height * (petOffRow + 2.5));
-            var petImagesOff = !petOff.GetProperty("enabled").GetBoolean() && petOff.GetProperty("ids").GetArrayLength() == 0 && petOff.GetProperty("frames").GetInt32() == 0
-                && Hidden(petOff) && petOff.GetProperty("placeholderRows").GetInt32() == 0 && petOffRow >= 0
-                && petOffScreen.Contains("PETBOX:" + petOffNonce) && petOffScreen.Contains("\U0010EEEE", StringComparison.Ordinal)
-                && !petOffScreen.Contains("_Ga=", StringComparison.Ordinal) && !petOffScreen.Contains(SmokePetPngTail[..12], StringComparison.Ordinal)
-                && !ColorsNear(petOffInside, SmokePetColor) && !SavedPreferences(() => new AppPreferences()).PetImages;
-            if (!petImagesOff) throw new InvalidOperationException($"With Pet images off the fixture's pet left an image, or its output did not render as text with the APC swallowed: row {petOffRow}, box colour {petOffInside}, {petOff}");
             await terminal.SendFromRendererAsync("EXIT\r");
             await terminal.StopAsync();
-            ApplyTheme("fluent-light");
+            // A light theme of the user's own with Match Windows on, which the next process is to come up in: its family has no dark
+            // one, so it is the same in either mode of Windows'.
+            Directory.CreateDirectory(ThemesFolder);
+            File.WriteAllText(Path.Combine(ThemesFolder, SmokeOwnTheme + ThemeFiles.Extension), ThemeFiles.Write(ThemeCatalog.Find("fluent-light") with { Id = SmokeOwnTheme, Name = "Own Light", Family = "Own" }));
+            ReloadThemes(notify: false, apply: SmokeOwnTheme);
+            SetMatchWindows(true);
+            if (_theme.Definition.Id != SmokeOwnTheme || SavedPreferences(() => new AppPreferences()) is not { Theme: SmokeOwnTheme, MatchWindows: true })
+                throw new InvalidOperationException("A light theme of the user's own did not stay with Match Windows on: " + _theme.Definition.Id + ".");
             await SetPanelOpen(false);
             var lightDescriptor = new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · light startup", data, "");
             var lightPane = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), lightDescriptor.Title, [lightDescriptor])).Panes[0];
@@ -4327,10 +5306,6 @@ internal sealed partial class MainWindow
             var lightStarted = await lightPane.Terminal!.ReadAppearanceAsync();
             var lightStartupApplied = lightStarted.Background == FixedTerminalBackground && lightPane.IsRunning && (await lightPane.Terminal.ReadOptionsAsync()).CursorStyle == "block";
             if (!lightStartupApplied) throw new InvalidOperationException("A new terminal started under the light theme did not start with the fixed palette and the saved options.");
-            // Started with Pet images off (left so above): the page was told before the first output and draws nothing.
-            var lightPet = await lightPane.Terminal.ReadPetImagesAsync();
-            var petImagesOffAtStart = !lightPet.GetProperty("enabled").GetBoolean() && lightPet.GetProperty("frames").GetInt32() == 0;
-            if (!petImagesOffAtStart) throw new InvalidOperationException("A terminal started with Pet images off did not start with its image overlay off: " + lightPet);
             var gracefulExit = await lightPane.TryExitAsync(TimeSpan.FromSeconds(8)) && !lightPane.IsRunning;
             if (!gracefulExit) throw new InvalidOperationException("Sending the shell its exit command did not end the process within the budget.");
 
@@ -4483,12 +5458,19 @@ internal sealed partial class MainWindow
             await WaitForAsync(() => Task.FromResult((openPane = AllPanes.FirstOrDefault(pane => pane.Descriptor.AgentId == "shell" && pane.Descriptor.WorkingDirectory == openFolder)) is { IsRunning: true }));
             var openAgentStarted = openAgentExit == 0 && openPane is { IsRunning: true } && _dialogsOpen == 0 && ReferenceEquals(_activePane, openPane);
             if (!openAgentStarted) throw new InvalidOperationException($"A second SicTerm.exe --open --agent shell did not start a PowerShell pane in its folder: exit={openAgentExit} running={openPane?.IsRunning} active={ReferenceEquals(_activePane, openPane)}.");
+            if (await WrongStartsAsync(openFolder) is { } wrongStart) throw new InvalidOperationException("Start in a folder that answers late: " + wrongStart + ".");
+            if (await WrongSecondDialogAsync(openFolder) is { } secondDialog) throw new InvalidOperationException("A New session dialog opened while the last one's session started: " + secondDialog + ".");
             var openMissingFolder = Path.Combine(data, "open-in-sic-missing");
             var openMissingExit = await OpenFromSecondProcessAsync("--open", openMissingFolder);
             var openMissingNoticed = await EventuallyAsync(() => LastNotice is { Title: OpenTitle, Brief: false, Severity: InfoBarSeverity.Warning } notice && notice.Message.Contains(openMissingFolder, StringComparison.Ordinal));
             var openMissingRefused = openMissingExit == 0 && openMissingNoticed && _dialogsOpen == 0 && _newSessionDialog is null;
             if (!openMissingRefused) throw new InvalidOperationException($"A second SicTerm.exe --open with a missing folder did not leave a held notice naming it: exit={openMissingExit} notice='{LastNotice?.Message}' dialogs={_dialogsOpen}.");
             if (ReferenceEquals(_activePane, openPane) && HostOf(openPane!) is { } openHost) await CloseTabAsync(openHost.Item);
+
+            // SicTeams end to end, in a section of its own (MainWindow.Smoke.Teams.cs): fixture panes made a team, no agent and no
+            // model, driven over this window's control pipe by the published sic.exe. Everything it opens is closed again, and the
+            // settings it changes are put back, before the checks below.
+            var teams = await RunTeamSmokeAsync(data);
 
             // Windows 11's own menu: the command DLL and the signed identity package were published beside the exe, and the DLL,
             // loaded here as Explorer would load it and pointed at a scratch menu key, lists the menu SIC lays out: Open in SicTerm
@@ -4521,9 +5503,9 @@ internal sealed partial class MainWindow
             try
             {
                 var menuItems = ExplorerMenuRegistration.Items(Environment.ProcessPath!, _preferences.Agents, IconSourceFor, LibraryIconFor);
-                // An agent whose tile is its own icon from something other than an exe (Hermes's icon.ico, the Codex app's logo) is
+                // An agent whose tile is its own icon from something other than an exe (the Codex app's logo) is
                 // named from SIC's icon library, which the shell reads at every size the menu asks for.
-                var libraryAgents = menuItems.Take(4).Where(item => IconSourceFor(item.Id) is { } found && !found.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
+                var libraryAgents = menuItems.Take(_preferences.Agents.Count).Where(item => IconSourceFor(item.Id) is { } found && !found.Path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
                 var menuLibrary = libraryAgents.All(item => LibraryIconFor(item.Id) is { } icon && item.IconPath == icon
                     && AgentIconCache.MenuFrames.All(size => ExeIcons.ReadReference(icon, size) is { } pixels && pixels.Length == size * size * 4));
                 if (!menuLibrary) throw new InvalidOperationException("An agent's own icon from outside an exe is not in the menu's icon library: "
@@ -4572,18 +5554,21 @@ internal sealed partial class MainWindow
             _options.WriteReport(new
             {
                 success = true, terminalReady = true, inputEchoed = true, resized = true,
-                welcomeSkipped, welcomeOpened, welcomeCard, welcomeImage, setupNotice, setupImage, setupPopupImage, folderWizard, wizardImage, tourStops, tourDropMark, tourLimits, tourEnded, tourImage,
+                welcomeSkipped, welcomeOpened, welcomeCard, welcomeImage, welcomePlaying, welcomeEarlySkip, welcomeReplayed, welcomePaused, welcomeSpeed,
+                welcomeChapter, welcomeSeek, welcomeSilentSeek, welcomeChime, welcomeReturned, welcomeNoErrors, welcomeClosed,
+                setupNotice, setupImage, setupPopupImage, folderWizard, wizardImage, tourStops, tourDropMark, tourLimits, tourTeams, tourLast, tourEnded, tourImage,
                 workspaceShell, brandMark, historySearch, previewShown, renamedSearch, placeholderRestored, reopenedNamed, closeToTray, minimizeToTray, closeAndMinimize,
                 inlineRename, f2Rename, f2FromTerminal, tabColored, reopenedColored, tabStripLegible, activeTabJoinsPane, harnessNameDropped, panePathFits,
-                sessionsGrouped, sectionsRuled, pinMarkDrawn, sessionsByFolder, newSessionFoldersListed, workspaceFolders, suggestedWorkspaces, usageLimits, statusLineKept, statusLineMs, limitsImage, contextWindow, folderEmoji, folderColors, sounds, folderExplorer, folderRowsPresented, foldersRelisted, workspaceFromFolder, updatesSection, appIconShipped, themeKeptScroll, userThemes, motionSetting, terminalOptionsApplied, cursorDrawn, copyOnSelect, terminalPaletteFixed,
+                sessionsGrouped, sectionsRuled, pinMarkDrawn, sessionsByFolder, newSessionFoldersListed, workspaceFolders, suggestedWorkspaces, usageLimits, statusLineKept, statusLineMs, limitsImage, contextWindow, removedSessions, folderEmoji, folderColors, sounds, folderExplorer, folderRowsPresented, foldersRelisted, workspaceFromFolder, updatesSection, appIconShipped, themeKeptScroll, userThemes, motionSetting, terminalOptionsApplied, cursorDrawn, copyOnSelect, terminalPaletteFixed,
                 sidebarRight, captionWidth, closeButtonHit = (long)closeButtonHit, rightImage, rightLightImage, rightShutImage,
-                tabBarBottom, tabsBottomImage, tabsBottomWindowImage, tabsBottomNoticeImage, tabsBottomLightImage, tabsBottomSplitImage, tabsBottomRightImage, fullScreen, fullScreenImage, fullScreenWindowImage, readyChime, chimesRung = ChimesRung, fontWidths,
-                findMatched, dropPastesQuotedPath, pasteFilteredAndTrimmed, multiLinePasteAsked, pasteThroughHost, splitCreated, splitRefused, splitTiled, splitSaved, paneFocusMoved, paneRenamed, paneBorder, paneBorderImages, paneBorderPreview, tabDuplicated, tabMoved, workspacesGrouped, paneDragged, movedOut, crossMoved, tabsConsolidated, resumeJoined, failedStartRecovered, backgroundStartHeadless, resumeAll, resumeAllButton, noticeToasted, f5ResumesAll, keyboardHelp, resumeAllOnLaunch, hiddenWindowStart, dragRegions, dragSettledMs, dragAreas = DragAreaText(_dragRects), presenceHeuristic, presenceTitle, presenceWorkingAfterMs = workingAfter, presenceQuietForMs = quietFor, activeTabColored, panelCollapsed, panelExpanded, panelSlid, panelResized, workspacesPanel,
+                tabBarBottom, tabsBottomImage, tabsBottomWindowImage, tabsBottomNoticeImage, tabsBottomLightImage, tabsBottomSplitImage, tabsBottomRightImage, lightTerminals = true, fullScreen, fullScreenImage, fullScreenWindowImage, readyChime, chimesRung = ChimesRung, fontWidths,
+                findMatched, dropPastesQuotedPath, pasteFilteredAndTrimmed, multiLinePasteAsked, pasteThroughHost, splitCreated, splitRefused, splitTiled, splitSaved, paneFocusMoved, paneRenamed, paneBorder, paneBorderImages, paneBorderPreview, tabDuplicated, tabMoved, workspacesGrouped, paneDragged, movedOut, crossMoved, tabsConsolidated, resumeJoined, failedStartRecovered, backgroundStartHeadless, resumeAll, resumeAllButton, noticeToasted, f5ResumesAll, keyboardHelp, resumeAllOnLaunch, hiddenWindowStart, dragRegions, dragSettledMs, dragAreas = DragAreaText(_dragRects), presenceHeuristic, presenceTitle, liveTitle, teamSpine, presenceWorkingAfterMs = workingAfter, presenceQuietForMs = quietFor, activeTabColored, panelCollapsed, panelExpanded, panelSlid, panelResized, workspacesPanel,
                 themesApplied, railAccentReadable, lightThemeApplied, darkThemeApplied, lightStartupApplied, gracefulExit, alwaysExitCleanly, quitDialog, windowPlacementTracked,
+                teamPipeAndMcp = teams.PipeAndMcp, teamPolicyRefusals = teams.PolicyRefusals, teamQuotaEndToEnd = teams.QuotaEndToEnd, teamLifecycleAndWorktree = teams.LifecycleAndWorktree,
+                teamAgyFollowerIsolation = teams.AgyFollowerIsolation, teamGrokLeadershipRefused = teams.GrokLeadershipRefused, teamGrokFollowerIsolation = teams.GrokFollowerIsolation, teamGrokFollowerTurn = teams.GrokFollowerTurn, teamHostAutoWake = teams.HostAutoWake, teamRecordKept = teams.RecordKept, teamSmokeMs = teams.Milliseconds, grokLaunch, grokExit,
                 openFolderReceived, openAgentStarted, openMissingRefused, identitySkipped, explorerCommandBuilt, explorerPackageSigned, explorerMenuOwned, explorerCommandEnumerated, panelKeptByResumeAll,
                 consoleHost, consoleHostVersion = ConsoleHost.PackagedVersion, windowsPtyBuild = windowsPty.BuildNumber, zeroWidth, cursorRowsAgree, queryAnswersHidden,
-                petImageDrawn, petImageCleared, petImageDeleted, petImagesOff, petImagesOffAtStart, petConsoleHost, consoleHostCurrent = ConsoleHost.Current,
-                petInside, petOutside, petBox = new { left = petLeft, top = petTop, right = petRight, bottom = petBottom, scale = petScale }, petImage, petOffImage,
+                consoleHostCurrent = ConsoleHost.Current,
                 hostRowAfterGrow = afterGrow.Row, referenceRowDrawn = referenceDrawn, shortRows,
                 rendererLineHeight, originalColumns = original.Columns, resizedColumns = resized.Columns,
                 nativeSizeReply = reply, terminalImage = image, windowTitle = Title,
@@ -4606,9 +5591,467 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
+    /// The two-step Get set up guide (MainWindow.SetupGuide.cs; December 21, 2026). Opened, it is marked seen at once; step 1 lists
+    /// PowerShell 7 and the five agents in order, Installed ✓ for each one found and Install for each one not. Next goes to step 2:
+    /// the four lead agents with their readiness, Enable SicTeams off and its choices hidden; Back returns to step 1. Turned on,
+    /// with Safe Auto, once per conversation and a name, Finish saves them, turns SicTeams on and closes, and Settings → SicTeams
+    /// follows. Skip for now saves nothing, and Finish with Enable left off leaves SicTeams off. Settings search finds the guide
+    /// from SicTeams and About, and nothing in the guide is dimmed, so every agent icon is drawn as it is.
+    /// </summary>
+    private async Task SmokeSetupGuideAsync(string data)
+    {
+        var before = (Allow: _preferences.AllowAgentTeams, Profiles: _preferences.TeamProfiles?.ToList(), Every: _preferences.TeamAskEverySpawn, Name: _preferences.TeamUserName, Seen: _preferences.SetupGuideSeen);
+        static IEnumerable<DependencyObject> Tree(DependencyObject parent)
+        {
+            for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
+            {
+                var child = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChild(parent, index);
+                yield return child;
+                foreach (var inner in Tree(child)) yield return inner;
+            }
+        }
+        static IEnumerable<FrameworkElement> Content(UIElement element) => element switch
+        {
+            Panel panel => panel.Children.OfType<FrameworkElement>().SelectMany(child => Content(child).Prepend(child)),
+            Border { Child: FrameworkElement child } => Content(child).Prepend(child),
+            ScrollViewer { Content: FrameworkElement scrolled } => Content(scrolled).Prepend(scrolled),
+            _ => []
+        };
+        Button? DialogButton(string name) => _setupGuide is { } guide ? Tree(guide).OfType<Button>().FirstOrDefault(button => button.Name == name) : null;
+        // A button of the guide's own, pressed as a click would: its PrimaryButtonClick and SecondaryButtonClick run.
+        async Task<bool> PressAsync(string name)
+        {
+            if (!await EventuallyAsync(() => DialogButton(name) is { IsLoaded: true, Visibility: Visibility.Visible })) return false;
+            new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(DialogButton(name)!).Invoke();
+            return true;
+        }
+        async Task CaptureGuideAsync(string file)
+        {
+            await Task.Delay(300);
+            if (_setupGuide is not { } shown) return;
+            try { await CaptureAsync(shown, Path.Combine(data, file)); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("smoke setup guide capture: " + exception.Message); }
+        }
+        bool TeamsSwitchOn() => _settingsPages[SettingsTabs.Teams].Children.OfType<Grid>().SelectMany(row => row.Children.OfType<ToggleSwitch>()).First(toggle => SettingHeader(toggle) == "Let agents direct other panes").IsOn;
+        string report;
+        bool guideWorks;
+        try
+        {
+            _notice.IsOpen = false; LastNotice = null;
+            if (_preferences.AllowAgentTeams) SetAllowAgentTeams(false);
+            _preferences.SetupGuideSeen = 0;
+            SavePreferences();
+            // Step 1.
+            var opening = ShowSetupGuideAsync();
+            var stepOne = await EventuallyAsync(() => SetupGuideStep == 1 && SetupGuideFacts is { Rows.Count: 6 } && _dialogsOpen == 1)
+                && _setupGuide is { PrimaryButtonText: SetupGuide.NextButton, CloseButtonText: "Close" };
+            var rows = SetupGuideFacts?.Rows ?? [];
+            stepOne = stepOne && rows.Select(row => row.Id).SequenceEqual(["powershell", "agy", "claude", "codex", "grok", "opencode"])
+                && rows.All(row => row.Status == "Installed ✓" ? !row.Buttons.Contains("Install") : row.Buttons.SequenceEqual(["Install"]))
+                && rows.Skip(1).All(row => (row.Status == "Installed ✓") == (_detection.GetValueOrDefault(row.Id)?.Available == true))
+                && _preferences.SetupGuideSeen == SetupGuide.Version && SavedPreferences(() => new AppPreferences()).SetupGuideSeen == SetupGuide.Version;
+            var undimmed = _setupGuide?.Content is UIElement oneContent && Content(oneContent).All(element => element.Opacity == 1);
+            await CaptureGuideAsync("setup-guide-step1-native.png");
+            // Step 2: the four lead agents, Enable off and its choices hidden; Back to step 1 and on again.
+            var stepTwo = await PressAsync("PrimaryButton") && await EventuallyAsync(() => SetupGuideStep == 2)
+                && _setupGuide is { PrimaryButtonText: "Finish", SecondaryButtonText: "Back", CloseButtonText: "Skip for now" };
+            var leads = SetupGuideFacts?.Leads ?? [];
+            stepTwo = stepTwo && SetupGuideFacts is { Enable: false } && leads.Select(lead => lead.Id).SequenceEqual(SetupGuide.LeadAgents)
+                // Detection as the guide reads it: null (Not checked) until it has answered or when it failed, never Not installed then.
+                && leads.Where(lead => lead.Id != "agy").All(lead => lead.Status == SetupGuide.LeadStatus(lead.Id,
+                    !_detectionFailed && _detection.Count > 0 ? _detection.GetValueOrDefault(lead.Id)?.Available == true : null, AgentOn(lead.Id), AgyPluginHere))
+                && _guideModes is { Parent: StackPanel { Visibility: Visibility.Collapsed, Parent: StackPanel step } }
+                && step.Children.OfType<TextBlock>().Any(text => text.Text == SetupGuide.HistoryNote);
+            var back = await PressAsync("SecondaryButton") && await EventuallyAsync(() => SetupGuideStep == 1)
+                && await PressAsync("PrimaryButton") && await EventuallyAsync(() => SetupGuideStep == 2);
+            // Enabled, with its choices: Finish saves them and closes, and SicTeams' page follows.
+            _guideEnable!.IsOn = true;
+            var choicesShown = _guideModes is { Parent: StackPanel { Visibility: Visibility.Visible } } && _guideModes.Children.OfType<RadioButton>().Count() == 3
+                && _setupGuide?.Content is ScrollViewer { MaxHeight: > 0 and < double.PositiveInfinity, VerticalScrollBarVisibility: ScrollBarVisibility.Auto };
+            _guideModes!.Children.OfType<RadioButton>().Single(choice => (string)choice.Tag == Sic.Core.Teams.TeamModes.SafeAuto).IsChecked = true;
+            _guideConsent!.Children.OfType<RadioButton>().Single(choice => (string)choice.Tag == "once").IsChecked = true;
+            _guideName!.Text = "Smoke Lead";
+            undimmed = undimmed && _setupGuide?.Content is UIElement twoContent && Content(twoContent).All(element => element.Opacity == 1);
+            await CaptureGuideAsync("setup-guide-step2-native.png");
+            var finished = await PressAsync("PrimaryButton") && await EventuallyAsync(() => _setupGuide is null && _dialogsOpen == 0);
+            // Settings → SicTeams follows by Finish's own refresh, with nothing here to bring it up to date.
+            var applied = await opening.WaitAsync(TimeSpan.FromSeconds(10)) == SetupGuideResult.Finished;
+            var saved = SavedPreferences(() => new AppPreferences());
+            applied = applied && finished && _preferences.AllowAgentTeams && saved.AllowAgentTeams && Sic.Core.Teams.TeamModes.Of(Profiles, ToolOfAgent) == Sic.Core.Teams.TeamModes.SafeAuto
+                && !saved.TeamAskEverySpawn && saved.TeamUserName == "Smoke Lead" && TeamsSwitchOn();
+            // Opened again at step 2 and skipped with Enable turned on: nothing is saved.
+            SetAllowAgentTeams(false);
+            var skipping = ShowSetupGuideAsync(step: 2);
+            var skipped = await EventuallyAsync(() => SetupGuideStep == 2);
+            _guideEnable!.IsOn = true;
+            skipped = skipped && await PressAsync("CloseButton") && await EventuallyAsync(() => _setupGuide is null && _dialogsOpen == 0);
+            skipped = skipped && await skipping.WaitAsync(TimeSpan.FromSeconds(10)) == SetupGuideResult.Skipped;
+            skipped = skipped && !_preferences.AllowAgentTeams && !SavedPreferences(() => new AppPreferences()).AllowAgentTeams;
+            // Finish with Enable left off leaves SicTeams off.
+            var finishing = ShowSetupGuideAsync(step: 2);
+            var offKept = await EventuallyAsync(() => SetupGuideStep == 2) && SetupGuideFacts is { Enable: false }
+                && await PressAsync("PrimaryButton") && await EventuallyAsync(() => _setupGuide is null && _dialogsOpen == 0);
+            offKept = offKept && await finishing.WaitAsync(TimeSpan.FromSeconds(10)) == SetupGuideResult.Finished;
+            offKept = offKept && !_preferences.AllowAgentTeams && !TeamsSwitchOn();
+            // Install from step 1: the guide gives way to the install popup. Closed without a tab, the guide comes back at step 1;
+            // with a tab, the guide ends as InstallStarted and Add folders is not offered over the tab. Every row offers Install
+            // here (no PowerShell 7, no agent), and the tab is stood in for by the count Install's tab moves on: the smoke types no
+            // install command into a real PowerShell.
+            SetupGapsOverride = SetupGap.Both;
+            var installing = ShowSetupGuideAsync();
+            async Task<bool> PressInstallAsync() =>
+                await EventuallyAsync(() => SetupGuideStep == 1 && _guideRows.FirstOrDefault(row => row.Item.Id == "claude") is { Install.Visibility: Visibility.Visible, Install.IsLoaded: true })
+                && Invoked(_guideRows.First(row => row.Item.Id == "claude").Install)
+                && await EventuallyAsync(() => _setupGuide is null && InstallPopup is { Id: "claude" });
+            static bool Invoked(Button button) { new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke(); return true; }
+            var installBack = await PressInstallAsync();
+            InstallPopup?.Dialog.Hide();
+            installBack = installBack && await EventuallyAsync(() => SetupGuideStep == 1 && InstallPopup is null);
+            var installGaveWay = await PressInstallAsync();
+            _installsStarted++;
+            InstallPopup?.Dialog.Hide();
+            var installResult = await installing.WaitAsync(TimeSpan.FromSeconds(10));
+            installGaveWay = installGaveWay && installResult == SetupGuideResult.InstallStarted && _setupGuide is null && _dialogsOpen == 0
+                && !SetupGuide.OffersFolders(installResult, folders: 0, agentFound: true) && _folderWizard is null;
+            SetupGapsOverride = null;
+            RefreshSetupAdvice();
+            // Found from Settings → SicTeams and Settings → General.
+            var searched = SettingsSearchHits("setup guide").Any(hit => hit.Category == SettingsTabs.Teams && hit.Header == "Open setup guide")
+                && SettingsSearchHits("setup guide").Any(hit => hit.Category == SettingsTabs.General && hit.Header == "Get set up");
+            guideWorks = stepOne && stepTwo && back && choicesShown && applied && skipped && offKept && installBack && installGaveWay && searched && undimmed;
+            report = $"stepOne={stepOne} ({string.Join(", ", rows.Select(row => row.Id + " " + row.Status + " [" + string.Join("/", row.Buttons) + "]"))}) stepTwo={stepTwo} ({string.Join(", ", leads.Select(lead => lead.Id + " " + lead.Status))}) back={back} choices={choicesShown} applied={applied} skipped={skipped} offKept={offKept} installBack={installBack} installGaveWay={installGaveWay} ({installResult}) searched={searched} undimmed={undimmed}";
+        }
+        finally
+        {
+            SetupGapsOverride = null;
+            InstallPopup?.Dialog.Hide();
+            _setupGuide?.Hide();
+            await EventuallyAsync(() => _setupGuide is null && _dialogsOpen == 0);
+            _preferences.TeamProfiles = before.Profiles;
+            _preferences.TeamAskEverySpawn = before.Every;
+            _preferences.TeamUserName = before.Name;
+            _preferences.SetupGuideSeen = before.Seen;
+            SavePreferences();
+            if (_preferences.AllowAgentTeams != before.Allow) SetAllowAgentTeams(before.Allow);
+            _teamModeChanged?.Invoke();
+            _sicTeamsRefresh?.Invoke();
+            _notice.IsOpen = false; LastNotice = null;
+        }
+        if (!guideWorks) throw new InvalidOperationException("The Get set up guide did not step, save and close as laid out: " + report + ".");
+    }
+
+    /// <summary>
     /// Whether a tile shows what the last icon refresh found: the tool's own icon from the cache, at the frame for its size, on
     /// the tile colour its source names if it names one; or the agent's letter on its hue.
     /// </summary>
+    /// <summary>The opacity <paramref name="element"/> is drawn at: its own times every ancestor's, up to the window's content; null when it is not in the window.</summary>
+    private double? EffectiveOpacity(DependencyObject element)
+    {
+        var opacity = 1.0;
+        for (DependencyObject? at = element; at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
+        {
+            if (at is UIElement drawn) opacity *= drawn.Opacity;
+            if (ReferenceEquals(at, _root)) return opacity;
+        }
+        return null;
+    }
+
+    /// <summary>A setting's header in words: the control's own, or the name it keeps once its header is on the (i)'s line (<see cref="WithInfo"/>).</summary>
+    private static string SettingHeader(Control control) =>
+        (control switch { ToggleSwitch toggle => toggle.Header, ComboBox box => box.Header, NumberBox number => number.Header, _ => null }) as string
+        ?? Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(control);
+
+    /// <summary>
+    /// Settings' (i) buttons: each page has those it should, each named for what it is about, small, undimmed and a tab stop; and a
+    /// press opens its whole account, wrapped and selectable. One in a fold, or on a line put away for now (no lead agent found, no
+    /// WSL), is looked at with what hides it shown for that long. Nor does a button of Antigravity's plugin, or Preview rules or
+    /// Copy rules, reach past its card; and what WSL2's Enable installs is said on the page itself.
+    /// </summary>
+    private async Task CheckSettingsInfoAsync()
+    {
+        var wrong = new List<string>();
+        static IEnumerable<FrameworkElement> Within(UIElement element) => element switch
+        {
+            Panel panel => panel.Children.OfType<FrameworkElement>().SelectMany(child => Within(child).Prepend(child)),
+            Border { Child: FrameworkElement child } => Within(child).Prepend(child),
+            _ => []
+        };
+        // Shows what hides an element on its page; the action puts it away again.
+        static Action Reveal(FrameworkElement element, StackPanel page)
+        {
+            var hidden = new List<FrameworkElement>();
+            for (var at = (FrameworkElement?)element; at is not null && !ReferenceEquals(at, page); at = at.Parent as FrameworkElement)
+                if (at.Visibility == Visibility.Collapsed) hidden.Add(at);
+            foreach (var each in hidden) each.Visibility = Visibility.Visible;
+            return () => { foreach (var each in hidden) each.Visibility = Visibility.Collapsed; };
+        }
+        static Windows.Foundation.Rect In(FrameworkElement element, UIElement card) =>
+            element.TransformToVisual(card).TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        static bool Inside(Windows.Foundation.Rect place, Border card) => place.Width > 0 && place.Left >= card.Padding.Left - 1
+            && place.Right <= card.ActualWidth - card.Padding.Right + 1 && place.Top >= 0 && place.Bottom <= card.ActualHeight + 1;
+        // Each (i) by what it is about, with words its account has whatever else it says.
+        var expected = new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)
+        {
+            [SettingsTabs.General] = new()
+            {
+                ["Close and minimize"] = "stay alive in the background",
+                ["Open in SicTerm Explorer Context Menu"] = "folder right-click menu",
+                ["Always exit cleanly"] = "its exit command on close",
+                ["Resume sessions on launch"] = "until you press F5"
+            },
+            [SettingsTabs.Appearance] = new()
+            {
+                ["Interface text size"] = "on top of Windows text scaling",
+                ["Chrome"] = "Solid is opaque",
+                ["Terminal background"] = "its own light theme",
+                ["Terminal opacity"] = "text stays solid",
+                ["Menu Animation"] = "finished session's dot",
+                ["Match Windows"] = "Single-variant themes",
+                ["Theme files & export"] = "Use Export for a starter copy"
+            },
+            [SettingsTabs.Layout] = new()
+            {
+                ["Autohide sidebar"] = "Rail & open panel hides both",
+                ["Tabs"] = "drops the top title bar",
+                ["Auto-name sessions"] = "Manual names always win",
+                ["Interface density"] = "Compact fits sessions on one line",
+                ["Sidebar details"] = "Smart: top two of status",
+                ["Show agent names"] = "Its icon always shows",
+                ["Show subfolder names"] = "always shown in Scratch",
+                ["Hide inactive workspaces"] = "Folders still lists everything",
+                ["Expand selected tab"] = "Widens the active tab",
+                ["Continue recent work"] = "last 3 unopened sessions",
+                ["Highlight color"] = "current Find match",
+                ["Session Indicator Width"] = "active pane in a split tab",
+                ["Zoomed pane size"] = "Ctrl+Shift+Z"
+            },
+            [SettingsTabs.Alerts] = new()
+            {
+                ["Sound"] = "Drop custom WAV files",
+                ["Steady dots"] = "from blinking",
+                ["Notify when a sub-agent waits"] = "Click to jump to that pane"
+            },
+            [SettingsTabs.Teams] = new()
+            {
+                ["Let agents direct other panes"] = "needs Direct switched on",
+                ["Notify when a sub-agent waits"] = "Click to jump to that pane",
+                ["Limits & plan budgets"] = "finished panes don't count",
+                ["Communication style"] = "only SicTerm's protocol rules",
+                ["Before spawning"] = "announces or asks first",
+                ["Opening acknowledgment"] = "one-line confirmation",
+                ["Ask before each sub-agent starts"] = "effort alone doesn't re-prompt", ["Conversation history"] = "sic search and sic show", ["Lead agents"] = "Codex and OpenCode can lead",
+                ["Mode"] = "Adds Auto-edit profiles", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
+                ["Team voice & instructions"] = $"up to {4096:N0} characters", ["Wake leads when teammates finish"] = "off by default"
+            },
+            [SettingsTabs.Agents] = new() { ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
+            [SettingsTabs.Terminal] = new()
+            {
+                ["Extra arguments"] = "Agents start without them",
+                ["Scrollback lines per pane"] = "terminal history each pane keeps",
+                ["Let programs copy without a click or key"] = "asks you to click Copy first",
+                ["Confirm multi-line pastes into PowerShell"] = "runs each line immediately"
+            },
+            [SettingsTabs.About] = new() { ["Console host"] = "Microsoft's packaged console host", ["Local data"] = "never changes them", ["Updates"] = "does not update itself" }
+        };
+        foreach (var tab in SettingsTabs.Choices)
+        {
+            var page = _settingsPages[tab];
+            var infos = Within(page).OfType<Button>().Where(button => button.Tag is InfoHelp).ToList();
+            var subjects = infos.Select(button => ((InfoHelp)button.Tag).Subject).Order(StringComparer.Ordinal).ToList();
+            if (!subjects.SequenceEqual(expected.GetValueOrDefault(tab, []).Keys.Order(StringComparer.Ordinal))) wrong.Add(tab + " has (i) on: " + string.Join(", ", subjects));
+            if (infos.Count == 0) continue;
+            ShowSettingsTab(tab);
+            foreach (var info in infos)
+            {
+                var help = (InfoHelp)info.Tag;
+                var conceal = Reveal(info, page);
+                var flyout = info.Flyout as Flyout;
+                var opened = false;
+                void Opened(object? sender, object args) => opened = true;
+                if (flyout is not null) flyout.Opened += Opened;
+                try
+                {
+                    var laidOut = await EventuallyAsync(() => info.IsLoaded && info.ActualWidth is >= 26 and <= 28 && info.ActualHeight is >= 26 and <= 28);
+                    info.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+                    var face = Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(info) == InfoNamePrefix + help.Subject && ToolTipService.GetToolTip(info) is string { Length: > 0 }
+                        && info.IsTabStop && info.Opacity == 1 && info.Content is FontIcon { FontSize: 14, Opacity: 1 } glyph && ReferenceEquals(glyph.Foreground, _theme.TextSecondary);
+                    if (!laidOut || !face || flyout is null) { wrong.Add($"{help.Subject}: {info.ActualWidth}x{info.ActualHeight} face={face} flyout={flyout is not null}"); continue; }
+                    flyout.Content = null;
+                    new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(info).Invoke();
+                    // Opened, not only asked to; whether it stays open is the window in front's to say.
+                    var filled = await EventuallyAsync(() => opened && flyout.Content is ScrollViewer { Content: StackPanel { Children.Count: > 0 } });
+                    var words = ((flyout.Content as ScrollViewer)?.Content as StackPanel)?.Children.OfType<TextBlock>().ToList() ?? [];
+                    static string Bare(string text) => string.Concat(text.Where(letter => !char.IsWhiteSpace(letter)));
+                    var whole = help.Details();
+                    if (!filled || whole.Length == 0 || Bare(string.Concat(words.Select(text => text.Text))) != Bare(whole)
+                        || !words.All(text => text.IsTextSelectionEnabled && text.TextWrapping == TextWrapping.Wrap && text.ActualWidth <= InfoWidth)
+                        || expected.GetValueOrDefault(tab)?.GetValueOrDefault(help.Subject) is not { } phrase || !words.Any(text => text.Text.Contains(phrase, StringComparison.Ordinal)))
+                        wrong.Add($"{help.Subject}: opened={opened} filled={filled} with {words.Count} paragraphs: {string.Join(" / ", words.Select(text => text.Text))}");
+                }
+                finally
+                {
+                    if (flyout is not null) { flyout.Opened -= Opened; flyout.Hide(); }
+                    conceal();
+                }
+                if (flyout is not null && !await EventuallyAsync(() => !flyout.IsOpen)) wrong.Add(help.Subject + ": stayed open");
+            }
+            if (tab != SettingsTabs.Teams) continue;
+            foreach (var card in Within(page).OfType<Border>().Where(card => card.Tag is List<LeadAgentRow>))
+                foreach (var button in ((List<LeadAgentRow>)card.Tag).SelectMany(row => new[] { row.Install, row.Remove }).OfType<Button>().Where(button => button.ActualWidth > 0 && button.Visibility == Visibility.Visible))
+                {
+                    if (!Inside(In(button, card), card)) wrong.Add($"{button.Content} is at {In(button, card)} in a card {card.ActualWidth}x{card.ActualHeight}");
+                }
+            // Preview rules and Copy rules, in their fold: both inside its card, on one line wherever the two fit one.
+            var rules = new[] { "Preview composed rules", "Copy agent rules" }
+                .Select(name => Within(page).OfType<Button>().SingleOrDefault(button => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(button) == name)).OfType<Button>().ToList();
+            if (rules.Count != 2 || CardOn(page, rules[0]) is not Border voice) { wrong.Add($"{rules.Count} of Preview rules and Copy rules are in a card"); continue; }
+            var fold = Reveal(rules[0], page);
+            try
+            {
+                var placed = await EventuallyAsync(() => rules.All(button => button.IsLoaded && Inside(In(button, voice), voice)));
+                var (preview, copy) = (In(rules[0], voice), In(rules[1], voice));
+                var room = voice.ActualWidth - voice.Padding.Left - voice.Padding.Right - 8;
+                var apart = copy.Left >= preview.Right && Math.Abs(copy.Top - preview.Top) < 1 || copy.Top >= preview.Bottom && preview.Width + 6 + copy.Width > room;
+                if (!placed || !apart) wrong.Add($"Preview rules is at {preview} and Copy rules at {copy} in a card {voice.ActualWidth}x{voice.ActualHeight}");
+            }
+            finally { fold(); }
+        }
+        // Enable installs with no question first, so what it installs, and where, is in view and not only behind the (i).
+        if (!Within(_wslSection!).OfType<TextBlock>().Any(text => text.Text.Contains("installs SicTerm's Linux helper", StringComparison.Ordinal) && text.Text.Contains("home folder", StringComparison.Ordinal)))
+            wrong.Add("WSL2 does not say on the page what Enable installs");
+        // The words that went behind an (i) are still found by search.
+        if (!SettingsSearchHits("compaction").Any(hit => hit.Category == SettingsTabs.Teams)) wrong.Add("compaction is not found by search");
+        ShowSettingsTab(SettingsTabs.Appearance);
+        if (wrong.Count > 0) throw new InvalidOperationException("Settings' (i) buttons were not as expected: " + string.Join("; ", wrong) + ".");
+    }
+
+    /// <summary>
+    /// What paints over <paramref name="icons"/> at a setting a search goes to, looked at while its mark is there: once the page has
+    /// come to rest with them in view and drawn. As the mark appears the page can still be scrolling, and a tile in a fold just opened
+    /// is only then redrawn for its agent's icon, so the icons are read anew each time. The mark fades after a little over a second;
+    /// where nothing rested by then the search is made again, three times in all, and what was seen last stands.
+    /// </summary>
+    private async Task<List<string>> CoversMarkedAsync(string category, string header, FrameworkElement target, Func<IReadOnlyList<FrameworkElement>> icons)
+    {
+        List<(FrameworkElement Icon, Windows.Foundation.Rect Place)> Places() => [.. icons().Select(icon =>
+            (icon, icon.TransformToVisual(_settingsScroll).TransformBounds(new Windows.Foundation.Rect(0, 0, icon.ActualWidth, icon.ActualHeight))))];
+        List<string> covers = ["not marked"];
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            if (!JumpToSetting(category, header) || !await EventuallyAsync(() => ReferenceEquals(SettingsMarked, target) && _settingsMarks.Children.Count > 0 && target.ActualHeight > 0)) return ["not marked"];
+            var before = Places();
+            while (true)
+            {
+                await Task.Delay(75);
+                if (_settingsMarks.Children.Count == 0) break;
+                var now = Places();
+                covers = now.Count == 0 ? ["no icon"] : now.SelectMany(shown => OverlaysOn(shown.Icon)).ToList();
+                if (now.Count > 0 && now.SequenceEqual(before) && now.All(shown => shown.Place.Top >= 0 && shown.Place.Bottom <= _settingsScroll.ActualHeight)
+                    && !covers.Any(cover => cover.EndsWith(NotFoundWhereDrawn, StringComparison.Ordinal))) return covers;
+                before = now;
+            }
+        }
+        return covers.Count > 0 ? covers : ["the page did not come to rest"];
+    }
+
+    private const string NotFoundWhereDrawn = " not found where it is drawn";
+
+    /// <summary>
+    /// What paints over <paramref name="element"/> where it is drawn: every element above it there (topmost first, as hit testing
+    /// orders them) that is not one of its ancestors and fills that area, or strokes across it. Empty when nothing does.
+    /// </summary>
+    private List<string> OverlaysOn(FrameworkElement element)
+    {
+        var area = element.TransformToVisual(_root).TransformBounds(new Windows.Foundation.Rect(0, 0, element.ActualWidth, element.ActualHeight));
+        var ancestors = new HashSet<DependencyObject>();
+        for (var at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element); at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at)) ancestors.Add(at);
+        static bool Fills(Microsoft.UI.Xaml.Media.Brush? brush) => brush is not null && brush is not Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 0 };
+        var found = new List<string>();
+        foreach (var above in Microsoft.UI.Xaml.Media.VisualTreeHelper.FindElementsInHostCoordinates(area, _root, true))
+        {
+            if (ReferenceEquals(above, element)) return found;
+            if (above is Microsoft.UI.Xaml.Shapes.Path { Data: Microsoft.UI.Xaml.Media.GeometryGroup sheet } cut && LeavesOut(cut, sheet)) continue;
+            if (ancestors.Contains(above) || Under(above) || above.Opacity == 0 || above.Visibility != Visibility.Visible) continue;
+            var paints = above switch
+            {
+                Border border => Fills(border.Background) || Fills(border.BorderBrush) && border.BorderThickness != default && !Inside(border, area),
+                Panel panel => Fills(panel.Background),
+                Microsoft.UI.Xaml.Shapes.Shape or Image or TextBlock or Control => true,
+                _ => false
+            };
+            if (paints) found.Add(above.GetType().Name + (above is FrameworkElement { Name.Length: > 0 } named ? " " + named.Name : ""));
+        }
+        found.Add(element.GetType().Name + NotFoundWhereDrawn);
+        return found;
+        // A part of the element itself: a terminal's icon is drawn of several.
+        bool Under(DependencyObject part)
+        {
+            for (var at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(part); at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at)) if (ReferenceEquals(at, element)) return true;
+            return false;
+        }
+        // A sheet with the area cut out of it (PaneCanvas).
+        bool LeavesOut(FrameworkElement cut, Microsoft.UI.Xaml.Media.GeometryGroup sheet) => sheet.Children.Skip(1).OfType<Microsoft.UI.Xaml.Media.RectangleGeometry>()
+            .Select(hole => cut.TransformToVisual(_root).TransformBounds(hole.Rect))
+            .Any(hole => hole.Left <= area.Left + 0.5 && hole.Top <= area.Top + 0.5 && hole.Right >= area.Right - 0.5 && hole.Bottom >= area.Bottom - 0.5);
+        // A stroked border whose stroke runs round the area, not across it.
+        bool Inside(Border border, Windows.Foundation.Rect inner)
+        {
+            var outer = border.TransformToVisual(_root).TransformBounds(new Windows.Foundation.Rect(0, 0, border.ActualWidth, border.ActualHeight));
+            var thickness = border.BorderThickness;
+            return inner.Left >= outer.Left + thickness.Left && inner.Top >= outer.Top + thickness.Top
+                && inner.Right <= outer.Right - thickness.Right && inner.Bottom <= outer.Bottom - thickness.Bottom;
+        }
+    }
+
+    /// <summary>An image file's pixels at <paramref name="size"/> px, scaled once (Fant) where it is another size: BGRA, premultiplied.</summary>
+    private static async Task<byte[]> ScaledPixelsAsync(string path, int size)
+    {
+        await using var file = File.OpenRead(path);
+        var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(file.AsRandomAccessStream());
+        var transform = new Windows.Graphics.Imaging.BitmapTransform { ScaledWidth = (uint)size, ScaledHeight = (uint)size, InterpolationMode = Windows.Graphics.Imaging.BitmapInterpolationMode.Fant };
+        var data = await decoder.GetPixelDataAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied, transform,
+            Windows.Graphics.Imaging.ExifOrientationMode.IgnoreExifOrientation, Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage);
+        return data.DetachPixelData();
+    }
+
+    /// <summary>Straight-alpha BGRA (an icon as the shell hands it over) made premultiplied.</summary>
+    private static byte[] Premultiplied(byte[] straight)
+    {
+        var pixels = (byte[])straight.Clone();
+        for (var at = 0; at < pixels.Length; at += 4)
+            for (var channel = 0; channel < 3; channel++) pixels[at + channel] = (byte)Math.Round(pixels[at + channel] * pixels[at + 3] / 255.0);
+        return pixels;
+    }
+
+    /// <summary>
+    /// Null when <paramref name="actual"/> is <paramref name="expected"/> as resampling leaves it (premultiplied BGRA of one size):
+    /// a mean difference of at most 6 levels, and each channel's mean, alpha's included, within 4. Otherwise what differs.
+    /// </summary>
+    private static string? Unlike(byte[] expected, byte[] actual)
+    {
+        if (expected.Length != actual.Length) return $"{actual.Length} bytes, not {expected.Length}";
+        double difference = 0;
+        var sums = new double[8];
+        for (var at = 0; at < expected.Length; at++)
+        {
+            difference += Math.Abs(expected[at] - actual[at]);
+            sums[at % 4] += expected[at]; sums[4 + at % 4] += actual[at];
+        }
+        var pixels = expected.Length / 4.0;
+        var mean = difference / expected.Length;
+        var shifts = Enumerable.Range(0, 4).Select(channel => (sums[4 + channel] - sums[channel]) / pixels).ToArray();
+        return mean <= 6 && shifts.All(shift => Math.Abs(shift) <= 4) ? null
+            : $"mean difference {mean:F1}, channel shifts (B,G,R,A) {string.Join("/", shifts.Select(shift => shift.ToString("F1")))}";
+    }
+
+    /// <summary>
+    /// Grok's tile at <paramref name="size"/> is its logo alone: no background, corner or opacity on the tile, and the image at the
+    /// tile's full size, scaled uniformly from the frame read from the shipped file, at full opacity.
+    /// </summary>
+    private bool GrokTileUntouched(double size) => _theme.AgentTile("grok", size) is { Background: null, Opacity: 1.0, BorderBrush: null } tile && tile.CornerRadius == new CornerRadius(0)
+        && tile.Child is Image { Source: BitmapImage image, Opacity: 1.0, Stretch: Microsoft.UI.Xaml.Media.Stretch.Uniform } art && art.Width == size && art.Height == size
+        && image.UriSource.LocalPath.EndsWith("grok-" + (size <= 16 ? 32 : 48) + ".png", StringComparison.OrdinalIgnoreCase);
+
     private bool ShowsAgentIcon(Border? tile, string id, double size) => tile is not null && (_agentIconSources.GetValueOrDefault(id) is { } source
         ? (source.Plate is null ? tile.Background is null : tile.Background is Microsoft.UI.Xaml.Media.SolidColorBrush plate && Theme.Hex(plate.Color).TrimStart('#').Equals(source.Plate, StringComparison.OrdinalIgnoreCase))
             && tile.Child is Image { Source: BitmapImage image } && image.UriSource.LocalPath.EndsWith(id + "-" + (size <= 16 ? 32 : 48) + ".png", StringComparison.OrdinalIgnoreCase)
@@ -4657,7 +6100,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>The last line of the tab's tooltip: the state word.</summary>
-    private static string TabStateWord(TabHost host) => ToolTipService.GetToolTip(host.Item) is string tip ? tip[(tip.LastIndexOf('\n') + 1)..] : "";
+    private static string TabStateWord(TabHost host) => host.TipText is { Length: > 0 } tip ? tip[(tip.LastIndexOf('\n') + 1)..] : "";
 
     /// <summary>A working tab shows the spinning ring in place of its dot.</summary>
     private static bool SpinnerShown(TabHost host) => host.Ring is { Visibility: Visibility.Visible, IsActive: true } && host.Dot.Visibility == Visibility.Collapsed;
@@ -4687,17 +6130,6 @@ internal sealed partial class MainWindow
         }
         return expected.Panes.All(placement => At(host.Panes.Single(pane => pane.Descriptor.Id == placement.Pane), placement.Rect))
             && expected.Dividers.All(divider => At(canvas.Dividers[divider.Path], divider.Rect));
-    }
-
-    /// <summary>A PNG's pixels as BGRA rows, for checks that read colours off a capture.</summary>
-    private static async Task<(int Width, int Height, byte[] Bgra)> ReadPixelsAsync(string path)
-    {
-        await using var file = File.OpenRead(path);
-        using var stream = file.AsRandomAccessStream();
-        var decoder = await Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(stream);
-        var pixels = await decoder.GetPixelDataAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Ignore,
-            new Windows.Graphics.Imaging.BitmapTransform(), Windows.Graphics.Imaging.ExifOrientationMode.IgnoreExifOrientation, Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage);
-        return ((int)decoder.PixelWidth, (int)decoder.PixelHeight, pixels.DetachPixelData());
     }
 
     /// <summary>The colour (#rrggbb) of a capture at a point given in CSS pixels, <paramref name="scale"/> capture pixels to one.</summary>

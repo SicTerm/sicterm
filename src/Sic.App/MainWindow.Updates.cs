@@ -94,12 +94,11 @@ internal sealed partial class MainWindow
     private void AddUpdatesSettings(StackPanel stack)
     {
         stack.Children.Add(Section("Updates"));
-        _updateStatus = _theme.Tertiary(""); _updateStatus.TextWrapping = TextWrapping.Wrap; _updateStatus.TextTrimming = TextTrimming.None;
-        stack.Children.Add(_updateStatus);
+        _updateStatus = _theme.Tertiary("");
+        stack.Children.Add(InfoLine(_updateStatus, "Updates", UpdateDetails));
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         _checkUpdates = Theme.IconTextButton("", "Check for updates");
         _checkUpdates.Click += async (_, _) => await CheckForUpdatesAsync(quiet: false);
-        Explain(_checkUpdates, "SicTerm's releases are on GitHub. A newer release downloads in the background and installs when SicTerm quits.");
         _restartToUpdate = Theme.TextButton("Restart to update", "Quit SicTerm and start the downloaded version");
         _restartToUpdate.Click += async (_, _) => await RestartToUpdateAsync();
         buttons.Children.Add(_checkUpdates); buttons.Children.Add(_restartToUpdate);
@@ -118,14 +117,23 @@ internal sealed partial class MainWindow
     private string UpdateStatusText()
     {
         if (_updates is null) return "Updates are unavailable: " + _updateProblem;
-        if (!_updates.IsInstalled)
-            return "This copy is not installed, so it does not update itself: it runs from " + AppContext.BaseDirectory.TrimEnd('\\') + ". Copies installed with SicTerm's Setup update themselves.";
+        if (!_updates.IsInstalled) return "This copy is not installed.";
         var text = "Version " + _updates.Version + ".";
-        if (_updates.IsManaged)
-            return text + " Installed for every user of this PC, in " + Updates.InstallRoot.TrimEnd('\\') + ", so it does not update itself: a newer SicTerm MSI installed on the PC updates it.";
+        if (_updates.IsManaged) return text + " Installed for every user of this PC.";
         if (_updates.Ready is { } ready) return text + " Version " + ready.Version + " is downloaded and installs when SicTerm quits.";
         if (_updateProblem is not null) return text + " " + _updateProblem;
         if (_updatesCheckedAt is { } at) return text + " Up to date as of " + at.ToString("t") + ".";
-        return text + " Updates come from " + (Updates.Origin == Updates.Repository ? "GitHub" : Updates.Origin) + ".";
+        return text + " Updates come from " + UpdateOrigin + ".";
     }
+
+    private static string UpdateOrigin => Updates.Origin == Updates.Repository ? "GitHub" : Updates.Origin;
+
+    /// <summary>The update line's (i): where this copy runs from and what updates it. What a check finds stays on the line itself.</summary>
+    private string UpdateDetails() => _updates switch
+    {
+        null => "SicTerm's releases are on GitHub. This copy cannot look for them, for the reason on the line.",
+        { IsInstalled: false } => "This copy does not update itself. Copies installed with SicTerm's Setup update themselves.\n\nRuns from\n" + AppContext.BaseDirectory.TrimEnd('\\'),
+        { IsManaged: true } => "This copy does not update itself. A newer SicTerm MSI installed on the PC updates it.\n\nInstalled in\n" + Updates.InstallRoot.TrimEnd('\\'),
+        _ => "Updates come from " + UpdateOrigin + ". SicTerm checks shortly after it starts and every " + UpdateCheckInterval.TotalHours.ToString("0") + " hours. A newer release downloads in the background and installs when SicTerm quits."
+    };
 }

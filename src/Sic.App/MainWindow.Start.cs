@@ -2,8 +2,10 @@ using Sic.App.Controls;
 using Sic.Core.Agents;
 using Sic.Core.Alerts;
 using Sic.Core.Appearance;
+using Sic.Core.Hosts;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -13,12 +15,9 @@ using Path = System.IO.Path;
 
 namespace Sic.App;
 
-/// <summary>Opening and starting sessions: a saved conversation as a placeholder, its resume, a new session, and the binding of a new Codex or Hermes session to its identity.</summary>
+/// <summary>Opening and starting sessions: a saved conversation as a placeholder, its resume, a new session, and the binding of a new Codex or Antigravity session to its identity.</summary>
 internal sealed partial class MainWindow
 {
-    // New Hermes sessions under way, one at a time per folder until each is linked (BindCreatedHermesAsync).
-    private readonly CreationTurns _hermesTurns = new();
-
     /// <summary>
     /// Opens a saved conversation as an inactive placeholder: as a new tab, or, asked for a split, beside or below the selected
     /// tab's focused pane, along its longer side, or the other way when only that fits. A tab with no room gives it a tab of its own.
@@ -31,11 +30,13 @@ internal sealed partial class MainWindow
             {
                 // In another workspace's tab too: the strip switches there first.
                 ShowHost(HostOf(existing)!);
-                SetActivePane(existing);
+                ChoosePane(existing);
                 return Task.FromResult<SessionPane?>(existing);
             }
+            // The catalog keeps the paths as keys; a pane has its host, and the paths as that host writes them.
+            if (!HostPath.TrySplit(conversation.HistoryDirectory, out var runsOn, out var home)) throw new InvalidOperationException("The conversation's history folder cannot be read: " + conversation.HistoryDirectory);
             var pane = new SavedPane(Guid.NewGuid().ToString("N"), conversation.AgentId, conversation.Title,
-                FolderOf(conversation) ?? "", conversation.HistoryDirectory, conversation.SessionId);
+                FolderOn(runsOn, FolderOf(conversation)), home, conversation.SessionId, Host: runsOn);
             SessionPane created;
             if (split && SelectedHost is { Closing: false } target && target.Panes.Count < PaneLayout.MaxPanes && FocusedPane(target) is { } source && SplitThatFits(source) is { } direction)
                 created = AddPane(target, pane, source, direction);
@@ -60,6 +61,8 @@ internal sealed partial class MainWindow
 
     private async Task ResumeConversationAsync(Conversation conversation, StartRequest request, bool split = false)
     {
+        // Removed in its agent: previewed, never opened to resume. A pane already running it is still gone to.
+        if (conversation.RemovedInAgent && FindPane(conversation) is not { IsRunning: true }) { RefuseRemoved(conversation); return; }
         var pane = await OpenConversationAsync(conversation, split);
         if (pane is not null && !pane.IsRunning) await ResumePaneAsync(pane, request);
     }
@@ -71,7 +74,19 @@ internal sealed partial class MainWindow
     /// went wrong is shown as a notice, or handed to <paramref name="report"/> when the caller gathers several into one.
     /// </summary>
     /// <param name="again">Start the pane's session again under the identity it has (<see cref="StartAgainAsync"/>) rather than resume it.</param>
-    private Task<bool> ResumePaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false) => pane.ResumeOnceAsync(() => StartPaneAsync(pane, request, report, again));
+    private async Task<bool> ResumePaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false)
+    {
+        Task<bool> StartAsync() => pane.ResumeOnceAsync(() => StartPaneAsync(pane, request, report, again));
+        if (request.Together) return await StartAsync();
+        // Asked for in this pane alone, by the user: a sub-agent too has the keyboard then, from the row or the button it was asked with,
+        // but not back from wherever the user has gone since. Any other pane takes it as it starts.
+        pane.Chosen = true;
+        object? Focused() => _root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+        var from = Focused();
+        var runs = await StartAsync();
+        if (runs && !_closing && pane.Chosen && LeadIdOf(pane) is not null && HostOf(pane) is { } host && host == SelectedHost && ReferenceEquals(Focused(), from)) pane.FocusInput();
+        return runs;
+    }
 
     private async Task<bool> StartPaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false)
     {
@@ -82,15 +97,42 @@ internal sealed partial class MainWindow
         TimeSpan? refresh = null;
         // Set once the terminal start begins: a failure before it belongs to a request that may have been abandoned since.
         var launching = false;
+        // Another start of the pane was first.
+        var launched = false;
+        // Set once the pane has its distribution connected for the checks: a start that comes to nothing lets go of it.
+        var connected = false;
         try
         {
-            if (pane.IsRunning) { await pane.Terminal!.FocusInputAsync(); return true; }
+            if (pane.IsRunning) { if (StartTakesKeyboard(pane, request)) await pane.ReturnKeyboardAsync(pane.Terminal!); return true; }
             // A pane or tab on its way out takes no new agent: its teardown would stop the agent without asking it to exit.
             if (Leaving(pane)) { UpdateStatus("That pane is closing"); return false; }
             if (LiveOrStarting(except: pane) >= ResumeAll.LiveLimit) throw new InvalidOperationException($"Stop a terminal before starting another. The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");
+            await FindSubAgentAsync(pane, () => connected = true);
+            if (Leaving(pane) || CloseDecided(pane)) return false;
+            GiveClosedRecord(pane);
             var saved = pane.Descriptor;
-            // A pane opened from Sessions took the folder known at that moment, none for a Hermes session bound before Hermes
-            // wrote it, and kept it for good. The history or SIC's own record may know it by now; the history is refreshed once
+            var elsewhere = RunsInWsl(saved);
+            // Never PowerShell in its place: a distribution that is off, or does not answer, leaves the placeholder with the reason.
+            if (elsewhere && saved.AgentId == "shell")
+            {
+                launching = true;
+                await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request));
+                RefreshConversationRows();
+                return pane.IsRunning;
+            }
+            // A new session's own start is under way in the distribution: this request has its outcome.
+            if (elsewhere && pane.HostStart.Current is { } underway) { await underway; return pane.IsRunning; }
+            // The home the start below gives the agent is the pane's own, whichever way it came to be saved.
+            if (elsewhere) RequireWslAgent(saved, _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId));
+            else
+            {
+                RequireThisPc(saved, _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId));
+                if (saved.AgentId != "shell") RequireHome(saved.AgentId, saved.HistoryDirectory);
+            }
+            // A start the user asked for reads the pane's own history wherever it is; no other refresh here starts a distribution.
+            bool ReadsDistribution() => !request.Unasked && saved.Host is null && !WindowsFolders.MayLook(saved.HistoryDirectory);
+            // A pane opened from Sessions took the folder known at that moment, perhaps none,
+            // and kept it for good. The history or SIC's own record may know it by now; the history is refreshed once
             // when neither does yet. Only a recorded folder fills the pane, never a guess.
             if (saved.WorkingDirectory.Length == 0 && saved.SessionId is { } recordedId)
             {
@@ -100,92 +142,160 @@ internal sealed partial class MainWindow
                 if (found is null)
                 {
                     var refreshing = System.Diagnostics.Stopwatch.StartNew();
-                    await RefreshHistoryAsync();
+                    await RefreshHistoryAsync(ReadsDistribution());
                     refresh = refreshing.Elapsed;
                     found = KnownFolder((await Task.Run(() => _catalog.GetHeader(recordedKey)))?.WorkingDirectory, recordedKey);
                 }
                 if (found is not null)
                 {
-                    saved = saved with { WorkingDirectory = found };
+                    saved = saved with { WorkingDirectory = FolderOn(saved.Host, found) };
                     pane.UpdateIdentity(saved);
                     pane.RefreshPreview();
                     SaveLayout();
                 }
             }
-            if (!Path.IsPathFullyQualified(saved.WorkingDirectory) || !await Task.Run(() => Directory.Exists(saved.WorkingDirectory))) throw new DirectoryNotFoundException(FolderTrouble(saved));
+            // The folder may have come from the history just now. One in a distribution is not looked at for a start nobody asked for, which
+            // leaves the placeholder as it is, as Resume all on launch does with those it knows of beforehand.
+            if (request.Unasked && !ResumeAll.MayStartUnasked(saved)) return false;
+            // Whether a distribution's folder is there, its own bridge says below; this PC is not asked about it.
+            if (elsewhere) { if (HostPath.NormalizePosix(saved.WorkingDirectory) is null) throw new DirectoryNotFoundException(FolderTrouble(saved)); }
+            else if (!Path.IsPathFullyQualified(saved.WorkingDirectory) || !await Task.Run(() => Directory.Exists(saved.WorkingDirectory))) throw new DirectoryNotFoundException(FolderTrouble(saved));
             if (saved.AgentId == "shell")
             {
                 launching = true;
-                await StartTerminalAsync(pane, CreateShellRequest(NewShellArguments, saved.WorkingDirectory), request);
+                await StartTerminalAsync(pane, CreateShellRequest(NewShellArguments, saved.WorkingDirectory) with { Light = LightTerminals }, request);
                 RefreshConversationRows();
                 return pane.IsRunning;
             }
-            if (!AgentOn(saved.AgentId)) throw new InvalidOperationException(Theme.AgentName(saved.AgentId) + " is off in Settings → Agents.");
+            if (!AgentOn(saved.AgentId)) throw new InvalidOperationException(AgentName(saved.AgentId) + " is off in Settings → Agents.");
             var definition = _preferences.Agents.Single(agent => agent.Id == saved.AgentId) with { HistoryDirectory = saved.HistoryDirectory };
-            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, unsaved: false); }
-            var id = saved.SessionId;
-            // A pane an older SicTerm started under a creation name, and saved before it was linked, finds its session by that name.
-            if (id is null && saved.CreationName is not null)
+            // The awaits above may have seen the pane's close decided: it is then in no layout any more, by which its record is checked.
+            if (Leaving(pane) || CloseDecided(pane)) return false;
+            // A sub-agent's pane is started with the limits of its first start, or not at all, whichever way its start was asked for. Before
+            // its distribution is started for it.
+            var team = TeamResumeOf(saved);
+            // The user asked for this pane, which may start its distribution. The checks below are then the distribution's own answers.
+            if (elsewhere) { connected = true; await ConnectWslPaneAsync(pane); }
+            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false); }
+            if (team is not null)
             {
-                var matches = await Task.Run(() => HermesHistoryReader.ReadByTitle(definition, saved.CreationName).ToArray());
-                if (matches.Length == 1)
+                await SettleLinkAsync(pane);
+                if (Leaving(pane) || CloseDecided(pane)) return false;
+                saved = pane.Descriptor;
+            }
+            var id = saved.SessionId;
+            // A pane whose conversation was removed from SicTerm, by its descriptor (SavedPane.RemovedFromSicTerm) or by the catalog's
+            // record (a descriptor that missed it: a stale copy, a save the close cut short), unsaved or not, starts nothing under its
+            // id: not a resume, and not a new session in the removed conversation's place. Back in the catalog, it resumes as before.
+            if (id is not null && saved.AgentId != "shell")
+            {
+                var removedKey = TabLabels.Key(saved.AgentId, id);
+                var (deleted, record) = await Task.Run(() => (_catalog.DeletedKeys([removedKey]).Count > 0, _catalog.GetHeader(removedKey)));
+                if (record is null && (deleted || saved.RemovedFromSicTerm))
                 {
-                    // Kept in saved too: the unsaved mark is cleared from it below, which put the pane back unlinked.
-                    id = matches[0].SessionId;
-                    saved = saved with { SessionId = id };
-                    pane.UpdateIdentity(saved);
-                    if (HostOf(pane) is { } named) AdoptIdentity(named, pane, TabLabels.Key(saved.AgentId, id));
+                    if (!pane.Descriptor.RemovedFromSicTerm) { pane.NoteDeletedFromSicTerm(); SaveLayout(); }
+                    throw Refused(pane);
+                }
+                if (record is not null && saved.RemovedFromSicTerm)
+                {
+                    pane.ForgetDeletedFromSicTerm();
+                    saved = pane.Descriptor;
                     SaveLayout();
                 }
             }
+
             // A new session closed before its first message: nothing to resume, so it starts again (FreshStart).
-            if (id is null && FreshStart.Replaces(saved, null)) { launching = true; return await StartAgainAsync(pane, definition, request, unsaved: true); }
+            if (id is null && FreshStart.Replaces(pane.Descriptor, null)) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: true); }
             if (id is null) throw new InvalidOperationException("This tab is not linked to a saved conversation.");
             // The catalog as last read names the source, and the source names the session: no refresh is needed to resume
             // exactly. Only when that no longer holds is the history refreshed (a source that moved or appeared since) and
             // checked again; a refresh already under way is waited for rather than skipped.
             var key = TabLabels.Key(saved.AgentId, id);
-            var verdict = await Task.Run(() => ResumeSource.Check(definition, _catalog.GetHeader(key), id));
+            // No verdict for a start nobody asked for whose transcript the history has in a distribution: the very record the check would take,
+            // the refreshed one too, is asked about first, and its transcript is not looked for.
+            async Task<(Conversation? Header, ResumeVerdict? Verdict)> CheckAsync()
+            {
+                if (!elsewhere)
+                    return await Task.Run(() =>
+                    {
+                        var record = _catalog.GetHeader(key);
+                        return (record, request.Unasked && !ResumeAll.MayCheckUnasked(record) ? (ResumeVerdict?)null : ResumeSource.Check(definition, record, id));
+                    });
+                var known = await Task.Run(() => _catalog.GetHeader(key));
+                var answer = await _hostHistory.CheckAsync(definition, known, id, _lifetime.Token);
+                // Not connected says nothing of the conversation: it is not missing, no other session takes its place, and the pane stays as it is.
+                return answer == ResumeVerdict.Offline ? throw NotConnected(saved.Host!) : (known, answer);
+            }
+            var (header, checkedFirst) = await CheckAsync();
+            if (checkedFirst is not { } verdict) return false;
             if (verdict != ResumeVerdict.Ready)
             {
                 var refreshing = System.Diagnostics.Stopwatch.StartNew();
-                await RefreshHistoryAsync();
+                await RefreshHistoryAsync(ReadsDistribution());
                 refresh = (refresh ?? TimeSpan.Zero) + refreshing.Elapsed;
-                verdict = await Task.Run(() => ResumeSource.Check(definition, _catalog.GetHeader(key), id));
-                if (verdict != ResumeVerdict.Ready && FreshStart.Replaces(saved, verdict))
+                (header, var checkedAgain) = await CheckAsync();
+                if (checkedAgain is not { } refreshed) return false;
+                verdict = refreshed;
+                // The pane's descriptor as it is now, not as the start found it: a Remove from SicTerm while the refresh ran has
+                // recorded the deletion on it, which no new session under its id may pass over.
+                if (verdict != ResumeVerdict.Ready && FreshStart.Replaces(pane.Descriptor, verdict))
                 {
                     if (Leaving(pane) || CloseDecided(pane)) return false;
                     launching = true;
-                    return await StartAgainAsync(pane, definition, request, unsaved: true);
+                    return await StartAgainAsync(pane, definition, request, team, unsaved: true);
                 }
                 if (verdict != ResumeVerdict.Ready)
                 {
-                    // The placeholder offers Start new session here from now on, beside the error.
-                    if (verdict != ResumeVerdict.IdentityChanged) { pane.HistoryMissing = ResumeSource.Describe(verdict); pane.RefreshPreview(); }
+                    // The placeholder offers Start new session here from now on, beside the error. History that could not be read this
+                    // time is not missing, and its pane keeps its session; it is offered Start new session here too, as a choice, since
+                    // a session that stays unreadable would otherwise leave the pane no way on (FreshStart.Offered). An exited pane's
+                    // terminal gives way to the placeholder, which it would otherwise cover, offer and all.
+                    if (verdict == ResumeVerdict.Unavailable) { pane.HistoryUnreadable = true; pane.ReturnToPlaceholder(); pane.RefreshPreview(); }
+                    else if (verdict != ResumeVerdict.IdentityChanged) { pane.HistoryMissing = ResumeSource.Describe(verdict); pane.ReturnToPlaceholder(); pane.RefreshPreview(); }
                     throw new InvalidDataException(ResumeSource.Describe(verdict));
                 }
             }
+            pane.HistoryUnreadable = false;
+            await ClearCodexQueueAsync(pane, definition, id);
             // The pane, or its tab, was closed or began closing while this request waited, or SIC is quitting: there is nothing
             // left to start.
             if (Leaving(pane) || CloseDecided(pane)) return false;
-            // Saved once the agent keeps a conversation in it. A Hermes session's row is there from its start, and Hermes deletes
-            // an untitled one that ends with no messages, so a Hermes pane is saved once the catalog holds its conversation.
-            if (saved.Unsaved && (saved.AgentId != "hermes" || await Task.Run(() => _catalog.GetHeader(key)) is not null))
-            {
-                // The read above awaited: a close decided meanwhile still keeps the agent from starting.
-                if (Leaving(pane) || CloseDecided(pane)) return false;
-                saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved);
-            }
+            // Saved once the agent keeps a conversation in it. A Grok session is Ready only once it holds a turn, so it is saved here.
+            if (saved.Unsaved) { saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved); }
             launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
-            var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
-            await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: limitArguments), request);
+            var lead = EquipsLead(pane, definition);
+            var settings = elsewhere || team is not null ? default : await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
+            if (!elsewhere) GiveCliPath(pane);
+            // Asked again right before the process is made (TerminalView.StartAsync): a refresh that marked the conversation removed in
+            // its agent, or a Remove from SicTerm that deleted it, while the start waited (the folder's status line, the page) calls the
+            // start off. A conversation the catalog did not hold when it was checked is not refused for being absent now.
+            var held = header is not null || saved.RemovedFromSicTerm;
+            string? Refusal() => _catalog.GetHeader(key) switch
+            {
+                { RemovedInAgent: true } => ResumeSource.RemovedInAgentText,
+                null when held => ResumeSource.RemovedFromSicTermText,
+                _ => null
+            };
+            try
+            {
+                if (team is not null) await StartTeamPaneAsync(pane, team, id, launch => StartTerminalAsync(pane, launch, request, Refusal));
+                else if (elsewhere) await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request, Refusal), on => WslPlan(definition, on, pane, resumeId: id));
+                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), light: settings.Light), request, Refusal);
+            }
+            catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException refused)
+            {
+                if (refused.Message == ResumeSource.RemovedFromSicTermText) { pane.NoteDeletedFromSicTerm(); SaveLayout(); }
+                ShowSavedPreview(pane, key);
+                throw;
+            }
             SaveLayout();
             RefreshConversationRows();
             return pane.IsRunning;
         }
         catch (PaneStartedException started)
         {
+            launched = true;
             var conflict = StartConflictOf(pane, request, started, refresh, refresh is { } spent ? waited.Elapsed - spent : null);
             Diagnostics.Log("start conflict: " + conflict.Describe());
             Report(conflict.Summary);
@@ -196,8 +306,57 @@ internal sealed partial class MainWindow
         // The saved-history checks failed after the pane's close was decided: the request was abandoned. A terminal that fails
         // to start is still reported, and so is a failure while a close only waits on its question, which may yet be cancelled.
         catch (Exception) when (!launching && CloseDecided(pane)) { }
+        // A sub-agent's limits could not be given again: said on the pane too, which offers a new session. Nothing else is tried in its place.
+        catch (TeamRefusal refusal) { ShowTeamRefusal(pane, refusal.Message); Report(refusal.Message); RefreshConversationRows(); }
         catch (Exception exception) { Report(exception.Message); RefreshConversationRows(); }
+        finally
+        {
+            if (connected && !pane.IsRunning && !pane.HostStart.Running) ReleaseWslPane(pane);
+            // A lead that did not start, or whose start was called off, exits at no time: what its launch made to wake it goes now. Another start's stays.
+            if (!launched && !pane.IsRunning) _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Carrier?.End();
+        }
         return pane.IsRunning;
+    }
+
+    /// <summary>The refusal of a start whose distribution did not answer: the conversation is kept, and nothing takes its place.</summary>
+    private static InvalidDataException NotConnected(HostTarget host) => new(host.Name + " is not connected. Nothing was started; the pane keeps its session.");
+
+    /// <summary>What an agent is started with in its distribution, in the pane's folder: a new session, or exactly the one <paramref name="resumeId"/> names.</summary>
+    private LinuxLaunchPlan WslPlan(AgentDefinition definition, SavedWslHost on, SessionPane pane, string? resumeId = null) =>
+        LinuxLaunchPlan.Create(definition, on, pane.Descriptor.WorkingDirectory, resumeId, resumeId is null && AgentAdapters.Of(definition).AssignsSessionId ? pane.Descriptor.SessionId : null,
+            statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null);
+
+    /// <summary>A folder's key as <paramref name="host"/> writes the path; "" for none, or for a folder of another host.</summary>
+    private static string FolderOn(HostTarget? host, string? key) => HostPath.TrySplit(key, out var on, out var path) && on == host ? path : "";
+
+    /// <summary>Whether the pane's shell or agent runs in a WSL distribution (MainWindow.Wsl.cs).</summary>
+    private static bool RunsInWsl(SavedPane saved) => saved.Host is { Kind: HostKind.Wsl };
+
+    /// <summary>Refuses to start a distribution's pane whose agent is not that distribution's, or while the distribution is off. Nothing is asked of it yet.</summary>
+    private void RequireWslAgent(SavedPane saved, AgentDefinition? definition)
+    {
+        if (definition is null || definition.Host != saved.Host) throw new InvalidOperationException(AgentName(saved.AgentId) + " is not set up in " + saved.Host!.Name + ".");
+        RequireWslOn(saved.Host!);
+        if (HostPath.NormalizePosix(saved.HistoryDirectory) is null) throw new InvalidOperationException(definition.Name + "'s history folder is not a full path in " + saved.Host!.Name + ": " + saved.HistoryDirectory);
+    }
+
+    /// <summary>
+    /// Refuses to start a pane of another host on this PC, or one of an agent now set to another: that host's folder and history are never
+    /// taken for this PC's.
+    /// </summary>
+    private void RequireThisPc(SavedPane? saved, AgentDefinition? definition)
+    {
+        if ((saved?.Host ?? definition?.Host) is not { } elsewhere) return;
+        throw new InvalidOperationException(AgentName(definition?.Id ?? saved!.AgentId) + " runs on " + elsewhere + ", where SicTerm cannot start it.");
+    }
+
+    /// <summary>
+    /// Refuses a history home that is no full path on this PC (<see cref="WindowsFolders.IsHome"/>), a malformed host key among them: an agent
+    /// is never linked to one, nor started with one.
+    /// </summary>
+    private void RequireHome(string agentId, string? home)
+    {
+        if (!WindowsFolders.IsHome(home)) throw new InvalidOperationException(AgentName(agentId) + "'s history folder is not a full path on this PC: " + home);
     }
 
     /// <summary>
@@ -216,13 +375,19 @@ internal sealed partial class MainWindow
     /// Starts the pane's terminal. A failure names the agent and tab, because it can be reported while another tab is showing:
     /// "The operation has timed out." alone did not say which of several resumes had failed.
     /// </summary>
-    private async Task StartTerminalAsync(SessionPane pane, TerminalLaunchRequest launch, StartRequest request)
+    private async Task StartTerminalAsync(SessionPane pane, TerminalLaunchRequest launch, StartRequest request, Func<string?>? refusal = null)
     {
-        try { await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane)); }
+        // Windows asked to end its session, and the agents were asked to exit: a sub-agent whose record is held then is not started any more.
+        var held = pane.Descriptor.Team is null ? refusal : () => _teamRecordsFrozen ? QuittingText : refusal?.Invoke();
+        try
+        {
+            await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane), refusal: held, takeKeyboard: StartTakesKeyboard(pane, request));
+            QueueJoins();
+        }
         catch (Exception exception) when (exception is not (PaneStartedException or OperationCanceledException))
         {
             var host = HostOf(pane);
-            var where = Theme.AgentName(pane.Descriptor.AgentId) + (host is null ? "" : " in “" + DisplayTitle(host.Saved) + "”");
+            var where = Theme.PaneAgentName(pane.Descriptor, _preferences.Agents) + (host is null ? "" : " in “" + DisplayTitle(host.Saved) + "”");
             throw new InvalidOperationException(where + (pane.IsRunning ? " started, but its terminal reported: " : " did not start: ") + exception.Message, exception);
         }
     }
@@ -254,10 +419,15 @@ internal sealed partial class MainWindow
     /// Panes that hold a terminal or are getting one, for the running limit, counted over the current workspace's tabs since
     /// November 7, 2026 (docs/decisions/workspaces.md). A start under way holds no process yet, but will, so it counts;
     /// <paramref name="except"/> is the pane asking, counted over its own workspace's tabs, which since Resume all stopped
-    /// showing each workspace in turn (December 13, 2026) need not be the current one.
+    /// showing each workspace in turn (December 13, 2026) need not be the current one. A sub-agent a lead has reserved a slot for
+    /// has no pane yet but will have one in the lead's workspace, so it counts too.
     /// </summary>
-    private int LiveOrStarting(SessionPane? except = null) =>
-        (except is not null && HostOf(except) is { } asking && WorkspaceOf(asking) is { } workspace ? HostsOf(workspace) : StripHosts).SelectMany(host => host.Panes).Count(item => item != except && (item.IsRunning || item.Status == PaneStatus.Starting || item.Resuming));
+    private int LiveOrStarting(SessionPane? except = null)
+    {
+        var panes = (except is not null && HostOf(except) is { } asking && WorkspaceOf(asking) is { } workspace ? HostsOf(workspace) : StripHosts).SelectMany(host => host.Panes).ToList();
+        return panes.Count(item => item != except && (item.IsRunning || item.Status == PaneStatus.Starting || item.Resuming || _paneTeams.GetValueOrDefault(item.Descriptor.Id)?.Launching == true))
+            + panes.Sum(item => _paneTeams.GetValueOrDefault(item.Descriptor.Id)?.Reserved ?? 0);
+    }
 
     /// <summary>Whether the pane is gone, or its close or its tab's has begun.</summary>
     private bool Leaving(SessionPane pane) => HostOf(pane) is not { } host || host.Closing || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane);
@@ -268,118 +438,118 @@ internal sealed partial class MainWindow
         var host = HostOf(pane);
         return new StartConflict
         {
-            Request = request, Holder = started.Holder, Running = started.Running, Agent = Theme.AgentName(pane.Descriptor.AgentId),
+            Request = request, Holder = started.Holder, Running = started.Running, Agent = Theme.PaneAgentName(pane.Descriptor, _preferences.Agents),
             Tab = host is null ? null : DisplayTitle(host.Saved), PaneNumber = host is null ? 1 : host.Panes.IndexOf(pane) + 1, PaneCount = host?.Panes.Count ?? 1,
             SessionId = pane.Descriptor.SessionId, ProcessId = started.ProcessId, ProcessStartedAt = started.ProcessStartedAt,
             Refresh = refresh, Checks = checks, Now = DateTimeOffset.UtcNow
         };
     }
 
-    private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null)
+    /// <param name="elsewhere">For a shell, the WSL distribution it runs in; an agent of a distribution's runs in its own. <paramref name="directory"/> is then a folder there, or one of this PC's drives as it is mounted there. Null for this PC.</param>
+    /// <param name="scratch">The user chose Open in Scratch for it (<see cref="OfferFolderAsync"/>).</param>
+    private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null, HostTarget? elsewhere = null, bool scratch = false)
     {
-        if (!Path.IsPathFullyQualified(directory) || !await Task.Run(() => Directory.Exists(directory))) throw new DirectoryNotFoundException("The working folder must be an existing full path.");
         var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId);
-        if (definition is null && agentId != "shell") throw new InvalidOperationException(Theme.AgentName(agentId) + " is not set up in Settings.");
-        if (!AgentOn(agentId)) throw new InvalidOperationException(Theme.AgentName(agentId) + " is off in Settings → Agents.");
-        void CheckLimit() { if (LiveOrStarting() >= ResumeAll.LiveLimit) throw new InvalidOperationException($"The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs."); }
-        CheckLimit();
-        // A new Hermes session is found by its folder and the time it began, so it waits for one begun before it in the same
-        // folder to be linked first (CreationTurns); its tab appears once it may start.
-        CreationTurn? turn = null;
-        if (agentId == "hermes")
+        if (definition?.Host is { Kind: HostKind.Wsl } its) elsewhere ??= its;
+        else RequireThisPc(null, definition);
+        if (elsewhere is { IsLocal: false })
         {
-            try { turn = await TakeHermesTurnAsync(definition!, directory); }
-            catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { return null; }
+            if (agentId != "shell" && definition?.Host != elsewhere) throw new InvalidOperationException(AgentName(agentId) + " cannot be started on " + elsewhere + ".");
+            // Whether it is there, its own bridge says (ConnectWslPaneAsync); this PC is not asked about a path of another host's.
+            directory = HostPicker.FolderOn(RequireWslOn(elsewhere), directory) ?? throw new DirectoryNotFoundException("The working folder must be a full Linux path, or a folder on a drive " + elsewhere.Name + " can reach.");
         }
-        // Set once the binding has the turn, which it ends; until then a failure ends it here.
-        var linking = false;
-        try
+        else
         {
-            CheckLimit();
-            var (id, name) = FreshStart.NewIdentity(agentId, DateTimeOffset.UtcNow);
-            var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? NewTitle(agentId, directory), directory, definition?.HistoryDirectory ?? "", id, name, Unsaved: agentId != "shell");
-            var tabTitle = saved.Title;
-            SessionPane pane;
-            // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
-            if (target is { Host: { Closing: false } into } && _open.ContainsKey(into.Item) && !_closingTabs.Contains(into.Item) && into.Panes.Count < PaneLayout.MaxPanes && into.Panes.Contains(target.Pane))
-            {
-                pane = AddPane(into, saved, target.Pane, target.Direction);
-                _tabs.SelectedItem = into.Item;
-            }
-            else
-            {
-                var made = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), tabTitle, [saved]));
-                pane = made.Panes[0];
-                // The tab goes to its folder's workspace, the strip following (the folder decides; docs/decisions/workspaces.md).
-                PlaceTab(made);
-            }
-            SetActivePane(pane);
-            SaveLayout();
-            var request = agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) : await NewSessionLaunchAsync(definition!, saved);
-            var launchedAt = DateTimeOffset.UtcNow;
-            if (turn is not null) _hermesTurns.Launched(turn, launchedAt);
-            try { await pane.StartAsync(request, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take()); }
-            // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.
-            catch (OperationCanceledException) when (Leaving(pane) || CloseDecided(pane)) { return null; }
-            // Nothing began, so there is no conversation to come back to: a placeholder left behind would offer a Resume that
-            // looks for a session that was never saved. The pane goes, and the error is reported by the caller.
-            catch (Exception exception) when (!pane.IsRunning && HostOf(pane) is { } failed)
-            {
-                await ClosePaneAsync(failed, pane);
-                throw new InvalidOperationException("The new " + Theme.AgentName(agentId) + " session did not start: " + exception.Message, exception);
-            }
-            if (agentId != "shell") { BindCreated(pane, definition!, launchedAt, turn); linking = true; }
-            return pane;
+            // Found a moment ago, it may answer no more: this look has an end too.
+            var found = Path.IsPathFullyQualified(directory) ? await FolderFinder.FindAsync(directory, FolderFinder.PatienceFor(directory)) : LaunchFolder.NoPath;
+            if (found == LaunchFolder.Looking) throw new IOException("The folder does not answer: " + directory);
+            if (found != LaunchFolder.Stands) throw new DirectoryNotFoundException("The working folder must be an existing full path.");
         }
-        finally { if (turn is not null && !linking) _hermesTurns.End(turn); }
-    }
-
-    /// <summary>
-    /// A new Hermes session's turn in its folder (<see cref="CreationTurns"/>): at once, or once the session begun there before
-    /// it has been linked, which the status bar says meanwhile. Cancelled when SicTerm quits.
-    /// </summary>
-    private Task<CreationTurn> TakeHermesTurnAsync(AgentDefinition agent, string directory)
-    {
-        var key = CreationTurns.Key(agent.HistoryDirectory, directory);
-        if (!_hermesTurns.Busy(key)) return _hermesTurns.TakeAsync(key, CreationTurns.Wait, _lifetime.Token);
-        var where = "New Hermes session in " + Paths.Leaf(directory);
-        UpdateStatus(where + " · it starts once the one begun there before it is linked");
-        return Waited();
-        async Task<CreationTurn> Waited()
+        if (definition is null && agentId != "shell") throw new InvalidOperationException(AgentName(agentId) + " is not set up in Settings.");
+        if (!AgentOn(agentId)) throw new InvalidOperationException(AgentName(agentId) + " is off in Settings → Agents.");
+        if (definition is { Host: null }) RequireHome(agentId, definition.HistoryDirectory);
+        if (LiveOrStarting() >= ResumeAll.LiveLimit) throw new InvalidOperationException($"The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");
+        var id = FreshStart.NewIdentity(definition?.ToolId ?? agentId, DateTimeOffset.UtcNow);
+        var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? (agentId == "shell" && elsewhere is { IsLocal: false } ? elsewhere.Name + " · " + Paths.Leaf(directory) : NewTitle(agentId, directory)), directory, definition?.HistoryDirectory ?? "", id, Unsaved: agentId != "shell", Host: elsewhere ?? definition?.Host);
+        var tabTitle = saved.Title;
+        SessionPane pane;
+        // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
+        if (target is { Host: { Closing: false } into } && _open.ContainsKey(into.Item) && !_closingTabs.Contains(into.Item) && into.Panes.Count < PaneLayout.MaxPanes && into.Panes.Contains(target.Pane))
         {
-            var turn = await _hermesTurns.TakeAsync(key, CreationTurns.Wait, _lifetime.Token);
-            UpdateStatus(where);
-            return turn;
+            pane = AddPane(into, saved, target.Pane, target.Direction);
+            _tabs.SelectedItem = into.Item;
         }
+        else
+        {
+            RequirePlace(saved.FolderKey, scratch);
+            var made = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), tabTitle, [saved]));
+            pane = made.Panes[0];
+            // The tab goes to its folder's workspace, the strip following (the folder decides; docs/decisions/workspaces.md), or to Scratch when the user said so.
+            PlaceTab(made, scratch: scratch);
+        }
+        SetActivePane(pane);
+        SaveLayout();
+        var request = RunsInWsl(saved) ? null : agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) with { Light = LightTerminals } : await NewSessionLaunchAsync(definition!, saved, pane);
+        var launchedAt = DateTimeOffset.UtcNow;
+        // Begun when it is, not when its distribution was asked for, which may have had to start and is asked about its theme: its session is found by the time.
+        Task StartAsync(TerminalLaunchRequest launch)
+        {
+            launchedAt = DateTimeOffset.UtcNow;
+            return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light));
+        }
+        try { await (request is not null ? StartAsync(request) : StartInWslAsync(pane, StartAsync, definition is null ? null : on => WslPlan(definition, on, pane))); }
+        // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.
+        catch (OperationCanceledException) when (Leaving(pane) || CloseDecided(pane)) { return null; }
+        // Nothing began, so there is no conversation to come back to: a placeholder left behind would offer a Resume that
+        // looks for a session that was never saved. The pane goes, and the error is reported by the caller.
+        catch (Exception exception) when (!pane.IsRunning && HostOf(pane) is { } failed)
+        {
+            await ClosePaneAsync(failed, pane);
+            throw new InvalidOperationException("The new " + Theme.PaneAgentName(saved, _preferences.Agents) + " session did not start: " + exception.Message, exception);
+        }
+        if (agentId != "shell") BindCreated(pane, definition!, launchedAt);
+        return pane;
     }
 
     /// <summary>What a new session's pane and tab are called until the conversation has a title: the agent and the folder's name.</summary>
-    private static string NewTitle(string agentId, string directory) => Theme.AgentName(agentId) + " · " + Paths.Leaf(directory);
+    private string NewTitle(string agentId, string directory) => AgentName(agentId) + " · " + Paths.Leaf(directory);
 
     /// <summary>The launch of a new session under the pane's identity (<see cref="FreshStart.NewIdentity"/>).</summary>
-    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved)
+    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null)
     {
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
-        var limitArguments = await Task.Run(() => LimitArguments(definition, saved.WorkingDirectory));
+        if (pane is not null) GiveCliPath(pane);
+        var lead = pane is not null && EquipsLead(pane, definition);
+        var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: saved.AgentId is "claude" or "opencode" ? saved.SessionId : null, extraArguments: limitArguments);
+            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), light: settings.Light);
     }
 
-    /// <summary>
-    /// Links a new Codex, Antigravity or Hermes session to its saved conversation once the agent has written it. A Hermes session comes with
-    /// its turn in its folder (<see cref="CreationTurns"/>), which ends with its linking.
-    /// </summary>
-    private void BindCreated(SessionPane pane, AgentDefinition definition, DateTimeOffset launchedAt, CreationTurn? turn = null)
+    /// <summary>Two lists of launch options as one; null when both are.</summary>
+    private static string[]? Joined(string[]? first, string[]? second) => first is null ? second : second is null ? first : [.. first, .. second];
+
+    /// <summary>Links a new Codex or Antigravity session to its saved conversation once the agent has written it.</summary>
+    private void BindCreated(SessionPane pane, AgentDefinition definition, DateTimeOffset launchedAt)
     {
-        if (turn is not null) _ = BindCreatedHermesAsync(pane, definition, launchedAt, turn);
-        if (pane.Descriptor.AgentId == "codex")
+        if (definition.Host is not null)
         {
-            UpdateStatus("New Codex session · it is linked to its saved conversation once the first message is sent");
+            if (AgentAdapters.Of(definition).AssignsSessionId) return;
+            UpdateStatus("New " + definition.Name + " session · it is linked to its saved conversation once the first message is sent");
+            _ = BindCreatedOnHostAsync(pane, definition, launchedAt);
+            return;
+        }
+        if (definition.ToolId == "codex")
+        {
+            UpdateStatus(_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadMark is null
+                ? "New Codex session · it is linked to its saved conversation once the first message is sent"
+                : "New Codex lead session · it is linked to its saved conversation once its first turn records SicTerm's rules");
             _ = BindCreatedCodexAsync(pane, definition, launchedAt);
         }
-        if (pane.Descriptor.AgentId == "agy")
+        if (definition.ToolId == "agy")
         {
-            UpdateStatus("New Antigravity session · it is linked to its saved conversation once the first message is sent");
+            UpdateStatus(_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadMark is null
+                ? "New Antigravity session · it is linked to its saved conversation once the first message is sent"
+                : "New Antigravity lead session · it is linked to its saved conversation once it lists the panes, or its status line reports");
             _ = BindCreatedAgyAsync(pane, definition, launchedAt);
         }
     }
@@ -387,46 +557,76 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Starts the pane's session again in its folder, under the identity it has (<see cref="FreshStart"/>): an unsaved session
     /// on resume, or one Start new session here has just given a new identity. A pane without the identity its agent needs
-    /// (a Claude Code or OpenCode pane with no session ID) is given one. Hermes begins a new session in its turn in the folder
-    /// (<see cref="CreationTurns"/>), linked once Hermes has written it.
+    /// (a Claude Code or OpenCode pane with no session ID) is given one.
     /// </summary>
+    /// <param name="team">For a sub-agent's pane, what it was limited to, which holds for its session begun again too; null for any other.</param>
     /// <param name="unsaved">The pane is an unsaved session resumed, which the status bar explains; otherwise Start new session here.</param>
-    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, bool unsaved)
+    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, TeamResume? team, bool unsaved)
     {
         var saved = pane.Descriptor;
-        if (saved.AgentId is "claude" or "opencode" && saved.SessionId is null)
+        // A pane whose conversation was removed from SicTerm starts nothing under its id; Start new session here gives it a new
+        // one first, which clears the record (SessionPane.UpdateIdentity).
+        if (saved.RemovedFromSicTerm && saved.AgentId != "shell") throw Refused(pane);
+        // Nor one the catalog records as removed from SicTerm, should the descriptor have missed it; the descriptor learns it here.
+        if (saved.AgentId != "shell" && await Task.Run(() => FreshStart.Refusal(saved, DeletedInCatalog)) is not null)
         {
-            var (id, name) = FreshStart.NewIdentity(saved.AgentId, DateTimeOffset.UtcNow);
-            saved = saved with { SessionId = id, CreationName = name };
+            if (!pane.Descriptor.RemovedFromSicTerm) { pane.NoteDeletedFromSicTerm(); SaveLayout(); }
+            throw Refused(pane);
+        }
+
+        // The identity the tool it starts needs (FreshStart.ForRestart): an agent the user defined to start Claude Code, OpenCode or
+        // Grok gets that tool's kind of ID, whatever the agent's own id.
+        // A Grok session already under the pane's id, one with no turn yet, holds nothing, and Grok refuses --session-id for it: the
+        // pane gets a new id. The id is kept only when its folder is known absent (GrokHistoryReader.IdTaken).
+        var elsewhere = RunsInWsl(saved);
+        var idTaken = definition.ToolId == "grok" && (elsewhere ? saved.SessionId is { } grokId && await _hostHistory.IsTakenAsync(definition, grokId, _lifetime.Token)
+            : await Task.Run(() => GrokHistoryReader.IdTaken(definition.HistoryDirectory, saved.SessionId)));
+        if (FreshStart.ForRestart(saved, definition.ToolId, DateTimeOffset.UtcNow, idTaken) is var restarted && restarted != saved)
+        {
+            saved = restarted;
             pane.UpdateIdentity(saved);
             SaveLayout();
         }
-        // What Hermes begins now is a new session, found once it is written: a session the pane named, whose history is gone,
-        // or the creation name an older SicTerm gave it, stands for nothing from here on.
-        if (saved.AgentId == "hermes" && (saved.SessionId is not null || saved.CreationName is not null))
+        var launch = elsewhere || team is not null ? null : await NewSessionLaunchAsync(definition, saved, pane);
+        var launchedAt = DateTimeOffset.UtcNow;
+        // Asked again on the worker right before the process is made: a removal recorded on the pane meanwhile calls it off.
+        Task StartAsync(TerminalLaunchRequest ready)
         {
-            saved = saved with { SessionId = null, CreationName = null };
-            pane.UpdateIdentity(saved);
-            SaveLayout();
+            launchedAt = DateTimeOffset.UtcNow;
+            return StartTerminalAsync(pane, ready, request, () => FreshStart.Refusal(pane.Descriptor, DeletedInCatalog));
         }
-        var turn = saved.AgentId == "hermes" ? await TakeHermesTurnAsync(definition, saved.WorkingDirectory) : null;
-        var linking = false;
         try
         {
-            var launch = await NewSessionLaunchAsync(definition, saved);
-            var launchedAt = DateTimeOffset.UtcNow;
-            if (turn is not null) _hermesTurns.Launched(turn, launchedAt);
-            await StartTerminalAsync(pane, launch, request);
-            BindCreated(pane, definition, launchedAt, turn);
-            linking = true;
+            await (team is not null ? StartTeamPaneAsync(pane, team, null, StartAsync)
+                : launch is null ? StartInWslAsync(pane, StartAsync, on => WslPlan(definition, on, pane)) : StartAsync(launch));
         }
-        finally { if (turn is not null && !linking) _hermesTurns.End(turn); }
+        catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException { Message: ResumeSource.RemovedFromSicTermText }) { throw Refused(pane); }
+        // Once it runs, whatever else came of the start.
+        finally
+        {
+            if (pane.IsRunning && ChildLink.BeganAgain(pane.Descriptor, launchedAt) is { Team: { } record } began && began != pane.Descriptor) { pane.UpdateIdentity(began); pane.KeepTeam(record); _ = _saveLayout.SaveNowAsync(); }
+        }
+        BindCreated(pane, definition, launchedAt);
         SaveLayout();
         RefreshConversationRows();
-        if (pane.IsRunning && unsaved) UpdateStatus(Theme.AgentName(saved.AgentId) + " resumed in " + Paths.Leaf(saved.WorkingDirectory) + " · no session history to restore");
-        else if (pane.IsRunning && saved.AgentId is not ("codex" or "agy")) UpdateStatus("New " + Theme.AgentName(saved.AgentId) + " session in " + Paths.Leaf(saved.WorkingDirectory));
+        if (pane.IsRunning && unsaved) UpdateStatus(AgentName(saved.AgentId) + " resumed in " + Paths.Leaf(saved.WorkingDirectory) + " · no session history to restore");
+        else if (pane.IsRunning && definition.ToolId is not ("codex" or "agy")) UpdateStatus("New " + AgentName(saved.AgentId) + " session in " + Paths.Leaf(saved.WorkingDirectory));
         return pane.IsRunning;
     }
+
+    /// <summary>
+    /// The refusal of a start for a pane whose conversation was removed from SicTerm: its placeholder is drawn again, in place of an exited
+    /// terminal too, saying so with Resume off, and the error says what happened. Nothing was started.
+    /// </summary>
+    private InvalidOperationException Refused(SessionPane pane)
+    {
+        pane.ReturnToPlaceholder();
+        if (pane.Terminal is null && pane.ConversationKey is { } key) ShowSavedPreview(pane, key);
+        return new InvalidOperationException(ResumeSource.RemovedFromSicTermText);
+    }
+
+    /// <summary>Whether the catalog records the conversation <paramref name="key"/> as removed from SicTerm and not imported since; off the UI thread.</summary>
+    private bool DeletedInCatalog(string key) => _catalog.DeletedKeys([key]).Count > 0;
 
     /// <summary>
     /// The placeholder's Start new session here: a new session of the pane's agent in the pane's folder, in the pane, under a
@@ -434,32 +634,62 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task StartNewHereAsync(SessionPane pane)
     {
+        // The new identity is given inside the pane's single start: a second click while it runs joins that start, rather than
+        // giving the pane another ID while the launch built for the first runs under it.
         try
         {
-            var saved = pane.Descriptor;
-            if (!AgentOn(saved.AgentId)) throw new InvalidOperationException(Theme.AgentName(saved.AgentId) + " is off in Settings → Agents.");
-            var definition = _preferences.Agents.Single(agent => agent.Id == saved.AgentId);
-            var renewed = FreshStart.Renewed(saved, NewTitle(saved.AgentId, saved.WorkingDirectory), definition.HistoryDirectory, DateTimeOffset.UtcNow);
-            pane.UpdateIdentity(renewed);
-            if (HostOf(pane) is { } host)
+            await pane.ResumeOnceAsync(async () =>
             {
-                host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList() };
-                if (host.Panes.Count == 1) host.Saved = host.Saved with { Title = renewed.Title };
-                host.Item.Tag = host.Saved;
-                RefreshTabStatus(host);
-                PaintTab(host);
-            }
-            pane.RefreshPreview();
-            SaveLayout();
-            await ResumePaneAsync(pane, new("the pane's Start new session here button", DateTimeOffset.UtcNow), again: true);
+                // After the start is recorded as under way, so the placeholder drawn again below shows Start new session here off.
+                await Task.Yield();
+                var saved = pane.Descriptor;
+                if (!AgentOn(saved.AgentId)) throw new InvalidOperationException(AgentName(saved.AgentId) + " is off in Settings → Agents.");
+                var definition = _preferences.Agents.Single(agent => agent.Id == saved.AgentId);
+                if (RunsInWsl(saved))
+                {
+                    RequireWslAgent(saved with { HistoryDirectory = definition.HistoryDirectory }, definition);
+                    // Before the pane lets go of the conversation it has: one whose distribution does not answer keeps it.
+                    try { await ConnectWslPaneAsync(pane); }
+                    catch { if (!pane.IsRunning) ReleaseWslPane(pane); throw; }
+                }
+                else
+                {
+                    RequireThisPc(saved, definition);
+                    RequireHome(saved.AgentId, definition.HistoryDirectory);
+                }
+                var renewed = FreshStart.Renewed(saved, NewTitle(saved.AgentId, saved.WorkingDirectory), definition.HistoryDirectory, DateTimeOffset.UtcNow, definition.ToolId);
+                // The conversation it leaves is in Sessions still, and is a sub-agent's as one whose pane was closed.
+                KeepRecord(pane);
+                pane.UpdateIdentity(renewed);
+                // Another conversation: the tasks and the rules given were the one's before it.
+                pane.KeepNotes(renewed.Tasks, null);
+                // The user's own session: the pane leaves the team it was a sub-agent of.
+                LeaveTeam(pane);
+                if (HostOf(pane) is { } host)
+                {
+                    host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList() };
+                    if (host.Panes.Count == 1) host.Saved = host.Saved with { Title = renewed.Title };
+                    host.Item.Tag = host.Saved;
+                    RefreshTabStatus(host);
+                    PaintTab(host);
+                }
+                pane.RefreshPreview();
+                SaveLayout();
+                return await StartPaneAsync(pane, new("the pane's Start new session here button", DateTimeOffset.UtcNow), again: true);
+            });
         }
-        catch (Exception exception) { ShowError(exception.Message); }
+        catch (Exception exception) { ShowError(exception.Message); pane.RefreshPreview(); }
     }
 
     /// <summary>
     /// Codex names nothing at launch and writes its rollout, with the session ID, when the first message is sent. This watches
     /// the sessions home for the rollout of a session started in the pane's folder after the launch, for as long as the pane
-    /// runs unlinked, and binds the pane to it, so the tab's name and color follow the conversation and it can be resumed.
+    /// runs unlinked, and binds the pane to it, so the tab's name and color follow the conversation and it can be resumed. A lead
+    /// pane's launch mark, which its rollout records with SicTerm's rules at the first turn (<see cref="CodexSessions.LeadEvidenceOf"/>),
+    /// names its session exactly, whatever else began in the folder; a rollout that holds another pane's mark is never this pane's.
+    /// A marked pane is linked by nothing else, and stays unlinked while its rollout cannot tell. A pane without a mark takes the
+    /// one rollout that cannot tell by the folder and the time, once it is a few seconds old, and that link is recorded as a guess
+    /// (<c>PaneTeam.LinkGuessed</c>). The link is checked again just before it is made: a session another pane linked meanwhile is that pane's.
     /// </summary>
     private async Task BindCreatedCodexAsync(SessionPane pane, AgentDefinition agent, DateTimeOffset launchedAt)
     {
@@ -468,15 +698,32 @@ internal sealed partial class MainWindow
             while (pane.IsRunning && pane.Descriptor.SessionId is null && !_lifetime.IsCancellationRequested)
             {
                 await Task.Delay(2000, _lifetime.Token);
-                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null || KnowsItsSession(pane)) return;
                 var directory = pane.Descriptor.WorkingDirectory;
                 var bound = AllPanes.Select(item => item.Descriptor.SessionId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var found = await Task.Run(() => CodexSessions.FindCreated(agent, directory, launchedAt, bound));
+                var mark = _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadMark;
+                var found = await Task.Run(() => CodexSessions.FindCreated(agent, directory, launchedAt, bound)
+                    .Select(rollout => (Rollout: rollout, Of: CodexSessions.LeadEvidenceOf(rollout.Path, mark))).ToList());
                 if (found.Count == 0) continue;
-                if (found.Count > 1) throw new InvalidDataException("More than one Codex session started in this folder. Link on the pane picks the right one.");
-                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
-                var created = found[0];
+                CodexRollout created;
+                var guessed = false;
+                if (found.Where(item => item.Of == SessionEvidence.Ours).OrderBy(item => item.Rollout.StartedAt).LastOrDefault().Rollout is { } ours) created = ours;
+                // A lead pane SicTerm marked is linked only by its mark: until its session's record holds it, the pane stays unlinked.
+                else if (mark is not null) continue;
+                else
+                {
+                    var open = found.Where(item => item.Of == SessionEvidence.Unknown).Select(item => item.Rollout).ToList();
+                    if (open.Count == 0 || open.Any(rollout => rollout.StartedAt > DateTimeOffset.UtcNow.AddSeconds(-3))) continue;
+                    if (open.Count > 1) throw new InvalidDataException("More than one Codex session started in this folder. Link on the pane picks the right one.");
+                    created = open[0];
+                    guessed = true;
+                }
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null || KnowsItsSession(pane)) return;
+                // Another pane linked to it while the rollouts were read: it is that pane's.
+                if (AllPanes.Any(item => item != pane && string.Equals(item.Descriptor.SessionId, created.SessionId, StringComparison.OrdinalIgnoreCase))) continue;
+                if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } linkedTeam) linkedTeam.LinkGuessed = guessed;
                 pane.UpdateIdentity(pane.Descriptor with { SessionId = created.SessionId, HistoryDirectory = agent.HistoryDirectory });
+                _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Conversation.Bind(created.SessionId);
                 if (HostOf(pane) is { } host) { AdoptIdentity(host, pane, TabLabels.Key(agent.Id, created.SessionId)); RefreshTabStatus(host); PaintTab(host); }
                 SaveLayout();
                 UpdateStatus("Codex session linked · " + created.SessionId);
@@ -486,7 +733,15 @@ internal sealed partial class MainWindow
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { if (!_closing) ShowError("The new Codex session was not linked: " + exception.Message); }
+        catch (Exception exception) { SayNotLinked(pane, "The new Codex session was not linked: " + exception.Message); }
+    }
+
+    /// <summary>A new session was not told from others by the folder and the time. That is an error where Link is the only way left, and a line in the log for a sub-agent's, which its first request tells (<see cref="LinkVerified"/>).</summary>
+    private void SayNotLinked(SessionPane pane, string text)
+    {
+        if (_closing) return;
+        if (ChildLink.IsFoundByRequest(pane.Descriptor)) Diagnostics.Log($"teams: {pane.Descriptor.Id}: {text}");
+        else ShowError(text);
     }
 
     /// <summary>
@@ -494,7 +749,10 @@ internal sealed partial class MainWindow
     /// SicTerm runs for the panes it starts, reports the ID with the pane's own (<see cref="ContextWrittenAsync"/>), and that
     /// links the pane at once; this is the fallback for a pane started with the usage-limits setting off, or a status line that
     /// did not run: every two seconds, history.jsonl for a conversation begun in the pane's folder since the launch
-    /// (<see cref="AgyHistoryReader.FindCreated"/>), for as long as the pane runs unlinked.
+    /// (<see cref="AgyHistoryReader.FindCreated"/>), for as long as the pane runs unlinked. A lead pane's launch mark, once its
+    /// conversation has called ls (<see cref="AgyHistoryReader.LeadEvidenceOf"/>), names it exactly, and such a pane is linked by
+    /// nothing else: it stays unlinked until then. A pane without a mark takes the one conversation that cannot tell by the folder
+    /// and the time, and that link is recorded as a guess (<c>PaneTeam.LinkGuessed</c>).
     /// </summary>
     private async Task BindCreatedAgyAsync(SessionPane pane, AgentDefinition agent, DateTimeOffset launchedAt)
     {
@@ -503,77 +761,102 @@ internal sealed partial class MainWindow
             while (pane.IsRunning && pane.Descriptor.SessionId is null && !_lifetime.IsCancellationRequested)
             {
                 await Task.Delay(2000, _lifetime.Token);
-                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null || KnowsItsSession(pane)) return;
                 var directory = pane.Descriptor.WorkingDirectory;
                 var bound = AllPanes.Select(item => item.Descriptor.SessionId).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
-                var found = await Task.Run(() => AgyHistoryReader.FindCreated(agent, directory, launchedAt, bound));
+                var mark = _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.LeadMark;
+                var paneId = pane.Descriptor.Id;
+                var found = await Task.Run(() => AgyHistoryReader.FindCreated(agent, directory, launchedAt, bound)
+                    .Select(id => (Id: id, Of: AgyHistoryReader.LeadEvidenceOf(agent, id, mark, paneId))).ToList());
                 if (found.Count == 0) continue;
-                if (found.Count > 1) throw new InvalidDataException("More than one Antigravity session started in this folder. Link on the pane picks the right one.");
-                if (!pane.IsRunning || pane.Descriptor.SessionId is not null) return;
-                LinkCreated(pane, agent, found[0]);
+                var ours = found.LastOrDefault(item => item.Of == SessionEvidence.Ours).Id;
+                // A lead pane SicTerm marked is linked only by its mark (or its status line): never by the folder and the time.
+                var open = mark is null ? found.Where(item => item.Of == SessionEvidence.Unknown).Select(item => item.Id).ToList() : new List<string>();
+                if (ours is null && open.Count == 0) continue;
+                if (ours is null && open.Count > 1) throw new InvalidDataException("More than one Antigravity session started in this folder. Link on the pane picks the right one.");
+                if (!pane.IsRunning || pane.Descriptor.SessionId is not null || KnowsItsSession(pane)) return;
+                var chosen = ours ?? open[0];
+                // Another pane linked to it while the history was read: it is that pane's.
+                if (AllPanes.Any(item => item != pane && string.Equals(item.Descriptor.SessionId, chosen, StringComparison.OrdinalIgnoreCase))) continue;
+                if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } linkedTeam) linkedTeam.LinkGuessed = ours is null;
+                LinkCreated(pane, agent, chosen);
                 await RefreshHistoryAsync();
                 RefreshConversationRows();
                 return;
             }
         }
         catch (OperationCanceledException) { }
-        catch (Exception exception) { if (!_closing) ShowError("The new Antigravity session was not linked: " + exception.Message); }
+        catch (Exception exception) { SayNotLinked(pane, "The new Antigravity session was not linked: " + exception.Message); }
     }
+
+    /// <summary>
+    /// Links a new session of a distribution's agent that names its own (Codex, Antigravity), as the two above do on this PC: the
+    /// distribution is asked for the one begun in the pane's folder since the launch, by its own clock, for as long as the pane runs
+    /// unlinked. While it is not connected nothing is known, and it is asked again. Two that could be the pane's link neither, and neither
+    /// is linked while another unlinked pane of the agent runs in the folder, whose session it may be (<see cref="CreationClaims"/>): Link on
+    /// the pane is then the way, or the status line, which names its pane.
+    /// </summary>
+    private async Task BindCreatedOnHostAsync(SessionPane pane, AgentDefinition agent, DateTimeOffset launchedAt)
+    {
+        var claim = _hostCreations.Enter(pane.Descriptor.Id, agent.Id, HostPath.KeyOf(agent.Host, pane.Descriptor.WorkingDirectory), launchedAt);
+        var told = false;
+        bool Unlinked() => !_lifetime.IsCancellationRequested && _hostCreations.Holds(claim) && pane.IsRunning && pane.Descriptor.SessionId is null && HostOf(pane) is not null && !KnowsItsSession(pane);
+        // The same id under another agent is another conversation: two distributions can hold copies of one home. One a pane has had stays that
+        // pane's, closed or not.
+        bool Bound(string sessionId) => AllPanes.Any(item => item != pane && item.Descriptor.AgentId == agent.Id && item.Descriptor.SessionId == sessionId) || _hostCreations.TakenOf(agent.Id).Contains(sessionId);
+        try
+        {
+            for (var attempt = 0; Unlinked(); attempt++)
+            {
+                await Task.Delay(attempt < 60 ? 2000 : 5000, _lifetime.Token);
+                if (!Unlinked()) return;
+                var ahead = _bridges.ClockOf(agent.Host!)?.Best is { } clock ? TimeSpan.FromMicroseconds(clock.Offset) : TimeSpan.Zero;
+                var bound = AllPanes.Where(item => item.Descriptor.AgentId == agent.Id).Select(item => item.Descriptor.SessionId).OfType<string>().Concat(_hostCreations.TakenOf(agent.Id)).ToHashSet(StringComparer.Ordinal);
+                var since = claim.Since;
+                var (found, complete) = await _hostHistory.FindCreatedAsync(agent, pane.Descriptor.WorkingDirectory, CreationClaim.SearchFrom(agent.ToolId, since) + ahead, bound, _lifetime.Token);
+                if (!Unlinked()) return;
+                var created = found.Where(conversation => !Bound(conversation.SessionId)).ToList();
+                if (!_hostCreations.IsAlone(claim))
+                {
+                    if (created.Count == 0 || told) continue;
+                    told = true;
+                    if (!ChildLink.IsFoundByRequest(pane.Descriptor)) UpdateStatus("New " + HostLabels.Named(agent.Name, agent.Host) + " session not linked · another unlinked pane shares its folder; Link on the pane picks the right one");
+                    continue;
+                }
+                // Another pane there ended while the distribution was asked: what was found may be from before that.
+                if (claim.Since != since) continue;
+                // Codex may be writing a second one's first lines: what is a few seconds old waits.
+                if (!complete || created.Count == 0 || agent.ToolId == "codex" && created.Any(conversation => conversation.StartedAt > DateTimeOffset.UtcNow.AddSeconds(-3) + ahead)) continue;
+                if (created.Count > 1) throw new InvalidDataException("More than one " + agent.Name + " session started in this folder. Link on the pane picks the right one.");
+                LinkCreated(pane, agent, created[0].SessionId);
+                await RefreshHistoryAfterCurrentAsync();
+                RefreshConversationRows();
+                return;
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception exception) { SayNotLinked(pane, "The new " + HostLabels.Named(agent.Name, agent.Host) + " session was not linked: " + exception.Message); }
+        finally
+        {
+            // One that was given up still runs unlinked, and what begins in the folder may be its own until it ends.
+            try { while (Unlinked()) await Task.Delay(1000, _lifetime.Token); } catch (OperationCanceledException) { }
+            _hostCreations.Leave(claim, pane.Descriptor.SessionId, DateTimeOffset.UtcNow);
+        }
+    }
+
+    /// <summary>Whether a sub-agent's session is known: the folder and the time say nothing then, also while another pane has that session.</summary>
+    private bool KnowsItsSession(SessionPane pane) => _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.KnownSession is not null;
+
+    /// <summary>The panes of distributions whose new sessions are still to be linked.</summary>
+    private readonly CreationClaims _hostCreations = new();
 
     /// <summary>Links a running pane that has no conversation yet to the one its agent has just made, so its tab follows it and it can be resumed.</summary>
     private void LinkCreated(SessionPane pane, AgentDefinition agent, string sessionId)
     {
         pane.UpdateIdentity(pane.Descriptor with { SessionId = sessionId, HistoryDirectory = agent.HistoryDirectory });
+        _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Conversation.Bind(sessionId);
         if (HostOf(pane) is { } host) { AdoptIdentity(host, pane, TabLabels.Key(agent.Id, sessionId)); RefreshTabStatus(host); PaintTab(host); }
         SaveLayout();
         UpdateStatus(agent.Name + " session linked · " + sessionId);
-    }
-
-    /// <summary>
-    /// Hermes names nothing at launch: a new session starts untitled, so that Hermes titles it and records its folder, and
-    /// <c>hermes --resume</c> or <c>hermes -c "title"</c> find it outside SicTerm too (docs/decisions/hermes-session-names.md).
-    /// Hermes writes the session's row a few seconds after its interface starts, before anything is sent (about 3 seconds for
-    /// its command line and 9 for its TUI, seen November 7, 2026). This looks for that row, a terminal session begun in the
-    /// pane's folder since the launch and before the next new session there, for as long as the pane runs unlinked, and binds
-    /// the pane to it. The turn ends with it, so the next new Hermes session in the folder may start.
-    /// </summary>
-    private async Task BindCreatedHermesAsync(SessionPane pane, AgentDefinition agent, DateTimeOffset launchedAt, CreationTurn turn)
-    {
-        bool Unlinked() => !_lifetime.IsCancellationRequested && pane.IsRunning && pane.Descriptor.SessionId is null && HostOf(pane) is not null;
-        try
-        {
-            var crowded = 0;
-            for (var attempt = 0; Unlinked(); attempt++)
-            {
-                // Once a second while Hermes starts, then every five seconds: a Hermes held at its setup is linked once it begins.
-                await Task.Delay(attempt < 60 ? 1000 : 5000, _lifetime.Token);
-                if (!Unlinked()) return;
-                var (folder, until) = (pane.Descriptor.WorkingDirectory, turn.Until);
-                var found = await Task.Run(() => HermesHistoryReader.FindCreated(agent, folder, launchedAt.AddSeconds(-1), until));
-                if (!Unlinked()) return;
-                // A session another pane was linked to meanwhile is that pane's.
-                var linked = AllPanes.Select(item => item.Descriptor.SessionId).OfType<string>().ToHashSet(StringComparer.Ordinal);
-                var created = found.Where(conversation => !linked.Contains(conversation.SessionId)).ToArray();
-                if (created.Length == 0) continue;
-                // Another session begun here since the launch: Hermes started elsewhere in this folder, or a /new already typed.
-                if (created.Length > 1)
-                {
-                    if (++crowded < 5) continue;
-                    throw new InvalidDataException("More than one Hermes session started in this folder. Link on the pane picks the right one.");
-                }
-                // Hermes has written the session, so the pane resumes it exactly. It stays unsaved until it has a message: Hermes
-                // deletes an untitled session that ends with none, and the pane then starts again (FreshStart). One already spoken
-                // in is saved, as the catalog now holds it, so the pane can be pinned.
-                var spoken = created[0].Body.Length > 0;
-                pane.UpdateIdentity(pane.Descriptor with { SessionId = created[0].SessionId, Unsaved = pane.Descriptor.Unsaved && !spoken });
-                if (HostOf(pane) is { } named) AdoptIdentity(named, pane, TabLabels.Key(agent.Id, created[0].SessionId));
-                // Off the UI thread: the write can wait on a history refresh's commit.
-                if (spoken) { var conversation = created[0]; await Task.Run(() => _catalog.Upsert(conversation)); }
-                SaveLayout(); return;
-            }
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception exception) { if (!_closing) ShowError("The new Hermes session was not linked: " + exception.Message); }
-        finally { _hermesTurns.End(turn); }
     }
 }

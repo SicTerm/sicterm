@@ -29,14 +29,15 @@ internal sealed partial class MainWindow
             if (_dialogsOpen > 0) { Notify(InfoBarSeverity.Warning, OpenTitle, request.Folder + " was not opened: a dialog is open."); return; }
             if (request.AgentId is { } agent)
             {
-                if (AgentOn(agent) && (agent == "shell" || _preferences.Agents.Any(definition => definition.Id == agent)))
+                if (AgentOn(agent) && (agent == "shell" || WindowsAgents.Any(definition => definition.Id == agent)))
                 {
-                    if (!await OfferFolderAsync(request.Folder)) return;
-                    await StartNewAsync(agent, request.Folder);
+                    var offer = await OfferFolderAsync(request.Folder);
+                    if (offer == FolderOffer.Cancel) return;
+                    await StartNewAsync(agent, request.Folder, scratch: offer == FolderOffer.Scratch);
                     Diagnostics.Log("open: " + agent + " started in " + request.Folder);
                     return;
                 }
-                Notify(InfoBarSeverity.Warning, OpenTitle, Theme.AgentName(agent) + " is off in Settings → Agents, so the New session dialog opened instead.");
+                Notify(InfoBarSeverity.Warning, OpenTitle, AgentName(agent) + " is off in Settings → Agents, so the New session dialog opened instead.");
             }
             await ShowNewSessionAsync(request.Folder);
         }
@@ -58,7 +59,7 @@ internal sealed partial class MainWindow
         try
         {
             if (!OwnsExplorerMenu(ExplorerMenuRegistration.RegisteredExecutable())) return;
-            var entries = ExplorerMenuRegistration.ExpectedEntries(executable, _preferences.Agents, IconSourceFor, LibraryIconFor);
+            var entries = ExplorerMenuRegistration.ExpectedEntries(executable, WindowsAgents, IconSourceFor, LibraryIconFor);
             if (!ExplorerMenuRegistration.IsCurrent(entries)) ExplorerMenuRegistration.Refresh(entries);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }

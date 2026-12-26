@@ -1,0 +1,193 @@
+using Sic.Core.Hosts;
+using Sic.Core.Teams;
+using Xunit;
+
+namespace Sic.Core.Tests;
+
+public sealed class SeparateCopiesTests
+{
+    [Fact]
+    public void ACopyIsNamedForItsRepository()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-copies-").FullName;
+        try
+        {
+            var copy = Path.Combine(TeamWorktrees.Root(temp), "sicterm-reviewer-ab12");
+            Directory.CreateDirectory(Path.Combine(copy, "src", "App"));
+            File.WriteAllText(Path.Combine(copy, ".git"), "gitdir: C:/Repos/SicTerm/.git/worktrees/sicterm-reviewer-ab12\n");
+            Assert.Equal("Separate copy of SicTerm", SeparateCopies.Label(copy));
+            Assert.Equal("Separate copy of SicTerm", SeparateCopies.Label(Path.Combine(copy, "src", "App") + Path.DirectorySeparatorChar));
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public void ACopyThatSaysNothingIsLookedAtOnce_AndTheOneThatMadeItIsBelieved()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-copies-").FullName;
+        try
+        {
+            var copy = Path.Combine(TeamWorktrees.Root(temp), "sicterm-reviewer-cd34");
+            Directory.CreateDirectory(copy);
+            Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+            File.WriteAllText(Path.Combine(copy, ".git"), "gitdir: C:/Repos/Other/.git/worktrees/sicterm-reviewer-cd34\n");
+            Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+            SeparateCopies.Remember(new TeamWorktree(@"C:\Repos\SicTerm\", copy, copy, "sicterm/reviewer", "0"));
+            Assert.Equal("Separate copy of SicTerm", SeparateCopies.Label(copy));
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public void ACopyInADistributionIsNamedByWhoMadeIt_ByItsPathAndByItsKey()
+    {
+        const string copy = "/tmp/SicTerm/worktrees/site-tester-ef56";
+        var key = Sic.Core.Hosts.HostPath.KeyOf(Sic.Core.Hosts.HostTarget.Wsl("Ubuntu"), copy + "/src");
+        Assert.Equal("Separate copy", SeparateCopies.Label(key));
+        SeparateCopies.Remember(new TeamWorktree("/home/me/site", copy, copy + "/src", "sicterm/tester", "0"), Sic.Core.Hosts.HostTarget.Wsl("Ubuntu"));
+        Assert.Equal("Separate copy of site", SeparateCopies.Label(copy + "/src"));
+        Assert.Equal("Separate copy of site", SeparateCopies.Label(key));
+        Assert.Equal("Separate copy", SeparateCopies.Label(key.Replace("tester-ef56", "Tester-ef56", StringComparison.Ordinal)));
+
+        // The same path in another distribution is another copy; by the path alone it is then not known which.
+        var elsewhere = Sic.Core.Hosts.HostTarget.Wsl("Debian");
+        Assert.Equal("Separate copy", SeparateCopies.Label(Sic.Core.Hosts.HostPath.KeyOf(elsewhere, copy)));
+        SeparateCopies.Remember(new TeamWorktree("/home/me/other", copy, copy, "sicterm/tester", "0"), elsewhere);
+        Assert.Equal("Separate copy of other", SeparateCopies.Label(Sic.Core.Hosts.HostPath.KeyOf(elsewhere, copy)));
+        Assert.Equal("Separate copy of site", SeparateCopies.Label(key));
+        Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+    }
+
+    [Fact]
+    public void ACopyInADistributionKeepsItsNameAfterARestart_ByItsSavedRecord()
+    {
+        const string copy = "/tmp/SicTerm/worktrees/garden-tester-gh78";
+        var saved = System.Text.Json.JsonSerializer.Serialize(SavedWorktree.Of(new TeamWorktree("/home/me/garden", copy, copy + "/src", "sicterm/tester", "0")));
+        // The window may have asked before the record was read.
+        Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+        var host = Sic.Core.Hosts.HostTarget.Wsl("Ubuntu");
+        SeparateCopies.Remember(System.Text.Json.JsonSerializer.Deserialize<SavedWorktree>(saved), host);
+        Assert.Equal("Separate copy of garden", SeparateCopies.Label(copy + "/src"));
+        // A record from before the name was saved, one with a name that is none, and none at all take nothing away.
+        foreach (var other in new[] { new SavedWorktree(copy, "sicterm/tester"), new(copy, "sicterm/tester", ".."), new(copy, "sicterm/tester", "a/b"), new(copy, "sicterm/tester", "a\nb"), null }) SeparateCopies.Remember(other, host);
+        Assert.Equal("Separate copy of garden", SeparateCopies.Label(copy));
+    }
+
+    [Theory]
+    [InlineData(@"C:\Repos\SicTerm", null)]
+    [InlineData(@"C:\Temp\SicTerm\worktrees", null)]
+    [InlineData(@"C:\Temp\SicTerm\worktrees\", null)]
+    [InlineData(@"C:\Temp\SicTerm\worktrees\a-b\src", @"C:\Temp\SicTerm\worktrees\a-b")]
+    [InlineData("/tmp/SicTerm/worktrees/a-b/src", "/tmp/SicTerm/worktrees/a-b")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void OnlyAFolderInACopyIsOne(string? directory, string? root) => Assert.Equal(root, SeparateCopies.CopyRoot(directory));
+
+    [Theory]
+    [InlineData("gitdir: C:/Repos/sicterm/.git/worktrees/x", "sicterm")]
+    [InlineData("gitdir: /home/me/site/.git/worktrees/x\n", "site")]
+    [InlineData("gitdir: C:/Repos/tools.git/worktrees/x", "tools")]
+    [InlineData("gitdir: C:/Repos/sicterm/.git", null)]
+    [InlineData("gitdir: ../../../Repos/sicterm/.git/worktrees/x", "sicterm")]
+    [InlineData("gitdir: ../.git/worktrees/x", null)]
+    [InlineData("gitdir: C:/.git/worktrees/x", null)]
+    [InlineData("gitdir: D:/Private/git-store/worktrees/x", null)]
+    [InlineData("something else", null)]
+    [InlineData("", null)]
+    public void TheRepositoryIsReadFromTheCopy(string file, string? expected) => Assert.Equal(expected, SeparateCopies.RepositoryIn(file));
+
+    [Fact]
+    public void ACopyOnAnotherHostIsNotReadFor() => Assert.Equal("Separate copy", SeparateCopies.Label("/tmp/SicTerm/worktrees/a-b"));
+
+    [Theory]
+    [InlineData(@"\/server/share/SicTerm/worktrees/x")]
+    [InlineData(@"//server/share/SicTerm/worktrees/x")]
+    [InlineData(@"\\server\share\SicTerm\worktrees\x")]
+    [InlineData(@"/\server\share\SicTerm\worktrees\x")]
+    [InlineData(@"\\?\UNC\server\share\SicTerm\worktrees\x")]
+    public void ACopyOnAShare_IsNeverReadFor_HoweverItsSeparatorsAreWritten(string copy)
+    {
+        Assert.Null(SeparateCopies.LocalRoot(copy));
+        Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+    }
+
+    [Fact]
+    public void ACopyOnADriveLetterThatStandsForAShare_IsNeverReadFor()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-copies-").FullName;
+        var asked = new List<char>();
+        try
+        {
+            var copy = Path.Combine(TeamWorktrees.Root(temp), "mapped-reviewer-kl12");
+            Directory.CreateDirectory(copy);
+            File.WriteAllText(Path.Combine(copy, ".git"), "gitdir: C:/Repos/Mapped/.git/worktrees/x\n");
+            WindowsFolders.Drives = letter => { asked.Add(letter); return DriveType.Network; };
+            Assert.Null(SeparateCopies.LocalRoot(copy));
+            Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+            Assert.Equal(char.ToUpperInvariant(temp[0]), asked[0]);
+            WindowsFolders.Drives = null;
+            Assert.Equal(copy, SeparateCopies.LocalRoot(copy));
+        }
+        finally { WindowsFolders.Drives = null; Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public void ACopyBehindALink_OrWhoseGitFileIsOne_IsNotReadFor()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-copies-").FullName;
+        var link = Path.Combine(temp, "link");
+        try
+        {
+            // The link is above SicTerm's own folder, and the copy itself a plain one.
+            var real = Directory.CreateDirectory(Path.Combine(temp, "real")).FullName;
+            var behind = Directory.CreateDirectory(Path.Combine(TeamWorktrees.Root(real), "behind-reviewer-mn34")).FullName;
+            File.WriteAllText(Path.Combine(behind, ".git"), "gitdir: C:/Repos/Behind/.git/worktrees/x\n");
+            TeamWorktreesTests.Link(link, real);
+            var through = Path.Combine(TeamWorktrees.Root(link), "behind-reviewer-mn34");
+            Assert.True(File.Exists(Path.Combine(through, ".git")));
+            Assert.Null(SeparateCopies.LocalRoot(through));
+            Assert.Equal("Separate copy", SeparateCopies.Label(through));
+            Assert.Equal("Separate copy of Behind", SeparateCopies.Label(behind));
+
+            var linked = Directory.CreateDirectory(Path.Combine(TeamWorktrees.Root(temp), "file-reviewer-op56")).FullName;
+            // A link to a file takes a right a test may not have.
+            try { File.CreateSymbolicLink(Path.Combine(linked, ".git"), Path.Combine(behind, ".git")); }
+            catch (Exception error) when (error is UnauthorizedAccessException or IOException) { return; }
+            Assert.StartsWith("gitdir:", File.ReadAllText(Path.Combine(linked, ".git")));
+            Assert.Equal(linked, SeparateCopies.LocalRoot(linked));
+            Assert.Equal("Separate copy", SeparateCopies.Label(linked));
+        }
+        finally { if (Directory.Exists(link)) Directory.Delete(link); Directory.Delete(temp, recursive: true); }
+    }
+
+    [Fact]
+    public void ACopyThatIsALink_OrWhoseGitFileIsTooLong_IsNotReadFor()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-copies-").FullName;
+        try
+        {
+            var real = Path.Combine(temp, "real");
+            Directory.CreateDirectory(real);
+            File.WriteAllText(Path.Combine(real, ".git"), "gitdir: C:/Repos/Linked/.git/worktrees/x\n");
+            var copy = Path.Combine(TeamWorktrees.Root(temp), "linked-reviewer-ef56");
+            Directory.CreateDirectory(TeamWorktrees.Root(temp));
+            var start = new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            foreach (var word in new[] { "/c", "mklink", "/J", copy, real }) start.ArgumentList.Add(word);
+            using (var process = System.Diagnostics.Process.Start(start)!) { process.StandardOutput.ReadToEnd(); process.WaitForExit(); }
+            Assert.Null(SeparateCopies.LocalRoot(copy));
+            Assert.Equal("Separate copy", SeparateCopies.Label(copy));
+            Directory.Delete(copy);
+
+            var long_ = Path.Combine(TeamWorktrees.Root(temp), "long-reviewer-gh78");
+            Directory.CreateDirectory(long_);
+            File.WriteAllText(Path.Combine(long_, ".git"), "gitdir: C:/Repos/Long/.git/worktrees/x\n" + new string(' ', SeparateCopies.MostGitFileBytes));
+            Assert.Equal(long_, SeparateCopies.LocalRoot(long_));
+            Assert.Equal("Separate copy", SeparateCopies.Label(long_));
+            var short_ = Path.Combine(TeamWorktrees.Root(temp), "short-reviewer-ij90");
+            Directory.CreateDirectory(short_);
+            File.WriteAllText(Path.Combine(short_, ".git"), "gitdir: C:/Repos/Short/.git/worktrees/x\n");
+            Assert.Equal("Separate copy of Short", SeparateCopies.Label(short_));
+        }
+        finally { Directory.Delete(temp, recursive: true); }
+    }
+}

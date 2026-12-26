@@ -125,7 +125,7 @@ internal sealed partial class MainWindow
         var last = index == _tourStops.Count - 1;
         _tourCount.Text = $"{index + 1} of {_tourStops.Count}";
         _tourTitle.Text = stop.Title;
-        _tourText.Text = stop.Text + (last && _tourOpenedTab ? " The conversation the tour opened is a placeholder: Resume when ready, or close its tab." : "");
+        _tourText.Text = stop.Text + (last && _tourOpenedTab ? "\n\nThe tab this tour opened is paused. Resume it or close it anytime." : "");
         _tourNext.Content = stop.Next ?? (last ? "Finish" : "Next");
         _tourBack.Visibility = index == 0 ? Visibility.Collapsed : Visibility.Visible;
         _tourBusy = true; _tourNext.IsEnabled = false;
@@ -133,9 +133,25 @@ internal sealed partial class MainWindow
         catch (Exception exception) { Diagnostics.Log("tour stop " + stop.Title + ": " + exception.Message); }
         finally { _tourBusy = false; _tourNext.IsEnabled = true; }
         if (_tourIndex != index) return;
+        BringOutTourTarget(stop);
         _tourHoleFrom = _tourHole; _tourHoleSince = DateTimeOffset.UtcNow; _tourWanted = TourTargetBounds() ?? RootCentre();
         PlaceTour();
         _tourNext.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>
+    /// A stop about a control in the rail or the panel brings the sidebar out when it is away (Autohide sidebar, full screen),
+    /// laid out at once so the hole has its place. It stays out while the tour runs, as under a dialog.
+    /// </summary>
+    private void BringOutTourTarget(TourStop stop)
+    {
+        try
+        {
+            if (_sidebarOut || !InSidebar(stop.Target())) return;
+            RevealSidebar(slide: false);
+            _root.UpdateLayout();
+        }
+        catch (Exception exception) { Diagnostics.Log("tour target " + stop.Title + ": " + exception.Message); }
     }
 
     private void RunTourLeave(TourStop stop)
@@ -226,21 +242,21 @@ internal sealed partial class MainWindow
 
     private List<TourStop> BuildTourStops()
     {
-        // Wording reviewed with Chris, November 27, 2026. On a PC with no tab open, the stops about tabs and panes point at nothing
-        // rather than at the nearest control (they had framed New session and the home screen), and sit in the middle.
+        // With no tab open, the stops about tabs and panes sit in the middle without a spotlight.
+        const string help = "\n\nF1 lists every shortcut and lets you reopen Get set up or the Welcome tour. Both are also in Settings → General.";
         var agent = _detection.Values.Any(found => found.Available);
         var folders = Folders.Count;
         return
         [
             new("Any agent, any folder",
-                "New session starts an agent or PowerShell in any folder. Ctrl+Shift+T opens it from anywhere, and File Explorer's right-click menu has Open in SicTerm.",
+                "New session (Ctrl+Shift+T) starts an agent in any folder on Windows or in an enabled WSL2 distribution. You can also start PowerShell on Windows. In File Explorer, right-click a folder and choose Open in SicTerm.",
                 () => _railItems["new"].Button),
             new("Every saved conversation",
-                "Sessions lists every saved conversation on this PC, read from the agents' own histories. Ctrl+Shift+K searches titles, folders and text. A double-click resumes one where it left off; its pin keeps it at the top.",
+                "Sessions lists saved conversations from Windows and enabled WSL2 distributions. WSL2 entries show the distribution name. Press Ctrl+Shift+K to search. Double-click a conversation to resume it. Pin it to keep it at the top.",
                 () => _history,
                 Enter: async () => { OpenPanel("sessions", persist: false); await Task.Delay(320); PulseFirstRowPin(); }),
             new("Folders and workspaces",
-                "Each listed folder is a workspace with its own tabs. This list switches between them, as does Ctrl+Shift+A. The Folders panel adds folders and puts them in order.",
+                "Each listed folder is a workspace with its own tabs. Switch workspaces here or with Ctrl+Shift+A. Add or reorder folders in the Folders panel.",
                 () => _workspaceRows.TryGetValue(_workspace.Id, out var view) ? view.Row : _workspaceList,
                 Enter: async () =>
                 {
@@ -248,7 +264,7 @@ internal sealed partial class MainWindow
                     if (_workspaceRows.TryGetValue(_workspace.Id, out var view)) _ = PulseAsync(_tourIndex, view.Fold);
                 }),
             new("A tab, resumed or waiting",
-                "A tab is one conversation. After a restart each tab comes back paused, with its transcript, and nothing runs until Resume. F5 resumes them all.",
+                "After a restart, tabs come back as paused placeholders with their transcripts. Press F5 to resume all tabs or Ctrl+F5 for just this workspace. To resume automatically, turn on Resume sessions on launch in Settings.",
                 () => _open.Count > 0 ? _tabs : null,
                 Enter: async () =>
                 {
@@ -257,29 +273,30 @@ internal sealed partial class MainWindow
                     await Task.Delay(250);
                 }),
             new("Split, drag, tile",
-                "A pane's header splits it right or down, up to 16 panes per tab. Dragging a tab or a pane's header moves it, and the accent mark shows where it lands. F6 gathers tabs in the same folder into one.",
+                "Split right or down from a pane's header, up to 16 panes per tab. Drag a tab or pane header and the accent mark shows where it will land. F6 combines tabs by folder. F11 toggles full screen.",
                 () => SelectedHost is { Panes.Count: > 0 } host ? FocusedPane(host).SplitButton : null,
                 Enter: async () => { await Task.Delay(120); ShowTourDropMark(); },
                 Leave: () => SelectedHost?.Content.HideDrop()),
             new("Limits and context, in view",
-                "While an agent runs, its plan's 5-hour and weekly limits show here, colored by pace. Each pane's header shows the model and how full its context is. SicTerm reads this from the agents' own files, never a credential. Settings → Agents turns it off.",
+                "When an agent reports plan limits or context usage, SicTerm reads them locally without touching auth tokens. Limits appear here, context in the pane header. Hide both in Settings → Agents. A yellow dot means the agent finished its turn. Red means it needs you.",
                 () => _limitsPanel,
                 Enter: async () => { PreviewLimits(true); await Task.Delay(120); },
                 Leave: () => PreviewLimits(false)),
-            new("Full screen, and every key",
-                "F11 goes full screen, and F1 lists every shortcut. Closing the window keeps sessions running in the tray; Quit asks each agent to exit cleanly first.",
-                () => _open.Count > 0 ? _tabs : null),
+            new("SicTeams and Team Comms",
+                "Turn on SicTeams in Settings, then start or resume an eligible pane and switch on Direct. You approve access and set the permission ceiling. Follow messages in Team Comms. Use Take over to control a sub-agent's pane.",
+                () => _commsToggle is { Visibility: Visibility.Visible, IsLoaded: true, ActualWidth: > 0, ActualHeight: > 0 }
+                    ? _commsToggle : _railItems["settings"].Button),
             // The last stop says what to do next on this PC (Chris: "make sure they know what they need to do next").
             !agent
                 ? new("Next: install a coding agent",
-                    "\"Get set up\" installs one. Then New session (Ctrl+Shift+T) starts it in any folder.",
+                    "Use Get set up to install an agent, then press Ctrl+Shift+T to start it in any folder." + help,
                     () => null, Next: "Done")
                 : folders == 0
                     ? new("Next: add folders",
-                        "\"Add folders\" lists the folders used most, ready to tick. Then New session (Ctrl+Shift+T) starts an agent in any of them.",
+                        "Choose Add folders to pick your workspaces, then press Ctrl+Shift+T to start an agent in one." + help,
                         () => null, Next: "Done")
                     : new("Ready",
-                        "New session (Ctrl+Shift+T) starts an agent in any folder. Ctrl+Shift+K finds any saved conversation, and F5 resumes everything waiting after a restart.",
+                        "Press Ctrl+Shift+T to start a session or Ctrl+Shift+K to find one. Closing to the tray keeps sessions running. Quit asks agents to exit cleanly." + help,
                         () => null, Next: "Done"),
         ];
     }
@@ -349,13 +366,13 @@ internal sealed partial class MainWindow
             {
                 _tourContextPane = FocusedPane(host);
                 _tourContextKept = _tourContextPane.Context;
-                _tourContextPane.ShowContext(new ContextReading(_tourContextPane.Descriptor.SessionId ?? _tourContextPane.Descriptor.Id, 72, 200_000, 144_000, "Opus 4.5", now));
+                _tourContextPane.ShowContext(new ContextReading(_tourContextPane.Descriptor.SessionId ?? _tourContextPane.Descriptor.Id, 72, 200_000, 144_000, "Opus 4.5", now), sample: true);
             }
         }
         else
         {
             RenderLimits();
-            if (_tourContextPane is { } pane) { pane.ShowContext(_tourContextKept); _tourContextPane = null; _tourContextKept = null; }
+            if (_tourContextPane is { } pane) { pane.ShowContext(_tourContextKept, sample: true); _tourContextPane = null; _tourContextKept = null; }
         }
     }
 

@@ -113,12 +113,32 @@ public sealed class WorkspacesTests : IDisposable
     }
 
     [Fact]
-    public void TheSummaryCountsTabsAndNamesTheFolder()
+    public void TheTabCountIsInWords_WithoutTheFolder()
     {
-        Assert.Equal("No tabs", Workspaces.Summary(new(Workspaces.ScratchId, [])));
-        Assert.Equal("2 tabs", Workspaces.Summary(new(Workspaces.ScratchId, [Tab("a", @"C:\x"), Tab("b", @"D:\y")])));
-        Assert.Equal(@"No tabs · D:\notes", Workspaces.Summary(new("w", [], Home: @"D:\notes")));
-        Assert.Equal(@"1 tab · C:\repos\sic", Workspaces.Summary(new("w", [Tab("a", @"C:\repos\sic")], Home: @"C:\repos\sic")));
+        Assert.Equal("No tabs", Workspaces.TabCount(new(Workspaces.ScratchId, [])));
+        Assert.Equal("2 tabs", Workspaces.TabCount(new(Workspaces.ScratchId, [Tab("a", @"C:\x"), Tab("b", @"D:\y")])));
+        Assert.Equal("1 tab", Workspaces.TabCount(new("w", [Tab("a", @"C:\repos\sic")], Home: @"C:\repos\sic")));
+    }
+
+    [Fact]
+    public void AWorkspaceSaysWhereItIsOnlyBesideAnotherOfItsName()
+    {
+        string?[] homes = [@"C:\clients\harbor\site", @"C:\clients\museum\Site", @"D:\notes", null];
+        Assert.Null(Workspaces.Where(@"D:\notes", homes));
+        Assert.Null(Workspaces.Where(null, homes));
+        Assert.Equal("harbor", Workspaces.Where(homes[0], homes));
+        Assert.Equal("museum", Workspaces.Where(homes[1], homes));
+        // The folder over them has the same name too, or one of them is a drive's own folder: the whole path tells them apart.
+        string?[] deeper = [@"C:\a\web\site", @"D:\b\web\site"];
+        Assert.Equal(@"C:\a\web\site", Workspaces.Where(deeper[0], deeper));
+        Assert.Equal(@"D:\b\web\site", Workspaces.Where(deeper[1], deeper));
+        // A listed folder called Scratch is told from the Scratch that holds the sessions outside every folder, while that is there.
+        Assert.Equal("play", Workspaces.Where(@"C:\play\scratch", [@"C:\play\scratch", @"D:\notes", null]));
+        Assert.Equal(@"C:\", Workspaces.Where(@"C:\Scratch", [@"C:\Scratch", null]));
+        Assert.Null(Workspaces.Where(@"C:\play\scratch", [@"C:\play\scratch", @"D:\notes"]));
+        Assert.Null(Workspaces.Where(null, [@"C:\play\scratch", null]));
+        // The same folder listed in another case is the workspace itself, not a namesake.
+        Assert.Null(Workspaces.Where(@"D:\notes", [@"D:\notes", @"d:\NOTES\"]));
     }
 
     [Fact]

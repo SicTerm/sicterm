@@ -33,6 +33,27 @@ internal sealed class TabPaint
     /// <summary>The pane header's status dot while its agent runs or starts: the theme's success and warning made vivid against <see cref="Selected"/> (StateDots).</summary>
     internal SolidColorBrush HeaderSuccess { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush HeaderWarning { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The line between a pane's header and its terminal (<see cref="PanelColors.HeaderSeam"/>).</summary>
+    internal SolidColorBrush Seam { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The same line over a light terminal: a tab's panes can be of both kinds.</summary>
+    internal SolidColorBrush LightSeam { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The accent as a pane header's working ring, 3:1 against <see cref="Selected"/>.</summary>
+    internal SolidColorBrush HeaderRing { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The tab's own status marks, in inks for the surface the tab has now: the header's while selected, the strip's otherwise.</summary>
+    internal SolidColorBrush Ring { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush Hollow { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush YourTurn { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush NeedsYou { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The opacity those two dim to on the off beat of a blink: never so far that they fade into this surface.</summary>
+    internal double YourTurnDim { get; set; } = 1;
+    internal double NeedsYouDim { get; set; } = 1;
+    internal Controls.StatusInks Marks => _marks ??= new(Ring, YourTurn, NeedsYou, Hollow);
+    private Controls.StatusInks? _marks;
+    /// <summary>The marks in the tab's pane headers.</summary>
+    internal Controls.StatusInks HeaderMarks => _headerMarks ??= new(HeaderRing, HeaderWarning, HeaderDanger, HeaderInkMuted);
+    private Controls.StatusInks? _headerMarks;
+    /// <summary>The theme's danger made vivid against <see cref="Selected"/>: a sub-agent's Waiting on badge in the pane header.</summary>
+    internal SolidColorBrush HeaderDanger { get; } = new(Microsoft.UI.Colors.Transparent);
     /// <summary>
     /// The tab's fill in the drag look a reorder gives it, which the template would take from the Windows theme's solid
     /// background: near white under a light theme, beneath SIC light's white strip ink. The window sets it to a surface the
@@ -80,7 +101,7 @@ internal sealed partial class MainWindow
     // How strongly a tab's color washes it. The active tab carries the color: a strong wash over the pane-header surface, which
     // its pane headers share so the two still read as one surface. An inactive tab keeps only its stripe, washed lightly under
     // the pointer.
-    internal const double ActiveWash = 0.3;
+    internal const double ActiveWash = PanelColors.SelectedTabWash;
     private const double HoverWash = 0.12, PressedWash = 0.09;
     // How much darker than the workspace's colored strip an inactive tab is, at rest, under the pointer and pressed.
     private const double InactiveShade = 0.28, InactiveHoverShade = 0.12, InactivePressedShade = 0.18;
@@ -128,27 +149,55 @@ internal sealed partial class MainWindow
             paint.Stripe.Color = color;
             paint.Hover.Color = Theme.WithAlpha(color, HoverWash);
             paint.Pressed.Color = Theme.WithAlpha(color, PressedWash);
-            paint.Selected.Color = Theme.Over(Theme.WithAlpha(ActiveShade(host.Saved), ActiveWash), _theme.SelectedTab.Color);
+            var shade = ActiveShade(host.Saved);
+            paint.Selected.Color = Theme.Over(Theme.WithAlpha(shade, _theme.Definition.HighContrast ? PanelColors.TabWash(Theme.HexOf(_theme.SelectedTab.Color), Theme.HexOf(shade), _theme.Needs) : ActiveWash), _theme.SelectedTab.Color);
             // The edge in the tab's own color, stronger than the wash, so the stripe, the wash and the outline are one color.
             paint.Edge.Color = Theme.WithAlpha(color, 0.55);
         }
         paint.Bar.Visibility = hex is null ? Visibility.Collapsed : Visibility.Visible;
         // An inactive colored tab shows the most color under the pointer, so its ink is chosen against that wash.
         var inactive = Theme.Over(hex is null ? paint.Idle.Color : paint.Hover.Color, strip);
-        if (StripTint is not null && hex is not null) inactive = Theme.Over(paint.Hover.Color, paint.Idle.Color);
-        paint.Ink.Color = Theme.Readable(inactive, _theme.StripTextSecondary.Color, Theme.Readable(inactive, _theme.StripText.Color, Theme.Ink(inactive)));
+        if (StripTint is not null && hex is not null) inactive = Theme.Over(paint.Hover.Color, Theme.Over(paint.Idle.Color, strip));
+        paint.Ink.Color = Theme.Readable(inactive, _theme.StripTextSecondary.Color, Theme.Readable(inactive, _theme.StripText.Color, Theme.Ink(inactive), _theme.Needs.Text), _theme.Needs.Text);
+        // See-through, the strip's own color a little more solid under a tab whose name would not read over every desktop; none where it does.
+        if (_theme.Frosted)
+        {
+            string[] states = [Theme.HexOf(paint.Idle.Color), Theme.HexOf(paint.Hover.Color), Theme.HexOf(paint.Pressed.Color)];
+            var (backing, ink, fills) = PanelColors.SeeThroughTab(Theme.HexOf(paint.Ink.Color), Theme.HexOf(strip), BarOpacity.RailAlpha(_theme.BarOpacity), states, _theme.Needs);
+            paint.Ink.Color = Theme.Parse(ink);
+            if (!fills.SequenceEqual(states))
+            {
+                (paint.Hover.Color, paint.Pressed.Color) = (Theme.Parse(fills[1]), Theme.Parse(fills[2]));
+                // The marks go by the fill the ink was chosen on.
+                inactive = Theme.Over(paint.Idle.Color, strip);
+            }
+            if (backing > 0) foreach (var fill in new[] { paint.Idle, paint.Hover, paint.Pressed }) fill.Color = Theme.Stacked(fill.Color, Theme.WithAlpha(strip, backing));
+        }
+        if (host.TeamMark is { } mark) mark.Opacity = TeamMarkOpacity;
         var selected = paint.Selected.Color;
-        paint.SelectedInk.Color = Theme.Readable(selected, _theme.Text.Color, Theme.Ink(selected));
-        paint.HeaderInk.Color = Theme.Readable(selected, _theme.TextSecondary.Color, paint.SelectedInk.Color);
-        paint.HeaderInkMuted.Color = hex is null ? _theme.TextTertiary.Color : Theme.Readable(selected, _theme.TextTertiary.Color, paint.HeaderInk.Color);
-        paint.HeaderSuccess.Color = Theme.Vivid(_theme.Success.Color, selected); paint.HeaderWarning.Color = Theme.Vivid(_theme.Warning.Color, selected);
+        var inks = PanelColors.TabInks(Theme.HexOf(selected), Theme.HexOf(_theme.Text.Color), Theme.HexOf(_theme.TextSecondary.Color), Theme.HexOf(_theme.TextTertiary.Color), _theme.InkShare, _theme.Needs);
+        paint.Seam.Color = Theme.Parse(PanelColors.HeaderSeam(Theme.HexOf(selected), ThemeCatalog.Terminal.Background, Theme.HexOf(_theme.Stroke.Color)));
+        paint.LightSeam.Color = Theme.Parse(PanelColors.HeaderSeam(Theme.HexOf(selected), ThemeCatalog.LightTerminal.Background, Theme.HexOf(_theme.Stroke.Color)));
+        paint.SelectedInk.Color = Theme.Parse(inks.Title); paint.HeaderInk.Color = Theme.Parse(inks.Header); paint.HeaderInkMuted.Color = Theme.Parse(inks.Muted);
         paint.CloseInk.Color = ReferenceEquals(_tabs.SelectedItem, host.Item) ? paint.SelectedInk.Color : paint.Ink.Color;
+        var isSelected = ReferenceEquals(_tabs.SelectedItem, host.Item);
+        // Each tab's marks are made for what is under them: the selected tab's own fill, its pane headers' too, which is light under a
+        // light theme, or the strip, which can be dark beside it and carries the workspace's tint or the tab's wash.
+        var header = _theme.MarksOn(selected, _theme.Accent.Color, paint.HeaderInkMuted.Color);
+        paint.HeaderSuccess.Color = Theme.Parse(header.Ready); paint.HeaderWarning.Color = Theme.Parse(header.YourTurn);
+        paint.HeaderDanger.Color = Theme.Parse(header.NeedsYou); paint.HeaderRing.Color = Theme.Parse(header.Working);
+        var marks = isSelected ? header : _theme.MarksOn(inactive, _theme.RailAccent.Color, paint.Ink.Color);
+        paint.Ring.Color = Theme.Parse(marks.Working); paint.Hollow.Color = Theme.Parse(marks.NotRunning);
+        paint.YourTurn.Color = Theme.Parse(marks.YourTurn); paint.NeedsYou.Color = Theme.Parse(marks.NeedsYou);
+        paint.YourTurnDim = marks.YourTurnDim; paint.NeedsYouDim = marks.NeedsYouDim;
         // The drag look hides the selected fill's shape and lays this solid fill under the tab's own wash and ink: the selected
         // fill for the active tab and the strip for the others, which their wash then tints as it does on the strip.
         paint.Drag.Color = ReferenceEquals(_tabs.SelectedItem, host.Item) ? selected : StripTint is null ? _theme.StripSurface : paint.Idle.Color;
         // Frosted or clear, the active tab and its pane headers are part-clear as the bars are, at Bar and panel opacity, over
-        // the part-clear strip and terminal area; the inks above were chosen against the solid fill, as the rail's are.
-        if (_theme.Frosted) paint.Selected.Color = Theme.WithAlpha(selected, BarOpacity.RailAlpha(_theme.BarOpacity));
+        // the part-clear strip and terminal area; the inks above were chosen with that counted in, where an ink can (PanelColors.TabInks).
+        // Where its title would not read over a white desktop it is more solid than they are: in most themes at the least
+        // opacities, in a few at the usual one.
+        if (_theme.Frosted) paint.Selected.Color = Theme.WithAlpha(selected, PanelColors.SelectedTabSolid(inks.Title, Theme.HexOf(selected), Theme.HexOf(strip), BarOpacity.RailAlpha(_theme.BarOpacity), _theme.Needs));
     }
 
     /// <summary>
@@ -281,16 +330,20 @@ internal sealed partial class MainWindow
     /// Carries a name and color over to a conversation ID learned after they were given: the pane's own name, or, for a tab of
     /// one pane, the tab's (the two are the same thing), and the tab's color. The pane keeps its own name as well, harmlessly,
     /// since the conversation's local name stands above it from here on. The pane's folder is kept for the conversation too:
-    /// a new Hermes session is bound a second after it starts, before Hermes has written its folder (sometimes it never does),
-    /// and the pane was the only record of it, gone once the tab closed (October 6, 2026: "Folder unknown" and no resume).
+    /// an agent may not have written it yet when its session is bound, and the pane would then be the only record of it, gone
+    /// once the tab closed (October 6, 2026: "Folder unknown" and no resume).
     /// </summary>
     private void AdoptIdentity(TabHost host, SessionPane pane, string key)
     {
+        // The conversation may already have a title in the catalog (a resumed one, a refresh that ran first) to name the pane by;
+        // one its agent gives a little later is read by a refresh after the link, in case no turn's end is heard first.
+        DispatcherQueue.TryEnqueue(() => _ = SyncAutoTitlesAsync());
+        ScheduleTitleRefresh(pane, LinkTitleDelay);
         var name = pane.Descriptor.CustomTitle ?? (host.Panes.Count == 1 ? host.Saved.CustomTitle : null);
-        var folder = pane.Descriptor.WorkingDirectory;
-        var newFolder = System.IO.Path.IsPathFullyQualified(folder) && _preferences.ConversationFolders.GetValueOrDefault(key) != folder;
+        var folder = pane.Descriptor.FullFolderKey;
+        var newFolder = folder is not null && _preferences.ConversationFolders.GetValueOrDefault(key) != folder;
         if (name is null && host.Saved.Color is null && !newFolder) return;
-        if (newFolder) _preferences.ConversationFolders[key] = folder;
+        if (newFolder) _preferences.ConversationFolders[key] = folder!;
         if (name is not null) _preferences.ConversationNames[key] = name;
         if (host.Saved.Color is { } color) _preferences.ConversationColors[key] = color;
         SavePreferences();
@@ -333,7 +386,7 @@ internal sealed partial class MainWindow
         }
         catch (Exception exception) { ShowError(exception.Message); }
         if (refocus && ReferenceEquals(SelectedHost, host) && _activePane is { IsRunning: true, Terminal: { } terminal } && host.Panes.Contains(_activePane))
-            _ = terminal.FocusInputAsync();
+            _ = _activePane.ReturnKeyboardAsync(terminal);
     }
 
     /// <summary>The swatch grid: eight presets in the shade the strip will show, recent custom colors, No color, and Custom….</summary>

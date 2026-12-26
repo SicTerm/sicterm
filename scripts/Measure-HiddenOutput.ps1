@@ -34,7 +34,7 @@ $start.UseShellExecute = $false
 $arguments = @('--measure-hidden-output', '--measure-rate', $RateKilobytes, '--measure-minutes', $HiddenMinutes, '--measure-tray-minutes', $TrayMinutes,
     '--measure-burst', $BurstMegabytes, '--measure-burst-after', $BurstAfterSeconds, '--data-dir', $data, '--report', $report)
 foreach ($argument in $arguments) { $start.ArgumentList.Add([string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0}', $argument)) }
-foreach ($variable in @{ HERMES_HOME = 'hermes'; CLAUDE_CONFIG_DIR = 'claude'; CODEX_HOME = 'codex'; XDG_DATA_HOME = 'share' }.GetEnumerator()) {
+foreach ($variable in @{ CLAUDE_CONFIG_DIR = 'claude'; CODEX_HOME = 'codex'; GROK_HOME = 'grok'; XDG_DATA_HOME = 'share' }.GetEnumerator()) {
     $start.Environment[$variable.Key] = (New-Item -ItemType Directory -Path (Join-Path $run $variable.Value) -Force).FullName
 }
 if ($BrowserArguments) { $start.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = $BrowserArguments }

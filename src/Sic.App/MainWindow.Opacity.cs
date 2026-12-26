@@ -6,7 +6,7 @@ using Sic.Core.Terminals;
 namespace Sic.App;
 
 /// <summary>
-/// Settings → Style's transparency (December 3, 2026; docs/decisions/window-transparency.md). The chrome decides whether
+/// Settings → Appearance's transparency (December 3, 2026; docs/decisions/window-transparency.md). The chrome decides whether
 /// anything is see-through and what shows there: solid, nothing is; frosted, the desktop blurred; clear, the desktop as it
 /// is. Under a frosted or clear chrome, Terminal opacity sets the terminals' background, their text solid, and Bar and panel
 /// opacity the rail, the strip, the status bar and the panel. Window opacity, which faded the whole window with its text
@@ -17,7 +17,7 @@ internal sealed partial class MainWindow
 {
     private TextBlock? _terminalOpacityValue, _barOpacityValue;
     private Slider? _terminalOpacitySlider, _barOpacitySlider;
-    /// <summary>Settings → Style's two opacity rows, shown only under a frosted or clear chrome.</summary>
+    /// <summary>Settings → Appearance's two opacity rows, shown only under a frosted or clear chrome.</summary>
     private readonly List<FrameworkElement> _opacityRows = [];
 
     /// <summary>
@@ -47,7 +47,7 @@ internal sealed partial class MainWindow
     {
         if (!ChromeStyle.SeeThrough(_preferences.Chrome))
         {
-            NotifyBriefly("Terminal opacity", "The terminals are see-through with the Frosted or Clear chrome, under Settings → Style.");
+            NotifyBriefly("Terminal opacity", "The terminals are see-through with the Frosted or Clear chrome, under Settings → Appearance.");
             return;
         }
         SetTerminalOpacity(_preferences.TerminalOpacity + steps * TerminalOpacity.Step);

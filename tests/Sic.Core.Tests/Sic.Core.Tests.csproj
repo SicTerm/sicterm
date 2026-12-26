@@ -6,12 +6,25 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
+    <!-- The isolated live test rig's rules (src\Sic.App\Rig\RigRules.cs) and its driver's (tests\Sic.RigDriver\RigDriverRules.cs, RigWorkspace.cs, WslTeamRules.cs and RestartRules.cs), compiled in here for RigExclusionTests. -->
+    <DefineConstants>$(DefineConstants);SIC_RIG_SHARED</DefineConstants>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Sic.App/Rig/RigRules.cs" Link="Rig/RigRules.cs" />
+    <Compile Include="../../tests/Sic.RigDriver/RigDriverRules.cs" Link="Rig/RigDriverRules.cs" />
+    <Compile Include="../../tests/Sic.RigDriver/RigWorkspace.cs" Link="Rig/RigWorkspace.cs" />
+    <Compile Include="../../tests/Sic.RigDriver/WslTeamRules.cs" Link="Rig/WslTeamRules.cs" />
+    <Compile Include="../../tests/Sic.RigDriver/RestartRules.cs" Link="Rig/RestartRules.cs" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <PackageReference Include="Microsoft.Windows.Console.ConPTY" />
     <ProjectReference Include="../../src/Sic.Core/Sic.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- SicTerm's plugin for an OpenCode sub-agent, where a launch looks for it: beside the program. -->
+    <None Include="../../src/Sic.App/Assets/opencode-start/**" LinkBase="Assets/opencode-start" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

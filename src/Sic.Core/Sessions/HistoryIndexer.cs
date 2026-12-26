@@ -1,15 +1,22 @@
 using System.Collections.Concurrent;
 using Sic.Core.Agents;
+using Sic.Core.Hosts;
 
 namespace Sic.Core.Sessions;
 
 /// <summary>
 /// <see cref="MetadataOnly"/> counts transcripts above the full-text limit that were imported as identity plus a bounded excerpt.
 /// <see cref="Unlisted"/> names the sessions in an agent's database left out because their id is in a form SicTerm does not
-/// resume; the database's other sessions were read (docs/decisions/unlisted-sessions.md).
+/// resume; the database's other sessions were read (docs/decisions/unlisted-sessions.md). <see cref="MarkedRemoved"/> counts the
+/// pinned or guarded conversations a complete scan of their agent's history found gone, kept and marked removed in their agent;
+/// <see cref="Dropped"/> names the unpinned ones it found gone, dropped from the
+/// catalog (Deleted Sessions, option 1); and <see cref="Restored"/> counts those a scan found back still marked, their mark cleared
+/// (<see cref="HistoryScan"/>). One whose source is imported again has its mark cleared as it is written, and is counted imported. <see cref="Incomplete"/> names the agents on
+/// another host, or with their history in a WSL distribution, whose history was not read, or not to its end, with why: what the catalog holds of them stands.
 /// </summary>
 public sealed record IndexResult(int Imported, int Unchanged, int Failed, IReadOnlyList<string> Warnings, int MetadataOnly = 0,
-    IReadOnlyList<(AgentDefinition Agent, string SessionId)>? Unlisted = null);
+    IReadOnlyList<(AgentDefinition Agent, string SessionId)>? Unlisted = null, int MarkedRemoved = 0, int Restored = 0, IReadOnlyList<string>? Dropped = null,
+    IReadOnlyList<(AgentDefinition Agent, string Reason)>? Incomplete = null);
 
 /// <summary>
 /// Imports agent histories into the rebuildable catalog. A transcript above <see cref="DefaultFullTextLimit"/> is not
@@ -17,7 +24,7 @@ public sealed record IndexResult(int Imported, int Unchanged, int Failed, IReadO
 /// <see cref="Conversation.TextIndexed"/> = false. Full-text indexing of such files is deferred; see docs/decisions/large-transcripts.md.
 /// Each source's fingerprint (size and write time) is kept in the catalog with the conversations it produced, so a launch
 /// re-reads only the sources that changed since the catalog last saw them. The transcripts that did change are parsed
-/// several at a time (<see cref="TranscriptParser"/>) and written one at a time, since parsing is what a refresh spends its
+/// several at a time (<see cref="HistoryReader"/>) and written one at a time, since parsing is what a refresh spends its
 /// time on: on a real history the three largest transcripts, 16 to 35 MB each, parsed in 335 ms one after another and in
 /// 104 ms together, while writing their rows took 2 to 16 ms (October 16, 2026).
 /// </summary>
@@ -25,12 +32,6 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
 {
     /// <summary>Above this size the whole message text is not loaded; the parser and the catalog still hold a transcript's text in memory in one piece.</summary>
     public const long DefaultFullTextLimit = 64L * 1024 * 1024;
-    /// <summary>
-    /// Part of every fingerprint. Raise it when what an import writes for an unchanged source changes (a reader reads more, a title
-    /// rule changes, the full-text limit moves), so that every source is read again once. 3: Codex's AGENTS.md preamble no longer
-    /// titles a conversation (October 24, 2026).
-    /// </summary>
-    private const int ImportVersion = 3;
     /// <summary>
     /// Writes made durable this many conversations, or this long, apart: a long first import is not lost whole to a quit midway,
     /// and a write from elsewhere (a new session's row, say) waits at most this long for the import's transaction.
@@ -40,245 +41,226 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
     private readonly ConversationCatalog _catalog = catalog;
     private readonly long _fullTextLimit = fullTextLimit;
     private Dictionary<string, string>? _fingerprints;
+    /// <summary>Sources whose fingerprints were deleted from the catalog elsewhere (a Remove from SicTerm), dropped from the copy at the next refresh.</summary>
+    private readonly ConcurrentQueue<string> _forgotten = new();
 
-    public IndexResult Refresh(IEnumerable<AgentDefinition> agents, CancellationToken cancellationToken = default)
+    /// <summary>
+    /// Drops <paramref name="sources"/> from this indexer's copy of the fingerprints at its next refresh, as the catalog dropped them
+    /// (<see cref="ConversationCatalog.Removal.ForgottenSources"/>): a source put back unchanged is then imported again. Safe from any thread.
+    /// </summary>
+    public void Forget(IEnumerable<string> sources) { foreach (var source in sources) _forgotten.Enqueue(source); }
+
+    /// <summary>
+    /// Whether a conversation (by key) is pinned in Sessions, asked by a complete scan of each conversation it finds gone: a pinned
+    /// one is kept and marked removed in its agent. Asked on the
+    /// refresh's own thread while it holds <see cref="RemovalGate"/>, right before the scan's decisions are committed, so it must be
+    /// safe from any thread and answer the pins as they stand then. Unset, none is pinned.
+    /// </summary>
+    public Func<string, bool>? Pinned { get; init; }
+
+    /// <summary>
+    /// Held by a refresh from the moment it asks <see cref="Pinned"/> and <see cref="AgentEnabled"/> about a scan until that scan's
+    /// decisions are committed: whoever changes the pins, or switches an agent off, under the same lock is either seen by the scan or
+    /// comes after its commit, never between. Unset, the indexer's own.
+    /// </summary>
+    public object? RemovalGate { get; init; }
+
+    /// <summary>
+    /// Whether the agent (by id) is still switched on, asked under <see cref="RemovalGate"/> right before its scan is judged: one
+    /// switched off since the refresh began is not judged, its conversations neither marked nor dropped. Unset, every agent read is.
+    /// </summary>
+    public Func<string, bool>? AgentEnabled { get; init; }
+
+    /// <summary>
+    /// Whether the app has stopped taking removals (its <see cref="Sessions.RemovalGate"/> closed as it shuts down), asked under
+    /// <see cref="RemovalGate"/> right before a scan is judged: once it has, no scan is judged, so nothing is marked or dropped after the
+    /// close has followed through on the drops told and written its layout. Unset, removals are always taken.
+    /// </summary>
+    public Func<bool>? RemovalsClosed { get; init; }
+
+    /// <summary>
+    /// The conversations a scan dropped from the catalog, told once the commit that dropped them has succeeded, agent by agent, on the
+    /// refresh's own thread and while it still holds <see cref="RemovalGate"/>, so a refresh cancelled or failing later still reports
+    /// every drop made durable before it. It must only take note of them (it runs under the gate).
+    /// </summary>
+    public Action<IReadOnlyList<string>>? DroppedCommitted { get; init; }
+
+    /// <summary>For tests: called with the agent's id once its scan is made and before <see cref="RemovalGate"/> is taken to judge it.</summary>
+    internal Action<string>? BeforeScanJudged { get; init; }
+
+    /// <summary>For tests: called under <see cref="RemovalGate"/> after a scan was judged in the batch and before the batch commits (an exception there rolls it back).</summary>
+    internal Action<string>? BeforeScanCommit { get; init; }
+
+    private readonly object _gate = new();
+
+    /// <summary>
+    /// The agents a refresh reads: those switched on in Settings (<see cref="AgentDefinition.IsOn"/>). One switched off, or not yet
+    /// settled by detection, is not read and so not scanned: its conversations keep the marks they have, and none is marked or dropped.
+    /// </summary>
+    public static AgentDefinition[] AgentsToRead(IEnumerable<AgentDefinition> agents) => agents.Where(agent => agent.IsOn).ToArray();
+
+    /// <summary>
+    /// Reads the agents that run on another host, where they are, over the host's bridge; one whose bridge is not there now is left as the
+    /// catalog has it, and no host is started for it. Unset, no such agent is read.
+    /// </summary>
+    public HostHistory? Hosts { get; init; }
+
+    /// <summary>Whether a refresh nobody asked for passes over the agent: one of this PC's whose history is in a WSL distribution, which reading it would start.</summary>
+    public static bool ReadOnlyWhenAsked(AgentDefinition agent) => agent.Host is null && !WindowsFolders.MayLook(agent.HistoryDirectory);
+
+    /// <param name="asked">The user asked for it, so a history this PC reads in a WSL distribution is read too (<see cref="ReadOnlyWhenAsked"/>), though that starts the distribution.</param>
+    public IndexResult Refresh(IEnumerable<AgentDefinition> agents, CancellationToken cancellationToken = default, bool asked = false)
     {
-        var fingerprints = _fingerprints ??= new Dictionary<string, string>(_catalog.Fingerprints(), StringComparer.OrdinalIgnoreCase);
-        var imported = 0;
-        var unchanged = 0;
-        var failed = 0;
-        var metadataOnly = 0;
-        var warnings = new List<string>();
-        var unlisted = new List<(AgentDefinition, string)>();
-        void Report(string source, Exception exception)
-        {
-            failed++;
-            if (warnings.Count < 100) warnings.Add(source + ": " + exception.Message);
-        }
+        var fingerprints = _fingerprints ??= new Dictionary<string, string>(_catalog.Fingerprints(), FolderKeyComparer.Instance);
+        while (_forgotten.TryDequeue(out var forgotten)) fingerprints.Remove(forgotten);
+        var tally = new Tally();
         foreach (var agent in agents)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // A home on another host is not read, and never looked for among this PC's folders, where it would seem empty: what the
+            // catalog holds of the agent stays as it is, but for what the host itself says of it (Hosts).
+            if (agent.Host is { } elsewhere && Hosts is null)
+            {
+                NotRead(agent, "SicTerm does not read history on " + elsewhere + ".");
+                continue;
+            }
+            if (!asked && ReadOnlyWhenAsked(agent))
+            {
+                NotRead(agent, "It is in a WSL distribution, which only Refresh starts.");
+                continue;
+            }
             try
             {
-                // One transaction for the agent's sources, committed every CommitEvery conversations. A fingerprint reaches the
-                // in-memory copy only with the commit that made it durable, so a refresh cut short reads those sources again.
-                using var batch = _catalog.BeginBatch();
-                var pending = new List<(string Source, string Fingerprint)>();
-                var written = 0;
-                var open = System.Diagnostics.Stopwatch.StartNew();
-                void Commit()
-                {
-                    batch.Commit();
-                    foreach (var (source, fingerprint) in pending) fingerprints[source] = fingerprint;
-                    pending.Clear();
-                    written = 0;
-                    open.Restart();
-                }
-                void Wrote(string source, string fingerprint)
-                {
-                    batch.SetFingerprint(source, fingerprint);
-                    pending.Add((source, fingerprint));
-                    if (++written >= CommitEvery || open.Elapsed >= CommitAfter) Commit();
-                }
-                // Antigravity's conversations: its history.jsonl names each one's folder, and its transcript is read again only when
-                // the conversation's fingerprint moved (AgyHistoryReader). There is no whole-source fingerprint to skip on, since a
-                // reply changes the transcript and not history.jsonl; listing them costs one look at each transcript's size and time.
-                if (agent.Id == "agy")
-                {
-                    var history = Path.Combine(agent.HistoryDirectory, AgyHistoryReader.HistoryFile);
-                    if (!File.Exists(history)) continue;
-                    var source = agent.Id + "|" + history;
-                    var conversations = AgyHistoryReader.Read(agent, id => KnownSession(fingerprints, source, id), _fullTextLimit);
-                    foreach (var (conversation, sessionFingerprint) in conversations.Imported)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        batch.Upsert(conversation);
-                        Wrote(source + "#" + conversation.SessionId, ImportVersion + ":" + sessionFingerprint);
-                        if (conversation.TextIndexed) imported++; else metadataOnly++;
-                    }
-                    unchanged += conversations.Unchanged;
-                    foreach (var id in conversations.Unlisted ?? []) unlisted.Add((agent, id));
-                    Commit();
-                    continue;
-                }
-                if (agent.Id is "hermes" or "opencode")
-                {
-                    var hermes = agent.Id == "hermes";
-                    var database = Path.Combine(agent.HistoryDirectory, hermes ? "state.db" : OpenCodeHistoryReader.DatabaseName);
-                    if (!File.Exists(database)) continue;
-                    // The database as a whole first: untouched since the last import, nothing in it is read. Changed (Hermes writes
-                    // to it while idle), each session is listed with a fingerprint of its row and its messages, and only the
-                    // sessions whose fingerprint moved have their messages read; the fingerprints are kept per session.
-                    var fingerprint = Fingerprint(database) + "|" + Fingerprint(database + "-wal");
-                    var source = agent.Id + "|" + database;
-                    if (fingerprints.GetValueOrDefault(source) == fingerprint) { unchanged++; continue; }
-                    string? Known(string sessionId) => KnownSession(fingerprints, source, sessionId);
-                    var sessions = hermes ? HermesHistoryReader.Read(agent, Known) : OpenCodeHistoryReader.Read(agent, Known);
-                    foreach (var (conversation, sessionFingerprint) in sessions.Imported)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        batch.Upsert(conversation);
-                        Wrote(source + "#" + conversation.SessionId, ImportVersion + ":" + sessionFingerprint);
-                        imported++;
-                    }
-                    unchanged += sessions.Unchanged;
-                    foreach (var id in sessions.Unlisted ?? []) unlisted.Add((agent, id));
-                    Wrote(source, fingerprint);
-                    Commit();
-                    continue;
-                }
-                // The transcripts are parsed on several threads and written here, on this one, in the order they finish: a refresh
-                // that finds several active transcripts changed (the day's sessions, tens of megabytes each) takes about the
-                // longest parse instead of their sum. An enumeration that fails part-way still commits what was written before it.
-                Exception? stopped = null;
-                // The lister reads the fingerprints on its own thread while this one records new ones, so it gets a copy as they stand now.
-                var knownAtStart = new Dictionary<string, string>(fingerprints, StringComparer.OrdinalIgnoreCase);
-                foreach (var result in new TranscriptParser(agent, _fullTextLimit, knownAtStart, cancellationToken).Results())
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    switch (result)
-                    {
-                        case TranscriptParser.Unchanged: unchanged++; break;
-                        case TranscriptParser.Failed failedFile: Report(failedFile.Path, failedFile.Error); break;
-                        case TranscriptParser.Stopped stop: stopped = stop.Error; break;
-                        case TranscriptParser.Parsed parsed:
-                            batch.Upsert(parsed.Conversation);
-                            if (parsed.MetadataOnly) metadataOnly++; else imported++;
-                            Wrote(parsed.Source, parsed.Fingerprint);
-                            break;
-                    }
-                }
-                Commit();
-                if (stopped is not null) throw stopped;
+                using var sink = new CatalogSink(this, agent, fingerprints, tally);
+                if (agent.Host is null) HistoryReader.Read(agent, sink, _fullTextLimit, cancellationToken);
+                else if (Hosts!.Import(agent, sink, sink.Candidates(), _fullTextLimit, cancellationToken) is { } reason)
+                    NotRead(agent, reason);
             }
-            catch (Exception exception) when (IsSourceError(exception)) { Report(agent.HistoryDirectory, exception); }
+            catch (Exception exception) when (HistoryReader.IsSourceError(exception))
+            {
+                tally.Failed(agent.Host is null ? agent.HistoryDirectory : agent.HistoryKey, exception);
+                if (agent.Host is not null) tally.Incomplete.Add((agent, exception.Message));
+            }
         }
-        return new IndexResult(imported, unchanged, failed, warnings, metadataOnly, unlisted);
+        return new IndexResult(tally.Imported, tally.Unchanged, tally.FailedCount, tally.Warnings, tally.MetadataOnly, tally.Unlisted, tally.MarkedRemoved, tally.Restored, tally.Dropped, tally.Incomplete);
+
+        // Every host's agent whose history was not read to its end is told the same way, whatever kept it from being.
+        void NotRead(AgentDefinition agent, string reason)
+        {
+            tally.Incomplete.Add((agent, reason));
+            tally.Warn(agent.HistoryKey + ": not read this time: " + reason);
+        }
+    }
+
+    /// <summary>What a refresh has done so far, over all its agents.</summary>
+    private sealed class Tally
+    {
+        public int Imported, Unchanged, FailedCount, MetadataOnly, MarkedRemoved, Restored;
+        public readonly List<string> Warnings = [], Dropped = [];
+        public readonly List<(AgentDefinition, string)> Unlisted = [], Incomplete = [];
+
+        public void Warn(string warning) { if (Warnings.Count < 100) Warnings.Add(warning); }
+
+        public void Failed(string source, Exception exception)
+        {
+            FailedCount++;
+            Warn(source + ": " + exception.Message);
+        }
     }
 
     /// <summary>
-    /// Lists an agent's transcripts and parses the changed ones on a few threads at once, handing each result to the caller's
-    /// thread as it finishes. At most <see cref="Parallelism"/> parses run together, and a parse waits for the writer while
-    /// <see cref="BufferedResults"/> results stand unwritten, so a first import of hundreds of transcripts never holds more than a
-    /// few of them in memory. Cancelling stops the listing, the parses and the hand-over alike.
+    /// One transaction for the agent's sources, committed every <see cref="CommitEvery"/> conversations. A fingerprint reaches the
+    /// in-memory copy only with the commit that made it durable, so a refresh cut short reads those sources again.
     /// </summary>
-    private sealed class TranscriptParser(AgentDefinition agent, long fullTextLimit, IReadOnlyDictionary<string, string> known, CancellationToken cancellationToken)
+    private sealed class CatalogSink(HistoryIndexer indexer, AgentDefinition agent, Dictionary<string, string> fingerprints, Tally tally) : IHistorySink, IDisposable
     {
-        /// <summary>Parses at once: the cores less one for the rest of the app, and no more than the active transcripts there usually are.</summary>
-        internal static readonly int Parallelism = Math.Clamp(Environment.ProcessorCount - 1, 1, 6);
-        private static readonly int BufferedResults = Parallelism * 2;
+        private readonly ConversationCatalog.Batch _batch = indexer._catalog.BeginBatch();
+        private readonly List<(string Source, string Fingerprint)> _pending = [];
+        private readonly System.Diagnostics.Stopwatch _open = System.Diagnostics.Stopwatch.StartNew();
+        private int _written;
 
-        internal abstract record Result;
-        internal sealed record Unchanged : Result;
-        internal sealed record Parsed(Conversation Conversation, bool MetadataOnly, string Source, string Fingerprint) : Result;
-        internal sealed record Failed(string Path, Exception Error) : Result;
-        /// <summary>The listing itself failed (a folder that cannot be read, the 10,000-file limit): what was listed before stands.</summary>
-        internal sealed record Stopped(Exception Error) : Result;
+        public Dictionary<string, string> Fingerprints => fingerprints;
+        public IReadOnlyDictionary<string, (string Key, string? SourcePath)> Owners => indexer._catalog.TranscriptOwners(agent.Id);
+        public bool Investigating => indexer._catalog.RemovedOrDeleted(agent.Id);
 
-        internal IEnumerable<Result> Results()
+        public void Write(Conversation conversation, string source, string fingerprint, bool commit = true)
         {
-            using var results = new BlockingCollection<Result>(BufferedResults);
-            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var producer = Task.Run(() => ProduceAsync(results, stop.Token), CancellationToken.None);
-            try
+            _batch.Upsert(conversation);
+            if (conversation.TextIndexed) tally.Imported++; else tally.MetadataOnly++;
+            Record(source, fingerprint, conversation.Key, commit);
+        }
+
+        public void Wrote(string source, string fingerprint) => Record(source, fingerprint, null, commit: true);
+
+        private void Record(string source, string fingerprint, string? conversation, bool commit)
+        {
+            _batch.SetFingerprint(source, fingerprint, conversation);
+            _pending.Add((source, fingerprint));
+            _written++;
+            if (commit && (_written >= CommitEvery || _open.Elapsed >= CommitAfter)) Commit();
+        }
+
+        /// <summary>What the catalog holds of the agent's home, for a host to judge its own scan by.</summary>
+        public IEnumerable<Bridges.HistoryCandidate> Candidates() => _batch.HeldOf(agent.Id, agent.HistoryKey).Select(row => new Bridges.HistoryCandidate(row.SessionId, row.Source, row.Marked));
+
+        public string? OutOfReach => agent.Host is not null ? null
+            : _batch.HeldOf(agent.Id, agent.HistoryKey).Select(row => row.Source).FirstOrDefault(source => HistoryReader.OutOfReach(agent, source));
+
+        public bool WouldRemove(HistoryScan scan) => _batch.WouldRemove(agent.Id, agent.HistoryKey, scan);
+
+        /// <summary>
+        /// Makes the batch durable. With a scan, the scan is judged and written in the same step, under the removal gate
+        /// (<see cref="RemovalGate"/>): the pins are asked then, so a pin taken before it is honoured; the agent is asked whether it is still
+        /// on, and the app whether it still takes removals (<see cref="RemovalsClosed"/>), so an agent switched off meanwhile, or a shutdown
+        /// begun, has nothing judged. What the scan changed (the fingerprints it forgot, the conversations it dropped) is acted on
+        /// only once the commit has succeeded, and the drops are told (<see cref="DroppedCommitted"/>) before the gate is let go, so whoever
+        /// takes the gate after a commit finds them told. True when a scan was judged.
+        /// </summary>
+        public bool Commit(HistoryScan? scan = null)
+        {
+            if (scan is null)
             {
-                foreach (var result in results.GetConsumingEnumerable(cancellationToken)) yield return result;
+                _batch.Commit();
+                Committed();
+                return false;
             }
-            finally
+            indexer.BeforeScanJudged?.Invoke(agent.Id);
+            lock (indexer.RemovalGate ?? indexer._gate)
             {
-                // The consumer left early (cancelled, or a write failed): the parses still running are let go and waited for, so
-                // none is left adding to a collection nobody reads.
-                stop.Cancel();
-                try { producer.GetAwaiter().GetResult(); }
-                catch (OperationCanceledException) { }
+                var judged = !(indexer.RemovalsClosed?.Invoke() ?? false) && (indexer.AgentEnabled?.Invoke(agent.Id) ?? true);
+                var applied = judged ? _batch.ApplyScan(agent.Id, agent.HistoryKey, scan, pinned: indexer.Pinned) : null;
+                indexer.BeforeScanCommit?.Invoke(agent.Id);
+                _batch.Commit();
+                Committed();
+                if (applied is null) return false;
+                foreach (var source in applied.ForgottenSources) fingerprints.Remove(source);
+                tally.MarkedRemoved += applied.Marked.Count;
+                tally.Restored += applied.Restored.Count;
+                tally.Dropped.AddRange(applied.Dropped);
+                if (applied.Dropped.Count > 0) indexer.DroppedCommitted?.Invoke(applied.Dropped);
+                return true;
             }
         }
 
-        private async Task ProduceAsync(BlockingCollection<Result> results, CancellationToken token)
+        private void Committed()
         {
-            using var slots = new SemaphoreSlim(Parallelism);
-            var parses = new List<Task>();
-            try
-            {
-                var count = 0;
-                foreach (var file in SourceFiles(agent))
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (++count > 10000) throw new InvalidDataException("Indexing stopped at the 10,000-file safety limit for this source.");
-                    string fingerprint;
-                    var source = agent.Id + "|" + file.FullName;
-                    // A file gone or unreadable since it was listed is one failure among the rest, not the end of the listing.
-                    try { fingerprint = Fingerprint(file); }
-                    catch (Exception exception) when (IsSourceError(exception)) { results.Add(new Failed(file.FullName, exception), token); continue; }
-                    if (known.GetValueOrDefault(source) == fingerprint) { results.Add(new Unchanged(), token); continue; }
-                    await slots.WaitAsync(token).ConfigureAwait(false);
-                    parses.Add(Task.Run(() =>
-                    {
-                        try { results.Add(Parse(file, source, fingerprint, token), token); }
-                        finally { slots.Release(); }
-                    }, token));
-                }
-            }
-            catch (Exception exception) when (IsSourceError(exception) && !token.IsCancellationRequested)
-            {
-                try { results.Add(new Stopped(exception), token); } catch (OperationCanceledException) { }
-            }
-            finally
-            {
-                try { await Task.WhenAll(parses).ConfigureAwait(false); }
-                catch (OperationCanceledException) { }
-                results.CompleteAdding();
-            }
+            foreach (var (source, fingerprint) in _pending) fingerprints[source] = fingerprint;
+            _pending.Clear();
+            _written = 0;
+            _open.Restart();
         }
 
-        private Result Parse(FileInfo file, string source, string fingerprint, CancellationToken token)
-        {
-            try
-            {
-                token.ThrowIfCancellationRequested();
-                if (file.Length > fullTextLimit)
-                {
-                    var note = $"Transcript is {file.Length / 1048576.0:N1} MiB, above the {fullTextLimit / 1048576.0:N0} MiB full-text limit. Identity, timing and the first message were imported; its text is not searchable.";
-                    return new Parsed(TranscriptReader.ReadMetadata(agent, file.FullName, note), MetadataOnly: true, source, fingerprint);
-                }
-                return new Parsed(TranscriptReader.ReadJsonLines(agent, file.FullName), MetadataOnly: false, source, fingerprint);
-            }
-            catch (Exception exception) when (IsSourceError(exception)) { return new Failed(file.FullName, exception); }
-        }
+        public void NotJudged(HistoryScan scan) { }
+        public void Unchanged(int count) => tally.Unchanged += count;
+        public void Failed(string source, Exception exception) => tally.Failed(source, exception);
+        public void Warn(string warning) => tally.Warn(warning);
+        public void Unlisted(string sessionId) => tally.Unlisted.Add((agent, sessionId));
+        public void Dispose() => _batch.Dispose();
     }
 
-    /// <summary>The fingerprint a session of a whole-folder or database source was last imported under, when it was by this <see cref="ImportVersion"/>.</summary>
-    private static string? KnownSession(IReadOnlyDictionary<string, string> fingerprints, string source, string sessionId) =>
-        fingerprints.GetValueOrDefault(source + "#" + sessionId) is { } kept && kept.StartsWith(ImportVersion + ":", StringComparison.Ordinal) ? kept[(ImportVersion.ToString().Length + 1)..] : null;
-
-    private static bool IsSourceError(Exception exception) => exception is IOException or InvalidDataException or UnauthorizedAccessException
-        or System.Text.Json.JsonException or Microsoft.Data.Sqlite.SqliteException or ArgumentException or OverflowException;
-
-    private static string Fingerprint(string path) => Fingerprint(new FileInfo(path));
-
-    private static string Fingerprint(FileInfo file) =>
-        ImportVersion + ":" + (file.Exists ? file.Length + ":" + file.LastWriteTimeUtc.Ticks : "missing");
-
-    /// <summary>The agent's transcripts, as the listing describes them: a <see cref="FileInfo"/> from the listing already carries the size and time the fingerprint needs, so no file is asked again.</summary>
-    private static IEnumerable<FileInfo> SourceFiles(AgentDefinition agent)
-    {
-        var options = new EnumerationOptions
-        {
-            AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System,
-            IgnoreInaccessible = false, RecurseSubdirectories = agent.Id == "codex"
-        };
-        if (agent.Id == "claude")
-        {
-            var projects = Path.Combine(agent.HistoryDirectory, "projects");
-            if (!Directory.Exists(projects)) yield break;
-            foreach (var project in new DirectoryInfo(projects).EnumerateDirectories("*", options))
-                foreach (var file in project.EnumerateFiles("*.jsonl", options)) yield return file;
-        }
-        else if (agent.Id == "codex")
-        {
-            var sessions = Path.Combine(agent.HistoryDirectory, "sessions");
-            if (!Directory.Exists(sessions)) yield break;
-            foreach (var file in new DirectoryInfo(sessions).EnumerateFiles("rollout-*.jsonl", options)) yield return file;
-        }
-    }
+    /// <summary>
+    /// Whether <paramref name="recorded"/>, a transcript's import fingerprint, still describes the file at <paramref name="path"/> as
+    /// it is now (its size and write time; Codex's thread name, which follows them, is not looked at). False for a file not there.
+    /// </summary>
+    public static bool FingerprintMatches(string recorded, string path) => HistoryReader.FingerprintMatches(recorded, path);
 }

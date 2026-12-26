@@ -9,21 +9,18 @@ public sealed class FreshStartTests
 {
     private static readonly DateTimeOffset Now = new(2026, 10, 14, 12, 0, 0, TimeSpan.Zero);
 
-    private static SavedPane Pane(string agent, string? sessionId = null, string? creationName = null, bool unsaved = false) =>
-        new("p1", agent, "Claude Code · docs", @"C:\Work\docs", @"C:\Users\Avery\.claude", sessionId, creationName, Unsaved: unsaved);
+    private static SavedPane Pane(string agent, string? sessionId = null, bool unsaved = false) =>
+        new("p1", agent, "Claude Code · docs", @"C:\Work\docs", @"C:\Users\Avery\.claude", sessionId, Unsaved: unsaved);
 
     [Fact]
     public void EachAgentGetsTheIdentityItsLaunchNeeds()
     {
-        var (claude, claudeName) = FreshStart.NewIdentity("claude", Now);
+        var claude = FreshStart.NewIdentity("claude", Now);
         Assert.True(AgentLaunchBuilder.IsExactSessionId("claude", claude!));
-        Assert.Null(claudeName);
-        var (openCode, _) = FreshStart.NewIdentity("opencode", Now);
+        var openCode = FreshStart.NewIdentity("opencode", Now);
         Assert.True(AgentLaunchBuilder.IsExactSessionId("opencode", openCode!));
-        // Hermes names a new session itself, and the pane is linked to it once Hermes has written it.
-        Assert.Equal((null, null), FreshStart.NewIdentity("hermes", Now));
-        Assert.Equal((null, null), FreshStart.NewIdentity("codex", Now));
-        Assert.Equal((null, null), FreshStart.NewIdentity("shell", Now));
+        Assert.Null(FreshStart.NewIdentity("codex", Now));
+        Assert.Null(FreshStart.NewIdentity("shell", Now));
     }
 
     [Fact]
@@ -54,11 +51,19 @@ public sealed class FreshStartTests
         Assert.False(FreshStart.Offered(Pane("claude", Guid.NewGuid().ToString()), historyMissing: false));
         // Linked to nothing: an older pane closed before its first message, or one never linked.
         Assert.True(FreshStart.Offered(Pane("codex"), historyMissing: false));
-        // A pane an older SicTerm saved under a creation name still finds its session by it.
-        Assert.False(FreshStart.Offered(Pane("hermes", creationName: "SIC-0123456789abcdef0123456789abcdef"), historyMissing: false));
-        // An unsaved pane starts again from its own button, and a shell always starts.
+        // An unsaved pane starts again from its own button, and a shell always starts. One whose conversation was removed does not start again.
+        Assert.True(FreshStart.Offered(Pane("claude", Guid.NewGuid().ToString(), unsaved: true) with { RemovedFromSicTerm = true }, historyMissing: true));
         Assert.False(FreshStart.Offered(Pane("claude", Guid.NewGuid().ToString(), unsaved: true), historyMissing: true));
         Assert.False(FreshStart.Offered(Pane("shell"), historyMissing: true));
+        // History that could not be read is offered it too, saved or not, as a choice: it may stay unreadable, and an unsaved pane
+        // whose session cannot be read never starts again from its own button. Never a shell.
+        Assert.True(FreshStart.Offered(Pane("grok", Guid.NewGuid().ToString()), historyMissing: false, historyUnreadable: true));
+        Assert.True(FreshStart.Offered(Pane("grok", Guid.NewGuid().ToString(), unsaved: true), historyMissing: false, historyUnreadable: true));
+        Assert.False(FreshStart.Offered(Pane("shell"), historyMissing: false, historyUnreadable: true));
+        // So is a sub-agent's pane that could not be given its limits again.
+        Assert.True(FreshStart.Offered(Pane("claude", Guid.NewGuid().ToString()), historyMissing: false, limitsRefused: true));
+        Assert.True(FreshStart.Offered(Pane("claude", Guid.NewGuid().ToString(), unsaved: true), historyMissing: false, limitsRefused: true));
+        Assert.False(FreshStart.Offered(Pane("shell"), historyMissing: false, limitsRefused: true));
     }
 
     [Fact]
@@ -71,10 +76,9 @@ public sealed class FreshStartTests
         Assert.True(renewed.Unsaved);
         Assert.Equal((old.Id, old.WorkingDirectory, "Docs work"), (renewed.Id, renewed.WorkingDirectory, renewed.CustomTitle));
         Assert.Equal(@"D:\claude-home", renewed.HistoryDirectory);
-        var hermes = FreshStart.Renewed(Pane("hermes", "20261014_120000_abcdef", "SIC-0123456789abcdef0123456789abcdef"), "Hermes · docs", @"C:\hermes", Now);
-        Assert.Null(hermes.SessionId);
-        Assert.Null(hermes.CreationName);
-        Assert.True(hermes.Unsaved);
+        var codex = FreshStart.Renewed(Pane("codex", Guid.NewGuid().ToString()), "Codex · docs", @"C:\codex", Now);
+        Assert.Null(codex.SessionId);
+        Assert.True(codex.Unsaved);
     }
 
     [Fact]

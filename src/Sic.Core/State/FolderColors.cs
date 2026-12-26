@@ -1,5 +1,7 @@
 using Sic.Core.Appearance;
 
+using Sic.Core.Hosts;
+
 namespace Sic.Core.State;
 
 /// <summary>
@@ -14,10 +16,10 @@ public static class FolderColors
     /// <summary>The color as it is kept: a preset id or upper-case RRGGBB; null for anything else, <see cref="TabColors.None"/> included.</summary>
     public static string? Normalize(string? color) => color == TabColors.None ? null : TabColors.Normalize(color);
 
-    /// <summary>The saved map as it is kept: folders keyed as pins are, colors normalized, anything invalid dropped; compared without case.</summary>
+    /// <summary>The saved map as it is kept: folders keyed as pins are, colors normalized, anything invalid dropped; compared as folders are.</summary>
     public static Dictionary<string, string> Clean(IDictionary<string, string>? colors)
     {
-        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new Dictionary<string, string>(FolderKeyComparer.Instance);
         foreach (var (folder, color) in colors ?? new Dictionary<string, string>())
         {
             var key = PinnedFolders.Normalize(folder);

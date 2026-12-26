@@ -1,23 +1,21 @@
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Sic.Core.Hosts;
 
 namespace Sic.Core.Sessions;
 
 /// <summary>
-/// Whether two paths name the same folder: written alike first (full paths in any case, with or without a trailing
-/// separator), and failing that as Windows resolves them, with junctions, symbolic links and substituted drives followed to
-/// the folder they lead to. Hermes may record a session's folder that way (its gateway client takes <c>--in</c> through
-/// Python's <c>Path.resolve</c>), so a pane started in <c>C:\work\app</c>, where <c>C:\work</c> is a junction to <c>D:\work</c>,
-/// can find its session recorded in <c>D:\work\app</c> (docs/decisions/hermes-session-names.md).
+/// Which folder a path names: two paths of another host by their texts, and one of this machine's with junctions, symbolic links
+/// and substituted drives followed to the folder they lead to.
 /// </summary>
 public static class FolderIdentity
 {
-    public static bool Same(string? first, string? second)
-    {
-        if (string.IsNullOrWhiteSpace(first) || string.IsNullOrWhiteSpace(second)) return false;
-        if (string.Equals(Normalize(first), Normalize(second), StringComparison.OrdinalIgnoreCase)) return true;
-        return Resolved(first) is { } one && Resolved(second) is { } other && string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
-    }
+    /// <summary>
+    /// Whether two paths as <paramref name="host"/>, another host, writes them name the same folder: by their texts, compared exactly, since
+    /// only that host can follow its links (<see cref="IHostRuntime.Resolve"/>).
+    /// </summary>
+    public static bool Same(HostTarget host, string? first, string? second) =>
+        HostPath.TryCreate(host, first, out var one) && HostPath.TryCreate(host, second, out var other) && one == other;
 
     /// <summary>The full path without a trailing separator, or the path as given when it is not one.</summary>
     public static string Normalize(string path)
@@ -27,11 +25,12 @@ public static class FolderIdentity
     }
 
     /// <summary>
-    /// The folder's final path, links followed (GetFinalPathNameByHandle, which Python's resolve uses on Windows), without the
-    /// <c>\\?\</c> prefix; null for a folder that cannot be opened, or off Windows.
+    /// The folder's final path, links followed (GetFinalPathNameByHandle), without the
+    /// <c>\\?\</c> prefix, or its real path on Linux; null for a folder that cannot be opened.
     /// </summary>
     public static string? Resolved(string path)
     {
+        if (OperatingSystem.IsLinux()) return Bridges.LinuxNative.StatPath(path).Resolved;
         if (!OperatingSystem.IsWindows()) return null;
         try
         {

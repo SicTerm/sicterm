@@ -90,7 +90,7 @@ public sealed class TabGroupsTests
         var group = Tab("t", Pane("p1", folder: @"C:\work\repo\src"), Pane("p2", "codex", folder: @"D:\other"));
         Assert.True(TabGroups.Shown(group, null, null, []));
         Assert.True(TabGroups.Shown(group, "codex", null, []));
-        Assert.False(TabGroups.Shown(group, "hermes", null, []));
+        Assert.False(TabGroups.Shown(group, "grok", null, []));
         Assert.True(TabGroups.Shown(group, null, @"C:\work\repo", []));
         Assert.False(TabGroups.Shown(group, null, @"C:\elsewhere", []));
         Assert.True(TabGroups.Shown(group, null, null, ["claude"]));
@@ -110,5 +110,50 @@ public sealed class TabGroupsTests
         Assert.NotEqual(signature, TabGroups.Signature(group with { Panes = [group.Panes[0]] }, names));
         names["claude:s"] = "Local";
         Assert.NotEqual(signature, TabGroups.Signature(Tab("t", Pane("p1", session: "s"), Pane("p2")), names));
+    }
+
+    [Fact]
+    public void AGroupWithASubAgentThatIsStillOpen_IsNotOpenedBesideIt()
+    {
+        const string own = "01234567-89ab-4def-8123-456789abcdef", next = "11234567-89ab-4def-8123-456789abcdef";
+        var agent = new Sic.Core.Agents.AgentDefinition("codex", "Codex", "codex", [], @"C:\h\codex");
+        var record = SavedTeamTests.Record(agent, Sic.Core.Teams.TeamProfiles.Defaults().First(profile => profile.Agent == "codex"), @"C:\work\repo");
+        var child = Pane(SavedTeamTests.Pane, "codex", own) with { HistoryDirectory = agent.HistoryDirectory, Team = record with { Child = record.Child with { SessionId = own } } };
+        // Pinned with its tab, which keeps no record, and then moved into another tab.
+        var group = TabGroups.Put([], Tab("t", child, Pane("p2")))[0];
+        Assert.Null(group.Panes[0].Team);
+        var elsewhere = Pane("p9");
+        static SavedPane? Open(SavedTab group, SavedPane[] open) => TabGroups.OpenSubAgent(group, open, id => id);
+        Assert.Same(child, Open(group, [elsewhere, child]));
+        // Under another pane id: by the conversation the pane has, or the one its record names.
+        var renamed = group with { Panes = [group.Panes[0] with { Id = "p5", SessionId = own }, group.Panes[1]] };
+        Assert.Same(child, Open(renamed, [child]));
+        var moved = child with { SessionId = next };
+        Assert.Same(moved, Open(renamed, [moved]));
+        // The same id in another history folder, of another tool or on another host is another conversation.
+        SavedTab Its(Func<SavedPane, SavedPane> change) => renamed with { Panes = [change(renamed.Panes[0]), renamed.Panes[1]] };
+        Assert.Null(Open(Its(pane => pane with { HistoryDirectory = @"C:\h\other" }), [child]));
+        Assert.Null(Open(Its(pane => pane with { AgentId = "claude" }), [child]));
+        Assert.Null(Open(Its(pane => pane with { Host = Sic.Core.Hosts.HostTarget.Wsl("Ubuntu") }), [child]));
+        // Not one the group has nothing of, an ordinary pane of the same conversation, or one that is closed.
+        Assert.Null(Open(Tab("t", Pane("p2"), Pane("p3", session: next)), [child]));
+        Assert.Null(Open(group, [child with { Team = null }]));
+        Assert.Null(Open(group, [elsewhere]));
+    }
+
+    [Fact]
+    public void TheGroupThatIsOpened_IsTheOneLookedThrough_NotTheRowsOlderCopy()
+    {
+        var agent = new Sic.Core.Agents.AgentDefinition("codex", "Codex", "codex", [], @"C:\h\codex");
+        var child = Pane(SavedTeamTests.Pane, "codex", SavedTeamTests.Session) with { Team = SavedTeamTests.Record(agent, Sic.Core.Teams.TeamProfiles.Defaults().First(profile => profile.Agent == "codex"), @"C:\work\repo") };
+        // Pinned again with the sub-agent in it since the row was drawn.
+        var row = Tab("t", Pane("p2"), Pane("p3"));
+        var now = row with { Panes = [child with { Team = null }, row.Panes[1]] };
+        SavedTab Opened(SavedTab held, SavedTab from, out SavedPane? its) => Sic.Core.Sessions.RemovedConversations.GroupToOpen([held], from, _ => new HashSet<string>(), [Pane("p9"), child], id => id, out its);
+        Assert.Equal(now.Panes, Opened(now, row, out var open).Panes);
+        Assert.Same(child, open);
+        // And gone from it since.
+        Opened(row, now, out open);
+        Assert.Null(open);
     }
 }

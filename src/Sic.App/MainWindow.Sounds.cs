@@ -55,8 +55,7 @@ internal sealed partial class MainWindow
             if (!_preferences.ReadyChime) SetReadyChime(true);
             if (!Sound.SameId(_preferences.Sound, id)) SetSound(id);
         };
-        Explain(_sounds.Box, "Plays when an agent is ready");
-        stack.Children.Add(_sounds.Box);
+        stack.Children.Add(WithInfo(_sounds.Box, "Sound", "Plays when an agent finishes its turn (None mutes it).\n\nDrop custom WAV files in Sounds, then Reload."));
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         var play = _playSound = Theme.IconTextButton(PlayGlyph, "Play");
         play.Click += (_, _) => PlaySound(SoundCatalog.Find(_preferences.Sound));

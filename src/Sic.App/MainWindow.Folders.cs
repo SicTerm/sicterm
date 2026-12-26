@@ -1,5 +1,6 @@
 using Sic.App.Controls;
 using Sic.Core.Agents;
+using Sic.Core.Hosts;
 using Sic.Core.State;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -21,13 +22,13 @@ namespace Sic.App;
 internal sealed partial class MainWindow
 {
     private StackPanel _folderList = null!;
-    private readonly Dictionary<string, FolderRootView> _folderRows = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, FolderRootView> _folderRows = new(FolderKeyComparer.Instance);
     /// <summary>Each listed folder's tree, by the folder as the list keeps it, kept through the rows' rebuilds so its open folders stay open; and which have been listed.</summary>
-    private readonly Dictionary<string, TreeView> _folderTrees = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _folderTreesListed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TreeView> _folderTrees = new(FolderKeyComparer.Instance);
+    private readonly HashSet<string> _folderTreesListed = new(FolderKeyComparer.Instance);
     private string _foldersPanelSignature = "";
-    /// <summary>The open panes by their working folder, keyed as the list keys folders, for the badges (<see cref="RefreshFolderBadges"/>).</summary>
-    private Dictionary<string, List<SessionPane>> _folderSessions = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>The open panes by the folder each is shown under (<see cref="ShownFolder"/>), keyed as the list keys folders, for the badges (<see cref="RefreshFolderBadges"/>).</summary>
+    private Dictionary<string, List<SessionPane>> _folderSessions = new(FolderKeyComparer.Instance);
 
     /// <summary>A listed folder's row and the tree under it, with the parts that change.</summary>
     private sealed class FolderRootView
@@ -39,7 +40,7 @@ internal sealed partial class MainWindow
         internal required TextBlock Mark { get; init; }
         internal required FontIcon Glyph { get; init; }
         internal required TextBlock Name { get; init; }
-        internal required (Border Badge, Ellipse Dot, TextBlock Count) Badge { get; init; }
+        internal required (Border Badge, StatusMarkView Mark, TextBlock Count) Badge { get; init; }
         internal required TreeView Tree { get; init; }
         internal bool Hovered { get; set; }
     }
@@ -47,7 +48,7 @@ internal sealed partial class MainWindow
     /// <summary>Verification: the listed folders' rows and trees, by folder.</summary>
     internal TreeView? FolderTreeOf(string folder) => _folderTrees.GetValueOrDefault(PinnedFolders.Normalize(folder));
     internal Grid? FolderRowOf(string folder) => _folderRows.GetValueOrDefault(PinnedFolders.Normalize(folder))?.Row;
-    internal (Border Badge, Ellipse Dot, TextBlock Count)? FolderBadgeOf(string folder) => _folderRows.GetValueOrDefault(PinnedFolders.Normalize(folder))?.Badge;
+    internal (Border Badge, StatusMarkView Mark, TextBlock Count)? FolderBadgeOf(string folder) => _folderRows.GetValueOrDefault(PinnedFolders.Normalize(folder))?.Badge;
     internal TextBlock? FolderRootMarkOf(string folder) => _folderRows.GetValueOrDefault(PinnedFolders.Normalize(folder))?.Mark;
 
     /// <summary>Whether a listed folder's row is folded, its tree hidden; open until folded (<see cref="SectionFolds.Root"/>).</summary>
@@ -88,7 +89,7 @@ internal sealed partial class MainWindow
         grid.Children.Add(tools);
         // A folder made in File Explorer shows up once SIC's window is back in front (RefreshOpenFolders; the panel's opening is the other moment).
         Activated += (_, args) => { if (args.WindowActivationState != WindowActivationState.Deactivated) RefreshOpenFolders(); };
-        _folderList = new StackPanel { Spacing = 2, Padding = new Thickness(0, 0, 0, PanelFootBuffer) };
+        _folderList = new StackPanel { Spacing = 2 };
         _folderScroll = new ScrollViewer { Content = WithDropLine(_folderList, _folderDropLine), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Margin = new Thickness(-6, 0, -6, 0) };
         Grid.SetRow(_folderScroll, 1); grid.Children.Add(_folderScroll);
         return grid;
@@ -153,9 +154,9 @@ internal sealed partial class MainWindow
         {
             latest = await Task.Run(() =>
             {
-                var found = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+                var found = new Dictionary<string, DateTimeOffset>(FolderKeyComparer.Instance);
                 foreach (var (folder, updated) in activity ?? _catalog.FolderActivity(DateTimeOffset.MinValue))
-                    if (Workspaces.RootFor(folders, folder) is { } root && (!found.TryGetValue(root, out var seen) || updated > seen)) found[root] = updated;
+                    if (Workspaces.ShownRootFor(folders, folder) is { } root && (!found.TryGetValue(root, out var seen) || updated > seen)) found[root] = updated;
                 return found;
             });
         }
@@ -216,6 +217,8 @@ internal sealed partial class MainWindow
             view.Glyph.Visibility = mark is null ? Visibility.Visible : Visibility.Collapsed;
             // Open, the row counts the sessions in the folder itself, its subfolders counting their own; folded, everything its workspace holds.
             PaintBadge(view.Badge, folded ? SessionsUnder(view.Folder) : SessionsIn(view.Folder));
+            SayRow(view.Row, "Folder " + Paths.Leaf(view.Folder) + (Sic.Core.Hosts.HostLabels.BadgeOf(view.Folder) is { } on ? " in " + on : "")
+                + (view.Badge.Mark.Tag is string { Length: > 0 } sessions ? ", " + sessions : ""));
             PaintFolderRootRow(view);
         }
         foreach (var repaint in _folderMarks.Values.ToArray()) repaint();
@@ -230,17 +233,17 @@ internal sealed partial class MainWindow
         view.Row.Background = view.Hovered ? _theme.Hover : _theme.Transparent;
     }
 
-    /// <summary>Reads the open panes into <see cref="_folderSessions"/>, by working folder.</summary>
+    /// <summary>Reads the open panes into <see cref="_folderSessions"/>, by working folder, a sub-agent's separate copy counting as its repository.</summary>
     private void RefreshFolderBadges()
     {
-        var sessions = new Dictionary<string, List<SessionPane>>(StringComparer.OrdinalIgnoreCase);
+        var sessions = new Dictionary<string, List<SessionPane>>(FolderKeyComparer.Instance);
         foreach (var host in _open.Values)
         {
             if (host.Closing) continue;
             foreach (var pane in host.Panes)
             {
-                if (pane.Closing || pane.Descriptor.WorkingDirectory is not { Length: > 0 } folder) continue;
-                var key = PinnedFolders.Normalize(folder);
+                if (pane.Closing || pane.Descriptor.FolderKey is not { Length: > 0 } folder) continue;
+                var key = PinnedFolders.Normalize(ShownFolder(folder));
                 if (!sessions.TryGetValue(key, out var list)) sessions[key] = list = [];
                 list.Add(pane);
             }
@@ -258,43 +261,43 @@ internal sealed partial class MainWindow
     /// </summary>
     private IReadOnlyList<SessionPane> SessionsUnder(string folder) => _folderSessions.Where(entry => PinnedFolders.Same(RootFor(entry.Key), folder)).SelectMany(entry => entry.Value).ToList();
 
-    /// <summary>A badge for a folder row: a dot in the sessions' most urgent state and their count, in a pill; hidden while there are none. A click shows the first session.</summary>
-    private (Border Badge, Ellipse Dot, TextBlock Count) BuildBadge(Func<IReadOnlyList<SessionPane>> sessions)
+    /// <summary>A badge for a folder row: the mark of the sessions' most urgent state, when it has one, and their count, in a pill; hidden while there are none. A click shows the first session.</summary>
+    private (Border Badge, StatusMarkView Mark, TextBlock Count) BuildBadge(Func<IReadOnlyList<SessionPane>> sessions)
     {
-        var dot = Theme.Dot(_theme.Neutral, 6);
-        var count = _theme.Tertiary(""); count.FontSize = 11; count.Foreground = _theme.Text;
+        var mark = StatusMarkView.ForRow();
+        var count = _theme.Tertiary(""); count.Sized(11); count.Foreground = _theme.Text;
         var content = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-        content.Children.Add(dot); content.Children.Add(count);
+        content.Children.Add(mark); content.Children.Add(count);
         var badge = new Border { Child = content, Background = _theme.Layer, CornerRadius = new CornerRadius(9), Padding = new Thickness(6, 1, 6, 1), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-        ToolTipService.SetToolTip(badge, "Open sessions here. Click to show the first.");
-        badge.Tapped += (_, args) => { args.Handled = true; ShowSession(sessions().FirstOrDefault()); };
+        badge.Tapped += (_, args) => { args.Handled = true; ShowFirstSession(sessions()); };
         badge.PointerEntered += (_, _) => badge.Background = _theme.Pressed;
         badge.PointerExited += (_, _) => badge.Background = _theme.Layer;
-        return (badge, dot, count);
+        return (badge, mark, count);
     }
 
-    private void PaintBadge((Border Badge, Ellipse Dot, TextBlock Count) badge, IReadOnlyList<SessionPane> sessions)
+    private void PaintBadge((Border Badge, StatusMarkView Mark, TextBlock Count) badge, IReadOnlyList<SessionPane> sessions)
     {
         badge.Badge.Visibility = sessions.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (sessions.Count == 0) return;
-        badge.Count.Text = sessions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var state = sessions.Select(pane => pane.PresenceState).DefaultIfEmpty(PaneState.Idle).Max();
-        var running = sessions.Any(pane => pane.IsRunning);
-        badge.Dot.Fill = state switch
+        // How many there are and what they do, in words: the tooltip here, and the row's name from the tag.
+        var words = StatusMarks.Count(sessions.Select(pane => pane.Session.State).ToList());
+        if (badge.Mark.Tag as string != words)
         {
-            PaneState.Blocked or PaneState.Error => _theme.DangerDot,
-            PaneState.Attention or PaneState.Done => _theme.WarningDot,
-            PaneState.Working => _theme.Accent,
-            _ => running ? _theme.SuccessDot : _theme.Neutral
-        };
+            badge.Mark.Tag = words;
+            ToolTipService.SetToolTip(badge.Badge, words + ". Click to show the first.");
+        }
+        // The mark goes with the last session, or its ring would turn on under the hidden badge.
+        if (sessions.Count == 0) { badge.Mark.Show(StatusMark.None, _theme.PanelMarks); return; }
+        badge.Count.Text = sessions.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var mark = MarkOf(sessions);
+        badge.Mark.Show(mark, _theme.PanelMarks);
+        // A count alone needs no room for a mark.
+        badge.Mark.Visibility = mark == StatusMark.None ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    /// <summary>Shows a pane's tab, switching workspace when it is in another, and gives the pane the keyboard.</summary>
-    private void ShowSession(SessionPane? pane)
+    /// <summary>Shows the first of a folder's sessions, switching workspace when its tab is in another. The user named the folder, not the pane.</summary>
+    private void ShowFirstSession(IReadOnlyList<SessionPane> sessions)
     {
-        if (pane is null || HostOf(pane) is not { } host) return;
-        ShowHost(host);
-        SetActivePane(pane);
+        if (sessions.Count > 0) ShowPickedPane(sessions[0], focus: false);
     }
 
     /// <summary>
@@ -312,7 +315,7 @@ internal sealed partial class MainWindow
         fold.Click += (_, _) => ToggleFolderFold(folder);
         row.Children.Add(fold);
         var markHost = new Grid { Width = 18, VerticalAlignment = VerticalAlignment.Center };
-        var mark = new TextBlock { FontSize = 14, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        var mark = new TextBlock { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed }.Sized(14);
         var glyph = Theme.Icon(FolderGlyph, 14, _theme.TextSecondary);
         glyph.HorizontalAlignment = HorizontalAlignment.Center;
         markHost.Children.Add(mark); markHost.Children.Add(glyph);
@@ -320,9 +323,15 @@ internal sealed partial class MainWindow
         var name = _theme.BodyText(Paths.Leaf(folder), 14, 600); name.TextTrimming = TextTrimming.CharacterEllipsis; name.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(name, 2); row.Children.Add(name);
         var badge = BuildBadge(() => FolderFolded(folder) ? SessionsUnder(folder) : SessionsIn(folder));
-        Grid.SetColumn(badge.Badge, 3); row.Children.Add(badge.Badge);
+        // A distribution's folder has its name before the count.
+        var on = Sic.Core.Hosts.HostLabels.BadgeOf(folder);
+        if (HostBadge(on) is { } distribution)
+        {
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Grid.SetColumn(distribution, 3); row.Children.Add(distribution);
+        }
+        Grid.SetColumn(badge.Badge, row.ColumnDefinitions.Count - 1); row.Children.Add(badge.Badge);
         ToolTipService.SetToolTip(row, folder);
-        AutomationProperties.SetName(row, "Folder " + Paths.Leaf(folder));
         var tree = FolderTreeFor(folder);
         var container = new StackPanel();
         container.Children.Add(row); container.Children.Add(tree);
@@ -390,9 +399,10 @@ internal sealed partial class MainWindow
     /// then the open rows under them. <paramref name="quiet"/> is a refresh nobody asked for: a folder that cannot be read keeps its
     /// rows and says nothing, where the row opening shows the reason.
     /// </summary>
-    private async Task RelistRootAsync(FolderRootView view, bool quiet)
+    private async Task RelistRootAsync(FolderRootView view, bool quiet, bool asked = false)
     {
         var folder = view.Folder; var tree = view.Tree; var key = PinnedFolders.Normalize(folder);
+        if (!MayList(folder, quiet, asked)) return;
         string[]? folders;
         try { folders = await Task.Run(() => ChildFolders(folder)); }
         catch (DirectoryNotFoundException) { folders = null; }
@@ -405,7 +415,7 @@ internal sealed partial class MainWindow
         if (!quiet && folders is null) ShowError("The folder no longer exists: " + folder);
         else if (!quiet && first && folders!.Length > MaxChildFolders)
             Notify(InfoBarSeverity.Informational, "Large folder", "Showing the first 1,000 subfolders. Any path can be typed in the New session dialog.");
-        foreach (var open in tree.RootNodes.Where(node => node.IsExpanded).ToArray()) await RelistFolderAsync(open, quiet: true);
+        foreach (var open in tree.RootNodes.Where(node => node.IsExpanded).ToArray()) await RelistFolderAsync(open, quiet: true, asked: asked || !quiet);
     }
 
     /// <summary>Verification: lists a listed folder's tree now.</summary>

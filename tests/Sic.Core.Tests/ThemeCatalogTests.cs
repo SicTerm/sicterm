@@ -44,8 +44,8 @@ public sealed class ThemeCatalogTests
         Assert.Equal(expected, ThemeCatalog.Find(saved).Id);
     }
 
-    /// <summary>The bold themes, Nord and Dracula are dark only (docs/decisions/built-in-themes.md); every other family offers both modes.</summary>
-    private static readonly string[] SingleMode = ["aurora", "outrun", "nord", "dracula"];
+    /// <summary>The bold themes, Nord and Dracula are dark only and Paper is light only (docs/decisions/built-in-themes.md); every other family offers both modes.</summary>
+    private static readonly string[] SingleMode = ["aurora", "outrun", "nord", "dracula", "paper"];
 
     [Fact]
     public void EachFamilyOffersALightAndADarkModeButTheDarkOnlyThemes()
@@ -70,6 +70,9 @@ public sealed class ThemeCatalogTests
     [InlineData("rose-pine-dawn", "rose-pine")]
     [InlineData("solarized-dark", "solarized-light")]
     [InlineData("dracula", "dracula")]
+    [InlineData("high-contrast-dark", "high-contrast-light")]
+    [InlineData("high-contrast-light", "high-contrast-dark")]
+    [InlineData("paper", "paper")]
     public void TheAddedThemesShipBuiltIn(string id, string toggled)
     {
         Assert.True(ThemeCatalog.IsBuiltIn(id));

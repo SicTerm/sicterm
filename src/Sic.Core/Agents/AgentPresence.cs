@@ -20,7 +20,7 @@ public enum PaneState
 
 /// <summary>
 /// The window titles the agents set that say whether they are working, as recorded on September 28, 2026 with Claude Code
-/// 2.1.284, Codex 0.157.1 and Hermes 0.21.5 (docs/decisions/agent-presence.md): a status glyph, a space, then a topic or
+/// 2.1.284 and Codex 0.157.1 (docs/decisions/agent-presence.md): a status glyph, a space, then a topic or
 /// folder. Anything else says nothing, and <see cref="PresenceTracker"/> falls back to output. An agent that reports its own
 /// status over OSC 7501 is not judged by its titles at all (docs/decisions/program-status.md); Claude Code leaves the glyph off
 /// once a terminal has answered its query.
@@ -40,13 +40,13 @@ public static class AgentTitles
             // "⠋ | folder" while working, but only for a session's first turn; later turns keep the idle title throughout, so a
             // Codex title can say working but never idle, and the rest is left to output.
             "codex" => glyph is >= '⠀' and <= '⣿' ? true : null,
-            // "⏳ name · model · folder" while working, "✓ …" when ready.
-            "hermes" => glyph == '⏳' ? true : glyph == '✓' ? false : null,
             // "OpenCode", then "OC | Topic", working or not (OpenCode 2.0.23, October 5, 2026), so output decides: OpenCode is
             // silent at rest and redraws many times a second while it works.
             "opencode" => null,
             // Antigravity's agy sets no title of its own and reports its state over OSC 7501 instead (agy 1.5.30, December 13, 2026).
             "agy" => null,
+            // Grok reports its state over OSC 7501 (its configuration guide, 2.0.25); no glyph of its titles has been measured.
+            "grok" => null,
             _ => null
         };
     }
@@ -56,8 +56,8 @@ public static class AgentTitles
 /// Decides whether a running pane is working, idle, or waiting for the user after a turn ended out of sight, from what its
 /// terminal emits. The agent's own report wins (OSC 7501, <see cref="Report"/>): working, blocked, done, idle or error, as
 /// Claude Code, Codex and OpenCode send them (docs/decisions/program-status.md). Without one, a title the agent is known to
-/// set wins (<see cref="AgentTitles"/>): Hermes redraws its status bar every second while idle and Claude Code blinks a dot at
-/// a permission prompt, so output would call both working. Without that, output in the last <see cref="QuietAfter"/> means
+/// set wins (<see cref="AgentTitles"/>): Claude Code blinks a dot at
+/// a permission prompt, so output would call it working. Without that, output in the last <see cref="QuietAfter"/> means
 /// working, except output that only answers what the terminal sent it (<see cref="EchoWindow"/>). A turn that ends while the
 /// pane is out of view (<see cref="Selected"/>), a bell there, or the process ending there, asks for attention until the pane is
 /// in view, unless the agent said how the turn ended, in which case that is shown; work before the user has typed into the
@@ -121,14 +121,6 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
     public int TurnsEnded { get; private set; }
 
     /// <summary>
-    /// Whether data the terminal sends to the pane's process came from the user. xterm answers the agent's own queries (device
-    /// attributes, cursor position, colors, whether the terminal reads status reports) and reports focus changes on the same
-    /// channel as keystrokes, and every such answer begins with ESC; so do the arrow keys, Escape and mouse reports, which is no
-    /// loss, since a turn is started by typed text or Enter.
-    /// </summary>
-    public static bool IsUserInput(string data) => data.Length > 0 && data[0] != '\u001b';
-
-    /// <summary>
     /// The pane showed output, the latest <paramref name="age"/> ago: the page reports a burst at its start and once at its end,
     /// so the end's report comes later than the output it reports.
     /// </summary>
@@ -142,10 +134,10 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
         Update(now);
     }
 
-    /// <summary>The user typed or pasted into the pane (see <see cref="IsUserInput"/>).</summary>
+    /// <summary>The user sent text or a control key that counts as typing for presence.</summary>
     public void Input(DateTimeOffset now) { Update(now); _lastInput = _lastSent = now; _inputSinceRest = _typed = true; }
 
-    /// <summary>The terminal sent the pane's process something that is not the user's typing: a focus or mouse report, an arrow key, an answer to a query.</summary>
+    /// <summary>The terminal sent an escape sequence, such as a navigation key, a mouse report or a query reply.</summary>
     public void Sent(DateTimeOffset now) { Update(now); _lastSent = now; }
 
     public void Title(string title, DateTimeOffset now) { Update(now); _titleWorking = AgentTitles.Working(agentId, title); Update(now); }

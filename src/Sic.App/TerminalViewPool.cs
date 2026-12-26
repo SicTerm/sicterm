@@ -8,14 +8,14 @@ namespace Sic.App;
 /// One terminal view made ahead of need (December 13, 2026): its browser and page are loaded in a collapsed corner of the
 /// window, so a new tab or a split starts its program at once rather than after the page's few hundred milliseconds. Made a
 /// moment after launch, taken by the next new session, and made again shortly after. It is made with the terminal settings of
-/// its moment (the font and its size, the opacity, pet images, the theme), which the page opens with: any change to them lets
+/// its moment (the font and its size, the opacity, the background and its contrast, the theme), which the page opens with: any change to them lets
 /// it go, and one that no longer matches is never handed out. Anything else, a card pane or no spare ready, makes a view as
 /// before. Off for the verification run, except where it is tested.
 /// </summary>
 internal sealed class TerminalViewPool
 {
     /// <summary>What a spare is made with; one taken must match the settings of the moment.</summary>
-    internal sealed record Key(string FontFamily, int FontSize, int BackgroundOpacity, bool PetImages, string Theme);
+    internal sealed record Key(string FontFamily, int FontSize, int BackgroundOpacity, string Theme, bool Light, double Contrast);
 
     internal static readonly TimeSpan FirstDelay = TimeSpan.FromSeconds(1.5), RefillDelay = TimeSpan.FromMilliseconds(500);
 
@@ -55,12 +55,14 @@ internal sealed class TerminalViewPool
 
     /// <summary>
     /// The spare, when one is ready and made with the settings of the moment; null otherwise, and the caller makes a view. A
-    /// spare taken is replaced after <see cref="RefillDelay"/>.
+    /// spare taken is replaced after <see cref="RefillDelay"/>. One of the other background than <paramref name="light"/> asks for
+    /// stays for the next: an agent whose light theme cannot be set starts in a dark terminal while the rest are light.
     /// </summary>
-    internal TerminalView? Take()
+    internal TerminalView? Take(bool light)
     {
         if (_spare is not { } view || !view.Ready.IsCompletedSuccessfully) return null;
         if (_spareKey != _key()) { Invalidate(); return null; }
+        if (view.Light != light) return null;
         _spare = null;
         _host.Children.Remove(view);
         Schedule(RefillDelay);

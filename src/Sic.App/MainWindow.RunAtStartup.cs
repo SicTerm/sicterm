@@ -25,7 +25,7 @@ internal sealed partial class MainWindow
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { problem = exception.Message; }
         var toggle = new ToggleSwitch { Header = "Run at Startup", OnContent = "On", OffContent = "Off", IsOn = on, IsEnabled = !_options.Isolated && problem is null };
-        void Describe(string? pointsAt) => Explain(toggle, pointsAt is not null ? "Starts another copy: " + pointsAt : "SicTerm starts at sign-in to Windows");
+        void Describe(string? pointsAt) => Explain(toggle, pointsAt is not null ? "Starts another copy: " + pointsAt : null);
         Describe(other);
         toggle.Toggled += (_, _) =>
         {

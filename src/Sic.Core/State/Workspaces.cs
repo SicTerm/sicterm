@@ -1,3 +1,6 @@
+using Sic.Core.Hosts;
+using Sic.Core.Teams;
+
 namespace Sic.Core.State;
 
 /// <summary>
@@ -67,6 +70,13 @@ public static class Workspaces
     }
 
     /// <summary>
+    /// The folder in the list whose workspace a session in <paramref name="folder"/> is shown in: <see cref="RootFor"/>, but a separate copy
+    /// made for a sub-agent counts as the repository it was made of (<see cref="SeparateCopies.ShownFolder"/>). What a session may
+    /// do goes by <see cref="RootFor"/>, never by this.
+    /// </summary>
+    public static string? ShownRootFor(IReadOnlyCollection<string> folders, string? folder) => RootFor(folders, SeparateCopies.ShownFolder(folder, folders));
+
+    /// <summary>
     /// Fills the folder list of a settings file from before November 8, 2026, once: the saved workspaces' home folders in their
     /// order, then the pinned folders and the Workplaces list (or the older Workspaces list) that an even older file kept, each
     /// folder once, so nothing set up before the rule is lost. The old lists are cleared, so the next save drops them. Stops at
@@ -85,23 +95,29 @@ public static class Workspaces
 
     /// <summary>
     /// The saved tabs grouped by the rule: one workspace per folder in the list, in the list's order, holding the tabs whose
-    /// first pane works in the folder or under it and in no deeper listed folder, in their saved order; and Scratch, last,
+    /// first pane works in the folder or under it and in no deeper listed folder (<see cref="ShownRootFor"/>), in their saved order; and Scratch, last,
     /// holding the tabs outside every folder (a tab without a folder among them), present while it holds one or the list is
     /// empty. Each workspace shows the first of its tabs that was showing in its saved workspace, else its first. The current
     /// workspace is where the saved current one's showing tab landed, else the workspace of its home, else the first.
+    /// No workspace is given more than <see cref="MaxTabs"/>, which would not be read back: the tabs working in the folder itself come
+    /// before those of separate copies, and one there is no room for goes where its own folder puts it, else to Scratch, else to the first with room.
     /// </summary>
     public static (List<SavedWorkspace> Workspaces, string SelectedId) Regroup(IReadOnlyList<SavedWorkspace> saved, string selectedId, IEnumerable<string> folders)
     {
         var roots = PinnedFolders.Clean(folders).Take(MaxWorkspaces).ToList();
-        var tabs = new Dictionary<string, List<SavedTab>>(StringComparer.OrdinalIgnoreCase);
-        var showing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        // First what the sub-agents' records say of their separate copies, which decides where those tabs go.
+        foreach (var pane in saved.SelectMany(workspace => workspace.Tabs).SelectMany(tab => tab.Panes ?? [])) SeparateCopies.Remember(pane?.Team?.Worktree, pane?.Host);
+        var tabs = new Dictionary<string, List<SavedTab>>(FolderKeyComparer.Instance);
+        var showing = new Dictionary<string, string>(FolderKeyComparer.Instance);
         foreach (var root in roots) tabs[IdFor(root)] = [];
         tabs[ScratchId] = [];
         string? selectedLanded = null;
+        var places = Places(saved.SelectMany(workspace => workspace.Tabs).ToList(), roots);
+        var next = 0;
         foreach (var workspace in saved)
             foreach (var tab in workspace.Tabs)
             {
-                var id = RootFor(roots, FolderOf(tab)) is { } root ? IdFor(root) : ScratchId;
+                var id = places[next++];
                 tabs[id].Add(tab);
                 if (tab.Id == workspace.SelectedTabId)
                 {
@@ -116,6 +132,54 @@ public static class Workspaces
         return (result, selected is not null && result.Any(workspace => workspace.Id == selected) ? selected : result[0].Id);
     }
 
+    /// <summary>The id of the workspace each tab goes to, in the tabs' order (<see cref="Regroup"/>). Only tabs that no arrangement has room for take Scratch past its limit: none is dropped.</summary>
+    private static string[] Places(IReadOnlyList<SavedTab> tabs, IReadOnlyList<string> roots)
+    {
+        var places = new string[tabs.Count];
+        var held = new Dictionary<string, int>(FolderKeyComparer.Instance);
+        bool HasRoom(string id) => held.GetValueOrDefault(id) < MaxTabs;
+        var wanted = tabs.Select(FolderOf).Select(folder => (Folder: folder, Copy: !PinnedFolders.Same(ShownRootFor(roots, folder), RootFor(roots, folder)))).ToList();
+        foreach (var copies in (bool[])[false, true])
+            for (var index = 0; index < tabs.Count; index++)
+            {
+                if (wanted[index].Copy != copies) continue;
+                var id = PlaceFor(wanted[index].Folder, roots, HasRoom) ?? ScratchId;
+                places[index] = id;
+                held[id] = held.GetValueOrDefault(id) + 1;
+            }
+        return places;
+    }
+
+    /// <summary>
+    /// The id of the workspace a tab working in <paramref name="folder"/> goes to: its folder's (<see cref="ShownRootFor"/>); while that is full, the one
+    /// its own folder is under (<see cref="RootFor"/>), which is another for a separate copy, then Scratch, then the first in the list with room. Null when none has any.
+    /// </summary>
+    /// <param name="hasRoom">Whether a workspace, by its id, has room for the tab: fewer than <see cref="MaxTabs"/> tabs, the tab itself not counted where it is in one already.</param>
+    /// <param name="scratch">The user chose Scratch for it: it goes there or nowhere.</param>
+    public static string? PlaceFor(string? folder, IReadOnlyCollection<string> folders, Func<string, bool> hasRoom, bool scratch = false)
+    {
+        IEnumerable<string> places = scratch ? [ScratchId] : [Id(ShownRootFor(folders, folder)), Id(RootFor(folders, folder)), ScratchId, .. folders.Select(IdFor)];
+        return places.FirstOrDefault(hasRoom);
+
+        static string Id(string? root) => root is null ? ScratchId : IdFor(root);
+    }
+
+    /// <summary><see cref="PlaceFor"/> for a tab about to be made, asked before it is: a tab there is no room for would be one too many wherever it was put, and the saved layout would not be read back.</summary>
+    /// <exception cref="InvalidOperationException">No workspace it may go to has room; the message says so to the user.</exception>
+    public static string RequirePlace(string? folder, IReadOnlyCollection<string> folders, Func<string, bool> hasRoom, bool scratch = false) =>
+        PlaceFor(folder, folders, hasRoom, scratch) ?? throw new InvalidOperationException((scratch ? ScratchName : "Every workspace") + $" has {MaxTabs} tabs, the limit. No tab was opened.");
+
+    /// <summary>
+    /// The tabs that move to a folder's new workspace, in their order: every one of the folder's own, be they too many, and as many of the
+    /// separate copies' as there is then room for, the first first.
+    /// </summary>
+    /// <param name="own">Whether a tab works in the folder itself, not in a copy shown there.</param>
+    public static List<T> Fitting<T>(IReadOnlyCollection<T> tabs, Func<T, bool> own)
+    {
+        var room = MaxTabs - tabs.Count(own);
+        return tabs.Where(tab => own(tab) || room-- > 0).ToList();
+    }
+
     /// <summary>A folder as the list keeps it (<see cref="PinnedFolders.Normalize"/>), and null for blank.</summary>
     public static string? NormalizeHome(string? home) => PinnedFolders.Normalize(home) is { Length: > 0 } folder ? folder : null;
 
@@ -123,19 +187,37 @@ public static class Workspaces
     public static string Name(SavedWorkspace workspace) => workspace.Home is { Length: > 0 } home ? Leaf(home) : ScratchName;
 
     /// <summary>The folder a tab counts as working in: its first pane's, the rule consolidation and grouping use; null for none.</summary>
-    public static string? FolderOf(SavedTab? tab) => tab is { Panes.Count: > 0 } && tab.Panes[0].WorkingDirectory is { Length: > 0 } folder ? folder : null;
+    public static string? FolderOf(SavedTab? tab) => tab is { Panes.Count: > 0 } && tab.Panes[0].FolderKey is { Length: > 0 } folder ? folder : null;
 
-    /// <summary>The line under a workspace's name while its tabs are not listed: how many tabs, then its folder ("3 tabs · C:\repos\sic", "No tabs · C:\repos\sic"; "2 tabs" or "No tabs" for Scratch).</summary>
-    public static string Summary(SavedWorkspace workspace)
+    /// <summary>How many tabs a workspace has, in words, for its row's tooltip and accessibility name: "3 tabs", "1 tab", "No tabs".</summary>
+    public static string TabCount(SavedWorkspace workspace) => workspace.Tabs.Count switch { 0 => "No tabs", 1 => "1 tab", var count => count + " tabs" };
+
+    /// <summary>
+    /// What tells a workspace apart from the others of its name, for the line under it: the folder that holds its folder, or its
+    /// whole path when that is the same too. Null while no other workspace has its name, which is nearly always, so a row is one line.
+    /// Scratch counts among the names: a listed folder called Scratch says where it is, and Scratch, which is nowhere, says nothing.
+    /// </summary>
+    /// <param name="homes">Every workspace's folder, null for Scratch.</param>
+    public static string? Where(string? home, IReadOnlyCollection<string?> homes)
     {
-        var count = workspace.Tabs.Count;
-        var tabs = count == 0 ? "No tabs" : count == 1 ? "1 tab" : count + " tabs";
-        return workspace.Home is { Length: > 0 } folder ? tabs + " · " + folder : tabs;
+        if (home is not { Length: > 0 }) return null;
+        var namesakes = homes.OfType<string>().Where(other => !PinnedFolders.Same(other, home) && Leaf(other).Equals(Leaf(home), StringComparison.OrdinalIgnoreCase)).ToList();
+        var scratchToo = homes.Any(other => other is not { Length: > 0 }) && Leaf(home).Equals(ScratchName, StringComparison.OrdinalIgnoreCase);
+        if (namesakes.Count == 0 && !scratchToo) return null;
+        return Holder(home) is { } holder && !namesakes.Any(other => holder.Equals(Holder(other), StringComparison.OrdinalIgnoreCase)) ? holder : home;
+    }
+
+    /// <summary>The name of the folder a folder is in; null for a drive's root and a folder on another host, whose path says where it is.</summary>
+    private static string? Holder(string directory)
+    {
+        if (HostPath.TryParseHostKey(directory, out _)) return null;
+        return Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(directory.Replace('/', '\\'))) is { Length: > 0 } parent ? Leaf(parent) : null;
     }
 
     /// <summary>The folder's own name; a drive root is its drive.</summary>
     public static string Leaf(string directory)
     {
+        if (HostPath.TryParseHostKey(directory, out var elsewhere)) return elsewhere.Leaf;
         var trimmed = Path.TrimEndingDirectorySeparator(directory.Replace('/', '\\'));
         var name = Path.GetFileName(trimmed);
         return name.Length > 0 ? name : trimmed;

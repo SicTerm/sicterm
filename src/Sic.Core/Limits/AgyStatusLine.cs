@@ -29,7 +29,9 @@ public static class AgyStatusLine
     public static string SettingsJson(string command, JsonObject? userStatusLine) => ClaudeStatusLine.SettingsJson(command, userStatusLine);
 
     /// <summary>Writes <see cref="SettingsJson"/> to the limits folder under a name taken from its content, as Claude Code's are. Returns its path.</summary>
-    public static string WriteSettings(string dataDirectory, string json) => ClaudeStatusLine.WriteSettings(dataDirectory, json, "agy-settings-");
+    public static string WriteSettings(string dataDirectory, string json) => ClaudeStatusLine.WriteSettings(dataDirectory, json, SettingsPrefix);
+
+    internal const string SettingsPrefix = "agy-settings-";
 
     /// <summary>
     /// The user's own agy status line: the <c>statusLine</c> of settings.json in agy's home, the one settings file agy 1.5.30
@@ -48,6 +50,22 @@ public static class AgyStatusLine
     }
 
     /// <summary>The kept quota reading in the data folder, its pools named by the kept groups (<see cref="AgyQuotaGroups"/>), or null.</summary>
+    /// <summary>
+    /// The kept Antigravity reading, its pools named by the groups kept with it, saying whether it could be read
+    /// (<see cref="UsageLimits.TryReadKept"/>): a file of groups alone holds no reading.
+    /// </summary>
+    public static KeptRead TryRead(string dataDirectory, out LimitReading? reading)
+    {
+        reading = null;
+        string text;
+        try { text = File.ReadAllText(Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), ReadingFile)); }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return KeptRead.Missing; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return KeptRead.Unreadable; }
+        var outcome = UsageLimits.Parsed(text, out reading);
+        if (reading is not null) reading = AgyQuotaGroups.FromFile(text)?.Name(reading) ?? reading;
+        return outcome;
+    }
+
     public static LimitReading? Read(string dataDirectory)
     {
         var (reading, groups) = ReadFile(dataDirectory);
@@ -56,6 +74,21 @@ public static class AgyStatusLine
 
     /// <summary>The pools' names kept beside the reading, or null.</summary>
     public static AgyQuotaGroups? ReadGroups(string dataDirectory) => ReadFile(dataDirectory).Groups;
+
+    /// <summary>
+    /// The pools' names kept beside the reading: true with them, or with null when none are kept (no file, or one without groups);
+    /// false when the file is there but could not be read, so a caller keeps the groups it knew rather than lose them.
+    /// </summary>
+    public static bool TryReadGroups(string dataDirectory, out AgyQuotaGroups? groups)
+    {
+        groups = null;
+        string text;
+        try { text = File.ReadAllText(Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), ReadingFile)); }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return true; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+        groups = AgyQuotaGroups.FromFile(text);
+        return true;
+    }
 
     /// <summary>Keeps the pools' names beside the reading, which stays as it is.</summary>
     public static void WriteGroups(string dataDirectory, AgyQuotaGroups groups) => Write(dataDirectory, ReadFile(dataDirectory).Reading, groups);

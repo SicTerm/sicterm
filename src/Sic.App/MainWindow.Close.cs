@@ -55,25 +55,34 @@ internal sealed partial class MainWindow
     /// <summary>Closes that did not skip the question (under the smoke test, closes it answered with Force), for verification.</summary>
     private int _closeQuestions;
 
-    private async Task ClosePaneAsync(TabHost host, SessionPane pane)
+    /// <param name="decided">Closed by its lead (sic close) or after a failed start: no question; a running agent is asked to exit cleanly.</param>
+    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false)
     {
         if (!host.Panes.Contains(pane) || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane)) return;
         // A pane whose close is under way counts as gone: two overlapping pane closes would otherwise each remove one and
         // leave the tab with none. Closing what is left closes the tab, which joins any exit already under way.
-        if (!host.Panes.Any(other => other != pane && !_closingPanes.Contains(other))) { await CloseTabAsync(host.Item); return; }
+        if (!host.Panes.Any(other => other != pane && !_closingPanes.Contains(other)))
+        {
+            if (decided && pane.IsRunning) { pane.Closing = true; RetireWake(pane); await ExitPanesAsync([pane]); }
+            await CloseTabAsync(host.Item, decided, byLead: decided);
+            return;
+        }
         _closingPanes.Add(pane);
         try
         {
             if (pane.IsRunning)
             {
-                var choice = await ChooseCloseAsync("Close this pane?", "Its agent is still running. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
+                var choice = decided ? CloseChoice.Graceful : await ChooseCloseAsync("Close this pane?", "Its agent is still running. Exit cleanly asks it to end its own session first so its history and locks are written; Force stops it at once. Saved agent history is never deleted.");
                 if (choice == CloseChoice.Cancel) return;
                 pane.Closing = true;
+                // Graceful or forced, before anything is typed or stopped: nothing wakes it again.
+                RetireWake(pane);
                 if (choice == CloseChoice.Graceful) await ExitPanesAsync([pane]);
             }
             // The tab, or the whole app, may have closed while the agent was exiting; it took this pane with it.
             if (_closing || !_open.ContainsKey(host.Item) || !host.Panes.Contains(pane)) return;
-            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item); return; }
+            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, byLead: decided); return; }
+            PassKeyboardOn(host, pane, decided);
             await pane.DisposeAsync();
             host.Panes.Remove(pane);
             // The pane's room goes to the other side of its split; a drag under way on another divider is kept.
@@ -83,7 +92,7 @@ internal sealed partial class MainWindow
             if (_activePane == pane)
             {
                 _activePane = null;
-                var next = FocusedPane(host);
+                var next = KeyboardPaneOf(host);
                 SetActivePane(next);
                 if (SelectedHost == host) next.FocusInput();
             }
@@ -97,12 +106,13 @@ internal sealed partial class MainWindow
     /// Closes the tab, asking first while anything runs in it, unless <paramref name="decided"/>: a button that says Close tab
     /// (an install's, MainWindow.Setup.cs), on a PowerShell tab back at its prompt, where there is nothing to exit cleanly.
     /// </summary>
-    private async Task CloseTabAsync(TabViewItem tab, bool decided = false)
+    /// <param name="byLead">Its last pane was closed by its lead, not by the user: the tab shown next takes the keyboard from nothing that has it on purpose.</param>
+    private async Task CloseTabAsync(TabViewItem tab, bool decided = false, bool byLead = false)
     {
         if (!_open.TryGetValue(tab, out var host) || !_closingTabs.Add(tab)) return;
         try
         {
-            if (decided) host.Closing = true;
+            if (decided) { host.Closing = true; foreach (var pane in host.Panes) RetireWake(pane); }
             else if (host.Panes.Any(pane => pane.IsRunning))
             {
                 // An install's tab (MainWindow.Setup.cs) runs a PowerShell command, not an agent, until its shell is back at its prompt.
@@ -112,13 +122,21 @@ internal sealed partial class MainWindow
                 if (choice == CloseChoice.Cancel) return;
                 // Decided: a Quit during the wait below saves the layout without this tab, as it would have been saved after it.
                 host.Closing = true;
+                foreach (var pane in host.Panes) RetireWake(pane);
                 if (choice == CloseChoice.Graceful) await ExitPanesAsync(host.Panes.ToArray());
             }
             if (_closing || !_open.ContainsKey(tab)) return;
             // Side by side: each pane's teardown waits for its own process, and a tab of several waited for them in turn.
             await Task.WhenAll(host.Panes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
             if (host.Panes.Contains(_activePane!)) _activePane = null;
-            _open.Remove(tab); RemoveTabItem(tab); SaveLayout(); UpdateStatus(); RefreshConversationRows();
+            _open.Remove(tab);
+            if (byLead && ReferenceEquals(_tabs.SelectedItem, tab))
+            {
+                _tabClosedByLead = true;
+                // The strip selects another tab as this one goes, or in a pass right after.
+                if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _tabClosedByLead = false)) _tabClosedByLead = false;
+            }
+            RemoveTabItem(tab); SaveLayout(); UpdateStatus(); RefreshConversationRows();
             RefreshHistoryAfterClose(host.Panes);
         }
         finally { host.Closing = false; _closingTabs.Remove(tab); }
@@ -129,7 +147,7 @@ internal sealed partial class MainWindow
     /// typed into, which the history does not have yet, is left out: no transcript is written for it, so its pin would answer to
     /// no row (docs/decisions/sessions-after-close.md). A shell has none. Judged from the pane alone: it is asked at every draw
     /// of a tab's status, and the catalog is consulted after each refresh instead (<see cref="NoteSavedSessionsAsync"/>), which
-    /// marks a new session saved once the history holds it, as the Hermes binding does when it finds the session.
+    /// marks a new session saved once the history holds it.
     /// </summary>
     private static string? PinnableKey(SessionPane pane) => pane.ConversationKey is { } key && !(pane.Descriptor.Unsaved && !pane.TypedInto) ? key : null;
 
@@ -143,19 +161,11 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task PinKeysAsync(IReadOnlyList<string> keys, bool refresh)
     {
-        foreach (var key in keys) _preferences.PinnedConversations.Add(key);
+        ChangePins(pins => { foreach (var key in keys) pins.Add(key); });
         SavePreferences();
         RefreshPinMarks();
         await SearchAsync();
         if (refresh && !_closing && await Task.Run(() => keys.Any(key => _catalog.GetHeader(key) is null)) && !_closing) _ = RefreshHistoryAfterCurrentAsync();
-    }
-
-    private async Task UnpinKeysAsync(IReadOnlyList<string> keys)
-    {
-        foreach (var key in keys) _preferences.PinnedConversations.Remove(key);
-        SavePreferences();
-        RefreshPinMarks();
-        await SearchAsync();
     }
 
     /// <summary>
@@ -169,14 +179,14 @@ internal sealed partial class MainWindow
         var name = DisplayTitle(host.Saved);
         if (TabGroups.IsGroup(host.Saved))
         {
-            if (IsTabPinned(host)) { UnpinGroup(host.Saved.Id); RefreshPinMarks(); await SearchAsync(); NotifyBriefly("Unpinned", name); return; }
+            if (IsTabPinned(host)) { await UnpinGroupAsync(host.Saved); return; }
             var group = SavedNow(host);
             PinGroup(group); RefreshPinMarks(); await SearchAsync();
             NotifyBriefly("Pinned to the top of Sessions", TabGroups.Label(group, _preferences.ConversationNames));
             return;
         }
         var keys = PinnableKeys(host);
-        if (IsTabPinned(host)) { await UnpinKeysAsync(keys); NotifyBriefly("Unpinned", name); return; }
+        if (IsTabPinned(host)) { if (await UnpinKeysAsync(keys)) NotifyBriefly("Unpinned", name); return; }
         await PinKeysAsync(keys, refresh: true);
         NotifyBriefly("Pinned to the top of Sessions", name);
     }
@@ -190,11 +200,16 @@ internal sealed partial class MainWindow
         if (!_open.TryGetValue(tab, out var host) || !CanPinTab(host)) return;
         var name = DisplayTitle(host.Saved);
         var group = TabGroups.IsGroup(host.Saved) ? SavedNow(host) : null;
+        var panes = group is null ? [] : host.Panes.Where(pane => !pane.Closing).ToList();
         var keys = group is null ? PinnableKeys(host) : [];
         await CloseTabAsync(tab);
         if (_closing || _open.ContainsKey(tab)) return;
         if (group is not null)
         {
+            // A Remove from SicTerm that landed while the tab closed: the group, taken before, keeps what it recorded, from the panes
+            // as they are now and from the catalog. Read here, with the pin, on this thread, so no removal falls between the two.
+            var held = group.Panes.Where(saved => saved is { SessionId: not null } && saved.AgentId != "shell").Select(saved => TabLabels.Key(saved.AgentId, saved.SessionId!));
+            group = RemovedConversations.KeepDeletions(group, panes.Select(pane => pane.Descriptor), _catalog.DeletedKeys(held));
             PinGroup(group); await SearchAsync();
             NotifyBriefly("Pinned to the top of Sessions", TabGroups.Label(group, _preferences.ConversationNames));
             return;
@@ -214,12 +229,12 @@ internal sealed partial class MainWindow
         if (PinnableKey(pane) is not { } key)
         {
             // The header's pin is always there, so a click on a pane with nothing to pin says why rather than doing nothing.
-            NotifyBriefly("Nothing to pin yet", pane.Descriptor.AgentId == "shell" ? "A PowerShell pane has no conversation to pin."
+            NotifyBriefly("Nothing to pin yet", pane.Descriptor.AgentId == "shell" ? (pane.Descriptor.Host is null ? "A PowerShell pane" : "A shell's pane") + " has no conversation to pin."
                 : pane.ConversationKey is null ? "The pane is not linked to a saved conversation; Link attaches one."
                 : "A new session is listed in Sessions, and can be pinned, once something has been sent in it.");
             return;
         }
-        if (_preferences.PinnedConversations.Contains(key)) { await UnpinKeysAsync([key]); NotifyBriefly("Unpinned", pane.DisplayName); return; }
+        if (_preferences.PinnedConversations.Contains(key)) { if (await UnpinKeysAsync([key])) NotifyBriefly("Unpinned", pane.DisplayName); return; }
         await PinKeysAsync([key], refresh: true);
         NotifyBriefly("Pinned to the top of Sessions", pane.DisplayName);
     }
@@ -268,13 +283,17 @@ internal sealed partial class MainWindow
                 var choice = await ChooseCloseAsync("Quit SicTerm?", "Agents are still running. Exit cleanly asks each one to end its own session first so their history and locks are written; Force stops them at once. Tabs are saved as inactive placeholders either way.");
                 if (choice == CloseChoice.Cancel) return;
                 // Decided: a start that reaches its process while the agents exit is dropped instead of being stopped unasked.
+                FreezeTeamRecords();
                 _exitDecided = true;
                 if (choice == CloseChoice.Graceful) await ExitWithProgressAsync(AllPanes.Where(pane => pane.IsRunning).ToArray());
             }
+            // It failed, and SicTerm stays open.
+            catch { _exitDecided = false; ThawTeamRecords(); throw; }
             finally { _quitting = false; _exitDecided = false; }
             // A forced close may have finished the job while this one waited on its agents.
             if (_closing) return;
         }
+        FreezeTeamRecords();
         _closing = true;
         // A notice's slide or hold under way ends here: a continuation that reached its storyboard after the window closed
         // ended SicTerm with an access violation (October 19, 2026).
@@ -285,12 +304,19 @@ internal sealed partial class MainWindow
         StopPanelMotion();
         WatchSidebar(false);
         StopLimits();
+        // A Remove from SicTerm answered just before the close finishes first, so the pins of what it deleted are not written back.
+        await FinishRemovalAsync();
+        // So does every drop a refresh committed: the panes and pinned layouts record it before the layout is written for the last time.
+        try { DrainDropped(); await ReconcileDeletedAsync(closing: true); }
+        catch (Exception exception) { Diagnostics.Log("quit: deleted conversations could not be recorded in the layout: " + exception.GetType().Name + ": " + exception.Message); }
         try
         {
             // The layout is written here, before the panes go, with any save still waiting its turn.
             SaveLayout(); FlushState(); _lifetime.Cancel(); _searchCancellation?.Cancel(); _previewCancellation?.Cancel(); _presenceTimer?.Stop(); _updateTimer?.Stop();
             // Every pane at once: a teardown waits up to ten seconds for a process that will not end, and twelve in turn would be two minutes.
-            await Task.WhenAll(AllPanes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
+            try { await Task.WhenAll(AllPanes.ToArray().Select(pane => pane.DisposeAsync().AsTask())); }
+            // The bridges go last, on a time of their own rather than the window's, which has ended: the panes' ends were asked for and heard over them.
+            finally { await CloseBridgesAsync(); }
         }
         finally { _tray?.Dispose(); _sizeMoveWatch?.Dispose(); _terminalPool?.Close(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
     }
@@ -311,7 +337,8 @@ internal sealed partial class MainWindow
             return exited;
         }));
         var stubborn = results.Count(exited => !exited);
-        if (!_closing) UpdateStatus(stubborn == 0 ? "Agents exited cleanly" : $"{stubborn} still running after the exit request · stopping");
+        var ended = running.Count(pane => pane.EndedByHost);
+        if (!_closing) UpdateStatus(stubborn == 0 ? ended == 0 ? "Agents exited cleanly" : $"{ended} did not exit when asked and {(ended == 1 ? "was" : "were")} ended in WSL" : $"{stubborn} still running after the exit request · stopping");
         return stubborn;
     }
 }

@@ -34,4 +34,14 @@ public static class PaneBorder
     /// shade of <paramref name="theme"/>, or without one the standard preset of its hue.
     /// </summary>
     public static string? ResolveColor(string? value, ThemeDefinition? theme = null) => TabColors.Resolve(NormalizeColor(value), darkStrip: true, theme);
+
+    /// <summary>
+    /// The border's color, chosen or the accent, over a light terminal, where find marks its match with it too: as it is while it
+    /// shows there, else its hue made dark enough to.
+    /// </summary>
+    public static string OnLight(string color, ContrastNeeds needs)
+    {
+        ArgumentNullException.ThrowIfNull(needs);
+        return PanelColors.MarkOn(color, ThemeCatalog.LightTerminal.Background, needs.Mark);
+    }
 }

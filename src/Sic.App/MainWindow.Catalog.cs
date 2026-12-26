@@ -4,6 +4,7 @@ using Sic.Core.Agents;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -40,7 +41,7 @@ internal sealed partial class MainWindow
     /// <summary>The sessions left out of a refresh for their id ("agent:id") already logged and noticed this run (NoteUnlistedSessions).</summary>
     private readonly HashSet<string> _unlistedSessions = new(StringComparer.Ordinal);
     private ToggleMenuFlyoutItem? _scopeItem;
-    private readonly ListView _history = new() { SelectionMode = ListViewSelectionMode.Single, Footer = new Border { Height = PanelFootBuffer } };
+    private readonly ListView _history = new() { SelectionMode = ListViewSelectionMode.Single, ItemContainerTransitions = Theme.IconRowMotion() };
     /// <summary>The folder each node of every workspace's folder tree stands for.</summary>
     private readonly Dictionary<TreeViewNode, string> _folderPaths = [];
     /// <summary>The line under the search: the filters in force and the count, with a button that clears the filters while any is set.</summary>
@@ -52,7 +53,7 @@ internal sealed partial class MainWindow
     private TextBlock _previewExcerpt = null!;
     private Border _previewState = null!;
     private TextBlock _previewStateText = null!;
-    private Microsoft.UI.Xaml.Shapes.Ellipse _previewStateDot = null!, _groupStateDot = null!;
+    private StatusMarkView _previewStateDot = null!, _groupStateDot = null!;
     private TextBlock _previewNote = null!;
     private Button _previewResume = null!;
     private Conversation? _selectedConversation;
@@ -99,7 +100,7 @@ internal sealed partial class MainWindow
 
         // The search row: the box, a view button whose menu holds the grouping, the sort, the agents, the folder scope and Fold
         // all groups (docs/decisions/sessions-groups.md), and a Refresh button. A bar of the agents sat under the box until
-        // October 8, 2026; six agents no longer fit it at the panel's width.
+        // October 8, 2026; the agents no longer fit it at the panel's width.
         var searchRow = new Grid { ColumnSpacing = 6 };
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         searchRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -127,16 +128,7 @@ internal sealed partial class MainWindow
         var all = new RadioMenuFlyoutItem { Text = "All agents", GroupName = "agent" };
         all.Click += async (_, _) => await SetAgentFilterAsync(null);
         _filterMenu.Items.Add(all); _agentItems[""] = all;
-        foreach (var agent in _preferences.Agents)
-        {
-            var item = new RadioMenuFlyoutItem { Text = agent.Name, GroupName = "agent" };
-            if (_theme.AgentImage(agent.Id, 16) is BitmapImage image) item.Icon = new ImageIcon { Source = image };
-            // An agent switched off keeps its item, hidden, so switching it on brings it back in its place (RefreshAgentFilterBar).
-            item.Visibility = agent.IsOn ? Visibility.Visible : Visibility.Collapsed;
-            var id = agent.Id;
-            item.Click += async (_, _) => await SetAgentFilterAsync(id);
-            _filterMenu.Items.Add(item); _agentItems[id] = item;
-        }
+        AddAgentFilterItems();
         _filterMenu.Items.Add(new MenuFlyoutSeparator());
         // The folder scope is set from a workspace's menu or a folder row's (Conversations in this folder); here it is shown, and cleared.
         _scopeItem = new ToggleMenuFlyoutItem { Text = "Every folder", IsChecked = true, Icon = new FontIcon { Glyph = ExplorerGlyph, FontFamily = Theme.Icons } };
@@ -159,7 +151,7 @@ internal sealed partial class MainWindow
         // (RefreshHistoryAfterClose); a session begun elsewhere since is found with this. Settings → Local data has the same button.
         _refreshButton = _theme.IconButton("\uE72C", RefreshTooltip(null), 32, 14);
         AutomationProperties.SetName(_refreshButton, "Refresh history");
-        _refreshButton.Click += async (_, _) => await RefreshHistoryAsync();
+        _refreshButton.Click += async (_, _) => await RefreshHistoryAsync(asked: true);
         Grid.SetColumn(_refreshButton, 2); searchRow.Children.Add(_refreshButton);
         grid.Children.Add(searchRow);
         if (_preferences.AgentFilter is { } saved && !AgentOn(saved)) _preferences.AgentFilter = null;
@@ -175,7 +167,10 @@ internal sealed partial class MainWindow
         AutomationProperties.SetName(_clearFilters, "Clear the filters");
         _clearFilters.Click += async (_, _) => { _preferences.AgentFilter = null; SavePreferences(); RefreshAgentFilter(); await SetScopeAsync(null); };
         Grid.SetColumn(_clearFilters, 1); stateRow.Children.Add(_clearFilters);
-        Grid.SetRow(stateRow, 1); grid.Children.Add(stateRow);
+        var state = new StackPanel();
+        state.Children.Add(stateRow);
+        state.Children.Add(BuildRemovalNotice());
+        Grid.SetRow(state, 1); grid.Children.Add(state);
 
         _history.Background = _theme.Transparent;
         _theme.Accentuate(_history.Resources);
@@ -221,8 +216,12 @@ internal sealed partial class MainWindow
         _previewExcerpt.TextWrapping = TextWrapping.Wrap; _previewExcerpt.MaxLines = 4; _previewExcerpt.TextTrimming = TextTrimming.CharacterEllipsis; _previewExcerpt.LineHeight = 17;
         stack.Children.Add(_previewExcerpt);
         _previewNote = _theme.Tertiary("");
-        _previewNote.Foreground = _theme.Warning; _previewNote.TextWrapping = TextWrapping.Wrap; _previewNote.TextTrimming = TextTrimming.None; _previewNote.Visibility = Visibility.Collapsed;
+        _previewNote.Foreground = _theme.WarningInk; _previewNote.TextWrapping = TextWrapping.Wrap; _previewNote.TextTrimming = TextTrimming.None; _previewNote.Visibility = Visibility.Collapsed;
         stack.Children.Add(_previewNote);
+        // A conversation removed in its agent says so, in the panel's quiet ink: it is read and searched here and is not resumed.
+        _previewRemoved = _theme.Tertiary("");
+        _previewRemoved.TextWrapping = TextWrapping.Wrap; _previewRemoved.TextTrimming = TextTrimming.None; _previewRemoved.Visibility = Visibility.Collapsed;
+        stack.Children.Add(_previewRemoved);
         var actions = new Grid { ColumnSpacing = 8 };
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -232,7 +231,16 @@ internal sealed partial class MainWindow
         _previewResume.MinHeight = 30; _previewResume.Padding = new Thickness(12, 3, 12, 4);
         _previewResume.Click += async (_, _) => { if (_selectedConversation is { } conversation) await ResumeConversationAsync(conversation, new("the Resume button in Sessions", DateTimeOffset.UtcNow)); };
         _previewResume.DoubleTapped += (_, args) => args.Handled = true;
-        actions.Children.Add(_previewResume);
+        // In Resume's place for a conversation removed in its agent: deletes SicTerm's copy, after a confirmation.
+        _previewRemove = Theme.TextButton("Remove from SicTerm…", "Delete this conversation and its stored text from SicTerm");
+        _previewRemove.MinHeight = 30; _previewRemove.Padding = new Thickness(12, 3, 12, 4); _previewRemove.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(_previewRemove, "Remove from SicTerm");
+        _previewRemove.Click += async (_, _) => { if (_selectedConversation is { RemovedInAgent: true } conversation) await RemoveFromSicTermAsync([conversation.Key]); };
+        _previewRemove.DoubleTapped += (_, args) => args.Handled = true;
+        var lead = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        lead.Children.Add(_previewResume);
+        lead.Children.Add(_previewRemove);
+        actions.Children.Add(lead);
         (_previewState, _previewStateDot, _previewStateText) = StateLabel();
         Grid.SetColumn(_previewState, 1); actions.Children.Add(_previewState);
         var open = _theme.IconButton("\uE712", "Open as a tab or in a split, or copy the session ID", 30, 14);
@@ -243,7 +251,7 @@ internal sealed partial class MainWindow
         asTab.Click += async (_, _) => { if (_selectedConversation is { } conversation) await OpenConversationAsync(conversation); };
         var asSplit = new MenuFlyoutItem { Text = "Open in split of current tab" };
         asSplit.Click += async (_, _) => { if (_selectedConversation is { } conversation) await OpenConversationAsync(conversation, split: true); };
-        var resumeSplit = new MenuFlyoutItem { Text = "Resume in split of current tab" };
+        var resumeSplit = _previewResumeSplit = new MenuFlyoutItem { Text = "Resume in split of current tab" };
         resumeSplit.Click += async (_, _) => { if (_selectedConversation is { } conversation) await ResumeConversationAsync(conversation, new("Resume in split of current tab, on the Open menu in Sessions", DateTimeOffset.UtcNow), split: true); };
         var copyId = new MenuFlyoutItem { Text = "Copy session ID", Icon = new FontIcon { Glyph = "\uE8C8", FontFamily = Theme.Icons } };
         copyId.Click += (_, _) =>
@@ -333,9 +341,14 @@ internal sealed partial class MainWindow
             row.Children.Add(tile);
             var name = _theme.BodyText(TabLabels.WithoutAgentName(TabLabels.PaneTitle(pane, names)), 12); name.MaxWidth = 180;
             Grid.SetColumn(name, 1); row.Children.Add(name);
-            var folder = _theme.Tertiary(pane.WorkingDirectory.Length > 0 ? Paths.Leaf(pane.WorkingDirectory) : "Folder unknown");
+            var folder = _theme.Tertiary(pane.WorkingDirectory.Length > 0 ? SeparateCopies.Label(pane.FolderKey) ?? Paths.Leaf(pane.WorkingDirectory) : "Folder unknown");
             ToolTipService.SetToolTip(folder, pane.WorkingDirectory.Length > 0 ? pane.WorkingDirectory : null);
             Grid.SetColumn(folder, 2); row.Children.Add(folder);
+            if (HostBadge(Sic.Core.Hosts.HostLabels.Badge(pane.Host)) is { } badge)
+            {
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(badge, 3); row.Children.Add(badge);
+            }
             _groupPanes.Children.Add(row);
         }
         PlaceDetail(_groupDetail);
@@ -346,9 +359,8 @@ internal sealed partial class MainWindow
     private void RefreshGroupState(SavedTab group)
     {
         var host = HostOfGroup(group);
-        var running = host is not null && host.Panes.Any(pane => pane.IsRunning);
         _groupState.Visibility = host is null ? Visibility.Collapsed : Visibility.Visible;
-        PaintStateLabel(_groupStateDot, _groupStateText, running);
+        if (host is not null) PaintStateLabel(_groupStateDot, _groupStateText, host.Session);
         _groupResume.Content = host is not null && host.Panes.All(pane => pane.IsRunning) ? "Go to tab" : "Resume";
     }
 
@@ -377,6 +389,11 @@ internal sealed partial class MainWindow
         title.TextWrapping = TextWrapping.Wrap; title.MaxLines = 2; title.TextTrimming = TextTrimming.CharacterEllipsis;
         text.Children.Add(title);
         text.Children.Add(_theme.Tertiary("Pinned tab · " + TabGroups.Summary(group)));
+        if (HostBadge(string.Join(", ", group.Panes.Select(pane => Sic.Core.Hosts.HostLabels.Badge(pane.Host)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase)) is { Length: > 0 } on ? on : null) is { } badge)
+        {
+            badge.HorizontalAlignment = HorizontalAlignment.Left;
+            text.Children.Add(badge);
+        }
         Grid.SetColumn(text, 1); content.Children.Add(text);
         var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Top };
         var slot = new Border { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 4, 0) };
@@ -399,16 +416,23 @@ internal sealed partial class MainWindow
         return row;
     }
 
-    /// <summary>The dot that says the pinned tab is open, running or failed, or nothing while it is closed; set in the row's slot as a conversation's is.</summary>
-    private void SetGroupMark(Border slot, SavedTab group)
+    /// <summary>The mark of the pinned tab's state while it is open, all its panes' together; nothing while it is closed.</summary>
+    private void SetGroupMark(Border slot, SavedTab group) => SetMark(slot, HostOfGroup(group)?.Session);
+
+    /// <summary>
+    /// The state of what a row stands for, while it is open in a tab, in the row's slot: the mark its tab has (<see cref="StatusMarkView"/>),
+    /// so one that runs and is ready has none. The words are the slot's tooltip.
+    /// </summary>
+    private void SetMark(Border slot, SessionState? session)
     {
-        var host = HostOfGroup(group);
-        if (host is null) { slot.Child = null; slot.Visibility = Visibility.Collapsed; ToolTipService.SetToolTip(slot, null); return; }
-        var (state, brush) = host.Panes.Any(pane => pane.IsRunning) ? ("Running", _theme.Success) : host.Panes.Any(pane => pane.Status == PaneStatus.Failed) ? ("Error", _theme.Danger) : ("Open", _theme.Neutral);
-        if (slot.Child is not Microsoft.UI.Xaml.Shapes.Ellipse dot) slot.Child = dot = Theme.Dot(brush, 6);
-        dot.Fill = brush;
-        slot.Visibility = Visibility.Visible;
-        ToolTipService.SetToolTip(slot, state + " in a tab");
+        slot.Visibility = session is null ? Visibility.Collapsed : Visibility.Visible;
+        if (session is null) { slot.Child = null; ToolTipService.SetToolTip(slot, null); return; }
+        // Clear rather than nothing, so the pointer finds the slot.
+        slot.Background = _theme.Transparent;
+        if (slot.Child is not StatusMarkView mark) slot.Child = mark = StatusMarkView.ForRow();
+        mark.Show(session.Mark, _theme.PanelMarks);
+        var words = session.Words + " in a tab";
+        if (ToolTipService.GetToolTip(slot) as string != words) ToolTipService.SetToolTip(slot, words);
     }
 
     private void ShowGroupMenu(ListViewItem row, SavedTab group, Windows.Foundation.Point? position)
@@ -476,7 +500,7 @@ internal sealed partial class MainWindow
 
     /// <summary>Whether the sections showing are a search's matches by workspace, not the whole list, and the sections folded among them.</summary>
     private bool _searchSections;
-    private readonly HashSet<string> _searchFolds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _searchFolds = new(Sic.Core.Hosts.FolderKeyComparer.Instance);
 
     /// <summary>Folds or unfolds the given sections, saves the folds, and shows the list accordingly.</summary>
     internal void SetFolds(IEnumerable<string> keys, bool fold)
@@ -557,6 +581,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task OpenInExplorerAsync(string folder)
     {
+        if (!Sic.Core.Hosts.WindowsFolders.CanOpen(folder)) { ShowError("File Explorer cannot open a folder on another host: " + folder); return; }
         // Off the UI thread: a folder on a share that has gone away can hold Directory.Exists for many seconds.
         if (!await Task.Run(() => Directory.Exists(folder))) { ShowError("That folder no longer exists: " + folder); return; }
         LastExplorerFolder = folder;
@@ -579,13 +604,35 @@ internal sealed partial class MainWindow
     /// <summary>The pane's working folder in File Explorer, as its header's folder button opens it. The smoke records it instead.</summary>
     private async Task OpenPaneFolderAsync(SessionPane pane)
     {
+        if (!pane.CanOpenFolder) return;
         if (_options.SmokeTest) { LastExplorerFolder = pane.FolderToOpen; return; }
         await pane.OpenFolderAsync();
     }
 
+    /// <summary>The agent's name with its distribution, where two hosts' agents stand in one list; the name alone for this PC's.</summary>
+    private string AgentNameOnHost(string agentId) => Sic.Core.Hosts.HostLabels.Named(AgentName(agentId), _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId)?.Host);
+
+    /// <summary>The view menu's item for each agent that has none yet, after the ones there: this PC's as it is built, a distribution's once they are found.</summary>
+    private void AddAgentFilterItems()
+    {
+        if (_agentItems.Count == 0) return;
+        var at = _filterMenu.Items.IndexOf(_agentItems.Values.Last());
+        foreach (var agent in _preferences.Agents)
+        {
+            if (_agentItems.ContainsKey(agent.Id)) continue;
+            var item = new RadioMenuFlyoutItem { Text = Sic.Core.Hosts.HostLabels.Named(agent.Name, agent.Host), GroupName = "agent" };
+            // An agent switched off keeps its item, hidden, so switching it on brings it back in its place (RefreshAgentFilterBar).
+            item.Visibility = agent.IsOn ? Visibility.Visible : Visibility.Collapsed;
+            var id = agent.Id;
+            item.Click += async (_, _) => await SetAgentFilterAsync(id);
+            _filterMenu.Items.Insert(++at, item); _agentItems[id] = item;
+        }
+        RefreshAgentFilterIcons();
+    }
+
     private async Task SetScopeAsync(string? folder)
     {
-        _preferences.ScopeFolder = ConversationCatalog.NormalizeScope(folder) is null ? null : Path.TrimEndingDirectorySeparator(folder!.Trim());
+        _preferences.ScopeFolder = ConversationCatalog.ScopeFolder(folder);
         SavePreferences();
         RefreshListState();
         await SearchAsync();
@@ -601,7 +648,7 @@ internal sealed partial class MainWindow
         if (_historyCount is null) return;
         var scope = _preferences.ScopeFolder;
         var parts = new List<string>();
-        if (_preferences.AgentFilter is { } filter) parts.Add(Theme.AgentName(filter));
+        if (_preferences.AgentFilter is { } filter) parts.Add(AgentNameOnHost(filter));
         if (scope is not null) parts.Add("in " + Paths.Leaf(scope));
         if (_preferences.GroupBy == ConversationListing.ByFolder) parts.Add("by workspace");
         else if (_preferences.GroupBy == ConversationListing.ByAgent) parts.Add("by agent");
@@ -635,11 +682,12 @@ internal sealed partial class MainWindow
     {
         _detecting = true;
         RefreshAgentRows();
+        _ = RefreshWslAsync();
         try
         {
             // The probe inherits SicTerm's variables, which may predate an install (EnvironmentRefresh).
             EnvironmentRefresh.Apply();
-            var detected = await AgentDetection.ProbeAsync(_preferences.Agents);
+            var detected = await AgentDetection.ProbeAsync(WindowsAgents);
             await LookUpSetupToolsAsync();
             if (_closing) return false;
             _detectionFailed = false;
@@ -688,7 +736,46 @@ internal sealed partial class MainWindow
     /// Re-reads every agent's history into the catalog. A request made while a refresh runs waits for that one: it used to
     /// return at once, so a resume that needed the refreshed catalog could check the old one instead.
     /// </summary>
-    private Task RefreshHistoryAsync() => _closing ? Task.CompletedTask : _refresh.RunAsync(RefreshOnceAsync);
+    /// <param name="asked">The user asked for it, so an agent of this PC's whose history is in a WSL distribution is read too (<see cref="HistoryIndexer.ReadOnlyWhenAsked"/>).</param>
+    private async Task RefreshHistoryAsync(bool asked = false)
+    {
+        if (_closing) return;
+        // One under way that nobody asked for leaves such an agent out. With none there is no difference, and it is joined as ever.
+        if (asked && !_refreshAsked && _refresh.Current is { } underway && HistoryIndexer.AgentsToRead(_preferences.Agents).Any(HistoryIndexer.ReadOnlyWhenAsked))
+        {
+            await underway;
+            if (_closing) return;
+        }
+        await _refresh.RunAsync(() => { _refreshAsked = asked; return RefreshOnceAsync(asked); });
+    }
+
+    /// <summary>
+    /// Clears what the catalog still holds of the agent SicTerm no longer has (<see cref="ConversationCatalog.ClearRemovedAgent"/>): once
+    /// at launch, after the first refresh so nothing at launch waits for it, off this thread, and nothing at all when there is none. It
+    /// takes the refresh's turn, since both write the catalog, and ends with a refresh, which draws the list and the panes that showed one
+    /// again. Where it fails (the catalog locked, damaged, the disk full) a later launch goes on, no more than once a day for one that did not finish.
+    /// </summary>
+    private async Task ClearRemovedAgentAsync()
+    {
+        var defined = _preferences.Agents.Select(agent => agent.Id).ToList();
+        try
+        {
+            if (!await Task.Run(() => _catalog.HoldsRemovedAgent(defined))) return;
+            while (_refresh.Current is { } underway) await underway;
+            if (_closing) return;
+            await _refresh.RunAsync(async () =>
+            {
+                _refreshAsked = false;
+                try { await Task.Run(() => _catalog.ClearRemovedAgent(defined)); }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("catalog: the removed agent's conversations were not cleared: " + exception.Message); }
+                return !_closing && await RefreshOnceAsync(asked: false);
+            });
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("catalog: the removed agent's conversations were not looked for: " + exception.Message); }
+    }
+
+    /// <summary>Whether the refresh under way, or the last one, was asked for.</summary>
+    private bool _refreshAsked;
 
     /// <summary>A refresh after the one under way, if any: a close during a refresh may have been passed over by it.</summary>
     private async Task RefreshHistoryAfterCurrentAsync()
@@ -724,17 +811,26 @@ internal sealed partial class MainWindow
         if (saved) { SaveLayout(); RefreshPinMarks(); }
     }
 
-    private async Task<bool> RefreshOnceAsync()
+    private async Task<bool> RefreshOnceAsync(bool asked)
     {
         UpdateStatus("Refreshing local history…");
         if (_refreshButton is not null) _refreshButton.IsEnabled = false;
         try
         {
+            // Panes and pinned layouts first follow any drop committed when no window was there to see it (the last close, a cancelled refresh).
+            await ReconcileDeletedAsync();
             // An agent switched off, or not yet settled by detection, is not read; what the catalog holds of it stays.
-            var definitions = _preferences.Agents.Where(agent => agent.IsOn).ToArray();
-            var result = await Task.Run(() => _indexer.Refresh(definitions, _lifetime.Token));
+            var definitions = HistoryIndexer.AgentsToRead(_preferences.Agents);
+            var result = await Task.Run(() => _indexer.Refresh(definitions, _lifetime.Token, asked));
+            // Unpinned conversations a complete scan found gone from their agents were dropped from the catalog (option 1), each told
+            // as its commit succeeded (CreateIndexer): their names and pane records follow, as for Remove from SicTerm. Closing, the
+            // close follows them before it writes the layout, and the next launch any committed after (ReconcileDeletedAsync).
             if (_closing) return false;
+            DrainDropped();
             await NoteSavedSessionsAsync();
+            await NoteRemovedSessionsAsync();
+            // Titles the agents gave their conversations name the panes that hold them (MainWindow.AutoTitles.cs).
+            await SyncAutoTitlesAsync();
             await SearchAsync();
             // Windows' own short time, as the limits and the update check show it: 9:51 PM on a 12-hour clock.
             var stamp = DateTime.Now.ToString("t");
@@ -742,10 +838,13 @@ internal sealed partial class MainWindow
             if (_refreshButton is not null) ToolTipService.SetToolTip(_refreshButton, RefreshTooltip(stamp));
             UpdateStatus($"History refreshed {stamp} · {result.Imported} imported"
                 + (result.MetadataOnly > 0 ? $" · {result.MetadataOnly} metadata only" : "")
+                + (RemovedInAgents(result) is > 0 and var gone ? $" · {gone} removed in {(gone == 1 ? "its agent" : "their agents")}" : "")
                 + (result.Failed > 0 ? $" · {result.Failed} source issues" : ""));
+            // A distribution that is not connected is no skipped file: what was read of it before stays listed, and nothing is said of it here.
+            var unread = (result.Incomplete ?? []).Select(item => item.Agent.HistoryKey + ": not read this time: " + item.Reason).ToHashSet(StringComparer.Ordinal);
             if (result.Failed > 0)
                 Notify(InfoBarSeverity.Warning, result.Failed == 1 ? "One history file was skipped" : result.Failed + " history files were skipped",
-                    string.Join("\n", result.Warnings.Take(8).Select(ShortenWarning)) + (result.Failed > 8 ? "\n" + (result.Failed - 8) + " more not shown." : "") + "\nThe original files were not changed.");
+                    string.Join("\n", result.Warnings.Where(warning => !unread.Contains(warning)).Take(8).Select(ShortenWarning)) + (result.Failed > 8 ? "\n" + (result.Failed - 8) + " more not shown." : "") + "\nThe original files were not changed.");
             NoteUnlistedSessions(result.Unlisted ?? [], noticed: result.Failed == 0);
             // The home screen's Folders card waits for a refresh that read an agent: on a first run the agents are undecided until
             // detection answers, so the refresh started beside it reads none and imports nothing, and the one detection then
@@ -770,7 +869,8 @@ internal sealed partial class MainWindow
         var filter = _preferences.AgentFilter; var scope = _preferences.ScopeFolder; var hidden = HiddenAgents();
         var names = new Dictionary<string, string>(_preferences.ConversationNames, StringComparer.Ordinal);
         // The pinned tabs the list shows (docs/decisions/tab-groups.md): those the agent filter and the folder scope admit, and with a query, those it names.
-        var groups = _preferences.TabGroups.Where(group => TabGroups.Shown(group, filter, scope, hidden) && TabGroups.Matches(group, query, names)).ToList();
+        // With the listed folders, by which a sub-agent's separate copy is under its repository's folder, as its pane is, unless it is listed itself.
+        var groups = _preferences.TabGroups.Where(group => TabGroups.Shown(group, filter, scope, hidden, Folders) && TabGroups.Matches(group, query, names)).ToList();
         var grouping = _preferences.GroupBy; var sort = _preferences.SortBy;
         // The folder groups roll up to the listed folders (the pinned folders and the Workplaces list until November 8, 2026).
         var roots = Folders;
@@ -782,20 +882,22 @@ internal sealed partial class MainWindow
             // agents. A pin older than the newest page is fetched on its own so it never drops out of Pinned. A query lists
             // matches as the catalog ranks them, without groups. The arranging reads each conversation's folder from the open
             // panes too (FolderOf), so it is done here, on the UI thread; five hundred rows take a moment.
-            var (found, older) = await Task.Run(() =>
+            var (found, older, removed) = await Task.Run(() =>
             {
-                var page = _catalog.Search(query, filter, aliases: names, folderScope: scope, hiddenAgents: hidden);
-                if (!string.IsNullOrWhiteSpace(query)) return (page, (IReadOnlyList<Conversation>?)null);
+                var page = _catalog.Search(query, filter, aliases: names, folderScope: scope, hiddenAgents: hidden, listed: roots);
+                var removed = _catalog.RemovedEntries(hidden);
+                if (!string.IsNullOrWhiteSpace(query)) return (page, (IReadOnlyList<Conversation>?)null, removed);
                 var listed = page.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
-                return (page, _catalog.Find(pinned.Where(key => !listed.Contains(key)).Order(StringComparer.Ordinal), filter, scope, names, hidden));
+                return (page, _catalog.Find(pinned.Where(key => !listed.Contains(key)).Order(StringComparer.Ordinal), filter, scope, names, hidden, roots), removed);
             }, cancellation);
             cancellation.ThrowIfCancellationRequested();
+            ShowRemovalNotice(removed);
             // A search by workspace keeps its matches in the catalog's order under each workspace (November 12, 2026, at Chris's
             // request); by date and by agent it stays the one ranked list.
             _searchSections = older is null;
             if (!_searchSections) _searchFolds.Clear();
-            var sections = older is not null ? ConversationGroups.Arrange(found.Concat(older), pinned, DateTimeOffset.Now, TimeZoneInfo.Local, grouping, sort, FolderOf, roots, Theme.AgentName)
-                : grouping == ConversationListing.ByFolder ? ConversationGroups.Arrange(found, pinned, DateTimeOffset.Now, TimeZoneInfo.Local, grouping, sort, FolderOf, roots, Theme.AgentName, ranked: true)
+            var sections = older is not null ? ConversationGroups.Arrange(found.Concat(older), pinned, DateTimeOffset.Now, TimeZoneInfo.Local, grouping, sort, FolderOf, roots, AgentNameOnHost)
+                : grouping == ConversationListing.ByFolder ? ConversationGroups.Arrange(found, pinned, DateTimeOffset.Now, TimeZoneInfo.Local, grouping, sort, FolderOf, roots, AgentNameOnHost, ranked: true)
                 : null;
             // The same answer as the list shows leaves the rows as they are: a refresh that found nothing new, a pin elsewhere, a
             // search typed and corrected. Rebuilding is up to 500 rows of elements on the UI thread, a stall of a few hundred
@@ -873,6 +975,8 @@ internal sealed partial class MainWindow
                 : query.Length > 0 ? (count == 1 ? "1 match" : count + " matches")
                 : count == 1 ? "1 conversation" : count + " conversations";
             RefreshListState();
+            // Home's card lists from the same records.
+            _ = RefreshRecentWorkAsync();
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { if (!_closing) ShowError(exception.Message); }
@@ -971,10 +1075,8 @@ internal sealed partial class MainWindow
     /// <summary>Pins or unpins a conversation, saves the set, and rebuilds the list so the row moves to its group.</summary>
     internal async Task TogglePinAsync(Conversation conversation)
     {
-        if (!_preferences.PinnedConversations.Remove(conversation.Key)) _preferences.PinnedConversations.Add(conversation.Key);
-        SavePreferences();
-        RefreshPinMarks();
-        await SearchAsync();
+        if (IsPinned(conversation)) await UnpinKeysAsync([conversation.Key]);
+        else await PinKeysAsync([conversation.Key], refresh: false);
     }
 
     private void ShowConversationMenu(ListViewItem row, Conversation conversation, Windows.Foundation.Point? position)
@@ -986,7 +1088,8 @@ internal sealed partial class MainWindow
             item.Click += async (_, _) => { try { await action(); } catch (Exception exception) { ShowError(exception.Message); } };
             menu.Items.Add(item);
         }
-        Item("Resume", "\uE768", () => ResumeConversationAsync(conversation, new("Resume on the conversation's right-click menu", DateTimeOffset.UtcNow)));
+        // A conversation removed in its agent is not resumed: no Resume, and Remove from SicTerm at the foot.
+        if (!conversation.RemovedInAgent) Item("Resume", "\uE768", () => ResumeConversationAsync(conversation, new("Resume on the conversation's right-click menu", DateTimeOffset.UtcNow)));
         Item("Open as tab", "\uE8A7", async () => await OpenConversationAsync(conversation));
         menu.Items.Add(new MenuFlyoutSeparator());
         Item(IsPinned(conversation) ? "Unpin" : "Pin to the top", IsPinned(conversation) ? Theme.UnpinGlyph : PinGlyph, () => TogglePinAsync(conversation));
@@ -995,12 +1098,18 @@ internal sealed partial class MainWindow
             ClipboardWrite.SetText(conversation.SessionId);
             return Task.CompletedTask;
         });
+        if (conversation.RemovedInAgent)
+        {
+            menu.Items.Add(new MenuFlyoutSeparator());
+            Item("Remove from SicTerm…", "\uE74D", async () => await RemoveFromSicTermAsync([conversation.Key]));
+        }
         menu.ShowAt(row, position is { } point ? new FlyoutShowOptions { Position = point } : new FlyoutShowOptions());
     }
 
     /// <summary>
     /// A conversation's row. Under a folder section, its folder line names only the part under the section's folder ("docs\welcome"),
-    /// or nothing at the folder itself, since the header names the folder; elsewhere it names the folder's leaf, or Folder unknown.
+    /// or nothing at the folder itself, since the header names the folder; elsewhere it names the folder's leaf, or Folder unknown. A
+    /// sub-agent's separate copy is named as one everywhere (<see cref="ConversationGroups.FolderLine"/>).
     /// </summary>
     private ListViewItem BuildConversationRow(Conversation conversation, ConversationSection? section)
     {
@@ -1011,16 +1120,27 @@ internal sealed partial class MainWindow
         var tile = _theme.AgentTile(conversation.AgentId, 24); tile.VerticalAlignment = VerticalAlignment.Top; tile.Margin = new Thickness(0, 1, 0, 0);
         content.Children.Add(tile);
         var text = new StackPanel { Spacing = 2 };
-        var title = _theme.BodyText(DisplayName(conversation.Title), 13);
+        var title = _theme.BodyText(conversation.Title, 13);
         title.TextWrapping = TextWrapping.Wrap; title.MaxLines = 2; title.TextTrimming = TextTrimming.CharacterEllipsis;
         text.Children.Add(title);
         var directory = FolderOf(conversation);
-        var folder = directory is null ? ConversationGroups.UnknownFolderLabel : Paths.Leaf(directory);
-        if (section is { Group: ConversationGroup.Folder, Folder: { } root }) folder = root.Length > 0 ? ConversationGroups.Under(directory, root) : section.Label == ConversationGroups.UnknownFolderLabel ? "" : folder;
-        var metaPrefix = (folder.Length > 0 ? folder + " · " : "") + Theme.AgentName(conversation.AgentId) + " · ";
+        var folder = directory is null ? ConversationGroups.UnknownFolderLabel : SeparateCopies.Label(directory) ?? Paths.Leaf(directory);
+        if (section is { Group: ConversationGroup.Folder, Folder: { } root }) folder = root.Length > 0 ? ConversationGroups.FolderLine(directory, root) : section.Label == ConversationGroups.UnknownFolderLabel ? "" : folder;
+        var metaPrefix = (folder.Length > 0 ? folder + " · " : "") + AgentName(conversation.AgentId) + " · ";
         var meta = _theme.Tertiary(metaPrefix + Paths.RelativeTime(conversation.UpdatedAt));
-        text.Children.Add(meta);
-        if (!conversation.TextIndexed) { var partial = _theme.Tertiary("First message only · text not searchable"); partial.Foreground = _theme.Warning; text.Children.Add(partial); }
+        // The distribution a conversation is kept in stands before its folder; this PC's has none.
+        if (HostBadge(Sic.Core.Hosts.HostLabels.BadgeOf(conversation.HistoryDirectory)) is { } badge)
+        {
+            var line = new Grid { ColumnSpacing = 6 };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            line.Children.Add(badge);
+            Grid.SetColumn(meta, 1); line.Children.Add(meta);
+            text.Children.Add(line);
+        }
+        else text.Children.Add(meta);
+        if (!conversation.TextIndexed) { var partial = _theme.Tertiary("First message only · text not searchable"); partial.Foreground = _theme.WarningInk; text.Children.Add(partial); }
+        MarkRemovedRow(conversation, title, text);
         Grid.SetColumn(text, 1); content.Children.Add(text);
         var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Top };
         // The dot's slot stays in the row; the dot is set in it now and again on every pane event (RefreshConversationRows).
@@ -1060,24 +1180,18 @@ internal sealed partial class MainWindow
     private readonly List<(Conversation Conversation, Border Slot, TextBlock Meta, string MetaPrefix)> _rowMarks = [];
 
     /// <summary>
-    /// The dot that says the conversation is open in a tab, running or failed, or nothing when it is not open; set in the row's
+    /// The mark of the conversation's state while it is open in a tab, or nothing when it is not open; set in the row's
     /// slot without touching the rest of the row, so the rows, their selection and the detail inside the selected one stay put.
     /// </summary>
-    private void SetPaneMark(Border slot, Conversation conversation)
-    {
-        var open = FindPane(conversation);
-        if (open is null) { slot.Child = null; slot.Visibility = Visibility.Collapsed; ToolTipService.SetToolTip(slot, null); return; }
-        var (state, brush) = open.IsRunning ? ("Running", _theme.Success) : open.Status == PaneStatus.Failed ? ("Error", _theme.Danger) : ("Open", _theme.Neutral);
-        if (slot.Child is not Microsoft.UI.Xaml.Shapes.Ellipse dot) slot.Child = dot = Theme.Dot(brush, 6);
-        dot.Fill = brush;
-        slot.Visibility = Visibility.Visible;
-        ToolTipService.SetToolTip(slot, state + " in a tab");
-    }
+    private void SetPaneMark(Border slot, Conversation conversation) => SetMark(slot, FindPane(conversation)?.Session);
 
-    /// <summary>Brings every row's pane dot up to date after a pane started, failed, closed, moved or was linked. The rows themselves are kept.</summary>
+    /// <summary>Brings every row's mark up to date after a pane started, failed, closed, moved, was linked or changed its state. The rows themselves are kept.</summary>
     private void RefreshConversationRows()
     {
-        foreach (var (conversation, slot, _, _) in _rowMarks) SetPaneMark(slot, conversation);
+        // The panes gone through once, and not for every row.
+        var open = new Dictionary<(string Agent, string Session), SessionPane>();
+        foreach (var pane in AllPanes) if (pane.Descriptor.SessionId is { } id) open.TryAdd((pane.Descriptor.AgentId, id), pane);
+        foreach (var (conversation, slot, _, _) in _rowMarks) SetMark(slot, open.GetValueOrDefault((conversation.AgentId, conversation.SessionId))?.Session);
         foreach (var (group, slot) in _groupMarks) SetGroupMark(slot, group);
         if (_selectedConversation is { } shown) RefreshPreviewState(shown);
         if (_selectedGroup is { } selectedGroup) RefreshGroupState(selectedGroup);
@@ -1114,13 +1228,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The state beside Resume when the conversation or pinned tab has a tab here: a dot and plain text, not a chip, so it is not
+    /// The state beside Resume when the conversation or pinned tab has a tab here: its mark and plain text, not a chip, so it is not
     /// taken for a button (the owner read the chip "Open in a tab" as one, November 27, 2026).
     /// </summary>
-    private (Border Host, Microsoft.UI.Xaml.Shapes.Ellipse Dot, TextBlock Text) StateLabel()
+    private (Border Host, StatusMarkView Mark, TextBlock Text) StateLabel()
     {
-        var dot = new Microsoft.UI.Xaml.Shapes.Ellipse { Width = 6, Height = 6, VerticalAlignment = VerticalAlignment.Center };
-        var text = new TextBlock { FontSize = 11, FontFamily = Theme.Body, Foreground = _theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center };
+        var dot = StatusMarkView.ForRow();
+        var text = new TextBlock { FontFamily = Theme.Body, Foreground = _theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center }.Sized(11);
         var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         line.Children.Add(dot);
         line.Children.Add(text);
@@ -1132,10 +1246,12 @@ internal sealed partial class MainWindow
         return (host, dot, text);
     }
 
-    private void PaintStateLabel(Microsoft.UI.Xaml.Shapes.Ellipse dot, TextBlock text, bool running)
+    private void PaintStateLabel(StatusMarkView view, TextBlock text, SessionState session)
     {
-        text.Text = running ? "Running" : "In a tab · not running";
-        dot.Fill = running ? _theme.SuccessDot : _theme.TextTertiary;
+        text.Text = session.Words switch { SidebarRows.Ready => "Running", SidebarRows.NotRunning => "In a tab · not running", var words => words };
+        var mark = session.Mark;
+        view.Show(mark, _theme.PanelMarks);
+        view.Visibility = mark == StatusMark.None ? Visibility.Collapsed : Visibility.Visible;
     }
 
     /// <summary>How much of a transcript the preview card reads first for its excerpt.</summary>
@@ -1146,7 +1262,7 @@ internal sealed partial class MainWindow
         var pane = FindPane(conversation);
         var running = pane?.IsRunning == true;
         _previewState.Visibility = pane is null ? Visibility.Collapsed : Visibility.Visible;
-        PaintStateLabel(_previewStateDot, _previewStateText, running);
+        if (pane is not null) PaintStateLabel(_previewStateDot, _previewStateText, pane.Session);
         _previewResume.Content = running ? "Go to terminal" : "Resume";
         // Going to a running terminal needs no folder; a resume needs one SIC knows, as the resume itself checks.
         var resumable = running || FolderOf(conversation) is not null;
@@ -1154,6 +1270,7 @@ internal sealed partial class MainWindow
         ToolTipService.SetToolTip(_previewResume, resumable
             ? "Open this exact conversation in a terminal. Double-clicking the row does the same."
             : "Neither the saved history nor SicTerm knows the folder this conversation ran in. Open it as a tab and use Link to choose one.");
+        RefreshRemovedPreview(conversation, running);
     }
 
     /// <summary>
@@ -1161,15 +1278,12 @@ internal sealed partial class MainWindow
     /// the folder of a pane it is open in. Null when none of them knows; nothing is guessed.
     /// </summary>
     private string? FolderOf(Conversation conversation) => KnownFolder(conversation.WorkingDirectory, conversation.Key)
-        ?? (FindPane(conversation)?.Descriptor.WorkingDirectory is { Length: > 0 } open ? open : null);
+        ?? (FindPane(conversation)?.Descriptor.FolderKey is { Length: > 0 } open ? open : null);
 
     /// <summary>The folder the history recorded, or else the one SIC kept for the conversation; null when neither has one.</summary>
     private string? KnownFolder(string? recorded, string key) => recorded is { Length: > 0 } ? recorded
         : _preferences.ConversationFolders.GetValueOrDefault(key) is { Length: > 0 } kept ? kept : null;
 
-
-    /// <summary>Hermes names sessions the app creates after their creation token; show those as untitled instead of the token.</summary>
-    private static string DisplayName(string title) => TabLabels.Display(title);
 
     /// <summary>The first real user message: skips slash-command records and tool XML so the card shows what the conversation was about.</summary>
     private static string Excerpt(string? body) => ExcerptOf(body, truncated: false).Text;
@@ -1242,7 +1356,9 @@ internal sealed partial class MainWindow
     private async Task<string?> PickFolderAsync(string? start = null)
     {
         var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(AppWindow.Id);
-        if (await Task.Run(() => NearestFolder(start)) is { } from) picker.SuggestedFolder = from;
+        try { if (await Task.Run(() => NearestFolder(start)).WaitAsync(FolderFinder.PatienceFor(start ?? "")) is { } from) picker.SuggestedFolder = from; }
+        // One that does not answer is not waited for without end: the picker opens where Windows last left it.
+        catch (TimeoutException) { }
         return (await picker.PickSingleFolderAsync())?.Path;
     }
 
@@ -1266,7 +1382,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>The emoji for a working folder: the nearest marked listed folder's (<see cref="FolderMarks.For"/>), or null.</summary>
-    internal string? FolderMarkFor(string? folder) => FolderMarks.For(Folders, _preferences.FolderEmoji, folder);
+    internal string? FolderMarkFor(string? folder) => FolderMarks.For(Folders, _preferences.FolderEmoji, ShownFolder(folder));
 
     /// <summary>
     /// A listed folder's emoji: saved, and shown at once on its rows in both panels and on the indicator at the head of the strip
@@ -1350,11 +1466,12 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// A folder's node. Its content is the row's data, which <see cref="FolderRowPresenter"/> turns into an element for each
-    /// container that shows it. <paramref name="exists"/> is given for a folder a listing has just found, so it is not asked again.
+    /// container that shows it. <paramref name="exists"/> is given for a folder a listing has just found, so it is not asked again;
+    /// without it, only a folder SicTerm may look at unasked is (<see cref="Sic.Core.Hosts.WindowsFolders"/>).
     /// </summary>
     private TreeViewNode FolderNode(string label, string path, bool? exists = null)
     {
-        var node = new TreeViewNode { HasUnrealizedChildren = exists ?? Directory.Exists(path) };
+        var node = new TreeViewNode { HasUnrealizedChildren = exists ?? Sic.Core.Hosts.WindowsFolders.Exists(path) };
         node.Content = new FolderRowData(label, () => FolderRow(node, label, path));
         _folderPaths[node] = path;
         return node;
@@ -1405,15 +1522,22 @@ internal sealed partial class MainWindow
         var label_ = new Grid { ColumnSpacing = 4 };
         label_.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         label_.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        var mark = new TextBlock { FontSize = 14, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        var mark = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed }.Sized(14);
         label_.Children.Add(mark);
         var name = _theme.BodyText(label, 14); name.Margin = new Thickness(0, 0, 4, 0);
         Grid.SetColumn(name, 1); label_.Children.Add(name);
         content.Children.Add(label_);
         var badge = BuildBadge(() => SessionsIn(path));
+        // The tree reads a row out by its item, which a screen reader stops at, so the item carries the name too.
+        content.Loaded += (_, _) => SayFolderRow();
         Grid.SetColumn(badge.Badge, 1); content.Children.Add(badge.Badge);
         ToolTipService.SetToolTip(content, path);
-        AutomationProperties.SetName(content, label);
+        void SayFolderRow()
+        {
+            var words = label + (badge.Mark.Tag is string { Length: > 0 } sessions ? ", " + sessions : "");
+            SayRow(content, words);
+            if (Ancestor<TreeViewItem>(content) is { } item) SayRow(item, words);
+        }
         content.ContextFlyout = FolderMenu(path);
         void Paint()
         {
@@ -1421,6 +1545,7 @@ internal sealed partial class MainWindow
             mark.Text = emoji ?? "";
             mark.Visibility = emoji is null ? Visibility.Collapsed : Visibility.Visible;
             PaintBadge(badge, SessionsIn(path));
+            SayFolderRow();
         }
         Paint();
         _folderMarks[node] = Paint;
@@ -1445,7 +1570,7 @@ internal sealed partial class MainWindow
             {
                 var add = new MenuFlyoutItem { Text = "Add to Folders", Icon = new FontIcon { Glyph = FolderGlyph, FontFamily = Theme.Icons } };
                 ToolTipService.SetToolTip(add, "A workspace of its own: sessions in this folder and under it go there rather than to the folder above.");
-                add.Click += (_, _) => { try { AddFolder(path); NotifyBriefly("Added to Folders", Paths.Leaf(path)); } catch (Exception exception) { ShowError(exception.Message); } };
+                add.Click += (_, _) => { try { AddFolderAtOnce(path); } catch (Exception exception) { ShowError(exception.Message); } };
                 menu.Items.Add(add);
             }
             var conversations = new MenuFlyoutItem { Text = "Conversations in this folder", Icon = new FontIcon { Glyph = "\uE71C", FontFamily = Theme.Icons } };
@@ -1484,11 +1609,13 @@ internal sealed partial class MainWindow
     /// Lists a folder node's child folders off the UI thread, since a network or WSL folder can take seconds to answer, and brings
     /// its rows in line (<see cref="ReconcileFolderRows"/>); then does the same for the subfolders under it that are still open,
     /// which show their own lists as they stand. <paramref name="quiet"/> is a refresh nobody asked for: a folder it cannot read
-    /// keeps its rows and says nothing, where an expand shows the reason.
+    /// keeps its rows and says nothing, where an expand shows the reason; <paramref name="asked"/> is a quiet one that follows from
+    /// something the user did there (<see cref="MayList"/>).
     /// </summary>
-    private async Task RelistFolderAsync(TreeViewNode node, bool quiet)
+    private async Task RelistFolderAsync(TreeViewNode node, bool quiet, bool asked = false)
     {
         if (!_folderPaths.TryGetValue(node, out var path)) return;
+        if (!MayList(path, quiet, asked)) { if (!quiet && node.Children.Count == 0) node.HasUnrealizedChildren = false; return; }
         // Each listing of a node numbered: one that finishes after a later one began (a slow share, expanded twice) is dropped.
         var generation = _relists[node] = _relists.GetValueOrDefault(node) + 1;
         string[]? folders;
@@ -1509,7 +1636,19 @@ internal sealed partial class MainWindow
         if (!quiet && folders is null) ShowError("That folder no longer exists: " + path);
         else if (!quiet && first && folders!.Length > MaxChildFolders)
             Notify(InfoBarSeverity.Informational, "Large folder", "Showing the first 1,000 subfolders. Any path can be typed in the New session dialog.");
-        foreach (var open in node.Children.Where(child => child.IsExpanded).ToArray()) await RelistFolderAsync(open, quiet: true);
+        foreach (var open in node.Children.Where(child => child.IsExpanded).ToArray()) await RelistFolderAsync(open, quiet: true, asked: asked || !quiet);
+    }
+
+    /// <summary>
+    /// Whether Windows may be asked for a folder's child folders: never one on another host, and one on a WSL distribution's network path only
+    /// when the user asked, by opening its row or making a folder in it, since a look starts a distribution that is stopped. A refresh
+    /// nobody asked for leaves such a folder's rows as they are. A row opened on another host says why nothing shows.
+    /// </summary>
+    private bool MayList(string folder, bool quiet, bool asked)
+    {
+        if (asked || !quiet ? Sic.Core.Hosts.WindowsFolders.CanOpen(folder) : Sic.Core.Hosts.WindowsFolders.CanProbe(folder)) return true;
+        if (!quiet) ShowError("Folders on another host cannot be listed: " + folder);
+        return false;
     }
 
     /// <summary>

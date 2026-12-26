@@ -1,0 +1,239 @@
+using Sic.Core.Agents;
+using Sic.Core.Hosts;
+
+namespace Sic.Core.Teams;
+
+/// <summary>One possible launch. The options are copied before the question opens, including the agent's own settings.</summary>
+public sealed class SpawnChoice
+{
+    public TeamProfile Profile { get; }
+    public AgentDefinition Agent { get; }
+    public TeamLevel Level { get; }
+
+    public SpawnEffort? Preview { get; }
+    public string? Problem { get; }
+    private readonly string? _requestedEffort;
+
+    public SpawnChoice(TeamProfile profile, AgentDefinition agent, string? requestedEffort = null)
+    {
+        Profile = profile with { Arguments = [.. profile.Arguments] };
+        Agent = agent with { Arguments = [.. agent.Arguments] };
+        Level = TeamTiers.Level(Profile, Agent.ToolId);
+        _requestedEffort = requestedEffort;
+        try
+        {
+            TeamLaunch.RefuseCustomClaudeSettings(Agent.ToolId, Agent.Arguments, Profile.Arguments);
+            Preview = SpawnEffort.Resolve(Agent, Profile, requestedEffort);
+        }
+        catch (TeamRefusal refusal) { Problem = refusal.Message; }
+    }
+
+    /// <summary>
+    /// What the question shows for this start: the launch with spawn's model, so the model and effort shown are the ones the child
+    /// gets. <see cref="Preview"/>, without the model, stays what consent compares. The refusal's words instead when the model
+    /// cannot start here (a pin of <paramref name="named"/>, the profile the lead asked for, or of this one).
+    /// </summary>
+    public (SpawnEffort? Shown, string? Problem) ShownFor(TeamProfile named, string? requestedModel, IEnumerable<TeamProfile>? profiles = null)
+    {
+        if (Preview is null || requestedModel is null) return (Preview, Problem);
+        try { return (SpawnEffort.ForStart(Agent, named, Profile, _requestedEffort, requestedModel, profiles), null); }
+        catch (TeamRefusal refusal) { return (null, refusal.Message); }
+    }
+
+    /// <summary>
+    /// Whether a launch is still the one shown: the same profile and agent settings, on the same host. The host is part of what was
+    /// approved, so an agent moved to another host is asked about again, whatever else stayed as it was.
+    /// </summary>
+    public bool Matches(TeamProfile profile, AgentDefinition agent) =>
+        Profile.Id == profile.Id && Profile.Name == profile.Name && Profile.PermissionMode == profile.PermissionMode
+        && Profile.Agent == profile.Agent && Profile.Arguments.SequenceEqual(profile.Arguments)
+        && Agent.Id == agent.Id && Agent.ToolId == agent.ToolId && Agent.Executable == agent.Executable
+        && Agent.HistoryDirectory == agent.HistoryDirectory && Agent.RunsOn == agent.RunsOn && Agent.Arguments.SequenceEqual(agent.Arguments);
+
+    // One agent can have several distinct launches below the ceiling, including different models at the same level.
+    public static List<SpawnChoice> ForTier(IEnumerable<AgentDefinition> agents, IReadOnlyList<TeamProfile> profiles, string tier, string? requestedEffort = null)
+    {
+        var choices = new List<SpawnChoice>();
+        foreach (var request in TeamProfiles.Presented(profiles.Where(item => item.AllowSpawn)))
+        {
+            var agent = agents.FirstOrDefault(item => item.Id == request.Agent);
+            if (agent is not { IsOn: true } || !AgentAdapters.Of(agent).CanBeChild) continue;
+            var resolved = TeamTiers.Resolve(request, tier, profiles, agent.ToolId);
+            if (resolved is not null && !choices.Any(choice => choice.Profile.Id == resolved.Id))
+                choices.Add(new SpawnChoice(resolved, agent, requestedEffort));
+        }
+        return choices;
+    }
+
+    /// <summary>
+    /// What the question shows under the Read-only ceiling: the agents that are on and can be sub-agents, by name, split into those
+    /// with a built-in Read-only profile agents may start (Codex · Read-only as SicTerm defines it) and those with none.
+    /// </summary>
+    public static (List<string> Covered, List<string> Uncovered) ReadOnlyCoverage(IEnumerable<AgentDefinition> agents, IReadOnlyList<TeamProfile> profiles)
+    {
+        var covered = new List<string>();
+        var uncovered = new List<string>();
+        foreach (var agent in agents)
+        {
+            if (agent is not { IsOn: true } || !AgentAdapters.Of(agent).CanBeChild) continue;
+            var has = profiles.Any(item => item.AllowSpawn && item.Agent == agent.Id && TeamTiers.Level(item, agent.ToolId) == TeamLevel.ReadOnly);
+            (has ? covered : uncovered).Add(agent.Name);
+        }
+        return (covered, uncovered);
+    }
+}
+
+/// <summary>
+/// One agent's line in the consent question: the built-ins Allow covers and the highest level among them. A custom profile is
+/// never counted, since only its own tick covers it; nor is one that cannot start.
+/// </summary>
+public sealed record SpawnCoverage(AgentDefinition Agent, TeamLevel Highest, int Profiles)
+{
+    public string Text => $"up to {TeamTiers.LevelLabel(Highest)} ({Profiles} {(Profiles == 1 ? "profile" : "profiles")})";
+
+    public static List<SpawnCoverage> Of(IEnumerable<SpawnChoice> choices) =>
+        [.. choices.Where(choice => choice.Preview is not null && choice.Level != TeamLevel.Custom).GroupBy(choice => choice.Agent.Id)
+            .Select(group => new SpawnCoverage(group.First().Agent, group.Max(choice => choice.Level), group.Count()))];
+}
+
+/// <summary>
+/// Only rendered built-ins at or below the ceiling and explicitly selected custom profiles have a decision; under Read-only no
+/// custom profile has one, ticked or not (<see cref="TeamTiers.Resolve"/>).
+/// </summary>
+public sealed class TeamConsent(string tier, IEnumerable<SpawnChoice> shown, IEnumerable<string> checkedProfiles)
+{
+    public string Tier { get; } = tier;
+    private readonly SpawnChoice[] _approved = [.. shown.Where(item => item.Preview is not null
+        && (item.Level == TeamLevel.Custom
+            ? TeamTiers.Ceiling(tier) != TeamLevel.ReadOnly && checkedProfiles.Contains(item.Profile.Id)
+            : item.Level <= TeamTiers.Ceiling(tier)))];
+
+    /// <summary>
+    /// A different model requires a new question even if the profile's arguments haven't changed. Effort alone does not:
+    /// <paramref name="consentModel"/> is <see cref="SpawnEffort.ConsentModel"/>, the launch model without an effort variant.
+    /// </summary>
+    public bool Covers(TeamProfile profile, AgentDefinition agent, string? consentModel) =>
+        _approved.Any(item => item.Matches(profile, agent) && item.Preview!.ConsentModel == consentModel);
+}
+
+/// <summary>The question a start needs before it runs.</summary>
+public enum SpawnQuestion
+{
+    /// <summary>None: the approval holds for the conversation the lead is confirmed in, and nothing else asks.</summary>
+    None,
+    /// <summary>This start's own question, under the approval's ceiling.</summary>
+    Start,
+    /// <summary>The first question: the ceiling and the profiles, a new approval.</summary>
+    First
+}
+
+/// <summary>
+/// Consent belongs to a single conversation, including a resume of that same session. An approval records the conversation it
+/// was granted for, the id SicTerm confirmed the lead was in both when its question opened and when it was answered, and it
+/// covers a later start only while the lead is confirmed in that same conversation. One granted without that confirmation
+/// covers only the start it was asked for. Allow for the rest follows the same rule. What was approved on one host says nothing of
+/// another, so each host has its own approval and its own Allow for the rest.
+/// </summary>
+public sealed class TeamConversation(string? sessionId = null)
+{
+    public string? SessionId { get; private set; } = sessionId;
+    private sealed record Approval(TeamConsent? Consent = null, string? GrantedFor = null, string? RestFor = null);
+    private readonly Dictionary<HostTarget, Approval> _approvals = [];
+    /// <summary>Every approval the user gave in this conversation, by host, those replaced since among them.</summary>
+    private readonly HashSet<(HostTarget Host, TeamConsent Consent)> _given = [];
+    /// <summary>Held as an answer changes the approvals, and as a launch begins by them on another thread.</summary>
+    private readonly object _gate = new();
+    private Approval On(HostTarget? host) => _approvals.GetValueOrDefault(host ?? HostTarget.Local) ?? new();
+
+    /// <summary>The approval the first question for this PC last gave: the ceiling, the built-ins shown and the custom profiles ticked.</summary>
+    public TeamConsent? Consent => ConsentOn(null);
+    /// <summary>The conversation <see cref="Consent"/> was granted for; null when it was granted without a confirmed one.</summary>
+    public string? GrantedFor => On(null).GrantedFor;
+    /// <summary>The conversation Allow for the rest was given for, on this PC; null when it was not given.</summary>
+    public string? RestFor => On(null).RestFor;
+
+    /// <summary>The approval for sub-agents on <paramref name="host"/>, null for this PC's Windows.</summary>
+    public TeamConsent? ConsentOn(HostTarget? host) => On(host).Consent;
+
+    /// <summary>Allow for the rest on this PC, as it holds for this conversation's own id.</summary>
+    public bool AllowRest => RestHolds(SessionId);
+
+    /// <summary>
+    /// The conversation a question's answer is for: the one confirmed when it opened (<paramref name="opened"/>), if the same one
+    /// is confirmed when it is answered (<paramref name="answered"/>); null otherwise, either of them null included.
+    /// </summary>
+    public static string? Confirmed(string? opened, string? answered) => opened is not null && opened == answered ? opened : null;
+
+    /// <summary>Whether the approval holds for <paramref name="confirmedFor"/>, the conversation the lead is confirmed in now.</summary>
+    public bool Holds(string? confirmedFor, HostTarget? host = null) => On(host) is { Consent: not null, GrantedFor: { } granted } && granted == confirmedFor;
+
+    public bool RestHolds(string? confirmedFor, HostTarget? host = null) => On(host).RestFor is { } rest && rest == confirmedFor;
+
+    /// <summary>
+    /// The question a start of <paramref name="profile"/> needs, the lead confirmed in <paramref name="confirmedFor"/> (null when
+    /// SicTerm cannot confirm it). The first question unless an approval that holds for that conversation covers the start: so
+    /// always while the conversation is unconfirmed, and after an approval granted without a confirmed one. Under Every time, the
+    /// start's own question unless Allow for the rest holds too. None otherwise.
+    /// </summary>
+    public SpawnQuestion QuestionFor(TeamProfile profile, AgentDefinition agent, string? consentModel, string? confirmedFor, bool askEverySpawn)
+    {
+        if (!Holds(confirmedFor, agent.RunsOn) || !ConsentOn(agent.RunsOn)!.Covers(profile, agent, consentModel)) return SpawnQuestion.First;
+        return askEverySpawn && !RestHolds(confirmedFor, agent.RunsOn) ? SpawnQuestion.Start : SpawnQuestion.None;
+    }
+
+    /// <summary>
+    /// The first question's answer: a new approval, granted for <paramref name="grantedFor"/> (<see cref="Confirmed"/>), with Allow
+    /// for the rest when it was chosen. It replaces the earlier approval and any earlier Allow for the rest.
+    /// </summary>
+    public void Approve(TeamConsent consent, string? grantedFor, bool allowRest, HostTarget? host = null)
+    {
+        lock (_gate)
+        {
+            _approvals[host ?? HostTarget.Local] = new(consent, grantedFor, allowRest ? grantedFor : null);
+            _given.Add((host ?? HostTarget.Local, consent));
+        }
+    }
+
+    /// <summary>
+    /// A start's own question answered with Allow, or with Allow for the rest (<paramref name="allowRest"/>), for
+    /// <paramref name="confirmedFor"/>. It replaces any earlier Allow for the rest and leaves the approval as it was.
+    /// </summary>
+    public void Allowed(string? confirmedFor, bool allowRest, HostTarget? host = null)
+    {
+        lock (_gate) _approvals[host ?? HostTarget.Local] = On(host) with { RestFor = allowRest ? confirmedFor : null };
+    }
+
+    /// <summary>
+    /// Begins <paramref name="launch"/>, on whichever thread makes its process, unless <paramref name="allows"/>, which looks at the approvals held here, says no: no answer comes between
+    /// the two. One given before that counts, and the process is never made; one given after finds the launch begun.
+    /// </summary>
+    /// <returns>Null when it was not allowed, and nothing of it has begun; otherwise what <see cref="FirstLaunch.TryBegin"/> says.</returns>
+    public bool? TryBegin(FirstLaunch launch, Func<bool> allows)
+    {
+        ArgumentNullException.ThrowIfNull(launch);
+        ArgumentNullException.ThrowIfNull(allows);
+        lock (_gate) return allows() ? launch.TryBegin() : null;
+    }
+
+    /// <summary>
+    /// Whether a start approved by <paramref name="granted"/> may still go ahead: that approval was given in this conversation, for this host, and covers the
+    /// profile, agent and model as they are now, a custom profile's tick included; and so does the one the conversation holds now, where another start's question
+    /// was answered meanwhile. That answer can only take the start away, never allow it: it is not what the start was shown in. One that no question of its own
+    /// was asked for rests on the approval alone, so <see cref="QuestionFor"/> has to find nothing to ask by the one held now as well.
+    /// </summary>
+    public bool StillAllows(TeamConsent granted, TeamProfile profile, AgentDefinition agent, string? consentModel) =>
+        _given.Contains((agent.RunsOn, granted)) && granted.Covers(profile, agent, consentModel)
+        && ConsentOn(agent.RunsOn) is { } now && (ReferenceEquals(now, granted) || now.Covers(profile, agent, consentModel));
+
+    // Some agents assign the id only after the first message, and Link names it by hand.
+    public void Bind(string id) => SessionId ??= id;
+
+    public TeamConversation Observe(string id)
+    {
+        Bind(id);
+        return SessionId == id ? this : new TeamConversation(id);
+    }
+
+    public TeamConversation Relaunch(string? id, bool resume) =>
+        resume && id is not null && id == SessionId ? this : new TeamConversation(id);
+}

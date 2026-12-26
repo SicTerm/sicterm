@@ -1,3 +1,5 @@
+using Sic.Core.Hosts;
+
 namespace Sic.Core.State;
 
 /// <summary>
@@ -21,10 +23,10 @@ public static class FolderSounds
         return trimmed;
     }
 
-    /// <summary>The saved map as it is kept: folders keyed as pins are, ids normalized, anything invalid dropped; compared without case.</summary>
+    /// <summary>The saved map as it is kept: folders keyed as pins are, ids normalized, anything invalid dropped; compared as folders are.</summary>
     public static Dictionary<string, string> Clean(IDictionary<string, string>? sounds)
     {
-        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new Dictionary<string, string>(FolderKeyComparer.Instance);
         foreach (var (folder, id) in sounds ?? new Dictionary<string, string>())
         {
             var key = PinnedFolders.Normalize(folder);

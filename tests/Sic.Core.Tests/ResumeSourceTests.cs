@@ -11,13 +11,11 @@ public sealed class ResumeSourceTests : IDisposable
     private readonly string _root = Path.Combine(Environment.GetEnvironmentVariable("TMPDIR") ?? Path.GetTempPath(), "sic-resume-source-tests-" + Guid.NewGuid().ToString("N"));
     private const string Id = "01234567-89ab-4def-8123-456789abcdef";
     private const string OtherId = "abcdef01-2345-4678-9012-3456789abcde";
-    private const string HermesId = "20260926_140330_dbff4d";
 
     public ResumeSourceTests() => Directory.CreateDirectory(_root);
     public void Dispose() => Directory.Delete(_root, recursive: true);
 
     private AgentDefinition Claude => new("claude", "Claude Code", "claude", [], _root);
-    private AgentDefinition Hermes => new("hermes", "Hermes", "hermes", [], _root);
 
     private string ClaudeTranscript(string name, string sessionId)
     {
@@ -68,32 +66,6 @@ public sealed class ResumeSourceTests : IDisposable
         var unreadable = Path.Combine(_root, "unreadable.jsonl");
         File.WriteAllText(unreadable, "{broken\n" + JsonSerializer.Serialize(new { type = "user", sessionId = Id }) + "\n");
         Assert.ThrowsAny<JsonException>(() => ResumeSource.Check(Claude, Entry("claude", Id, unreadable), Id));
-    }
-
-    [Fact]
-    public void AHermesSessionIsFoundByItsRowAndOnlyAmongTerminalSessions()
-    {
-        var path = Path.Combine(_root, "state.db");
-        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = path, Pooling = false }.ToString()))
-        {
-            connection.Open();
-            using var command = connection.CreateCommand();
-            command.CommandText = """
-                CREATE TABLE sessions(id TEXT,source TEXT,title TEXT,cwd TEXT,started_at REAL);
-                CREATE TABLE messages(id INTEGER,session_id TEXT,role TEXT,content TEXT);
-                INSERT INTO sessions VALUES('20260926_140330_dbff4d','cli','Terminal session',NULL,1800000000);
-                INSERT INTO sessions VALUES('20260926_150330_abcd12','signal','Gateway session',NULL,1800000000);
-                """;
-            command.ExecuteNonQuery();
-        }
-        var before = File.ReadAllBytes(path);
-        Assert.Equal(ResumeVerdict.Ready, ResumeSource.Check(Hermes, Entry("hermes", HermesId, path), HermesId));
-        Assert.Equal(ResumeVerdict.SessionMissing, ResumeSource.Check(Hermes, Entry("hermes", "20260926_150330_abcd12", path), "20260926_150330_abcd12"));
-        Assert.Equal(ResumeVerdict.SessionMissing, ResumeSource.Check(Hermes, Entry("hermes", "20260926_160330_ffff00", path), "20260926_160330_ffff00"));
-        // The catalog holds no session that has no message yet; its row is enough.
-        Assert.Equal(ResumeVerdict.Ready, ResumeSource.Check(Hermes, null, HermesId));
-        Assert.Equal(ResumeVerdict.SessionMissing, ResumeSource.Check(Hermes with { HistoryDirectory = Path.Combine(_root, "none") }, null, HermesId));
-        Assert.Equal(before, File.ReadAllBytes(path));
     }
 
     [Fact]

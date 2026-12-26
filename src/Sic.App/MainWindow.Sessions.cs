@@ -4,6 +4,7 @@ using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -26,16 +27,37 @@ internal sealed class TabHost
     internal required Ellipse Dot { get; init; }
     /// <summary>Takes the dot's place while an agent in the tab works.</summary>
     internal required ProgressRing Ring { get; init; }
+    /// <summary>The dot and the ring in their slot, which keeps its width whatever it shows.</summary>
+    internal required StatusMarkView Status { get; init; }
     internal required Border TileHost { get; init; }
+    /// <summary>The agent whose icon the tab wears, its first pane's (<see cref="MainWindow.RefreshTabTile"/>).</summary>
+    internal required string TileAgent { get; set; }
     /// <summary>The emoji of the pinned folder the first pane works in, before the title; collapsed without one (docs/decisions/folder-emoji.md).</summary>
     internal required TextBlock Mark { get; init; }
     internal TabPaint Paint { get; } = new();
     /// <summary>The in-place rename box while a rename is open.</summary>
     internal TextBox? Editor { get; set; }
-    /// <summary>The tab's state from its panes' trackers: the most urgent of them (<see cref="PaneState"/> rises in urgency).</summary>
-    internal PaneState Presence { get; set; }
+    /// <summary>The tab's state: its panes' together, the most urgent of them (<see cref="SessionState.Together"/>).</summary>
+    internal SessionState Session => SessionState.Together(Panes.Select(pane => pane.Session).ToList());
+    internal PaneState Presence => Session.State;
+    /// <summary>Its panes' states as the tab and the rows last showed them.</summary>
+    internal IReadOnlyList<SessionState> Shown { get; set; } = [];
     /// <summary>Set once a close has been decided and its agents are being asked to exit; the layout no longer saves the tab.</summary>
     internal bool Closing { get; set; }
+    /// <summary>The tab's hover card (MainWindow.AutoTitles.cs), made with the tab.</summary>
+    internal HoverCard? Card { get; set; }
+    /// <summary>The hover card's first lines as text: the tab's full name, its first pane's folder and its state.</summary>
+    internal string TipText { get; set; } = "";
+    /// <summary>The tab's team mark beside its name: a team's people and count, or an overflowed sub-agent's link (MainWindow.TeamSpine.cs).</summary>
+    internal StackPanel? TeamMark { get; set; }
+    /// <summary>Whether the tab's close button shows only under the pointer, taking the room from the name (<see cref="MainWindow.FitTabs"/>).</summary>
+    internal bool CloseOverName { get; set; }
+    /// <summary>Whether the pointer is on the tab.</summary>
+    internal bool Hovered { get; set; }
+    /// <summary>The most room the strip has for the name, before a close button shown over it takes some.</summary>
+    internal double TitleRoom { get; set; } = TabFit.Usual;
+    /// <summary>What the team mark shows now, so an unchanged one is not drawn again.</summary>
+    internal string TeamMarkKey { get; set; } = "";
 }
 
 /// <summary>Where a new session goes when it splits a pane: the tab, the pane, and which way.</summary>
@@ -43,6 +65,11 @@ internal sealed record SplitTarget(TabHost Host, SessionPane Pane, PaneSplit Dir
 
 internal sealed partial class MainWindow
 {
+    private const double TeamMarkRest = 0.75;
+
+    /// <summary>A tab's marks are quieter than its name; on a see-through strip, whose ink has no contrast to spare, they are not.</summary>
+    private double TeamMarkOpacity => _theme.Frosted ? 1 : _theme.Faded(TeamMarkRest);
+
     /// <summary>
     /// Opens a tab for <paramref name="descriptor"/>, at the strip's end or at <paramref name="at"/>. A pane in <paramref name="reuse"/>
     /// is taken as it is, its terminal included, rather than made afresh: a pane moved out of another tab (<see cref="MovePaneToNewTab"/>).
@@ -62,31 +89,31 @@ internal sealed partial class MainWindow
         // A transparent fill makes the whole header, not just the glyphs, a double-click target.
         // The tile, the folder emoji, the title, and the dot or the ring. The row overhangs the tab's content area by 4 px at the
         // bottom, so the tab is 28 px (TabHeight) round a 24 px row, with the row 4 px clear of the color stripe at the top.
-        var header = new Grid { ColumnSpacing = 8, Height = TabContentHeight, Margin = new Thickness(0, 0, 0, -TabContentOverhang), Background = _theme.Transparent };
+        var header = new Grid { ColumnSpacing = TabGap, Height = TabContentHeight, Margin = new Thickness(0, 0, 0, -TabContentOverhang), Background = _theme.Transparent };
         // The tile, the folder emoji, the title, the pin while the tab is pinned, and the dot or the ring.
         for (var column = 0; column < 5; column++) header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var tileHost = new Border { VerticalAlignment = VerticalAlignment.Center, Child = _theme.AgentTile(descriptor.Panes[0].AgentId, 16) };
         header.Children.Add(tileHost);
         // A collapsed column takes no spacing, so a tab without an emoji is laid out as before (RefreshTabMark).
-        var mark = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        var mark = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed }.Sized(13);
         Grid.SetColumn(mark, 1); header.Children.Add(mark);
-        var title = _theme.BodyText(ShortTitle(TabLabel(descriptor)), 13); title.MaxWidth = 200;
+        var title = _theme.BodyText(TabLabels.TruncateWords(TabLabel(descriptor), 28), 13); title.MaxWidth = TabFit.Usual;
         // Inherit the ink the tab's visual states set (see PaintTab); a fixed brush ignored selection and the rail color.
         title.ClearValue(TextBlock.ForegroundProperty);
         Grid.SetColumn(title, 2); header.Children.Add(title);
-        var dot = Theme.Dot(_theme.Neutral, 6); dot.Visibility = Visibility.Collapsed;
-        Grid.SetColumn(dot, 4); header.Children.Add(dot);
-        var ring = new ProgressRing
-        {
-            Width = 12, Height = 12, MinWidth = 0, MinHeight = 0, IsIndeterminate = true, IsActive = false, Foreground = _theme.Accent,
-            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed
-        };
-        Grid.SetColumn(ring, 4); header.Children.Add(ring);
+        // The team mark, collapsed (and so spaced out) for a tab of no team (RefreshTeamMark); dimmed in the tab's own ink.
+        var teamMark = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, Opacity = TeamMarkOpacity, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        Grid.SetColumn(teamMark, 3); header.Children.Add(teamMark);
+        var status = StatusMarkView.ForRow();
+        Grid.SetColumn(status, 4); header.Children.Add(status);
         // The template's 32 px minimum would hold the tab above its content.
         var tab = new TabViewItem { Header = header, Tag = descriptor, IsClosable = true, MinHeight = 0 };
-        ToolTipService.SetToolTip(tab, display + "\n" + descriptor.Panes[0].WorkingDirectory);
         var content = new PaneCanvas(_theme, tree);
-        var host = new TabHost { Item = tab, Saved = descriptor, Content = content, Header = header, Title = title, Dot = dot, Ring = ring, TileHost = tileHost, Mark = mark };
+        var host = new TabHost { Item = tab, Saved = descriptor, Content = content, Header = header, Title = title, Dot = status.Dot, Ring = status.Ring, Status = status, TileHost = tileHost, TileAgent = descriptor.Panes[0].AgentId, Mark = mark, TeamMark = teamMark };
+        // The hover card is the tab's tooltip from the start; RefreshTabStatus brings it up to date (MainWindow.AutoTitles.cs).
+        host.Card = HoverCardOn(tab);
+        host.TipText = display + "\n" + descriptor.Panes[0].WorkingDirectory;
+        host.Card.Show(new HoverFacts(display, descriptor.Panes[0].AgentId, Theme.PaneAgentName(descriptor.Panes[0], _preferences.Agents), null, descriptor.Panes[0].WorkingDirectory, "Not running"));
         // A dragged divider is the tab's own tiling from then on: a tab that kept its panes even stops (docs/decisions/keep-panes-even.md).
         content.RatioChanged += (_, _) =>
         {
@@ -98,7 +125,13 @@ internal sealed partial class MainWindow
         WatchPaneDrops(content);
         content.DimPressed += id => ZoomPressed(host, id);
         host.Paint.Attach(tab);
-        tab.Loaded += (_, _) => { AttachStripe(host); FitCloseButton(tab); TrimTabFeet(host); MirrorTab(host); };
+        tab.Loaded += (_, _) => { AttachStripe(host); FitCloseButton(tab); ShowTabClose(host); TrimTabFeet(host); MirrorTab(host); };
+        // A mark that came or went leaves the names more or less room.
+        tab.SizeChanged += (_, args) => { if (Math.Abs(args.NewSize.Width - args.PreviousSize.Width) >= 0.5) QueueTabFit(); };
+        // An unselected tab's close button shows while the pointer is on it.
+        tab.PointerEntered += (_, _) => { host.Hovered = true; ShowTabClose(host); };
+        tab.PointerExited += (_, _) => { host.Hovered = false; ShowTabClose(host); };
+        tab.PointerCanceled += (_, _) => { host.Hovered = false; ShowTabClose(host); };
         // A tab's width moves the empty strip after the tabs, which drags the window.
         tab.SizeChanged += (_, _) => QueueDragRegionsUpdate();
         header.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, args) =>
@@ -150,11 +183,11 @@ internal sealed partial class MainWindow
         duplicate.Click += async (_, _) => await DuplicateAsync(FocusedPane(host));
         // The focused pane out to a tab of its own, after this one; greyed in a tab of one pane, which already is one.
         var moveOut = new MenuFlyoutItem { Text = "Move pane to new tab", Icon = new FontIcon { Glyph = "\uE8A7", FontFamily = Theme.Icons } };
-        moveOut.Click += (_, _) => { try { MovePaneToNewTab(FocusedPane(host)); } catch (Exception exception) { ShowError(exception.Message); } };
+        moveOut.Click += (_, _) => { try { MovePaneToNewTab(FocusedPane(host), named: false); } catch (Exception exception) { ShowError(exception.Message); } };
         menu.Opening += (_, _) => moveOut.IsEnabled = host.Panes.Count > 1;
         var resumeAll = new MenuFlyoutItem { Text = "Resume all tabs", KeyboardAcceleratorTextOverride = "F5", Icon = ResumeAllMark.Icon() };
         resumeAll.Click += async (_, _) => await ResumeAllFromUserAsync(new("Resume all tabs on the tab's right-click menu", DateTimeOffset.UtcNow));
-        menu.Opening += (_, _) => resumeAll.IsEnabled = !ResumingAll && AllPanes.Any(pane => !pane.IsRunning);
+        menu.Opening += (_, _) => resumeAll.IsEnabled = !ResumingAll && AllPanes.Any(WaitsToResume);
         // The tab's own workspace, read as the menu opens and as it is clicked: the tab may have moved to another meanwhile.
         var resumeHere = new MenuFlyoutItem { Text = "Resume workspace tabs", KeyboardAcceleratorTextOverride = "Ctrl+F5", Icon = ResumeAllMark.Icon() };
         resumeHere.Click += async (_, _) => await ResumeWorkspaceFromUserAsync(WorkspaceOf(host), new("Resume workspace tabs on the tab's right-click menu", DateTimeOffset.UtcNow));
@@ -240,12 +273,13 @@ internal sealed partial class MainWindow
     }
 
     private string CopyingProgram(SessionPane source) =>
-        Theme.AgentName(source.Descriptor.AgentId) + (HostOf(source) is { } owner ? " in “" + (owner.Panes.Count > 1 ? source.Label : DisplayTitle(owner.Saved)) + "”" : "");
+        Theme.PaneAgentName(source.Descriptor, _preferences.Agents) + (HostOf(source) is { } owner ? " in “" + (owner.Panes.Count > 1 ? source.Label : DisplayTitle(owner.Saved)) + "”" : "");
 
     private static string Characters(int count) => count.ToString("N0") + (count == 1 ? " character" : " characters");
 
     private SessionPane CreatePane(TabHost host, SavedPane saved)
     {
+        SeparateCopies.Remember(saved.Team?.Worktree);
         var pane = new SessionPane(saved, Path.Combine(_options.DataDirectory, "WebView2"), _preferences, _theme, host.Paint,
             started => ResumePaneAsync(started, new(started.Descriptor.AgentId == "shell" ? "the pane's Start terminal button" : "the pane's Resume conversation button", DateTimeOffset.UtcNow)),
             LinkPaneAsync, RenamePaneAsync, static _ => null, ConfirmPasteAsync, candidate => PinnableKey(candidate) is not null) { HeaderAtBottom = TabsBottom, RingWidth = _preferences.PaneBorderWidth, RingColor = PaneBorderColor };
@@ -257,7 +291,7 @@ internal sealed partial class MainWindow
         pane.StartNewHereRequested += async source => await StartNewHereAsync(source);
         // The pane's tab is looked up at each event rather than kept from here: a pane moves to another tab when its tab is
         // dropped into one (MoveTabInto), and the tab it was made in is gone by then.
-        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); if (pane.IsRunning) WatchPresence(); };
+        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); };
         pane.Presence.Selected(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowInView, DateTimeOffset.UtcNow);
         pane.PresenceChanged += _ => { if (HostOf(pane) is { } owner) RefreshPresence(owner); };
         pane.SplitRequested += async (source, direction) => await SplitAsync(HostOf(source), source, direction);
@@ -268,9 +302,25 @@ internal sealed partial class MainWindow
         pane.ZoomRequested += source => { if (HostOf(source) is { } owner) SetZoomOn(owner.Saved.Zoomed != source.Descriptor.Id, owner, source); };
         pane.MoveRequested += BeginPaneDrag;
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
+        pane.KeyboardFor = KeyboardFor;
+        pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false);
+        pane.BesideSubAgent = asked => HostOf(asked) is { } owner && HasSubAgent(owner);
+        pane.IsSubAgent = asked => LeadIdOf(asked) is not null;
+        // Where an Enter's prompt will stand (UserSubmissions.EnteredFrom).
+        pane.AgySubmissionSource = () =>
+        {
+            // A distribution's transcript is never opened from here, whatever its path would name on this PC.
+            if (pane.Descriptor.Host is not null) return null;
+            var team = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
+            var id = team?.Conversation.SessionId ?? pane.Descriptor.SessionId;
+            return id is not null && AgentLaunchBuilder.IsExactSessionId("agy", id)
+                ? new TranscriptSource(TranscriptTail.AgyTranscript(pane.Descriptor.HistoryDirectory, id)) : team?.Transcript;
+        };
         pane.CloseRequested += async closing => { if (HostOf(closing) is { } owner) await ClosePaneAsync(owner, closing); };
         pane.Shortcut += async name => await HandleShortcutAsync(name);
         pane.ProgramCopied += NoteProgramCopy;
+        // Agent teams (MainWindow.Teams.cs): a sub-agent's reports, typing, exit and header controls, a lead's Direct switch.
+        WireTeam(pane);
         pane.ProgramCopyRefused += (source, characters) => Notify(InfoBarSeverity.Warning, "Not copied",
             CopyingProgram(source) + " tried to copy " + Characters(characters) + ", over the 1 MB limit. Shift+drag selects the text for copying instead.");
         // The placeholder page, once: with the saved conversation when the pane has one, else the page for a shell or an unlinked pane.
@@ -292,7 +342,10 @@ internal sealed partial class MainWindow
     private void ShowSavedPreview(SessionPane pane, string key)
     {
         var record = _restoredRecords is { } restored ? restored.GetValueOrDefault(key) : _catalog.GetHeader(key);
+        var deleted = pane.Descriptor.RemovedFromSicTerm;
         pane.ShowPreview(record, loadBody: () => Task.Run(() => _catalog.GetBodyStart(key, SessionPane.TranscriptPreviewLimit + 1)?.Text));
+        // A pane kept as deleted from SicTerm whose conversation is back in the catalog no longer says so; the layout keeps that.
+        if (deleted && !pane.Descriptor.RemovedFromSicTerm && _restoredRecords is null) SaveLayout();
     }
 
     /// <summary>
@@ -341,8 +394,17 @@ internal sealed partial class MainWindow
         var zoomed = host.Saved.Zoomed is { } kept && order.ContainsKey(kept) ? kept : _zoomOn && host.Saved.Zoomed is not null && host.Panes.Count > 0 ? FocusedPane(host).Descriptor.Id : null;
         host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList(), Layout = tree, Zoomed = zoomed };
         host.Item.Tag = host.Saved;
+        RefreshTabTile(host);
         LayoutPanes(host);
         ApplyZoom(host);
+    }
+
+    /// <summary>The tab's icon is its first pane's agent's: drawn again when a close, a move or a drop puts another agent first.</summary>
+    private void RefreshTabTile(TabHost host)
+    {
+        if (host.Panes.Count == 0 || host.Panes[0].Descriptor.AgentId is not { } agent || agent == host.TileAgent) return;
+        host.TileAgent = agent;
+        host.TileHost.Child = _theme.AgentTile(agent, 16);
     }
 
     /// <summary>
@@ -376,7 +438,11 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task DuplicateAsync(SessionPane source)
     {
-        try { await StartNewAsync(source.Descriptor.AgentId, source.Descriptor.WorkingDirectory); }
+        try
+        {
+            if (!RunsInWsl(source.Descriptor)) RequireThisPc(source.Descriptor, null);
+            await StartNewAsync(source.Descriptor.AgentId, source.Descriptor.WorkingDirectory, elsewhere: source.Descriptor.Host);
+        }
         catch (Exception exception) { ShowError(exception.Message); }
     }
 
@@ -404,7 +470,7 @@ internal sealed partial class MainWindow
                 (columns ? "Two side-by-side panes need " : "Two stacked panes need ") + PaneLayout.LeastToSplit(direction, PaneSplitter.GrabSize) + " px.");
             return;
         }
-        await ShowNewSessionAsync(source.Descriptor.WorkingDirectory, new SplitTarget(host, source, direction));
+        await ShowNewSessionAsync(source.Descriptor.Host is null ? source.Descriptor.WorkingDirectory : source.Descriptor.FolderKey, new SplitTarget(host, source, direction));
     }
 
     /// <summary>The tab's name: its own, or its first pane's (<see cref="TabLabels.TabTitle"/>).</summary>
@@ -412,8 +478,6 @@ internal sealed partial class MainWindow
 
     /// <summary>The title the tab itself shows: no harness name, because the agent tile beside it says that. The tooltip keeps the full title.</summary>
     private string TabLabel(SavedTab descriptor) => TabLabels.WithoutAgentName(DisplayTitle(descriptor));
-
-    private static string ShortTitle(string title) => title.Length > 28 ? title[..27] + "…" : title;
 
     /// <summary>
     /// A PowerShell tab's arguments: the PowerShell card's own, and the hook by which the tab reports its state
@@ -423,5 +487,6 @@ internal sealed partial class MainWindow
     private IReadOnlyList<string> NewShellArguments => _options.SmokeTest ? SmokeShellArguments : Sic.Core.Shell.ShellStatus.Arguments(_preferences.ShellArguments);
 
     private static TerminalLaunchRequest CreateShellRequest(IReadOnlyList<string> arguments, string directory) => new(AgentDetection.PowerShellPath, arguments, directory,
-        Environment: new Dictionary<string, string?> { ["TERM"] = "xterm-256color", ["COLORTERM"] = "truecolor", ["TERM_PROGRAM"] = "SIC", ["TERMINAL_CWD"] = directory });
+        Environment: new Dictionary<string, string?> { ["TERM"] = "xterm-256color", ["COLORTERM"] = "truecolor", ["TERM_PROGRAM"] = "SIC", ["TERMINAL_CWD"] = directory },
+        PathPrepend: File.Exists(CliPath) ? [CliFolder] : null);
 }

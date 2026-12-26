@@ -10,8 +10,7 @@ param(
     # C++ tools or an Azure CLI signed in to sign. Such a copy puts the entry under Show more options instead.
     [switch]$SkipIdentity,
     # Restore strictly from the committed lock files (RestoreLockedMode), failing on any difference: Build-Release.ps1 passes it.
-    # Not the default, since a dotnet test or a Debug build rewrites src\Sic.Core\packages.lock.json without its win-x64 section
-    # until it is checked out again, and a locked publish then refuses to restore.
+    # Not the default, so that a local publish of a branch that is changing its packages restores them.
     [switch]$LockedRestore
 )
 <#
@@ -35,15 +34,39 @@ $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $default = Join-Path $repo 'artifacts\SicTerm'
 $next = Join-Path $repo 'artifacts\SicTerm-next'
 
+function ProcessPath($process) { try { $process.Path } catch { $null } }
+
+# Whether SicTerm.exe or cli\sic.exe in $folder is open elsewhere, so it cannot be opened for writing with no sharing. Catches
+# what Get-Process cannot see: a process-isolated sandbox lists no SicTerm at all, and a sic mcp an agent started is sic.exe.
+function Locked([string]$folder) {
+    foreach ($name in 'SicTerm.exe', 'cli\sic.exe') {
+        $file = Join-Path $folder $name
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+        try { [IO.File]::Open($file, 'Open', 'ReadWrite', 'None').Dispose() }
+        catch [IO.IOException], [UnauthorizedAccessException] { return $true }
+    }
+    $false
+}
+
 function RunningFrom([string]$folder) {
+    if (Locked $folder) { return $true }
     @(Get-Process SicTerm -ErrorAction SilentlyContinue | Where-Object {
-        $_.Path -and [IO.Path]::GetDirectoryName($_.Path).TrimEnd('\') -ieq $folder.TrimEnd('\')
+        $path = ProcessPath $_
+        $path -and [IO.Path]::GetDirectoryName($path).TrimEnd('\') -ieq $folder.TrimEnd('\')
     }).Count -gt 0
+}
+
+# A SicTerm whose path cannot be read (a shell of lower integrity, or another user's process) could be running from $default or
+# $next, and RunningFrom would not see it: emptying the target would then delete files from under that running copy. Stop
+# before anything is removed.
+$unreadable = @(Get-Process SicTerm -ErrorAction SilentlyContinue | Where-Object { -not (ProcessPath $_) })
+if ($unreadable.Count -gt 0) {
+    throw "SicTerm is running (process id $(($unreadable | ForEach-Object Id) -join ', ')) and its path cannot be read from this shell, so it may be running from $default or $next. Nothing was removed. Publish from a shell that can read it, or quit that SicTerm first."
 }
 
 $target = $default
 if (RunningFrom $default) {
-    if (RunningFrom $next) { throw "SIC is running from both $default and $next. Quit one of them and publish again." }
+    if (RunningFrom $next) { throw "SIC is running from (or its files are in use in) both $default and $next. Nothing was removed. Quit one of them and publish again." }
     $target = $next
 }
 if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
@@ -72,6 +95,8 @@ $versionArguments = @(if ($Version) { "-p:Version=$Version" })
 $restoreArguments = @(if ($LockedRestore) { '-p:RestoreLockedMode=true' })
 dotnet publish (Join-Path $repo 'src\Sic.App\Sic.App.csproj') -c Release -r win-x64 --self-contained true -o $target @restoreArguments @versionArguments
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed (exit code $LASTEXITCODE)." }
+# Both command-line programs are there and what they should be, the Linux one with its digest: nothing on this PC would notice otherwise.
+& (Join-Path $PSScriptRoot 'Test-LinuxHelper.ps1') -Published $target
 
 if (-not $SkipIdentity) {
     # Open in SIC for Windows 11's own menu: the command DLL, built with the C++ tools, and the signed identity package beside the exe

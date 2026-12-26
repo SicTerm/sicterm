@@ -7,7 +7,7 @@ Thanks for helping. The [README](README.md) covers what SicTerm is and how to bu
 - **Pull before you change anything.** If your working tree isn't clean or your branch has diverged from `origin`, sort that out first.
 - **Work on a branch and open a pull request** against `main`. The owner reviews and merges.
 - **Commit each step once it's verified,** and push it. Don't let work pile up locally; unfinished work goes on its branch, pushed.
-- **Testing with real agents** (Claude Code, Codex, Hermes, OpenCode) is as welcome as code. Open an issue with what you did, what you expected and what happened; `sic.log` in `%LOCALAPPDATA%\SuperIntelligentChat` and a screenshot help.
+- **Testing with real agents** (Antigravity, Claude Code, Codex, Grok, OpenCode) is as welcome as code. Open an issue with what you did, what you expected and what happened; `sic.log` in `%LOCALAPPDATA%\SuperIntelligentChat` and a screenshot help.
 
 ## Verify a change
 
@@ -23,9 +23,9 @@ Run the four commands from the README before every commit. What each one proves:
 
 - **Decisions are recorded.** A change of behavior that someone could reasonably have made differently gets a decision record: one file per topic, opening with **Decided:** and **Status:**, then the problem, the decision and the alternatives considered. The owner reviews each record, and approved records are published in `docs/decisions`. Code comments cite the record that explains why.
 - **Interface words.** Notices and errors state facts concisely and never address the reader: no "you", and no instructions ("Unpinned folders remain unpinned", not "Folders you unpinned stay unpinned"). Where something can be done, say where, as a fact ("off in Settings → Agents"). A notice whose title says it all has no message. The app is called SicTerm in every text. Settings are a label and a control, with a tooltip only for what the label doesn't say.
-- **Size things to real agents.** Fixes, limits and tests follow what Claude Code, Codex, Hermes and OpenCode actually do. Extremes no agent produces are parked rather than built.
-- **The agents are theirs.** SicTerm starts each agent's own unmodified tool, ships no agent's code and no agent's logo apart from OpenCode's, and doesn't edit agents' configuration files.
-- **Some internal names keep the old SIC name** so existing installs carry over: the data folder `%LOCALAPPDATA%\SuperIntelligentChat`, the registry keys under `HKCU\Software\Super-Intelligent-Chat`, the `SIC-` prefix of the names SicTerm gave new Hermes sessions until November 2026 (still recognized, no longer given), and `TERM_PROGRAM`. Don't rename them.
+- **Size things to real agents.** Fixes, limits and tests follow what Antigravity, Claude Code, Codex, Grok and OpenCode actually do. Extremes no agent produces are parked rather than built.
+- **The agents are theirs.** SicTerm starts each agent's own unmodified tool, ships no agent's code and no agent's logo apart from OpenCode's and Grok's, and doesn't edit agents' configuration files.
+- **Some internal names keep the old SIC name** so existing installs carry over: the data folder `%LOCALAPPDATA%\SuperIntelligentChat`, the registry keys under `HKCU\Software\Super-Intelligent-Chat`, and `TERM_PROGRAM`. Don't rename them.
 - **Generated files** aren't edited by hand: the mark's drawings come from `scripts\Build-MarkDrawings.ps1`, the icons from `scripts\Build-Icon.ps1` and the chrome's `Controls\MarkGeometry.g.cs` from `scripts\Build-MarkGeometry.ps1`; the terminal page in `src\Sic.App\Assets\terminal` is built from `src\terminal`.
 - **Line endings** are set by `.gitattributes`, so they don't depend on your Git settings.
 

@@ -21,8 +21,11 @@ internal sealed partial class MainWindow
         _saveLayout = new(DispatcherQueue, _layoutStore, CurrentLayout, SaveQuiet, exception => Failed("layout.json", exception));
     }
 
-    /// <summary>Saves the preferences once they have been quiet for <see cref="SaveQuiet"/>.</summary>
-    private void SavePreferences() => _savePreferences.Request();
+    /// <summary>
+    /// Saves the preferences once they have been quiet for <see cref="SaveQuiet"/>. Every change to the pins saves, so the pins and switches
+    /// the refresh's thread reads are taken here too (<see cref="NoteRemovalState"/>).
+    /// </summary>
+    private void SavePreferences() { NoteRemovalState(); _savePreferences.Request(); }
 
     /// <summary>
     /// Saves the open tabs and panes once the layout has been quiet for <see cref="SaveQuiet"/>; the layout is taken when the write

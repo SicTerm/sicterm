@@ -18,6 +18,8 @@ internal sealed partial class MainWindow
 {
     private async Task HandleShortcutAsync(string name)
     {
+        // From a terminal its keys do not come through the window's own (WatchPreviewKeys).
+        _themes?.Forget();
         try
         {
             switch (name)
@@ -40,7 +42,7 @@ internal sealed partial class MainWindow
                 case "resume-workspace": await ResumeWorkspaceFromUserAsync(_workspace, new("Ctrl+F5", DateTimeOffset.UtcNow)); break;
                 case "consolidate": ConsolidateTabsFromUser(); break;
                 case "help": await ShowKeyboardHelpAsync(); break;
-                case "toggle-panel": await SetPanelOpen(!_panelOpen); break;
+                case "toggle-panel": await TogglePanelFromKeyAsync(); break;
                 case "full-screen": SetFullScreen(!_fullScreen); break;
                 case "rename-tab": if (SelectedHost is { } renaming) BeginRename(renaming); break;
                 case "next-workspace": StepWorkspace(1); break;
@@ -121,7 +123,7 @@ internal sealed partial class MainWindow
         var panes = _workspaces.SelectMany(workspace => HostsOf(workspace).Where(host => !host.Closing)
             .SelectMany(host => host.Panes.Where(pane => !pane.Closing).Select(pane => (Host: host, Pane: pane)))).ToList();
         var current = _activePane is { } active ? panes.FindIndex(entry => entry.Pane == active) : -1;
-        if (WantedPanes.Next(panes.Select(entry => entry.Pane.PresenceState).ToList(), current) is not { } next)
+        if (WantedPanes.Next(panes.Select(entry => entry.Pane.Session.State).ToList(), current) is not { } next)
         {
             NotifyBriefly("No session waiting", "");
             return;
@@ -129,7 +131,7 @@ internal sealed partial class MainWindow
         var (host, pane) = panes[next];
         ShowHost(host);
         if (!host.Panes.Contains(pane)) return;
-        SetActivePane(pane);
+        ChoosePane(pane);
         pane.FocusInput();
     }
 

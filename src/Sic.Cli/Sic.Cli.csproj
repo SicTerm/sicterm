@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- sic.exe, SicTerm's tools for people and agents (Sic.Core.Teams.SicCommands): search, show and limits from SicTerm's files,
+       and the team verbs over SicTerm's control pipe, also as an MCP server (sic mcp). Published on its own into cli\ beside
+       SicTerm.exe, the one folder SicTerm puts first on the PATH of the panes it starts, so nothing else of SicTerm's is found
+       there. One self-contained file, since that folder holds nothing else to run it on, and SicTerm's runtime beside SicTerm.exe
+       cannot be shared from it: a self-contained app's host loads the runtime from the app's own folder, and a framework-dependent
+       one looks for an installed .NET, which SicTerm does not lay out. Trimmed in part instead (TrimMode partial): .NET's own
+       libraries lose what nothing uses, while Sic.Core and sic keep everything, so reflection over their types (System.Text.Json,
+       turned back on below) works as in the app; 39 MB untrimmed, 13.5 MB so (December 16, 2026).
+       Published twice from the one project: sic.exe for Windows, and sic for x86-64 Linux with glibc, which SicTerm installs in a
+       WSL distribution (Sic.Core.Bridges). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>sic</AssemblyName>
+    <TargetFramework>net10.0</TargetFramework>
+    <!-- One restore and one lock file for both; win-x64 unless a publish names the other (Sic.App.csproj, PublishSicCli). -->
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PlatformTarget>x64</PlatformTarget>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <PublishSingleFile>true</PublishSingleFile>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <Product>SicTerm</Product>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Sic.Core/Sic.Core.csproj" />
+  </ItemGroup>
+  <!-- The Linux sic ships beside its digest alone: no symbols. -->
+  <Target Name="LeaveOutLinuxSymbols" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(RuntimeIdentifier)' == 'linux-x64'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' or '%(Extension)' == '.dbg'" />
+    </ItemGroup>
+  </Target>
+</Project>

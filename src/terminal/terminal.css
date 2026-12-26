@@ -34,6 +34,22 @@ body.drop-target::after{content:'';position:fixed;inset:0;border:2px solid var(-
 #link-address.shown{display:flex}
 #link-address strong{flex:none;margin-right:10px;font-weight:600}
 #link-address span{min-width:0;overflow:hidden;text-overflow:ellipsis;opacity:.75}
+/* A light terminal (terminal.ts, setContrast). xterm brings faint text to half the contrast only, and reckons it before the half
+   opacity it then draws it with, which leaves about 2.6:1. Faint text there gets one lightness of its own instead, about 4:1 on
+   white in any hue and lighter than the text around it; on a color of the program's own, where that could be the wrong side,
+   it is drawn less see-through. The fill covers the color xterm sets on the cell, and only the letters. What goes by the
+   terminal's own background is left to xterm once a program has set colors of its own (terminal.ts, own-colors). */
+body.light .xterm-rows .xterm-dim:not(.xterm-cursor-block){-webkit-text-fill-color:oklab(from currentcolor l a b / max(alpha,.72))}
+body.light:not(.own-colors) .xterm-rows .xterm-dim:not(.xterm-cursor-block,[class*="xterm-bg-"],[style*="background-color"]){-webkit-text-fill-color:oklab(from currentcolor .6 a b / 1)}
+body.light.high-contrast:not(.own-colors) .xterm-rows .xterm-dim:not(.xterm-cursor-block,[class*="xterm-bg-"],[style*="background-color"]){-webkit-text-fill-color:oklab(from currentcolor .49 a b / 1)}
+/* Inverse text with no color of its own: xterm measures the text color against the background in place of the terminal's
+   background, so it grays the letters down to the least contrast on the text color (.xterm-bg-257), and draws them in the
+   terminal's background on a color where only the text color was found to read (.xterm-fg-257). The ink is solid at any
+   Terminal opacity, where --terminal-background is clear. */
+body.light:not(.own-colors) .xterm-rows .xterm-bg-257:not(.xterm-cursor-block){color:var(--terminal-inverse-ink)!important}
+body.light:not(.own-colors) .xterm-rows .xterm-bg-257.xterm-dim:not(.xterm-cursor-block){-webkit-text-fill-color:oklab(from currentcolor l a b / .72)}
+body.light .xterm-rows .xterm-fg-257:not(.xterm-cursor-block){color:inherit!important}
+body.light #link-address{border-color:#b9c3c9;background:#f3f6f7;color:#3e4549}
 /* While a find is open the selection, which the search puts on the match in hand, is in the find's color (terminal.ts, paintFind):
    the selection's own layer, and the cells xterm lifts above it. */
 body.finding .xterm .xterm-selection div{background-color:var(--find-active)!important}

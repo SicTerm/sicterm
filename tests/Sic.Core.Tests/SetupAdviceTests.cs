@@ -59,8 +59,8 @@ public sealed class SetupAdviceTests
     [Fact]
     public void Items_ArePowerShell7ThenTheAgentsEachWithItsVendorsPage()
     {
-        Assert.Equal(["PowerShell 7", "Antigravity", "Claude Code", "Codex", "Hermes", "OpenCode"], SetupCatalog.Items.Select(item => item.Name));
-        Assert.Equal(["powershell", "agy", "claude", "codex", "hermes", "opencode"], SetupCatalog.Items.Select(item => item.Id));
+        Assert.Equal(["PowerShell 7", "Antigravity", "Claude Code", "Codex", "Grok", "OpenCode"], SetupCatalog.Items.Select(item => item.Name));
+        Assert.Equal(["powershell", "agy", "claude", "codex", "grok", "opencode"], SetupCatalog.Items.Select(item => item.Id));
         // Each page is a vendor's own, over HTTPS; none is a Store page.
         Assert.All(SetupCatalog.Items, item => Assert.Equal(Uri.UriSchemeHttps, item.Page.Scheme));
         Assert.DoesNotContain(SetupCatalog.Items, item => item.Page.Host.StartsWith("apps.", StringComparison.Ordinal));
@@ -75,7 +75,6 @@ public sealed class SetupAdviceTests
     [InlineData("powershell", false, true, null)]
     [InlineData("claude", false, false, "irm https://claude.ai/install.ps1 | iex")]
     [InlineData("codex", false, false, "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"")]
-    [InlineData("hermes", false, false, "iex (irm https://hermes-agent.nousresearch.com/install.ps1)")]
     // OpenCode has no Windows installer: npm where Node.js is installed, by its .cmd, which a Restricted policy does not refuse.
     [InlineData("opencode", false, true, "npm.cmd install -g --allow-scripts=@opencode/cli @opencode/cli@latest")]
     [InlineData("opencode", true, false, null)]
@@ -100,7 +99,7 @@ public sealed class SetupAdviceTests
     {
         Assert.Equal(@"C:\Users\someone\.local\bin\claude.exe", SetupCatalog.KnownProgram("claude", @"C:\Users\someone", @"C:\Users\someone\AppData\Local"));
         Assert.Equal(@"C:\Users\someone\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe", SetupCatalog.KnownProgram("codex", @"C:\Users\someone", @"C:\Users\someone\AppData\Local"));
-        Assert.Null(SetupCatalog.KnownProgram("hermes", @"C:\Users\someone", @"C:\Users\someone\AppData\Local"));
+        Assert.Null(SetupCatalog.KnownProgram("opencode", @"C:\Users\someone", @"C:\Users\someone\AppData\Local"));
         Assert.Equal(@"C:\Users\someone\.local\bin", SetupCatalog.ClaudeFolder(@"C:\Users\someone"));
     }
 }

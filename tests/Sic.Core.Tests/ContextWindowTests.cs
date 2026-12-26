@@ -109,11 +109,11 @@ public sealed class ContextWindowTests : IDisposable
         ClaudeStatusLine.Handle(Input.Replace("__ID__", "smoke"), data, Now, (_, _) => null);
         Assert.Single(Directory.EnumerateFiles(Path.Combine(data, "limits", "context")));
         Assert.Null(ClaudeStatusLine.ReadContext(data, "smoke"));
-        // A later reading replaces the file; input with no context window leaves it.
+        // A later reading replaces the file; input with no context window leaves its numbers, and says that the session is still there.
         ClaudeStatusLine.Handle(Input.Replace("__ID__", Id).Replace("\"used_percentage\":73", "\"used_percentage\":91"), data, Now.AddMinutes(1), (_, _) => null);
         Assert.Equal(91, ClaudeStatusLine.ReadContext(data, Id)!.UsedPercent);
         ClaudeStatusLine.Handle("""{"session_id":"__ID__","workspace":{"current_dir":"C:\\nowhere"}}""".Replace("__ID__", Id), data, Now.AddMinutes(2), (_, _) => null);
-        Assert.Equal(Now.AddMinutes(1), ClaudeStatusLine.ReadContext(data, Id)!.ReadAt);
+        Assert.Equal((91, Now.AddMinutes(2)), (ClaudeStatusLine.ReadContext(data, Id)!.UsedPercent, ClaudeStatusLine.ReadContext(data, Id)!.ReadAt));
         // The whole run, through the helper's entry point, keeps it too.
         var other = "01234567-89ab-4def-8123-456789abcdef";
         Assert.Equal(0, ClaudeStatusLine.Run(["--data-dir", data], new MemoryStream(Encoding.UTF8.GetBytes(Input.Replace("__ID__", other))), new MemoryStream(), Path.Combine(_root, "default")));

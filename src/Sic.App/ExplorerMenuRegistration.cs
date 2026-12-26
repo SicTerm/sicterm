@@ -231,12 +231,12 @@ internal static class ExplorerMenuRegistration
         try { agents = new JsonStateStore<AppPreferences>(Path.Combine(data, "settings.json")).Load(() => new AppPreferences()).Agents ?? []; }
         catch (StateFileException) { agents = []; }
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        return BuiltInAgents.Merge(agents, BuiltInAgents.Create(home, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "hermes")));
+        return BuiltInAgents.Merge(LocalAgents.Of(agents), BuiltInAgents.Create(home));
     }
 
     /// <summary>
     /// The tiles' sources outside a running SIC (Setup and the updater): what the default data folder's icon cache last read, or
-    /// what can be found without detection, as Hermes's icon, OpenCode's and the Antigravity desktop app's can.
+    /// what can be found without detection, as OpenCode's icon and the Antigravity desktop app's can.
     /// </summary>
     private static Func<string, AgentIconSource?> InstalledIconSource(IReadOnlyList<AgentDefinition> agents, AgentIconCache cache)
         => id => cache.CachedSource(id) ?? (agents.FirstOrDefault(agent => agent.Id == id) is { } agent ? AgentIcons.Source(agent, null, File.Exists, bundledIcons: MainWindow.BundledIcons,

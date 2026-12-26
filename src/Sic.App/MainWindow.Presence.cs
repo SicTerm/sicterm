@@ -6,6 +6,7 @@ using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
@@ -16,8 +17,8 @@ namespace Sic.App;
 /// <summary>What the tabs show of their panes: the status dots and their blink, the tab mark, each tab's presence, and the ready chime.</summary>
 internal sealed partial class MainWindow
 {
-    // The dots that want the user blink together on one timer at the terminal cursor's cadence (StateDots.BlinkHalf), always, as
-    // the working ring spins; off the beat they dim to StateDots.BlinkDim rather than vanish, so the state stays readable.
+    // The dots that want the user blink together on one timer at the terminal cursor's cadence (StateDots.BlinkHalf), unless
+    // Settings → Alerts → Steady dots has them hold still; off the beat they dim rather than vanish, and only as far as the surface under them leaves them readable (PanelColors.DimOn).
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _blinkTimer;
     private bool _blinkOffBeat;
     /// <summary>Whether any dot is blinking: a tab out of view wants the user or holds an unseen result. For verification.</summary>
@@ -38,13 +39,14 @@ internal sealed partial class MainWindow
     /// <summary>Starts or stops the blink as the tabs stand: called whenever a tab's dot is repainted or the status is updated.</summary>
     private void RefreshBlink()
     {
-        var wanted = _open.Values.Any(host => Blinks(host) && host.Dot.Visibility == Visibility.Visible);
+        var wanted = !_preferences.SteadyDots && _open.Values.Any(host => Blinks(host) && host.Dot.Visibility == Visibility.Visible);
         if (!wanted)
         {
             _blinkTimer?.Stop();
             _blinkOffBeat = false;
             foreach (var host in _open.Values) host.Dot.Opacity = 1;
             RefreshSwitcherStates();
+            RefreshElsewhereMark();
             return;
         }
         if (_blinkTimer is null)
@@ -60,59 +62,42 @@ internal sealed partial class MainWindow
     /// <summary>Every blinking dot on the beat or off it, in step; any other dot at full opacity.</summary>
     private void ApplyBlink()
     {
-        foreach (var host in _open.Values) host.Dot.Opacity = _blinkOffBeat && Blinks(host) ? StateDots.BlinkDim : 1;
-        // The open workspace switcher's dots blink on the same beat.
+        foreach (var host in _open.Values) host.Dot.Opacity = _blinkOffBeat && Blinks(host) ? host.Status.Shown == StatusMark.NeedsYou ? host.Paint.NeedsYouDim : host.Paint.YourTurnDim : 1;
+        // The open workspace switcher's dots, and the indicator's mark for the other workspaces, blink on the same beat.
         RefreshSwitcherStates();
+        RefreshElsewhereMark();
     }
 
-    /// <summary>What a blocked agent in the tab waits for, as its pane reported it, in the tooltip's words; null when it did not say.</summary>
-    private static string? BlockedKind(TabHost host) => host.Panes.Select(pane => pane.Presence.BlockedKind).FirstOrDefault(kind => kind is not null) switch
-    {
-        "auth" => "sign-in",
-        var kind => kind
-    };
+    private void RefreshTabStatus(TabHost host) => RefreshTabStatus([host]);
 
-    private void RefreshTabStatus(TabHost host)
+    /// <summary>These tabs' states drawn again, and once after them all what shows every tab's: the blinking marks and the sidebar's rows.</summary>
+    private void RefreshTabStatus(IReadOnlyCollection<TabHost> hosts)
+    {
+        foreach (var host in hosts) PaintTabStatus(host);
+        RefreshBlink();
+        RefreshWorkspaceStates();
+    }
+
+    private void PaintTabStatus(TabHost host)
     {
         // A tab between its panes leaving and its own removal (a move) has nothing to show.
         if (host.Panes.Count == 0) return;
-        var running = host.Panes.Any(pane => pane.IsRunning);
-        var failed = host.Panes.Any(pane => pane.Status == PaneStatus.Failed);
-        var exited = host.Panes.Any(pane => pane.Status == PaneStatus.Exited);
-        var starting = host.Panes.Any(pane => pane.Status == PaneStatus.Starting);
-        var presence = host.Presence;
+        var session = host.Session;
+        host.Shown = host.Panes.Select(pane => pane.Session).ToList();
         // The user is wanted, or a result waits unseen: the tab says so in bold, and its dot takes the state's hue (docs/decisions/program-status.md).
-        var wanted = WantedPanes.IsWanted(presence);
-        var working = presence == PaneState.Working;
-        var spinning = working;
-        host.Ring.IsActive = spinning;
-        host.Ring.Visibility = spinning ? Visibility.Visible : Visibility.Collapsed;
-        host.Dot.Visibility = !spinning && (running || failed || exited || starting || wanted) ? Visibility.Visible : Visibility.Collapsed;
-        host.Dot.Fill = presence switch
-        {
-            PaneState.Blocked or PaneState.Error => _theme.DangerDot,
-            PaneState.Attention or PaneState.Done => _theme.WarningDot,
-            _ => working ? _theme.Accent : running ? _theme.SuccessDot : failed ? _theme.Danger : starting ? _theme.WarningDot : _theme.Neutral
-        };
-        RefreshBlink();
-        host.Title.FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)(wanted ? 600 : 400) };
-        // A tab without a name of its own is called after its first pane, so a pane rename or close can change it.
-        var label = ShortTitle(TabLabel(host.Saved));
-        if (host.Title.Text != label) host.Title.Text = label;
+        // Running and ready has no mark; the hover card and the tab's name say it.
+        var mark = session.Mark;
+        host.Status.Show(mark, host.Paint.Marks);
+        host.Title.FontWeight = new Windows.UI.Text.FontWeight { Weight = (ushort)(StatusMarks.Wanted(mark) ? 600 : 400) };
+        // A tab without a name of its own is called after its first pane, so a pane rename or close can change it; the strip trims
+        // it at a word, the selected tab wider with Expand selected tab on (MainWindow.AutoTitles.cs).
+        RefreshTabLabel(host);
         RefreshPinMarks(host);
-        // "Your turn" rather than "Finished" where the agent did not say how its turn ended: Claude Code's title reads the same at
-        // a permission prompt as after a finished turn. Where it did say (OSC 7501), the word is its own: Needs you, Done or Failed.
-        var state = presence switch
-        {
-            PaneState.Blocked when running => BlockedKind(host) is { } kind ? $"Needs you ({kind})" : "Needs you",
-            PaneState.Attention when running => "Your turn",
-            PaneState.Done when running => "Done",
-            PaneState.Error => "Failed",
-            PaneState.Working => "Working…",
-            _ => running ? "Running" : failed ? "Error" : exited ? "Exited" : starting ? "Starting" : "Not running"
-        };
-        ToolTipService.SetToolTip(host.Item, DisplayTitle(host.Saved) + "\n" + host.Panes[0].Descriptor.WorkingDirectory + "\n" + state);
-        RefreshWorkspaceStates();
+        var state = session.Words == SidebarRows.Ready ? "Running" : session.Words;
+        ShowTabCard(host, state);
+        var spoken = HostTitle(host) + ", " + state;
+        if (AutomationProperties.GetName(host.Item) != spoken) AutomationProperties.SetName(host.Item, spoken);
+        RefreshTeamMark(host);
     }
 
     /// <summary>Re-reads each pane's tracker, rings the ready chime for a turn that ended, and repaints the tab and the status bar when anything changed.</summary>
@@ -121,22 +106,39 @@ internal sealed partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         var before = host.Panes.Select(pane => pane.PresenceState).ToArray();
         var after = host.Panes.Select(pane => pane.RefreshPresence(now)).ToArray();
+        // A title the agent set on its terminal that has stood long enough names its pane from now (MainWindow.AutoTitles.cs).
+        var renamed = AdvanceLiveTitles(host, now);
         string? endedIn = null;
         var ended = false;
-        foreach (var pane in host.Panes) if (pane.TakeEndedTurn()) { ended = true; endedIn ??= pane.Descriptor.WorkingDirectory; }
+        List<SessionPane>? finished = null;
+        foreach (var pane in host.Panes) if (pane.TakeEndedTurn()) { ended = true; endedIn ??= ShownFolder(pane.Descriptor.FolderKey); (finished ??= []).Add(pane); }
         if (ended) RingReadyChime(endedIn);
         // An agent that writes its usage to its own log or database has done so by the time its turn ends: the pane's model and
         // context window are read again then, rather than at the timer's next tick. Claude Code's comes by its own file, and
         // Codex's rollout is watched too (WatchCodexRollouts); this is the fallback for a day folder the watcher had not found.
         for (var index = 0; index < host.Panes.Count; index++)
-            if (before[index] == PaneState.Working && after[index] != PaneState.Working && host.Panes[index].Descriptor is { AgentId: "codex" or "opencode" or "hermes" or "agy", SessionId: { } session })
-                _ = RefreshContextAsync(session);
-        // The tab shows its most urgent pane (PaneState rises in urgency).
-        var presence = after.Length == 0 ? PaneState.Idle : after.Max();
-        if (presence == host.Presence && before.SequenceEqual(after)) return;
-        host.Presence = presence;
-        RefreshTabStatus(host);
+        {
+            if (before[index] != PaneState.Working || after[index] == PaneState.Working) continue;
+            if (host.Panes[index].Descriptor is { SessionId: { } session } descriptor && ToolOfAgent(descriptor.AgentId) is "codex" or "opencode" or "agy") _ = RefreshContextAsync(session);
+            // A turn's end is when an agent names its conversation: its title is read from its history shortly after (MainWindow.AutoTitles.cs).
+            if (host.Panes[index].AwaitsAgentTitle) ScheduleTitleRefresh(host.Panes[index], TurnEndTitleDelays);
+        }
+        // A lead whose shown state changed (a clean end out of view showing as done, then seen) is looked at again for a wake.
+        for (var index = 0; index < host.Panes.Count && index < before.Length && index < after.Length; index++)
+            if (before[index] != after[index] && _paneTeams.GetValueOrDefault(host.Panes[index].Descriptor.Id) is { LeadId: null, Equipped: true })
+                QueueWakeScan(host.Panes[index].Descriptor.Id);
+        // A change of a pane's process or team repaints the tab as it comes (SessionPane.StatusChanged); its agent's is seen here.
+        // Its words count too: an agent that waited for a permission and now waits for a sign-in is blocked as before.
+        var same = before.SequenceEqual(after) && host.Panes.Select(pane => pane.Session).SequenceEqual(host.Shown);
+        if (!same || renamed) RefreshTabStatus(host);
+        // Its marks as they are drawn by now. A turn's end is one whether or not they had to be drawn anew: a bell during the work had
+        // marked the tab already.
+        foreach (var pane in finished ?? []) PulseMarks(host, pane);
+        if (same) return;
         UpdateStatus();
+        RefreshConversationRows();
+        // A lead that starts or stops working changes Team Comms' status bar.
+        UpdateWatchBar();
     }
 
     // Whether the window is the active one, from its Activated events; in view also needs it shown and not minimized.
@@ -145,11 +147,12 @@ internal sealed partial class MainWindow
     private bool _smokeWindowActive = true;
 
     /// <summary>
-    /// Whether the user can be watching the window: it is active, shown and not minimized. A pane is in view when its tab is
+    /// Whether the user can be watching the window: it is active (or only a window nobody sees, or one of its panes' programs,
+    /// took that from it: <see cref="ReadFrontWindow"/>), shown and not minimized. A pane is in view when its tab is
     /// the selected one in such a window; a turn that ends there is being watched, so it neither asks for attention nor rings
     /// the chime (<see cref="PresenceTracker.Selected"/>).
     /// </summary>
-    internal bool WindowInView => (_options.SmokeTest ? _smokeWindowActive : _windowActive) && AppWindow.IsVisible
+    internal bool WindowInView => (_options.SmokeTest ? _smokeWindowActive : _windowActive || _frontKeepsWatched) && AppWindow.IsVisible
         && AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
 
     /// <summary>For the smoke: makes the window count as active or not, whatever Windows says.</summary>
@@ -157,8 +160,41 @@ internal sealed partial class MainWindow
 
     private void WatchWindowInView()
     {
-        Activated += (_, args) => { _windowActive = args.WindowActivationState != WindowActivationState.Deactivated; RefreshInView(); };
+        Activated += (_, args) =>
+        {
+            _windowActive = args.WindowActivationState != WindowActivationState.Deactivated;
+            if (!_windowActive) _themes?.Forget();
+            _frontRead = null;
+            ReadFrontWindow();
+            RefreshInView();
+        };
         AppWindow.Changed += (_, args) => { if (args.DidVisibilityChange || args.DidPresenterChange) RefreshInView(); };
+    }
+
+    // While the window is not the active one: the window in front when last read, and whether it leaves SicTerm watched
+    // (FrontWindow.KeepsWatched). A pane's program can take the active window to a window nobody sees, its pseudoconsole's.
+    private nint? _frontRead;
+    private bool _frontKeepsWatched;
+
+    /// <summary>
+    /// Reads the window in front while SicTerm's is not the active one, and whether the user can still be watching SicTerm
+    /// (<see cref="FrontWindow.KeepsWatched"/>): read as the window is deactivated and with every presence check after it, since
+    /// a window that took the active one and went leaves no event of SicTerm's. True when the answer changed. Each window in
+    /// front is judged once; one that keeps SicTerm watched is logged, naming its process.
+    /// </summary>
+    private bool ReadFrontWindow()
+    {
+        var before = _frontKeepsWatched;
+        if (_windowActive || _options.SmokeTest) { _frontRead = null; _frontKeepsWatched = false; return before; }
+        var (handle, front) = FrontWindows.Read();
+        if (_frontRead == handle) return false;
+        _frontRead = handle;
+        var parents = new Lazy<Dictionary<int, int>>(FrontWindows.Parents);
+        _frontKeepsWatched = front.KeepsWatched(Environment.ProcessId, id => parents.Value.TryGetValue(id, out var parent) ? parent : null);
+        if (_frontKeepsWatched)
+            Diagnostics.Log("presence: the window is not the active one, but still watched: in front, " + FrontWindows.ProcessName(front.ProcessId) + " (" + front.ProcessId
+                + (front.Visible ? "" : ", hidden") + (front.Cloaked ? ", cloaked" : "") + (front.Minimized ? ", minimized" : "") + (parents.IsValueCreated ? ", started by SicTerm" : "") + ")");
+        return _frontKeepsWatched != before;
     }
 
     /// <summary>Tells every pane whether it is in view (its tab selected in a window in view), and repaints what changed.</summary>

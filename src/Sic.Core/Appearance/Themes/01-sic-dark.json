@@ -14,18 +14,18 @@
     "layer": "#FFFFFF0F",
     "hover": "#FFFFFF14",
     "pressed": "#FFFFFF0A",
-    "stroke": "#88CADF26",
-    "strokeStrong": "#88CADF40",
+    "stroke": "#A9BDD126",
+    "strokeStrong": "#A9BDD140",
     "text": "#FFFFFF",
-    "textSecondary": "#88CADF",
-    "textTertiary": "#88CADFB3",
+    "textSecondary": "#B4C4D3",
+    "textTertiary": "#B4C4D3B3",
     "accent": "#009DC1",
     "accentText": "#01263E",
     "accentSoft": "#009DC133",
     "success": "#2E9E4F",
     "warning": "#E0A526",
     "danger": "#E5342B",
-    "neutral": "#88CADF80"
+    "neutral": "#B4C4D380"
   },
   "terminal": {
     "name": "SicTerm Dark",

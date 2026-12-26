@@ -64,7 +64,8 @@ internal sealed partial class MainWindow
     /// conversation's color, as any tab of one pane does. The pane keeps the keyboard in its new tab. Nothing happens for a
     /// pane that is its tab's only one, which already has a tab of its own.
     /// </summary>
-    internal TabHost? MovePaneToNewTab(SessionPane pane, int? at = null)
+    /// <param name="named">False from the tab's menu, which names the tab: a sub-agent the user had not chosen only holds the keyboard.</param>
+    internal TabHost? MovePaneToNewTab(SessionPane pane, int? at = null, bool named = true)
     {
         if (HostOf(pane) is not { } host) throw new InvalidOperationException("The pane is no longer open.");
         if (host.Panes.Count < 2) return null;
@@ -76,6 +77,7 @@ internal sealed partial class MainWindow
             reuse: new Dictionary<string, SessionPane>(StringComparer.Ordinal) { [pane.Descriptor.Id] = pane });
         // A pane whose folder belongs to another workspace takes its new tab there, the strip following (the folder decides).
         PlaceTab(moved);
+        if (named) pane.Chosen = true;
         SetActivePane(pane);
         pane.FocusInput();
         SaveLayout(); UpdateStatus(); RefreshConversationRows();
@@ -106,6 +108,8 @@ internal sealed partial class MainWindow
         if (!_open.ContainsKey(target.Item)) throw new InvalidOperationException("That tab is no longer open.");
         if (home.Closing || target.Closing || _closingTabs.Contains(home.Item) || _closingTabs.Contains(target.Item) || pane.Closing || _closingPanes.Contains(pane))
             throw new InvalidOperationException("That tab is closing.");
+        // The user moves this pane.
+        pane.Chosen = true;
         if (ReferenceEquals(home, target))
         {
             if (targetPaneId == pane.Descriptor.Id) return;

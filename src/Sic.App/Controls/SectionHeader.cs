@@ -35,10 +35,10 @@ internal sealed class SectionHeader : Grid
         _chevron = Theme.Icon(UnfoldedGlyph, 9, theme.TextSecondary);
         _chevron.Width = 12; _chevron.VerticalAlignment = VerticalAlignment.Center;
         Children.Add(_chevron);
-        _mark = new TextBlock { FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        _mark = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed }.Sized(13);
         SetColumn(_mark, 2); Children.Add(_mark);
         Label = theme.Eyebrow(label);
-        Label.FontSize = 12; Label.Foreground = theme.Text; Label.TextTrimming = TextTrimming.CharacterEllipsis;
+        Label.Sized(12); Label.Foreground = theme.Text; Label.TextTrimming = TextTrimming.CharacterEllipsis;
         SetColumn(Label, 3); Children.Add(Label);
         _count = theme.Tertiary("");
         SetColumn(_count, 4); Children.Add(_count);

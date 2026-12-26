@@ -4,38 +4,47 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Sic.Core.Appearance;
+using Sic.Core.Hosts;
 using Sic.Core.Limits;
 
 namespace Sic.App;
 
 /// <summary>
-/// The plan limits of Claude and ChatGPT in the status bar (docs/decisions/usage-limits.md): one group per plan while a pane
+/// The agents' plan limits in the status bar (docs/decisions/usage-limits.md): one group per plan while a pane
 /// that draws on it runs, behind the marks of those panes' agents and the plan's name, then each window as a label, a 30 px
 /// meter with a tick at the share of the window's time passed, and the share used. Only the meter is coloured: on pace, ahead
 /// of pace, near the limit (UsageLimits.State), in the theme's own hues lifted to 3:1 on the bar (Theme.Limit*). Claude Code
-/// draws on the Claude plan, and so does a Hermes pane whose session is on Claude with Claude Code's login (HermesUsage); Codex
-/// on the ChatGPT plan, and so do Hermes and OpenCode when set to it (ChatGptPlan). The readings are the agents' own: Claude
-/// Code's status line, which SIC is for the panes it starts (ClaudeStatusLine), Codex's session logs, and Hermes's own
-/// <c>hermes usage</c> for either plan. Antigravity's agy draws on its Google plan's Gemini group, read from agy's status line as
+/// draws on the Claude plan; Codex on the ChatGPT plan, and so does OpenCode when set to it (ChatGptPlan). The readings are the
+/// agents' own: Claude Code's status line, which SIC is for the panes it starts (ClaudeStatusLine), and Codex's session logs.
+/// Grok reports its plan and billing terms through <c>grok usage</c>.
+/// Antigravity's agy draws on its Google plan's Gemini group, read from agy's status line as
 /// Claude Code's is (AgyStatusLine). A plan that reports more than one pool (Antigravity's Gemini and other models; any window
-/// Claude Code or Hermes reports beyond the plan-wide two) shows the pool in use on the bar, and every pool in a flyout opened by
+/// Claude Code reports beyond the plan-wide two) shows the pool in use on the bar, and every pool in a flyout opened by
 /// clicking the group. A group has no tooltip, which would cover that flyout: the flyout says when each window resets.
 /// </summary>
 internal sealed partial class MainWindow
 {
-    private const string ClaudePlan = "claude", ChatGptPlanId = "chatgpt", GeminiPlan = "gemini";
+    private const string ClaudePlan = "claude", ChatGptPlanId = "chatgpt", GeminiPlan = "gemini", GrokPlan = "grok";
     /// <summary>The agents that can draw on a plan's limits; a pane of another agent never starts the timer.</summary>
-    private static readonly string[] LimitAgents = ["agy", "claude", "codex", "hermes", "opencode"];
-    private static readonly Dictionary<string, string> LimitNames = new() { [ClaudePlan] = "Claude", [ChatGptPlanId] = "ChatGPT", [GeminiPlan] = "Gemini" };
+    private static readonly string[] LimitAgents = ["agy", "claude", "codex", "grok", "opencode"];
+    private static readonly Dictionary<string, string> LimitNames = new() { [ClaudePlan] = "Claude", [ChatGptPlanId] = "ChatGPT", [GeminiPlan] = "Gemini", [GrokPlan] = "Grok" };
+    /// <summary>
+    /// The plan of the agents in a distribution: its login there is its own, so its reading is never this PC's nor another distribution's,
+    /// and its group stands beside theirs under the distribution's name. This is the id of a plan its status lines tell; one that an agent
+    /// there tells of itself is that agent's alone (<see cref="HostPlanSource"/>).
+    /// </summary>
+    private static string PlanOn(HostTarget host, string plan) => HostPlanSource.PlanId(host, plan);
+    private static (HostTarget? Host, string Plan) PlanOf(string id) => HostPlanSource.Parse(id) is var (host, _, plan) ? (host, plan) : (null, id);
+    /// <summary>The plan's name, with its host.</summary>
+    private static string LimitName(string id) => PlanOf(id) is var (host, plan) ? HostLabels.Named(LimitNames[plan], host) : id;
+    /// <summary>The file of each plan a distribution's status lines tell, among its readings (<see cref="HostReadings"/>).</summary>
+    private static readonly (string Plan, string FileName)[] HostPlanFiles = [(ClaudePlan, ClaudeStatusLine.ReadingFile), (GeminiPlan, AgyStatusLine.ReadingFile)];
     /// <summary>The meter's width; the fill and the tick are placed on it.</summary>
     private const double MeterWidth = 30;
     /// <summary>How often the readings are read again and the meters redrawn: the time passed moves the tick, and Codex says nothing when it writes.</summary>
     private static readonly TimeSpan LimitsInterval = TimeSpan.FromSeconds(20);
-    /// <summary>
-    /// How often Hermes is asked for a plan's windows while a Hermes pane on that plan runs: each ask is a request of Hermes's.
-    /// For the Claude plan, only when no reading of the status line's is younger than this, since Claude Code's come with each reply.
-    /// </summary>
-    private static readonly TimeSpan HermesUsageInterval = TimeSpan.FromMinutes(5);
+    /// <summary>How often Grok is asked for usage while a pane on the plan runs, including after a failed request.</summary>
+    private static readonly TimeSpan UsageCommandInterval = TimeSpan.FromMinutes(5);
     /// <summary>Below this width the status bar drops the plans' names and the history line, so the meters and numbers stay.</summary>
     private const double CompactStatusWidth = 900;
 
@@ -49,54 +58,90 @@ internal sealed partial class MainWindow
     private bool _limitsReading;
     private string _limitPanesShown = "";
     private bool _statusCompact;
-    /// <summary>The provider of each Hermes session a pane runs, from its row in Hermes's database else the config's, as last read.</summary>
-    private readonly Dictionary<string, string?> _hermesProviders = new(StringComparer.Ordinal);
-    /// <summary>The provider Hermes's config names, as last read: what a Hermes pane draws on before its session is known.</summary>
-    private string? _hermesConfigured;
-    /// <summary>Whether the ChatGPT plan has been seen on this PC: a kept reading, Hermes set to it, or a Codex log carrying it.</summary>
+    /// <summary>Whether the ChatGPT plan has been seen on this PC: a kept reading, or a Codex log carrying it.</summary>
     private bool _chatGptSeen;
     /// <summary>
-    /// Whether the Claude plan has been seen: a reading of it is kept, from Claude Code's status line or from Hermes with Claude
-    /// Code's login. A Hermes pane on Claude joins the plan's group only then: with an API key Hermes reports no windows.
+    /// The provider of each OpenCode session a pane runs, as last read from its home's database; by the pane's home
+    /// and session (<see cref="Sic.Core.Agents.LocalAgents.SessionKey"/>), as each home has a database of its own.
     /// </summary>
-    private bool ClaudeSeen => _limitReadings.ContainsKey(ClaudePlan);
-    /// <summary>The provider of each OpenCode session a pane runs, as last read from OpenCode's database.</summary>
     private readonly Dictionary<string, string?> _openCodeProviders = new(StringComparer.Ordinal);
-    /// <summary>When Hermes was last asked for each plan's windows, by its provider.</summary>
-    private readonly Dictionary<string, DateTimeOffset> _hermesUsageAsked = new(StringComparer.Ordinal);
-
-    /// <summary>The provider a Hermes pane draws on: its session's, as last read, else the config's.</summary>
-    private string? HermesProviderOf(string? sessionId) => (sessionId is null ? null : _hermesProviders.GetValueOrDefault(sessionId)) ?? _hermesConfigured;
 
     /// <summary>
-    /// The plans in use and the agents drawing on each, in the order shown (Claude, then ChatGPT; Codex, Hermes, OpenCode within
-    /// it), from the running panes and what the last refresh learned of Hermes's and OpenCode's providers. None while the setting is off.
+    /// The plans in use and the agents drawing on each, in the order shown (Claude, then ChatGPT; Codex, OpenCode within
+    /// it), from the running panes and what the last refresh learned of OpenCode's providers. None while the setting is off.
     /// </summary>
     internal IReadOnlyList<(string Plan, IReadOnlyList<string> Agents)> LimitPlansRunning()
     {
         if (!_preferences.ShowUsageLimits) return [];
-        var running = AllPanes.Where(pane => pane.IsRunning).Select(pane => pane.Descriptor).ToList();
-        bool Runs(string agent) => running.Any(pane => pane.AgentId == agent);
+        var running = AllPanes.Where(pane => pane.IsRunning).Select(pane => (Tool: LocalToolOf(pane.Descriptor), Agent: AgentInPane(pane.Descriptor), pane.Descriptor.SessionId)).ToList();
+        bool Runs(string tool) => running.Any(pane => pane.Tool == tool);
         var plans = new List<(string, IReadOnlyList<string>)>();
-        bool HermesOn(string provider) => running.Any(pane => pane.AgentId == "hermes" && HermesProviderOf(pane.SessionId) == provider);
-        var claude = new List<string>();
-        if (Runs("claude")) claude.Add("claude");
-        if (ClaudeSeen && HermesOn(HermesUsage.ClaudeProvider)) claude.Add("hermes");
-        if (claude.Count > 0) plans.Add((ClaudePlan, claude));
+        if (Runs("claude")) plans.Add((ClaudePlan, ["claude"]));
         var chatGpt = new List<string>();
         if (Runs("codex")) chatGpt.Add("codex");
-        if (HermesOn(HermesUsage.ChatGptProvider)) chatGpt.Add("hermes");
-        if (_chatGptSeen && running.Any(pane => pane.AgentId == "opencode" && pane.SessionId is { } id
-            && _openCodeProviders.GetValueOrDefault(id) == ChatGptPlan.OpenCodeProvider)) chatGpt.Add("opencode");
+        if (_chatGptSeen && running.Any(pane => pane.Tool == "opencode" && pane.Agent is { } openCode && pane.SessionId is { } id
+            && _openCodeProviders.GetValueOrDefault(Sic.Core.Agents.LocalAgents.SessionKey(openCode, id)) == ChatGptPlan.OpenCodeProvider)) chatGpt.Add("opencode");
         if (chatGpt.Count > 0) plans.Add((ChatGptPlanId, chatGpt));
         if (Runs("agy")) plans.Add((GeminiPlan, ["agy"]));
+        if (Runs("grok") && LocalAgentOf("grok") is { IsOn: true } && _limitReadings.GetValueOrDefault(GrokPlan)?.Long?.ResetsAt > DateTimeOffset.UtcNow) plans.Add((GrokPlan, ["grok"]));
+        // Claude Code's and Antigravity's come from their status lines there; another plan shows once there is a reading of it (MainWindow.HostUsage.cs).
+        foreach (var there in AllPanes.Where(pane => pane.IsRunning && pane.Descriptor.Host is not null).GroupBy(pane => pane.Descriptor.Host!).OrderBy(group => group.Key.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            var saved = there.Select(pane => pane.Descriptor).ToList();
+            foreach (var (plan, tool) in new[] { (ClaudePlan, "claude"), (GeminiPlan, "agy") })
+                if (saved.Any(pane => ToolOfAgent(pane.AgentId) == tool)) plans.Add((PlanOn(there.Key, plan), [tool]));
+            plans.AddRange(HostGroupsOf(saved));
+        }
         return plans;
+    }
+
+    /// <summary>
+    /// A distribution's status line spoke, over its bridge: its plan's windows, and its session's context window for the pane it runs in. One
+    /// from the pane's own agent that names another session has moved on there, as <see cref="ContextWrittenAsync"/> has it on this PC.
+    /// </summary>
+    private void TakeHostReading(HostTarget host, HostReading reading)
+    {
+        if (!_preferences.ShowUsageLimits) return;
+        if (reading.Limits is { } limits)
+        {
+            var id = PlanOn(host, reading.Tool == "claude" ? ClaudePlan : GeminiPlan);
+            var before = _limitReadings.GetValueOrDefault(id);
+            _limitReadings[id] = UsageLimits.Latest(before, limits)!;
+            if (!SameBar(before, _limitReadings[id])) RenderLimits();
+        }
+        // A session may be named before there is any number of it, as after /clear.
+        if ((reading.Context?.SessionId ?? reading.Session) is not { } session || AllPanes.FirstOrDefault(item => item.Descriptor.Id == reading.Pane) is not { IsRunning: true } pane
+            || pane.Descriptor.Host != host || ToolOfAgent(pane.Descriptor.AgentId) != reading.Tool) return;
+        if (reading.IsPaneAgent && !string.Equals(pane.Descriptor.SessionId, session, StringComparison.OrdinalIgnoreCase))
+        {
+            if (pane.Descriptor.SessionId is not null) FollowSession(pane, session);
+            else if (_preferences.Agents.FirstOrDefault(agent => agent.Id == pane.Descriptor.AgentId) is { } agent) LinkCreated(pane, agent, session);
+            _ = RefreshHistoryAfterCurrentAsync();
+            // The number of the session it left goes.
+            if (reading.Context is null) _ = RefreshContextAsync(session);
+        }
+        if (reading.Context is { } context && string.Equals(pane.Descriptor.SessionId, session, StringComparison.OrdinalIgnoreCase)) pane.ShowContext(context);
+    }
+
+    /// <summary>The readings kept of the distributions whose agents run now, for a group to show before its status line speaks again.</summary>
+    private async Task ReadHostLimitsAsync()
+    {
+        var hosts = AllPanes.Where(pane => pane.IsRunning).Select(pane => pane.Descriptor.Host).OfType<HostTarget>().Distinct().ToArray();
+        if (hosts.Length == 0 || !_preferences.ShowUsageLimits) return;
+        var own = KeptHostPlans();
+        var kept = await Task.Run(() => hosts.SelectMany(host => HostPlanFiles.Select(plan => (Id: PlanOn(host, plan.Plan), Reading: _bridges.Readings.ReadLimits(host, plan.FileName))))
+            .Concat(own.Select(item => (item.Id, Reading: item.Read()))).Where(item => item.Reading is not null).ToList());
+        // One answered for since has the last word, which may be that nothing kept counts.
+        kept.RemoveAll(item => _hostPlansAnswered.Contains(item.Id));
+        if (_closing || kept.Count == 0) return;
+        foreach (var (id, reading) in kept) _limitReadings[id] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(id), reading)!;
+        RenderLimits();
     }
 
     /// <summary>The running panes of the agents that can draw on a plan, with their sessions: what decides whether the groups need another look.</summary>
     private string LimitPanesKey() => !_preferences.ShowUsageLimits ? "" : string.Join(",", AllPanes
-        .Where(pane => pane.IsRunning && LimitAgents.Contains(pane.Descriptor.AgentId))
-        .Select(pane => pane.Descriptor.AgentId + ":" + pane.Descriptor.SessionId).Order(StringComparer.Ordinal));
+        .Where(pane => pane.IsRunning && LimitAgents.Contains(ToolOfAgent(pane.Descriptor.AgentId)))
+        .Select(pane => pane.Descriptor.AgentId + ":" + pane.Descriptor.SessionId + "@" + pane.Descriptor.HistoryDirectory).Order(StringComparer.Ordinal));
 
     /// <summary>The groups' panel, at the bar's right end.</summary>
     private StackPanel BuildLimitsPanel() => _limitsPanel = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, VerticalAlignment = VerticalAlignment.Center };
@@ -111,8 +156,10 @@ internal sealed partial class MainWindow
         var key = LimitPanesKey();
         if (key == _limitPanesShown) return;
         _limitPanesShown = key;
+        ForgetHostAccounts();
         RenderLimits();
-        // The context meters follow the same changes, at once rather than after the sweep (which may be waiting on Hermes): a
+        _ = ReadHostLimitsAsync();
+        // The context meters follow the same changes, at once rather than after the sweep: a
         // pane that started reads its session's reading, one that exited loses its meter, and the setting turned off takes them all away.
         _ = RefreshContextAsync();
         if (key.Length == 0)
@@ -148,8 +195,8 @@ internal sealed partial class MainWindow
         _ = RefreshLimitsAsync();
     }
 
-    /// <summary>Whether a pane runs that draws on the ChatGPT plan, or may: Codex, Hermes (on that plan or not, which the sweep reads), OpenCode.</summary>
-    private bool ChatGptWanted() => AllPanes.Any(pane => pane.IsRunning && pane.Descriptor.AgentId is "codex" or "hermes" or "opencode");
+    /// <summary>Whether a pane runs that draws on the ChatGPT plan, or may: Codex, or OpenCode (on that plan or not, which the sweep reads).</summary>
+    private bool ChatGptWanted() => AllPanes.Any(pane => pane.IsRunning && LocalToolOf(pane.Descriptor) is "codex" or "opencode");
 
     /// <summary>
     /// The watchers that bring a reading as it is written: Claude's status line writes the plan's reading and the session's
@@ -209,9 +256,41 @@ internal sealed partial class MainWindow
         var kept = _limitReadings.GetValueOrDefault(plan);
         var latest = UsageLimits.Latest(kept, reading)!;
         _limitReadings[plan] = latest;
-        // The first reading also lets a Hermes pane on Claude join the group.
         if (kept is null || !SameBar(kept, latest)) RenderLimits();
         if (plan == GeminiPlan) _ = ReadAgyGroupsWhenWantedAsync(latest);
+    }
+
+    private DateTimeOffset _grokUsageAsked = DateTimeOffset.MinValue;
+    private int _grokUsageFailures;
+
+    /// <summary>Show the kept window while Grok answers. A failed request leaves that reading intact.</summary>
+    private async Task RefreshGrokUsageAsync(Sic.Core.Agents.AgentDefinition grok, DateTimeOffset now)
+    {
+        var interval = _grokUsageFailures >= 3 ? TimeSpan.FromMinutes(30) : UsageCommandInterval;
+        if (now - _grokUsageAsked < interval) return;
+        _grokUsageAsked = now;
+        try
+        {
+            var data = _options.DataDirectory;
+            if (!_limitReadings.ContainsKey(GrokPlan) && await Task.Run(() => GrokUsage.Read(data, now)) is { } kept)
+            {
+                _limitReadings[GrokPlan] = kept;
+                if (!_closing) RenderLimits();
+            }
+            if (_closing || !_preferences.ShowUsageLimits || !AgentOn(grok.Id) || !AllPanes.Any(pane => pane.IsRunning && LocalToolOf(pane.Descriptor) == "grok")) return;
+            var executable = Path.IsPathFullyQualified(grok.Executable) ? grok.Executable : _detection.GetValueOrDefault(grok.Id)?.Path ?? grok.Executable;
+            var reading = await Task.Run(() => GrokUsage.RunAsync(grok, executable, Diagnostics.Log));
+            if (reading is null) { _grokUsageFailures++; return; }
+            _grokUsageFailures = 0;
+            if (_closing) return;
+            _limitReadings[GrokPlan] = reading;
+            RenderLimits();
+            await Task.Run(() => GrokUsage.Write(data, reading));
+        }
+        catch (Exception exception)
+        {
+            Diagnostics.Log("usage limits: Grok refresh failed: " + exception.GetType().Name + ": " + exception.Message);
+        }
     }
 
     private const string AgyGroupsLog = "usage limits: Antigravity's quota groups";
@@ -229,9 +308,9 @@ internal sealed partial class MainWindow
     private async Task ReadAgyGroupsWhenWantedAsync(LimitReading? reading)
     {
         if (_closing || _agyGroupsAsking || !_preferences.ShowUsageLimits || DateTimeOffset.UtcNow - _agyGroupsAsked < AgyGroupsRetry) return;
-        if (_preferences.Agents.FirstOrDefault(agent => agent.Id == "agy") is not { } agy
+        if (LocalAgentOf("agy") is not { } agy
             || !string.Equals(Path.TrimEndingDirectorySeparator(agy.HistoryDirectory), Path.TrimEndingDirectorySeparator(AgyStatusLine.Home()), StringComparison.OrdinalIgnoreCase)
-            || _detection.GetValueOrDefault("agy")?.Path is not { } executable || !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
+            || _detection.GetValueOrDefault(agy.Id)?.Path is not { } executable || !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return;
         var data = _options.DataDirectory;
         _agyGroupsAsking = true;
         try
@@ -291,7 +370,8 @@ internal sealed partial class MainWindow
     /// otherwise left out, since it alone changes nothing on the bar.
     /// </summary>
     private bool SameBar(LimitReading? a, LimitReading? b) =>
-        a?.Short == b?.Short && a?.Long == b?.Long && UsageLimits.SamePools(a?.Pools, b?.Pools) && (a?.ReadAt < _limitsSince) == (b?.ReadAt < _limitsSince);
+        a?.Short == b?.Short && a?.Long == b?.Long && a?.PayAsYouGo?.Note == b?.PayAsYouGo?.Note
+        && UsageLimits.SamePools(a?.Pools, b?.Pools) && (a?.ReadAt < _limitsSince) == (b?.ReadAt < _limitsSince);
 
     private FileSystemWatcher? _codexWatcher;
     private string? _codexWatchedFolder;
@@ -310,10 +390,11 @@ internal sealed partial class MainWindow
     private void WatchCodexRollouts()
     {
         if (_closing) return;
-        var folder = ChatGptWanted() && _preferences.Agents.FirstOrDefault(agent => agent.Id == "codex") is { } codex ? UsageLimits.CodexDayFolder(codex.HistoryDirectory, DateTime.Now) : null;
+        // None in a distribution that Codex's home was set to by its network path: a look there would start it.
+        var folder = ChatGptWanted() && LocalAgentOf("codex") is { } codex ? UsageLimits.CodexFolderToWatch(codex.HistoryDirectory, DateTime.Now) : null;
         if (_codexWatcher is not null && string.Equals(folder, _codexWatchedFolder, StringComparison.OrdinalIgnoreCase)) return;
         _codexWatcher?.Dispose(); _codexWatcher = null; _codexWatchedFolder = null;
-        if (folder is null || !Directory.Exists(folder)) return;
+        if (folder is null) return;
         try
         {
             _codexWatcher = new FileSystemWatcher(folder, "rollout-*.jsonl") { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName };
@@ -350,26 +431,25 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task RefreshCodexAsync()
     {
-        if (_closing || _codexReading || !_preferences.ShowUsageLimits || !ChatGptWanted() || _preferences.Agents.FirstOrDefault(agent => agent.Id == "codex") is not { } codexAgent) return;
+        if (_closing || _codexReading || !_preferences.ShowUsageLimits || !ChatGptWanted() || LocalAgentOf("codex") is not { } codexAgent) return;
         _codexReading = true;
         try
         {
-            var sessions = CodexSessionKeys();
+            var sessions = CodexSessionKeys(codexAgent);
             var data = _options.DataDirectory;
-            var reading = await Task.Run(() =>
+            var (started, known) = (_chatGptAccount.Generation, _chatGptAccount.Current);
+            var (reading, account) = await Task.Run(() =>
             {
+                // The account as the auth file says now, at the time it is read; kept only once published.
+                var login = CodexAccount.Observe(known, data, codexAgent.HistoryDirectory, DateTimeOffset.UtcNow);
                 var codex = CodexPlanReading(codexAgent, sessions);
-                // A newer reading than the kept one is kept, so the plan counts as seen across restarts.
-                if (codex is not null && !(ChatGptPlan.Read(data) is { } stored && stored.ReadAt >= codex.ReadAt)) ChatGptPlan.Write(data, codex);
-                return codex;
+                // A reading taken before Codex was logged in to another account is that account's.
+                return (login is null ? codex : login.Owned(codex), login);
             });
-            if (!_closing && reading is not null)
+            if (!_closing)
             {
-                var kept = _limitReadings.GetValueOrDefault(ChatGptPlanId);
-                var latest = UsageLimits.Latest(kept, reading)!;
-                _limitReadings[ChatGptPlanId] = latest;
-                _chatGptSeen = true;
-                if (!SameBar(kept, latest)) RenderLimits();
+                if (reading is not null) _chatGptSeen = true;
+                if (PublishChatGpt(started, account, reading)) RenderLimits();
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException)
@@ -378,21 +458,144 @@ internal sealed partial class MainWindow
         }
         finally { _codexReading = false; }
         // The Codex panes' model and context come from the same logs; a write with no plan reading still moves them.
-        if (!_closing) await RefreshContextAsync(agentId: "codex");
+        if (!_closing) await RefreshContextAsync(tool: "codex");
     }
 
-    /// <summary>The running Codex panes' sessions, as the catalog keys them.</summary>
-    private string[] CodexSessionKeys() => AllPanes.Where(pane => pane.IsRunning && pane.Descriptor is { AgentId: "codex", SessionId: not null })
-        .Select(pane => "codex:" + pane.Descriptor.SessionId).Distinct(StringComparer.Ordinal).ToArray();
+    /// <summary>
+    /// The sessions of the running Codex panes that share <paramref name="codexAgent"/>'s home, as the catalog keys them: a pane of an agent
+    /// with a home of its own may be logged in to another account, whose logs say nothing of this one's plan.
+    /// </summary>
+    private string[] CodexSessionKeys(Sic.Core.Agents.AgentDefinition codexAgent) => AllPanes.Where(pane => pane.IsRunning && pane.Descriptor is { SessionId: not null, Host: null }
+            && AgentInPane(pane.Descriptor) is { } runs && Sic.Core.Agents.LocalAgents.ShareHome(codexAgent, runs))
+        .Select(pane => TabLabels.Key(pane.Descriptor.AgentId, pane.Descriptor.SessionId!)).Distinct(StringComparer.Ordinal).ToArray();
 
-    /// <summary>The latest plan windows in the running Codex panes' logs and the newest logs of the last two days, or null. Off the UI thread.</summary>
-    private LimitReading? CodexPlanReading(Sic.Core.Agents.AgentDefinition codexAgent, IEnumerable<string> sessionKeys)
+    /// <summary>
+    /// The latest plan windows in the running Codex panes' logs and the newest logs of the last two days, or null: dated records
+    /// alone (<see cref="UsageLimits.FromCodexRollouts"/>), so an undated one never passes for fresh. Off the UI thread.
+    /// </summary>
+    private LimitReading? CodexPlanReading(Sic.Core.Agents.AgentDefinition codexAgent, IEnumerable<string> sessionKeys) =>
+        // A session the catalog has from another home (one copied from this) has its log there, which may be another account's.
+        UsageLimits.FromCodexRollouts(sessionKeys.Select(key => _catalog.GetHeader(key)).OfType<Sic.Core.Sessions.Conversation>()
+            .Where(found => Sic.Core.Agents.LocalAgents.ShareHome(codexAgent, codexAgent with { HistoryDirectory = found.HistoryDirectory })).Select(found => found.SourcePath)
+            .Concat(UsageLimits.RecentCodexRollouts(codexAgent.HistoryDirectory, DateTime.Now)).Distinct(StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Sets aside the kept ChatGPT reading when it was taken before Codex's present login (<see cref="CodexAccount"/>): another
+    /// account's windows say nothing of the plan in use, so the bar shows none and ls notes no quota until the plan is read again.
+    /// True when it did.
+    /// </summary>
+    private bool DropChatGptBefore(PlanAccount? account)
     {
-        LimitReading? codex = null;
-        var logs = sessionKeys.Select(key => _catalog.GetHeader(key)?.SourcePath).OfType<string>()
-            .Concat(UsageLimits.RecentCodexRollouts(codexAgent.HistoryDirectory, DateTime.Now)).Distinct(StringComparer.OrdinalIgnoreCase);
-        foreach (var log in logs) codex = UsageLimits.Latest(codex, UsageLimits.FromCodexRollout(log));
-        return codex;
+        if (account is null || _limitReadings.GetValueOrDefault(ChatGptPlanId) is not { } kept || account.Owned(kept) is not null) return false;
+        _limitReadings.Remove(ChatGptPlanId);
+        Diagnostics.Log("usage limits: Codex is logged in to another account; the ChatGPT reading taken before is set aside");
+        return true;
+    }
+
+    /// <summary>The ChatGPT account the refreshes publish under (<see cref="PlanAccountGate"/>).</summary>
+    private readonly PlanAccountGate _chatGptAccount = new();
+
+    /// <summary>The account the held ChatGPT reading was kept under (<see cref="HeldAccountReading"/>).</summary>
+    private readonly HeldAccountReading _chatGptHeld = new();
+
+    /// <summary>
+    /// Publishes one refresh's ChatGPT reading, observed under <paramref name="account"/> by a refresh that began at generation
+    /// <paramref name="started"/>. Refused, with nothing kept or written, when another refresh has since published another account,
+    /// so a slow refresh never brings back the earlier account's reading. Otherwise a reading of an earlier account is set aside,
+    /// the reading is kept when newer, and the account and the reading are written to the data folder, in that order alone
+    /// (<see cref="PersistChatGptAsync"/>). True when the bar changed.
+    /// </summary>
+    private bool PublishChatGpt(int started, PlanAccount? account, LimitReading? reading)
+    {
+        if (!_chatGptAccount.TryPublish(started, account))
+        {
+            Diagnostics.Log("usage limits: a ChatGPT reading begun before Codex's account changed is not kept");
+            return false;
+        }
+        var before = _limitReadings.GetValueOrDefault(ChatGptPlanId);
+        var current = _chatGptAccount.Current;
+        DropChatGptBefore(current);
+        // Another account's held reading goes whatever its date, so a clock ahead never lets it back on a later refresh.
+        if (_limitReadings.ContainsKey(ChatGptPlanId) && !_chatGptHeld.Stands(current))
+        {
+            _limitReadings.Remove(ChatGptPlanId);
+            Diagnostics.Log("usage limits: the ChatGPT reading held was another account's; set aside");
+        }
+        // Counted and named as the account's, so the file kept and the reading held say whose they are.
+        if (current is not null) reading = current.Own(reading);
+        if (reading is not null)
+        {
+            _limitReadings[ChatGptPlanId] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(ChatGptPlanId), reading)!;
+            _chatGptHeld.Kept(current);
+        }
+        if (current is not null || reading is not null) _ = PersistChatGptAsync(current, reading);
+        return !SameBar(before, _limitReadings.GetValueOrDefault(ChatGptPlanId));
+    }
+
+    private ChatGptStore? _chatGptStore;
+
+    /// <summary>
+    /// Keeps the published account and ChatGPT reading in the data folder through the one writer (<see cref="ChatGptStore"/>), so
+    /// the plan counts as seen across restarts and <c>sic limits</c> shows it; steps that finish out of order still leave the newest.
+    /// </summary>
+    private async Task PersistChatGptAsync(PlanAccount? account, LimitReading? reading)
+    {
+        _chatGptStore ??= new ChatGptStore(_options.DataDirectory);
+        try
+        {
+            if (!await _chatGptStore.KeepAsync(account, reading)) Diagnostics.Log("usage limits: the ChatGPT reading or its account could not be kept");
+        }
+        catch (Exception exception) { Diagnostics.Log("usage limits: the ChatGPT reading could not be kept: " + exception.GetType().Name + ": " + exception.Message); }
+    }
+
+    /// <summary>When each plan was last read again for <see cref="FreshenSpentPlanAsync"/>.</summary>
+    private readonly Dictionary<string, DateTimeOffset> _spentPlanRead = new(StringComparer.Ordinal);
+    /// <summary>How long a plan read again for ls or spawn is not read again: one ls lists every profile of the plan.</summary>
+    private static readonly TimeSpan SpentPlanReread = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// The plan of <paramref name="tool"/>, whose kept reading shows a pool spent, read again in the background after ls or spawn
+    /// gave its note from what was known, since the timer reads a plan only while a pane that draws on it runs: off the window's
+    /// thread, the plan's reading in the data folder, and for the ChatGPT plan the newest Codex logs, replace the kept one when
+    /// newer (a fresher reading below the limit clears the note for the next ls), and a ChatGPT reading from before Codex's
+    /// present login is set aside (<see cref="DropChatGptBefore"/>). Once per <see cref="SpentPlanReread"/> per plan. Never throws:
+    /// a read that fails leaves the kept reading, and the note, as they were.
+    /// </summary>
+    internal async Task FreshenSpentPlanAsync(string tool)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_closing || Sic.Core.Teams.QuotaSignals.HintPlan(tool) is not { } plan || now - _spentPlanRead.GetValueOrDefault(plan, DateTimeOffset.MinValue) < SpentPlanReread) return;
+        _spentPlanRead[plan] = now;
+        try
+        {
+            var data = _options.DataDirectory;
+            var codexAgent = plan == ChatGptPlanId ? LocalAgentOf("codex") : null;
+            var sessions = codexAgent is not null ? CodexSessionKeys(codexAgent) : [];
+            var (started, known) = (_chatGptAccount.Generation, _chatGptAccount.Current);
+            var (fresher, account) = await Task.Run(() =>
+            {
+                if (plan != ChatGptPlanId) return (plan == GeminiPlan ? AgyStatusLine.Read(data) : ClaudeStatusLine.Read(data), (PlanAccount?)null);
+                var login = codexAgent is null ? null : CodexAccount.Observe(known, data, codexAgent.HistoryDirectory, DateTimeOffset.UtcNow);
+                // Each reading counted from Codex's present login before the newer is taken, as the timer does: a foreign reading on
+                // disk dated later never hides a valid one of the present account.
+                LimitReading? Counted(LimitReading? reading) => login is null ? reading : login.Owned(reading);
+                var reading = UsageLimits.Latest(Counted(ChatGptPlan.Read(data)), codexAgent is null ? null : Counted(CodexPlanReading(codexAgent, sessions)));
+                return (reading, login);
+            });
+            if (_closing) return;
+            if (plan == ChatGptPlanId)
+            {
+                if (PublishChatGpt(started, account, fresher)) RenderLimits();
+                return;
+            }
+            var before = _limitReadings.GetValueOrDefault(plan);
+            if (fresher is not null) _limitReadings[plan] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(plan), fresher)!;
+            if (!SameBar(before, _limitReadings.GetValueOrDefault(plan))) RenderLimits();
+        }
+        catch (Exception exception)
+        {
+            Diagnostics.Log("usage limits: a reading could not be read again for a quota note: " + exception.GetType().Name + ": " + exception.Message);
+        }
     }
 
     private FileSystemWatcher? _contextWatcher;
@@ -420,7 +623,7 @@ internal sealed partial class MainWindow
             _contextWatcher.Changed += Changed; _contextWatcher.Created += Changed; _contextWatcher.Renamed += (sender, args) => Changed(sender, args);
             _contextWatcher.EnableRaisingEvents = true;
             // Once per run, though the watcher is made again each time a pane that draws on a plan starts after none ran.
-            if (!_contextPruned) { _contextPruned = true; _ = Task.Run(() => ClaudeStatusLine.PruneContext(_options.DataDirectory, ContextReadingsKept, DateTimeOffset.UtcNow)); }
+            if (!_contextPruned) { _contextPruned = true; _ = Task.Run(() => { ClaudeStatusLine.PruneContext(_options.DataDirectory, ContextReadingsKept, DateTimeOffset.UtcNow); _bridges.Readings.Prune(ContextReadingsKept); }); }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -440,19 +643,40 @@ internal sealed partial class MainWindow
         var data = _options.DataDirectory;
         var reading = await Task.Run(() => ClaudeStatusLine.ReadContext(data, session));
         if (_closing) return;
-        if (_preferences.ShowUsageLimits && reading is { Pane: { } paneId, AgentProcess: { } process }
-            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.AgentId is "claude" or "agy" && pane.IsRunning) is { } pane)
+        // This PC's panes alone: a distribution's are told of by its own status line (TakeHostReading), and its processes are not this PC's.
+        // A lead started with the status line learns its process whether or not the meter shows now (joining its sub-agents again needs it).
+        if ((_preferences.ShowUsageLimits || (reading?.Pane is { } leadPane && _paneTeams.GetValueOrDefault(leadPane) is { LeadId: null, StatusLineAtLaunch: true }))
+            && reading is { Pane: { } paneId, AgentProcess: { } process }
+            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.Host is null && ToolOfAgent(pane.Descriptor.AgentId) is "claude" or "agy" && pane.IsRunning) is { } pane)
         {
-            if (string.Equals(pane.Descriptor.SessionId, reading.SessionId, StringComparison.OrdinalIgnoreCase)) pane.AgentProcess ??= process;
+            if (string.Equals(pane.Descriptor.SessionId, reading.SessionId, StringComparison.OrdinalIgnoreCase))
+            {
+                // A lead takes only a reading of this launch, newer than the last, and looks for a wake at once (its evidence came).
+                if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null } lead) { LearnLeadProcess(pane, lead, reading); QueueWakeScan(paneId); if (UnjoinedPanes(paneId).Count > 0) QueueJoins(); }
+                else pane.AgentProcess ??= process;
+            }
             // A new Antigravity pane learns its conversation here, from agy's first report of one (BindCreatedAgyAsync is the fallback).
-            else if (pane.Descriptor is { AgentId: "agy", SessionId: null } && _preferences.Agents.FirstOrDefault(agent => agent.Id == "agy") is { } agy)
+            else if (pane.Descriptor.SessionId is null && _preferences.Agents.FirstOrDefault(agent => agent.Id == pane.Descriptor.AgentId) is { ToolId: "agy" } agy)
             {
                 pane.AgentProcess = process;
                 LinkCreated(pane, agy, reading.SessionId);
                 _ = RefreshHistoryAsync();
             }
-            else if (PaneOrigin.Moves(pane.Descriptor.SessionId, pane.AgentProcess, reading))
+            else if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" })
             {
+                // Which process is the lead's is told by its own session's reading alone, which may be there before it is looked at here.
+                var own = pane.AgentProcess is null && pane.Descriptor.SessionId is { } bound ? await Task.Run(() => ClaudeStatusLine.ReadContext(data, bound)) : null;
+                if (_closing) return;
+                if (pane.IsRunning && _paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" } lead)
+                {
+                    (pane.AgentProcess, lead.ProcessReadAt, var moves) = PaneOrigin.LeadMoves(paneId, pane.Descriptor.SessionId, pane.AgentProcess, reading, own, lead.LaunchedAt, lead.ProcessReadAt);
+                    if (moves) FollowSession(pane, reading.SessionId);
+                }
+            }
+            else if (_paneTeams.GetValueOrDefault(paneId) is var team
+                && PaneOrigin.Moves(pane.Descriptor.SessionId, pane.AgentProcess, reading, team?.LaunchedAt ?? pane.CurrentStart?.At, team?.ProcessReadAt))
+            {
+                if (team is not null) team.ProcessReadAt = reading.ReadAt;
                 pane.AgentProcess = process;
                 FollowSession(pane, reading.SessionId);
             }
@@ -476,11 +700,17 @@ internal sealed partial class MainWindow
             ?? was.CustomTitle ?? (host.Panes.Count == 1 ? host.Saved.CustomTitle : null);
         if (name is not null) _preferences.ConversationNames.TryAdd(key, name);
         if (host.Saved.Color is { } color) _preferences.ConversationColors.TryAdd(key, color);
-        if (Path.IsPathFullyQualified(was.WorkingDirectory)) _preferences.ConversationFolders.TryAdd(key, was.WorkingDirectory);
-        pane.UpdateIdentity(was with { SessionId = sessionId, Title = header?.Title ?? NewTitle(was.AgentId, was.WorkingDirectory), CreationName = null, Unsaved = header is null });
+        if (was.FullFolderKey is { } folder) _preferences.ConversationFolders.TryAdd(key, folder);
+        if (_paneTeams.GetValueOrDefault(was.Id) is { } team)
+        {
+            team.Conversation = team.Conversation.Observe(sessionId);
+            // A sub-agent's process went on from the conversation known to be its own. From a guess, this is one still.
+            if (team.KnownSession is not null) team.KnownSession = sessionId;
+        }
+        pane.UpdateIdentity(was with { SessionId = sessionId, Title = header?.Title ?? NewTitle(was.AgentId, was.WorkingDirectory), Unsaved = header is null });
         host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList() };
         host.Item.Tag = host.Saved;
-        Diagnostics.Log("context window: pane " + was.Id + " followed its " + Theme.AgentName(was.AgentId) + " process from " + (was.SessionId ?? "no session") + " to " + sessionId);
+        Diagnostics.Log("context window: pane " + was.Id + " followed its " + AgentName(was.AgentId) + " process from " + (was.SessionId ?? "no session") + " to " + sessionId);
         RefreshTabStatus(host);
         PaintTab(host);
         SavePreferences();
@@ -489,22 +719,28 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Reads the model and context window of <paramref name="sessionId"/>'s pane, of <paramref name="agentId"/>'s panes, or of
+    /// Reads the model and context window of <paramref name="sessionId"/>'s pane, of the panes that run <paramref name="tool"/>, or of
     /// every agent pane, off the UI thread and shows it in the pane's header: while the pane runs and the setting is on, else
     /// the meter goes. Each agent's reading comes from what it writes (docs/decisions/context-window.md): Claude Code's from
-    /// the status line's kept file, Codex's from its rollout, OpenCode's and Hermes's from their databases.
+    /// the status line's kept file, Codex's from its rollout, OpenCode's from its database.
     /// </summary>
-    internal async Task RefreshContextAsync(string? sessionId = null, string? agentId = null)
+    internal async Task RefreshContextAsync(string? sessionId = null, string? tool = null)
     {
         if (_closing) return;
-        foreach (var pane in AllPanes.Where(pane => LimitAgents.Contains(pane.Descriptor.AgentId) && (agentId is null || pane.Descriptor.AgentId == agentId)
+        foreach (var pane in AllPanes.Where(pane => ToolOfAgent(pane.Descriptor.AgentId) is var runs && LimitAgents.Contains(runs) && (tool is null || runs == tool)
             && (sessionId is null || string.Equals(pane.Descriptor.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))).ToArray())
         {
             if (!_preferences.ShowUsageLimits || !pane.IsRunning || pane.Descriptor.SessionId is not { } id) { pane.ShowContext(null); continue; }
             var paneAgent = pane.Descriptor.AgentId;
-            var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == paneAgent);
+            // As the pane runs it, its own home included. None on another host, whose status line's last word is kept here by itself, or
+            // whose helper is asked; its paths name nothing here.
+            var definition = AgentInPane(pane.Descriptor);
             var data = _options.DataDirectory;
-            var reading = await Task.Run(() => ReadContext(paneAgent, id, definition, data));
+            var paneTool = ToolOfAgent(paneAgent);
+            var paneHost = pane.Descriptor.Host;
+            // Read in the distribution, whose answer keeps no other pane waiting.
+            if (paneHost is not null && HostUsage.ReadsContext(paneTool)) { _ = RefreshHostContextAsync(pane); continue; }
+            var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id));
             if (_closing) return;
             // The pane may have exited, or its session changed, while the reading was made.
             if (pane.IsRunning && string.Equals(pane.Descriptor.SessionId, id, StringComparison.OrdinalIgnoreCase)) pane.ShowContext(reading);
@@ -512,12 +748,12 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>One session's reading from its agent's own files; null when the agent has written nothing for it yet.</summary>
-    private ContextReading? ReadContext(string agentId, string sessionId, Sic.Core.Agents.AgentDefinition? definition, string data)
+    private ContextReading? ReadContext(string agentId, string tool, string sessionId, Sic.Core.Agents.AgentDefinition? definition, string data)
     {
         var now = DateTimeOffset.UtcNow;
         try
         {
-            switch (agentId)
+            switch (tool)
             {
                 case "claude": return ClaudeStatusLine.ReadContext(data, sessionId);
                 // The status line's reading, which has the share; else the transcript's model and tokens.
@@ -525,9 +761,8 @@ internal sealed partial class MainWindow
                     ?? (definition is null ? null : AgyContext.Read(sessionId, Sic.Core.Sessions.AgyHistoryReader.TranscriptPath(definition, sessionId), now));
                 case "codex":
                     // The rollout the catalog recorded for the session; a new session's is known once its first message has bound it.
-                    return _catalog.GetHeader(Sic.Core.Appearance.TabLabels.Key(agentId, sessionId))?.SourcePath is { } rollout && File.Exists(rollout) ? CodexContext.Read(sessionId, rollout, now) : null;
+                    return _catalog.GetHeader(Sic.Core.Appearance.TabLabels.Key(agentId, sessionId))?.SourcePath is { } rollout ? CodexContext.Read(sessionId, rollout, now) : null;
                 case "opencode": return definition is null ? null : OpenCodeContext.Read(definition, sessionId, now);
-                case "hermes": return definition is null ? null : HermesContext.Read(definition, sessionId, now);
                 default: return null;
             }
         }
@@ -540,80 +775,61 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Reads off the UI thread what decides the groups and their numbers, keeps each plan's latest reading, and redraws: the
-    /// Hermes panes' sessions' providers (their rows, else the config); Claude's kept reading while a Claude Code pane runs or a
-    /// Hermes pane is on Claude, and Hermes's own figures for the Claude plan when no reading of the status line's is younger
-    /// than <see cref="HermesUsageInterval"/>; and while a pane that draws on the ChatGPT plan runs (Codex, Hermes, OpenCode),
+    /// Claude plan's kept reading while a Claude Code pane runs; and while a pane that draws on the ChatGPT plan runs (Codex, OpenCode),
     /// OpenCode's sessions' providers, the plan's kept reading, the running Codex panes' logs and the newest logs of the last
-    /// two days, and Hermes's own figures, asked for at most every <see cref="HermesUsageInterval"/> while a Hermes pane on
-    /// the plan runs. A newer reading of either plan from Hermes is kept in the data folder. A pane of one plan alone reads
+    /// two days. A pane of one plan alone reads
     /// nothing of the other's: a Claude Code session used to read the Codex logs every 20 seconds for a group not shown.
     /// With <paramref name="context"/>, the panes' models and context windows are read again afterwards, as the timer has them.
     /// </summary>
     internal async Task RefreshLimitsAsync(bool context = true)
     {
+        RefreshHostPlans();
         if (_limitsReading || _closing) return;
         _limitsReading = true;
         // The day's rollout folder may have appeared, or the day changed, since the watcher was pointed.
         if (_limitsWatcher is not null) WatchCodexRollouts();
         try
         {
-            var panes = AllPanes.Where(pane => pane.IsRunning).Select(pane => pane.Descriptor).ToList();
-            if (_preferences.ShowUsageLimits && panes.Any(pane => LimitAgents.Contains(pane.AgentId)))
+            var panes = AllPanes.Where(pane => pane.IsRunning).Select(pane => (Tool: LocalToolOf(pane.Descriptor), Agent: AgentInPane(pane.Descriptor), pane.Descriptor.SessionId)).ToList();
+            if (_preferences.ShowUsageLimits && panes.Any(pane => LimitAgents.Contains(pane.Tool)))
             {
                 var data = _options.DataDirectory;
-                var agents = _preferences.Agents.ToDictionary(agent => agent.Id, StringComparer.Ordinal);
-                var hermesExecutable = _detection.GetValueOrDefault("hermes")?.Path ?? agents.GetValueOrDefault("hermes")?.Executable;
-                var openCodeSessions = panes.Where(pane => pane.AgentId == "opencode" && pane.SessionId is not null).Select(pane => pane.SessionId!).Distinct().ToList();
-                var codexSessions = CodexSessionKeys();
-                var hermesPanes = panes.Where(pane => pane.AgentId == "hermes").Select(pane => pane.SessionId).ToList();
-                var hermesSessions = hermesPanes.OfType<string>().Distinct().ToList();
-                bool Runs(string agent) => panes.Any(pane => pane.AgentId == agent);
-                var hermesRuns = hermesPanes.Count > 0;
-                var chatGptWanted = Runs("codex") || hermesRuns || Runs("opencode");
+                // This PC's agent for each tool, by the tool: what a plan, one for the PC, is read through (LocalAgentOf: one that runs). A pane's
+                // own session is read through the agent as the pane runs it (AgentInPane), whose home it is in.
+                var agents = LimitAgents.Select(tool => (tool, Agent: LocalAgentOf(tool))).Where(item => item.Agent is not null).ToDictionary(item => item.tool, item => item.Agent!, StringComparer.Ordinal);
+                static string SessionKey(Sic.Core.Agents.AgentDefinition agent, string sessionId) => Sic.Core.Agents.LocalAgents.SessionKey(agent, sessionId);
+                var openCodeSessions = panes.Where(pane => pane is { Tool: "opencode", Agent: not null, SessionId: not null }).Select(pane => (Agent: pane.Agent!, SessionId: pane.SessionId!))
+                    .DistinctBy(pane => SessionKey(pane.Agent, pane.SessionId)).ToList();
+                var codexSessions = agents.GetValueOrDefault("codex") is { } codexDefined ? CodexSessionKeys(codexDefined) : [];
+                bool Runs(string tool) => panes.Any(pane => pane.Tool == tool);
+                var chatGptWanted = Runs("codex") || Runs("opencode");
                 var now = DateTimeOffset.UtcNow;
-                bool AskHermes(string provider) => now - _hermesUsageAsked.GetValueOrDefault(provider, DateTimeOffset.MinValue) >= HermesUsageInterval;
-                var (askChatGpt, askClaude) = (AskHermes(HermesUsage.ChatGptProvider), AskHermes(HermesUsage.ClaudeProvider));
+                if (Runs("grok") && agents.GetValueOrDefault("grok") is { IsOn: true } grok) _ = RefreshGrokUsageAsync(grok, now);
                 var known = new Dictionary<string, string?>(_openCodeProviders, StringComparer.Ordinal);
-                var (claudeKept, seenBefore, configuredBefore) = (_limitReadings.GetValueOrDefault(ClaudePlan), _chatGptSeen, _hermesConfigured);
+                var seenBefore = _chatGptSeen;
+                var (started, knownAccount) = (_chatGptAccount.Generation, _chatGptAccount.Current);
                 var result = await Task.Run(() =>
                 {
-                    var hermesAgent = agents.GetValueOrDefault("hermes");
-                    // Each Hermes pane's provider: its session's row, else the config's; what the pane draws on.
-                    var configured = hermesRuns && hermesAgent is not null ? ChatGptPlan.HermesConfiguredProvider(hermesAgent.HistoryDirectory) : configuredBefore;
-                    var hermesProviders = new Dictionary<string, string?>(StringComparer.Ordinal);
-                    if (hermesRuns && hermesAgent is not null)
-                        foreach (var id in hermesSessions) hermesProviders[id] = Sic.Core.Limits.HermesContext.Provider(hermesAgent, id) ?? configured;
-                    var drawnOn = hermesPanes.Select(id => (id is null ? null : hermesProviders.GetValueOrDefault(id)) ?? configured).ToList();
-                    var (hermesOnClaude, hermesOnChatGpt) = (drawnOn.Contains(HermesUsage.ClaudeProvider), drawnOn.Contains(HermesUsage.ChatGptProvider));
-                    // The Claude plan: the status line's file, and Hermes's own figures when no reading is younger than the
-                    // interval, since a Claude Code pane's come with each reply and the plan is the same account's.
-                    var claude = Runs("claude") || hermesOnClaude ? ClaudeStatusLine.Read(data) : null;
+                    // The Claude plan: the status line's file.
+                    var claude = Runs("claude") ? ClaudeStatusLine.Read(data) : null;
                     var gemini = Runs("agy") ? AgyStatusLine.Read(data) : null;
-                    var askedClaude = false;
-                    if (hermesOnClaude && askClaude && hermesExecutable is not null && hermesAgent is not null
-                        && !((UsageLimits.Latest(claudeKept, claude)?.ReadAt ?? DateTimeOffset.MinValue) > now - HermesUsageInterval))
-                    {
-                        askedClaude = true;
-                        if (HermesUsage.Run(hermesAgent, hermesExecutable, HermesUsage.ClaudeProvider) is { } fromHermes && (claude is null || fromHermes.ReadAt > claude.ReadAt))
-                        {
-                            claude = fromHermes;
-                            ClaudeStatusLine.Write(data, fromHermes);
-                        }
-                    }
                     // No pane draws on the ChatGPT plan: nothing of it is read, and what was known of it stays.
-                    if (!chatGptWanted) return (claude, gemini, configured, hermesProviders, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, askedChatGpt: false, askedClaude);
+                    if (!chatGptWanted) return (claude, gemini, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, account: (PlanAccount?)null);
                     var providers = new Dictionary<string, string?>(StringComparer.Ordinal);
-                    if (agents.GetValueOrDefault("opencode") is { } openCode)
-                        foreach (var id in openCodeSessions)
-                            // A provider once known stays; one not yet written (before the session's first message) is looked for again.
-                            providers[id] = known.GetValueOrDefault(id) ?? Sic.Core.Sessions.OpenCodeHistoryReader.Provider(openCode, id);
-                    var kept = ChatGptPlan.Read(data);
-                    var codex = agents.GetValueOrDefault("codex") is { } codexAgent ? CodexPlanReading(codexAgent, codexSessions) : null;
-                    var askedChatGpt = hermesOnChatGpt && askChatGpt && hermesExecutable is not null && hermesAgent is not null;
-                    var fromHermesChatGpt = askedChatGpt ? HermesUsage.Run(hermesAgent!, hermesExecutable!, HermesUsage.ChatGptProvider) : null;
-                    var chatGpt = UsageLimits.Latest(UsageLimits.Latest(kept, codex), fromHermesChatGpt);
-                    if (chatGpt is not null && chatGpt != kept) ChatGptPlan.Write(data, chatGpt);
-                    return (claude, gemini, configured, hermesProviders, providers, chatGpt, seen: chatGpt is not null || hermesOnChatGpt, askedChatGpt, askedClaude);
+                    // A provider once known stays; one not yet written (before the session's first message) is looked for again.
+                    foreach (var (openCode, id) in openCodeSessions)
+                        providers[SessionKey(openCode, id)] = known.GetValueOrDefault(SessionKey(openCode, id)) ?? Sic.Core.Sessions.OpenCodeHistoryReader.Provider(openCode, id);
+                    var codexAgent = agents.GetValueOrDefault("codex");
+                    // The readings count from Codex's present login, observed as the auth file is read: one taken before it moved
+                    // to another account is that account's. Kept and written only once published (PublishChatGpt).
+                    var account = codexAgent is null ? null : CodexAccount.Observe(knownAccount, data, codexAgent.HistoryDirectory, DateTimeOffset.UtcNow);
+                    LimitReading? Counted(LimitReading? reading) => account is null ? reading : account.Owned(reading);
+                    var stored = ChatGptPlan.Read(data);
+                    var kept = Counted(stored);
+                    var codex = codexAgent is not null ? Counted(CodexPlanReading(codexAgent, codexSessions)) : null;
+                    var chatGpt = UsageLimits.Latest(kept, codex);
+                    // Seen is whether the plan was ever read on this PC, whichever account it was.
+                    return (claude, gemini, providers, chatGpt, seen: stored is not null || chatGpt is not null, account);
                 });
                 if (result.claude is not null) _limitReadings[ClaudePlan] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(ClaudePlan), result.claude)!;
                 if (result.gemini is not null)
@@ -621,14 +837,9 @@ internal sealed partial class MainWindow
                     _limitReadings[GeminiPlan] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(GeminiPlan), result.gemini)!;
                     _ = ReadAgyGroupsWhenWantedAsync(_limitReadings[GeminiPlan]);
                 }
-                if (result.chatGpt is not null) _limitReadings[ChatGptPlanId] = UsageLimits.Latest(_limitReadings.GetValueOrDefault(ChatGptPlanId), result.chatGpt)!;
-                _hermesConfigured = result.configured;
-                _hermesProviders.Clear();
-                foreach (var (id, provider) in result.hermesProviders) _hermesProviders[id] = provider;
+                if (result.account is not null || result.chatGpt is not null) PublishChatGpt(started, result.account, result.chatGpt);
                 _chatGptSeen = result.seen;
                 foreach (var (id, provider) in result.providers) _openCodeProviders[id] = provider;
-                if (result.askedChatGpt) _hermesUsageAsked[HermesUsage.ChatGptProvider] = DateTimeOffset.UtcNow;
-                if (result.askedClaude) _hermesUsageAsked[HermesUsage.ClaudeProvider] = DateTimeOffset.UtcNow;
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or Microsoft.Data.Sqlite.SqliteException)
@@ -665,27 +876,33 @@ internal sealed partial class MainWindow
         var marks = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         foreach (var agent in agents) marks.Children.Add(_theme.AgentTile(agent, 14));
         group.Children.Add(marks);
-        var name = BarText(LimitNames[id]);
+        var (host, plan) = PlanOf(id);
+        var name = BarText(LimitNames[plan]);
         name.FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 };
         name.Visibility = _statusCompact ? Visibility.Collapsed : Visibility.Visible;
         group.Children.Add(name);
+        // Which login it is stays in a narrow bar too, where the plan's name goes.
+        if (HostBadge(HostLabels.Badge(host), _theme.BarInk, _theme.LimitDivider) is { } badge) group.Children.Add(badge);
         var windows = reading?.Windows.ToList() ?? [];
         if (windows.Count == 0)
         {
-            var dash = BarText("—"); dash.Opacity = 0.72;
+            var dash = BarText("—"); dash.Opacity = _theme.Faded(0.72);
             group.Children.Add(dash);
         }
         // A reading kept from before this run may be another account's, or the plan may have moved or been reset since.
         var earlier = reading is not null && reading.ReadAt < _limitsSince;
-        foreach (var window in windows) group.Children.Add(LimitWindowView(window, now, earlier));
+        var continues = reading?.PayAsYouGo?.ContinuesPastLimit == true;
+        foreach (var window in windows) group.Children.Add(LimitWindowView(window, now, earlier, continuesPastLimit: continues));
+        if (!_statusCompact && continues && UsageLimits.State(reading?.Long, now) is LimitState.Near or LimitState.Reached)
+            group.Children.Add(BarText("after 100%: pay as you go"));
         // More pools than the bar shows: a mark says so, and the flyout lists them all.
         if (reading?.Pools is { Count: > 1 })
         {
-            var more = BarText("\u25BE"); more.Opacity = 0.72; more.Margin = new Thickness(-2, 0, 0, 0);
+            var more = BarText("\u25BE"); more.Opacity = _theme.Faded(0.72); more.Margin = new Thickness(-2, 0, 0, 0);
             group.Children.Add(more);
         }
         // Click-only: a tooltip would cover the flyout the click opens, which says everything one did.
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(group, LimitNames[id] + " usage limits");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(group, LimitName(id) + " usage limits");
         group.Tapped += (_, args) => { args.Handled = true; ShowLimitFlyout(group, id); };
         return group;
     }
@@ -700,8 +917,8 @@ internal sealed partial class MainWindow
         var now = DateTimeOffset.Now;
         var earlier = reading is not null && reading.ReadAt < _limitsSince;
         var stack = new StackPanel { Spacing = 10, MinWidth = 220 };
-        stack.Children.Add(_theme.Eyebrow(LimitNames[plan] + " usage limits"));
-        var rows = reading is null ? new List<(string Name, string? Models, List<LimitWindow> Windows)>() : LimitRows(reading, LimitNames[plan]);
+        stack.Children.Add(_theme.Eyebrow(LimitName(plan) + " usage limits"));
+        var rows = reading is null ? new List<(string Name, string? Models, List<LimitWindow> Windows)>() : LimitRows(reading, LimitNames[PlanOf(plan).Plan]);
         if (rows.Count == 0) stack.Children.Add(_theme.Tertiary("No reading yet"));
         foreach (var (name, models, windows) in rows)
         {
@@ -719,12 +936,13 @@ internal sealed partial class MainWindow
             foreach (var window in windows)
             {
                 var line = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-                line.Children.Add(LimitWindowView(window, now, earlier, _theme.Text));
+                line.Children.Add(LimitWindowView(window, now, earlier, _theme.Text, reading?.PayAsYouGo?.ContinuesPastLimit == true));
                 line.Children.Add(_theme.Tertiary((window.ResetsAt <= now ? "Reset " : "Resets ") + When(window.ResetsAt, now)));
                 row.Children.Add(line);
             }
             stack.Children.Add(row);
         }
+        if (reading?.PayAsYouGo is { ContinuesPastLimit: true } billing) stack.Children.Add(_theme.Tertiary("After 100%: " + billing.Note));
         if (reading is not null) stack.Children.Add(_theme.Tertiary("Read " + When(reading.ReadAt, now) + (earlier ? ", before SicTerm started" : "")));
         var flyout = new Flyout { Content = stack, Placement = FlyoutPlacementMode.Top };
         flyout.ShowAt(anchor);
@@ -738,12 +956,15 @@ internal sealed partial class MainWindow
             : reading.Windows.Any() ? [(planName, null, reading.Windows.ToList())] : [];
 
     /// <summary>One window's label, meter and number; <paramref name="earlier"/>, a reading from before this run, is drawn grey and dimmed, never bold.</summary>
-    private StackPanel LimitWindowView(LimitWindow window, DateTimeOffset now, bool earlier = false, Brush? ink = null)
+    private StackPanel LimitWindowView(LimitWindow window, DateTimeOffset now, bool earlier = false, Brush? ink = null, bool continuesPastLimit = false)
     {
         var state = UsageLimits.State(window, now);
         var view = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
-        var label = BarText(window.Label, ink); label.Opacity = 0.72;
-        view.Children.Add(label);
+        if (window.Label.Length > 0)
+        {
+            var label = BarText(window.Label, ink); label.Opacity = _theme.Faded(0.72);
+            view.Children.Add(label);
+        }
         var meter = new Grid { Width = MeterWidth, Height = 8, VerticalAlignment = VerticalAlignment.Center };
         meter.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = _theme.LimitTrack, VerticalAlignment = VerticalAlignment.Center });
         var used = state == LimitState.Unknown ? 0 : Math.Clamp(window.UsedPercent, 0, 100);
@@ -754,7 +975,7 @@ internal sealed partial class MainWindow
                 VerticalAlignment = VerticalAlignment.Center, Background = earlier ? _theme.LimitUnknown : LimitBrush(state)
             });
         // The tick: how much of the window's time has passed. Fill past it means the limit is being used faster than time passes.
-        if (state != LimitState.Unknown)
+        if (state != LimitState.Unknown && window.Length > TimeSpan.Zero)
             meter.Children.Add(new Border
             {
                 Width = 1, Height = 8, HorizontalAlignment = HorizontalAlignment.Left, Background = ink ?? _theme.BarInk,
@@ -764,11 +985,11 @@ internal sealed partial class MainWindow
         var number = BarText(state switch
         {
             LimitState.Unknown => "—",
-            LimitState.Reached => window.ResetsAt.ToLocalTime().ToString("t"),
-            _ => Math.Round(window.UsedPercent) + "%"
+            LimitState.Reached when !continuesPastLimit => window.ResetsAt.ToLocalTime().ToString("t"),
+            _ => window.PercentText
         }, ink);
         number.MinWidth = 26; number.TextAlignment = TextAlignment.Right;
-        if (earlier) number.Opacity = 0.72;
+        if (earlier) number.Opacity = _theme.Faded(0.72);
         else if (state is LimitState.Near or LimitState.Reached) number.FontWeight = new Windows.UI.Text.FontWeight { Weight = 700 };
         view.Children.Add(number);
         return view;
@@ -782,10 +1003,10 @@ internal sealed partial class MainWindow
         _ => _theme.LimitUnknown
     };
 
-    private TextBlock BarText(string text, Brush? ink = null) => new()
+    private TextBlock BarText(string text, Brush? ink = null) => new TextBlock
     {
-        Text = text, FontSize = 12, FontFamily = Theme.Body, Foreground = ink ?? _theme.BarInk, VerticalAlignment = VerticalAlignment.Center
-    };
+        Text = text, FontFamily = Theme.Body, Foreground = ink ?? _theme.BarInk, VerticalAlignment = VerticalAlignment.Center
+    }.Sized(12);
 
     /// <summary>A time today as @ 6:01pm, another day with its weekday: Sun @ 7:02am.</summary>
     private static string When(DateTimeOffset time, DateTimeOffset now)
@@ -801,61 +1022,65 @@ internal sealed partial class MainWindow
     /// <summary>Drops the agents' names and the history line from a narrow status bar, so the meters and numbers keep their room.</summary>
     private void FitStatusBar(double width)
     {
-        var compact = width < CompactStatusWidth;
+        var compact = width < CompactStatusWidth * TextSizes.Scale * TextSizes.WindowsScale;
         if (compact == _statusCompact) return;
         _statusCompact = compact;
         _statusDetail.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (_commsToggleLabel is not null) _commsToggleLabel.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         RenderLimits();
+        // The status line's last words are for a wide bar alone.
+        if (_welcome is not null) UpdateStatus();
     }
 
     /// <summary>
-    /// The arguments that make SIC Claude Code's status line for a pane it starts: <c>--settings</c> and a file in the data folder
-    /// that keeps the user's own status line's fields and names SicTermStatusLine.exe as its command. None when the setting is
-    /// off, for another agent, when the agent's own arguments already give settings, when the helper is missing, or when the
-    /// file cannot be written.
+    /// The settings that make SicTerm the agent's status line for a pane it starts, for the tools it reads one from (by ToolId),
+    /// Claude Code and Antigravity: the user's own status line's fields, with SicTermStatusLine.exe as its command. None when
+    /// the setting is off, for another agent, when the agent's own arguments already give settings, or when the helper is missing.
     /// </summary>
-    private string[]? ClaudeLimitArguments(Sic.Core.Agents.AgentDefinition agent, string directory)
+    private string? LimitSettings(Sic.Core.Agents.AgentDefinition agent, string directory)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, ClaudeStatusLine.ExecutableName);
-        if (agent.Id != "claude" || !_preferences.ShowUsageLimits || agent.Arguments.Contains("--settings") || !File.Exists(executable)) return null;
-        try
-        {
-            var command = ClaudeStatusLine.Command(executable, _options.Isolated ? _options.DataDirectory : null, ShortPath);
-            var settings = ClaudeStatusLine.SettingsJson(command, ClaudeStatusLine.UserStatusLine(agent.HistoryDirectory, directory));
-            return ["--settings", ClaudeStatusLine.WriteSettings(_options.DataDirectory, settings)];
-        }
+        if (ClaudeStatusLine.StatusLineTool(agent) is not { } tool || !_preferences.ShowUsageLimits || !File.Exists(executable)) return null;
+        var data = _options.Isolated ? _options.DataDirectory : null;
+        return tool == "agy" ? AgyStatusLine.SettingsJson(AgyStatusLine.Command(executable, data, ShortPath), AgyStatusLine.UserStatusLine(agent.HistoryDirectory))
+            : ClaudeStatusLine.SettingsJson(ClaudeStatusLine.Command(executable, data, ShortPath), ClaudeStatusLine.UserStatusLine(agent.HistoryDirectory, directory));
+    }
+
+    /// <summary><c>--settings</c> and a file in the data folder with <paramref name="json"/>, which the agent applies to that session alone; null when there is none or the file cannot be written.</summary>
+    private string[]? SettingsArguments(Sic.Core.Agents.AgentDefinition agent, string? json)
+    {
+        if (json is null) return null;
+        try { return ["--settings", agent.ToolId == "agy" ? AgyStatusLine.WriteSettings(_options.DataDirectory, json) : ClaudeStatusLine.WriteSettings(_options.DataDirectory, json)]; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Diagnostics.Log("usage limits: Claude Code's settings could not be written: " + exception.Message);
+            Diagnostics.Log("usage limits: " + (agent.ToolId == "agy" ? "Antigravity" : "Claude Code") + "'s settings could not be written: " + exception.Message);
             return null;
         }
     }
 
-    /// <summary>The arguments that make SicTerm the agent's status line, for the agents it reads one from: Claude Code and Antigravity.</summary>
-    private string[]? LimitArguments(Sic.Core.Agents.AgentDefinition agent, string directory) =>
-        agent.Id == "agy" ? AgyLimitArguments(agent) : ClaudeLimitArguments(agent, directory);
-
     /// <summary>
-    /// The arguments that make SicTerm Antigravity's status line for a pane it starts (AgyStatusLine): <c>--settings</c> and a file
-    /// in the data folder keeping the user's own agy status line's fields and naming SicTermStatusLine.exe <c>--agent
-    /// antigravity</c> as its command; agy applies it to that session alone and saves nothing of it. None when the setting is
-    /// off, when the agent's own arguments already give settings, when the helper is missing, or when the file cannot be written.
+    /// What SicTerm passes an agent it starts: its settings, with the light theme among them where the terminal is to be light
+    /// (Settings → Terminal background), whether they make SicTerm its status line, and how it is told of a light terminal, null
+    /// for a dark one. An agent whose light theme goes into settings that could not be written stays dark. Off the UI thread:
+    /// it reads the agent's own settings, which may lie on a slow path.
     /// </summary>
-    private string[]? AgyLimitArguments(Sic.Core.Agents.AgentDefinition agent)
+    /// <param name="lead">The pane gets SicTerm's tools: a Claude Code lead's settings hold the hooks that wake it, an Antigravity lead's the permissions for its waiting command, whether or not usage limits show. A Claude Code lead with settings of its own gets the hooks as a plugin.</param>
+    private (string[]? Arguments, bool StatusLine, Sic.Core.Agents.LightLaunch? Light) LaunchSettings(Sic.Core.Agents.AgentDefinition agent, string directory, bool lead = false)
     {
-        var executable = Path.Combine(AppContext.BaseDirectory, ClaudeStatusLine.ExecutableName);
-        if (agent.Id != "agy" || !_preferences.ShowUsageLimits || agent.Arguments.Contains("--settings") || !File.Exists(executable)) return null;
-        try
+        var statusLine = LimitSettings(agent, directory);
+        var settings = !lead || agent.Host is not null || Sic.Core.Teams.TeamLaunch.HasSettingsOption(agent.Arguments) ? statusLine : agent.ToolId switch
         {
-            var command = AgyStatusLine.Command(executable, _options.Isolated ? _options.DataDirectory : null, ShortPath);
-            var settings = AgyStatusLine.SettingsJson(command, AgyStatusLine.UserStatusLine(agent.HistoryDirectory));
-            return ["--settings", AgyStatusLine.WriteSettings(_options.DataDirectory, settings)];
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            "claude" => Sic.Core.Teams.TeamLaunch.ClaudeLeadSettings(statusLine, CliPath),
+            "agy" => StandbySettings(agent, statusLine),
+            _ => statusLine
+        };
+        var (arguments, light) = Sic.Core.Agents.LightLaunch.Compose(LightLaunchNoted(agent, directory), settings, json => SettingsArguments(agent, json));
+        if (lead && agent is { ToolId: "claude", Host: null } && Sic.Core.Teams.TeamLaunch.HasSettingsOption(agent.Arguments))
         {
-            Diagnostics.Log("usage limits: Antigravity's settings could not be written: " + exception.Message);
-            return null;
+            try { arguments = Sic.Core.Teams.TeamLaunch.ClaudeLeadPlugin(ClaudeStatusLine.LimitsFolder(_options.DataDirectory), CliPath); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { Diagnostics.Log("teams: a lead's hooks could not be written: " + exception.Message); }
         }
+        return (arguments, statusLine is not null && arguments is not null, light);
     }
 
     /// <summary>The 8.3 form of a path with spaces, which both shells take unquoted; the path itself when Windows has none.</summary>

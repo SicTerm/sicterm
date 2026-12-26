@@ -46,6 +46,137 @@ public static class SetupAdvisor
 }
 
 /// <summary>
+/// The two-step Get set up guide (December 21, 2026). Step 1 lists PowerShell 7 and the five built-in agents, each Installed or
+/// with Install (<see cref="SetupCatalog"/>); step 2 offers SicTeams, the lead agents and where to start, and leaves SicTeams off
+/// unless it is turned on there. It opens on its own once, after the welcome's Start using SicTerm on a fresh install, and from
+/// Settings → SicTeams, Settings → General and F1 whenever asked. The wording states facts and never addresses the reader.
+/// </summary>
+public static class SetupGuide
+{
+    /// <summary>The guide's version: a settings file that records a smaller number opens it after the welcome.</summary>
+    public const int Version = 1;
+
+    /// <summary>Whether the guide opens on its own after the welcome, from <see cref="State.AppPreferences.SetupGuideSeen"/>.</summary>
+    public static bool Due(int seen) => seen < Version;
+
+    /// <summary>
+    /// A settings file from before the guide whose welcome was already shown is an upgrade: the guide is marked seen, so it never
+    /// opens on its own there (it still opens from Settings), and one notice on SicTeams is due unless it is already on. A fresh
+    /// file (no welcome yet) is left due.
+    /// </summary>
+    public static void Adopt(State.AppPreferences preferences)
+    {
+        if (preferences.SetupGuideSeen == 0 && preferences.WelcomeSeen >= 1)
+        {
+            preferences.SetupGuideSeen = Version;
+            preferences.SicTeamsNoticeDue = !preferences.AllowAgentTeams;
+        }
+    }
+
+    public static string StepLabel(int step) => "Step " + step + " of 2";
+
+    public const string StepOneTitle = "Shell and coding agents";
+
+    public const string StepOneIntro = "SicTerm runs each coding agent in a tab of its own. One agent is enough to start; more can be installed here or in Settings → Agents at any time.";
+
+    public const string StepTwoTitle = "Lead agents · optional";
+
+    /// <summary>
+    /// Two sentences on what SicTeams does, at the head of step 2. Sub-agents start with the user's approval, asked every time or
+    /// once per conversation as chosen below, so the words claim neither.
+    /// </summary>
+    public const string StepTwoIntro = "With SicTeams, a lead agent can hand parts of a task to other agents, each working in a split pane beside it where every step stays in view. " +
+        "Sub-agents start only with the user's approval, and any permission prompt waits for the user.";
+
+    /// <summary>
+    /// History access in every pane, shown regardless of the SicTeams switch.
+    /// </summary>
+    public const string HistoryNote =
+        "Any SicTerm pane can read saved history via sic search and sic show, even with SicTeams off.\n\n" +
+        "Windows panes can read all agents and folders; WSL panes only see their own distribution. Search skips disabled agents.";
+
+    /// <summary>Under the lead agents: the one that joins a team but does not lead.</summary>
+    public const string TeammatesNote = "Grok works as a teammate (sub-agent) only.";
+
+    public const string EnableHeader = "Enable SicTeams";
+
+    public const string EnableOffNote = "SicTeams stays off. It can be turned on at any time in Settings → SicTeams.";
+
+    /// <summary>Step 2's box for what leads and sub-agents call the user.</summary>
+    public const string NameHeader = "Name · optional";
+
+    public const string NextButton = "Next: Lead agents →";
+
+    public const string OpenButton = "Open setup guide…";
+
+    /// <summary>The one notice an upgrade gets on SicTeams (<see cref="State.AppPreferences.SicTeamsNoticeDue"/>); its button opens step 2.</summary>
+    public const string NoticeTitle = "New in SicTerm: SicTeams";
+    public const string NoticeMessage = "Let a lead agent delegate work to other agents in split panes, with your approval.";
+    public const string NoticeButton = "Set up SicTeams";
+
+    /// <summary>The agents that can lead a team, in the order SicTerm lists agents (their adapters' <c>CanLead</c>).</summary>
+    public static readonly IReadOnlyList<string> LeadAgents = ["agy", "claude", "codex", "opencode"];
+
+    /// <summary>A lead agent switched off in Settings → Agents: installed, but SicTerm starts no pane of it.</summary>
+    public const string LeadOff = "Off in Settings → Agents";
+
+    /// <summary>
+    /// A lead agent's readiness in a word or two. <paramref name="detected"/> is null while detection has not answered or when it
+    /// failed: Not checked, never Not installed. Found but switched off in Settings → Agents is <see cref="LeadOff"/>. Claude Code,
+    /// Codex and OpenCode found and on need nothing more; Antigravity leads only through SicTerm's plugin
+    /// (<see cref="Teams.AgyPlugin"/>), so its word is the plugin's state.
+    /// </summary>
+    public static string LeadStatus(string id, bool? detected, bool on, Teams.AgyPluginState plugin) => detected switch
+    {
+        null => "Not checked",
+        false => "Not installed",
+        _ when !on => LeadOff,
+        _ when id != "agy" => "Ready",
+        _ => plugin switch
+        {
+            Teams.AgyPluginState.Installed => "Ready",
+            Teams.AgyPluginState.Outdated => "Update available",
+            Teams.AgyPluginState.Disabled => "Disabled",
+            Teams.AgyPluginState.Elsewhere => "Plugin for another copy",
+            _ => "Plugin not installed"
+        }
+    };
+
+    /// <summary>Whether <see cref="LeadStatus"/> is the ready word: the agent leads as things stand (an outdated plugin still leads).</summary>
+    public static bool LeadReady(string id, bool? detected, bool on, Teams.AgyPluginState plugin) =>
+        detected == true && on && (id != "agy" || plugin is Teams.AgyPluginState.Installed or Teams.AgyPluginState.Outdated);
+
+    /// <summary>The one-click action for Antigravity's plugin in its state: Install, Update or Install for this copy; null when installed or disabled.</summary>
+    public static string? PluginAction(Teams.AgyPluginState plugin) => plugin switch
+    {
+        Teams.AgyPluginState.Absent => "Install plugin",
+        Teams.AgyPluginState.Outdated => "Update plugin",
+        Teams.AgyPluginState.Elsewhere => "Install for this copy",
+        _ => null
+    };
+
+    /// <summary>
+    /// Whether Add folders follows the guide after the welcome's Start using SicTerm: not when the guide gave way to an install's
+    /// tab, which Add folders would cover; otherwise once an agent is found and no folder is listed.
+    /// </summary>
+    public static bool OffersFolders(SetupGuideResult guide, int folders, bool agentFound) =>
+        guide != SetupGuideResult.InstallStarted && folders == 0 && agentFound;
+}
+
+/// <summary>How the setup guide ended.</summary>
+public enum SetupGuideResult
+{
+    /// <summary>It did not open (another popup was up, or SicTerm is closing), or was closed from step 1.</summary>
+    Closed,
+    /// <summary>Finish, on step 2.</summary>
+    Finished,
+    /// <summary>Skip for now, on step 2.</summary>
+    Skipped,
+    /// <summary>An Install in step 1 opened its PowerShell tab, and the guide gave way to it.</summary>
+    InstallStarted
+}
+
+/// <summary>
 /// One row of the Get set up panel: PowerShell 7 or a built-in agent. <paramref name="Line"/> sits under the name,
 /// <paramref name="Detail"/> opens under "What is this?" (closed until clicked), and <paramref name="Page"/> is the vendor's own install page.
 /// </summary>
@@ -167,10 +298,10 @@ public static class SetupCatalog
             "From OpenAI. Needs a paid ChatGPT plan or an API key.",
             "OpenAI's coding agent.",
             new("https://developers.openai.com/codex/cli")),
-        new("hermes", "Hermes",
-            "Open source, from Nous Research. Works with most model providers.",
-            "An open-source agent from Nous Research. Its installer downloads Git, Python and the agent, which takes several minutes.",
-            new("https://hermes-agent.nousresearch.com/docs/getting-started/installation")),
+        new("grok", "Grok",
+            "Signs in with a Grok account.",
+            "The Grok Build coding agent. Its installer adds its folder to PATH for this account.",
+            new("https://docs.grok.com/build/overview")),
         new("opencode", "OpenCode",
             "Open source. Works with most model providers. Needs Node.js.",
             "An open-source coding agent. It has no Windows installer, so it installs through npm, which comes with Node.js.",
@@ -192,10 +323,11 @@ public static class SetupCatalog
         "agy" => "irm https://antigravity.google/cli/install.ps1 | iex",
         "claude" => "irm https://claude.ai/install.ps1 | iex",
         "codex" => "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
+        // The Windows line in Grok 2.0.25's own getting-started guide.
+        "grok" => "irm https://x.ai/cli/unified/install.ps1 | iex",
         "opencode" => npm ? "npm.cmd install -g --allow-scripts=@opencode/cli @opencode/cli@latest" : null,
         "node" => winget ? "winget install --id OpenJS.NodeJS.LTS --source winget" : null,
         "winget" => WingetCommand,
-        "hermes" => "iex (irm https://hermes-agent.nousresearch.com/install.ps1)",
         _ => null
     };
 
@@ -211,7 +343,7 @@ public static class SetupCatalog
 
     /// <summary>
     /// Where an installer is known to put its program, for noticing an install that says nothing to Windows: Claude Code's
-    /// under the profile's .local\bin (not added to Path), Codex's under Programs\OpenAI, Antigravity's agy under agy\bin. Null for the others, which are found
+    /// under the profile's .local\bin (not added to Path), Codex's under Programs\OpenAI, Antigravity's agy under agy\bin, Grok's under the profile's .grok\bin. Null for the others, which are found
     /// when their installers change Path.
     /// </summary>
     public static string? KnownProgram(string id, string userProfile, string localAppData) => id switch
@@ -219,6 +351,7 @@ public static class SetupCatalog
         "claude" => Path.Combine(ClaudeFolder(userProfile), "claude.exe"),
         "codex" => Path.Combine(localAppData, "Programs", "OpenAI", "Codex", "bin", "codex.exe"),
         "agy" => Path.Combine(localAppData, "agy", "bin", "agy.exe"),
+        "grok" => Path.Combine(userProfile, ".grok", "bin", "grok.exe"),
         _ => null
     };
 

@@ -45,7 +45,9 @@ The package id was SIChat until October 13, 2026. vpk takes every package in the
 packages there it builds a delta from the last of them and lists both ids in releases.win.json. So a folder that holds another
 id's packages is refused before the build; move them to a folder of their own, such as artifacts\releases-SIChat.
 
--Upload creates the GitHub release v<version> in the repository and attaches those files. It needs a clean working
+-Upload creates the GitHub release v<version> in the repository and attaches those files. Before anything is uploaded, Setup and,
+in the full package, SicTerm.exe, cli\sic.exe, SicTermStatusLine.exe and SicExplorerCommand.dll must each be there and carry a
+valid Authenticode signature: one that is missing stops the release as one that is unsigned does. It needs a clean working
 tree whose commit is on origin, so the tag names the code the release was built from, and the personal account's login in
 the GitHub CLI (gh auth login as chris-luton); its token goes to vpk in its environment (VPK_TOKEN), never on a command line, and is never printed. After the GitHub release, it
 publishes the same Setup to https://download.sicterm.app/v<version>/SicTerm-win-Setup.exe with scripts\Publish-Download.ps1, the
@@ -64,6 +66,36 @@ API could neither change nor cancel. A release that skips -Store still reaches S
 GitHub; the Store's listing then keeps offering the version before to new installs.
 #>
 $ErrorActionPreference = 'Stop'
+# The isolated live test rig never ships: SicTermTestRig in the environment would compile it into the publish, so the release
+# stops here at once, before anything else, on every release (-SkipSmoke too). The publish is checked again below.
+& (Join-Path $PSScriptRoot 'Test-RigExclusion.ps1') -Environment
+
+# A file with a valid Authenticode signature, or the release stops before anything is uploaded.
+function Assert-Signed([string]$file, [string]$label) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Signing: $label is missing, so its signature cannot be checked: $file. Nothing was uploaded." }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file
+    if ($signature.Status -ne [System.Management.Automation.SignatureStatus]::Valid) {
+        throw "Signing: $label has no valid signature ($($signature.Status)): $file. Nothing was uploaded."
+    }
+}
+
+# The same of one file inside a package (a zip), which has to hold it once, taken out to a file of its own to be checked.
+function Assert-PackageSigned([string]$package, [string]$relative) {
+    if (-not (Test-Path -LiteralPath $package -PathType Leaf)) { throw "Signing: the package is missing, so $relative in it cannot be checked: $package. Nothing was uploaded." }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $pattern = '(^|[/\\])' + (($relative -split '[/\\]' | ForEach-Object { [regex]::Escape($_) }) -join '[/\\]') + '$'
+    $zip = [IO.Compression.ZipFile]::OpenRead($package)
+    try {
+        $entries = @($zip.Entries | Where-Object { $_.FullName -match $pattern })
+        if ($entries.Count -ne 1) { throw "Signing: $(Split-Path -Leaf $package) holds $($entries.Count) copies of $relative, not one. Nothing was uploaded." }
+        $extracted = Join-Path ([IO.Path]::GetTempPath()) ('sicterm-signature-' + [guid]::NewGuid().ToString('N') + [IO.Path]::GetExtension($relative))
+        [IO.Compression.ZipFileExtensions]::ExtractToFile($entries[0], $extracted)
+        try { Assert-Signed $extracted "$relative in $(Split-Path -Leaf $package)" }
+        finally { Remove-Item -LiteralPath $extracted -Force -ErrorAction SilentlyContinue }
+    }
+    finally { $zip.Dispose() }
+}
+
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $project = Join-Path $repo 'src\Sic.App\Sic.App.csproj'
 $repositoryUrl = 'https://github.com/SicTerm/sicterm'
@@ -101,6 +133,9 @@ $published = $null
     if ($_ -is [pscustomobject] -and $_.PSObject.Properties.Name -contains 'PublishedTo') { $published = $_.PublishedTo } else { $_ | Out-Host }
 }
 if (-not $published) { throw 'Publish-App.ps1 did not say where it published.' }
+# Before vpk packs it, on every release (-SkipSmoke too): no test rig driver in the publish, and no rig marker in SicTerm.dll,
+# SicTerm.exe or either sic (scripts\Test-RigExclusion.ps1).
+& (Join-Path $PSScriptRoot 'Test-RigExclusion.ps1') -Published $published
 
 Push-Location $repo
 try {
@@ -113,9 +148,17 @@ try {
     dotnet vpk pack --packId $packageId --packVersion $Version --packDir $published --mainExe SicTerm.exe --runtime win-x64 `
         --packTitle SicTerm --packAuthors 'Christopher Luton' --icon (Join-Path $repo 'src\Sic.App\Assets\brand\sic.ico') --outputDir $OutputDir @msiArguments @signArguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "vpk pack failed (exit code $LASTEXITCODE)." }
+    # What people download and what an installed SicTerm updates from both carry the Linux sic that was published, and its digest.
+    & (Join-Path $PSScriptRoot 'Test-LinuxHelper.ps1') -Published $published -Package (Join-Path $OutputDir "$packageId-win-Portable.zip"), (Join-Path $OutputDir "$packageId-$Version-full.nupkg")
 
     if ($Upload) {
         $setup = Join-Path $OutputDir "$packageId-win-Setup.exe"
+        # Nothing is uploaded unless what people run is signed: Setup itself, and our own programs in the package Setup installs. Asked of the
+        # files on every upload, whatever was said about signing before the build.
+        $package = Join-Path $OutputDir "$packageId-$Version-full.nupkg"
+        Assert-Signed $setup "$packageId-win-Setup.exe"
+        # Every one of them is in every upload: only -Unsigned, which is never uploaded, publishes without SicExplorerCommand.dll.
+        foreach ($program in 'SicTerm.exe', 'cli\sic.exe', 'SicTermStatusLine.exe', 'SicExplorerCommand.dll') { Assert-PackageSigned $package $program }
         # GitHub before R2: R2 never replaces a file and a rebuild signs again, so R2 first would strand the version on a
         # failed GitHub upload. In this order a failed R2 step is finished by publishing this same Setup again.
         $token = gh auth token --hostname github.com --user $account 2>$null

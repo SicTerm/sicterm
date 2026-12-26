@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The isolated live test rig's driver: a test-only console program with no package of any kind, so it has and needs no lock
+       file, and that nothing in src references. It starts a -p:SicTermTestRig=true build of SicTerm in a scratch folder of its own
+       and drives it over the rig pipe (src\Sic.App\MainWindow.Rig.cs). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <DefineConstants>$(DefineConstants);SIC_RIG_SHARED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The rig's rules, one copy shared with the rig build and the tests. -->
+    <Compile Include="../../src/Sic.App/Rig/RigRules.cs" Link="RigRules.cs" />
+  </ItemGroup>
+</Project>

@@ -3,9 +3,8 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { KittyImages, type KittyAgainResult, type KittyImageAgainMessage, type KittyImageMessage, type KittyImagesCheck } from './kittyImages';
+import { connectInput, trackPointer, verificationKeyCode, watchOwnColors } from './input';
 import { decodeBase64 } from './base64';
-import placeholderFont from 'sic:placeholder-font';
 
 type Bridge = {
   postMessage(message: unknown): void;
@@ -17,13 +16,13 @@ type Appearance = {
   fontFamily?: string;
   fontSize?: number;
   searchMatch?: string;
+  minimumContrast?: number;
   searchActive?: string;
   accent?: string;
   cursorStyle?: string;
   cursorBlink?: boolean;
   scrollback?: number;
   copyOnSelect?: boolean;
-  petImages?: boolean;
   programOpensLinks?: boolean;
   backgroundOpacity?: number;
 };
@@ -39,7 +38,7 @@ declare global {
     chrome?: { webview?: Bridge };
     sic: {
       input(data: string): void;
-      paste(text: string): void;
+      paste(text: string, dropped?: boolean): void;
       selection(): string;
       columnOf(text: string): number;
       rowOf(text: string): number;
@@ -59,6 +58,7 @@ declare global {
       backgroundAlphas(): { wanted: number; page: number; pageColor: string; layers: number };
       lineHeight(): number;
       font(): { family: string; loaded: boolean; cellWidth: number };
+      pointer(action: 'click' | 'drag' | 'wheel'): void;
       key(name: string, modifiers?: KeyModifiers): boolean;
       neighbors(): Neighbors;
       drop(text: string): DropCheck;
@@ -70,11 +70,6 @@ declare global {
       programCopied(): boolean;
       forgetGesture(): void;
       pasteEvent(text: string): boolean;
-      image(message: KittyImageMessage): Promise<boolean>;
-      imageAgain(message: KittyImageAgainMessage): KittyAgainResult;
-      deleteImage(id: number): void;
-      petImagesOn(on: boolean): void;
-      petImages(): KittyImagesCheck;
     };
   }
 }
@@ -94,6 +89,15 @@ const requestedFont = query.get('font') ?? '';
 const initialFontFamily = requestedFont.length > 0 && requestedFont.length <= 128 ? requestedFont : '"Cascadia Mono", "Cascadia Code", Consolas, monospace';
 const requestedSize = Number(query.get('size'));
 const initialFontSize = Number.isInteger(requestedSize) && requestedSize >= 8 && requestedSize <= 48 ? requestedSize : 14;
+// A light terminal's address names the contrast its text is brought to (TerminalView.Contrast); a dark one's does not, and its
+// colors are drawn as they come. The body's class is for what terminal.css has to put right in xterm's contrast.
+const contrastOf = (value: unknown): number | null => typeof value === 'number' && value > 1 && value <= 21 ? value : null;
+const initialContrast = contrastOf(Number(query.get('contrast')));
+const setContrast = (contrast: number): void => {
+  document.body.classList.add('light');
+  document.body.classList.toggle('high-contrast', contrast >= 7);
+};
+if (initialContrast) setContrast(initialContrast);
 // xterm rules off the strip beside its scrollbar (the overview ruler, where find marks its matches) with a line in the
 // foreground color at full strength, the brightest line in the pane and brighter still over a see-through background.
 // It is drawn faint instead, as the window's own hairlines are.
@@ -149,6 +153,8 @@ const paintBackground = (opaque: string): void => {
   const shown = solid ? opaque : atBackgroundAlpha(screenColor ?? opaque);
   document.documentElement.style.backgroundColor = shown;
   document.documentElement.style.setProperty('--terminal-background', solid ? opaque : 'transparent');
+  // Letters drawn in the background's color (terminal.css, inverse text in a light terminal) keep it solid.
+  document.documentElement.style.setProperty('--terminal-inverse-ink', opaque);
   document.body.style.backgroundColor = solid ? opaque : 'transparent';
 };
 paintBackground(initialBackground);
@@ -158,20 +164,6 @@ paintBackground(initialBackground);
 // chosen shape instead, never blinking; a block stays hollow, the usual sign of a terminal that is not taking keys.
 const inactiveCursor = (style: CursorStyle): 'outline' | CursorStyle => style === 'block' ? 'outline' : style;
 
-// Kitty's image placeholder, U+10EEEE, and the combining marks that number its rows and columns have no glyph in any usual
-// font. The browser would draw a missing-glyph box for each in the cell's foreground colour (the image ID's), two boxes for a
-// row's first cell since it cannot attach the mark to a missing glyph, and xterm's DOM rows sit a pixel or so off the cell
-// grid, so painting over them never quite covered them (docs/decisions/pet-images.md). A font of blank glyphs for exactly
-// those characters, built into the page (placeholderFont.mjs) and listed after the chosen font, draws nothing for them; the
-// image overlay draws over the cells' own background. Loaded before the terminal measures its font, so no width is cached
-// for the boxes. Should the font fail to load, the cells show as boxes under the image, as they did before.
-const PLACEHOLDER_FONT = 'SIC Placeholders';
-const withPlaceholderFont = (family: string): string => `${family}, "${PLACEHOLDER_FONT}"`;
-try {
-  document.fonts.add(await new FontFace(PLACEHOLDER_FONT, placeholderFont).load());
-} catch (error) {
-  post({ type: 'renderer-error', message: 'The placeholder font did not load: ' + String(error) });
-}
 // The chosen font's faces, as setFont loads them, before the terminal measures its cells: a face of the page's own
 // (terminal.css) loads only when asked for, and one Windows has resolves at once.
 try {
@@ -236,13 +228,14 @@ const terminal = new Terminal({
   cursorBlink: true,
   cursorStyle: 'bar',
   cursorInactiveStyle: inactiveCursor('bar'),
-  fontFamily: withPlaceholderFont(initialFontFamily),
+  fontFamily: initialFontFamily,
   fontSize: initialFontSize,
   lineHeight: 1,
   scrollback: 10000,
   allowProposedApi: true, // the search addon highlights matches through registerDecoration, still a proposed API in xterm 6
   overviewRuler: { width: 10 },
-  theme
+  theme,
+  ...(initialContrast ? { minimumContrastRatio: initialContrast } : {})
 });
 // Whether Settings has the cursor blink on, for the reduced-motion rule in terminal.css: a blink a program asks for itself
 // (DECSCUSR) is let through only when Settings allows one. The host sends the setting with the first appearance.
@@ -254,14 +247,14 @@ terminal.loadAddon(search);
 // Character widths as the console and the agents count them: an emoji such as 🔌 or 📖 takes two columns, and so does a symbol
 // followed by VS16 (⚠️). xterm's own table is Unicode 6, which gives every emoji one column, so each row holding one was a
 // column short of what ConPTY's console host and the program had written, and a later repaint of part of that row landed a
-// column off (October 6, 2026: Hermes's tool list overwritten with letters out of place). See docs/decisions/terminal-text-width.md.
+// column off (October 6, 2026: a tool list overwritten with letters out of place). See docs/decisions/terminal-text-width.md.
 terminal.loadAddon(new UnicodeGraphemesAddon());
 // An address found in the text shows in the same strip as a hyperlink's, so every link reads the same way under the pointer.
 terminal.loadAddon(new WebLinksAddon(openLink, { hover: showLinkAddress, leave: hideLinkAddress }));
 terminal.open(document.getElementById('terminal')!);
 
 // xterm paints the default background itself, on its scrolling element, in the theme's color or the one a program sets with
-// OSC 11 (Hermes's skin), always solid. See-through, each color it paints there is taken for the page (paintBackground) and
+// OSC 11, always solid. See-through, each color it paints there is taken for the page (paintBackground) and
 // the screen is left clear; solid again, the screen gets back the last color xterm gave it.
 const screenElement = terminal.element?.querySelector<HTMLElement>('.xterm-scrollable-element') ?? null;
 const matchScreen = (): void => {
@@ -278,10 +271,10 @@ const matchScreen = (): void => {
 };
 if (screenElement) new MutationObserver(matchScreen).observe(screenElement, { attributes: true, attributeFilter: ['style'] });
 matchScreen();
-// Hermes's pet through kitty's Unicode placeholders; the host takes the images out of the stream (Settings → Pet images,
-// told before the first output). See kittyImages.ts.
-const images = new KittyImages(terminal, post);
-terminal.onData(data => post({ type: 'input', data }));
+// What terminal.css puts right in a light terminal goes by the theme's own colors.
+if (initialContrast) watchOwnColors(terminal, own => document.body.classList.toggle('own-colors', own));
+const pointer = trackPointer(terminal, post);
+const pasteText = connectInput(terminal, post, pointer);
 terminal.onResize(({ cols, rows }) => post({ type: 'resize', columns: cols, rows }));
 // The bell and the title are read by the host from the output before it gets here (TerminalOscScanner), so a hidden tab's
 // are not late; the page reports neither.
@@ -308,7 +301,7 @@ const noteActivity = (): void => {
 // Which sides of this pane another pane of its tab lies on, sent by the host whenever the tab's tree changes. Alt+Arrow toward one
 // of them moves the focus there, and Alt+Arrow means nothing else: the tab strip is never a side. Toward the tab's edges, or in a
 // tab of one pane, the key reaches the terminal, as Windows Terminal passes it on, so an agent's own Alt+Arrow keys (word moves in
-// Codex and Hermes, Codex's prompt stack, OpenCode's tab keys) still work wherever no pane lies that way.
+// Codex, its prompt stack, OpenCode's tab keys) still work wherever no pane lies that way.
 let neighbors: Neighbors = { left: false, right: false, up: false, down: false };
 const sides = new Map<string, keyof Neighbors>([['ArrowLeft', 'left'], ['ArrowRight', 'right'], ['ArrowUp', 'up'], ['ArrowDown', 'down']]);
 
@@ -379,10 +372,13 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
   if (alt && !shift && !ctrl && side !== undefined && neighbors[side]) return 'focus-' + side;
   return null;
 };
+// xterm cancels keydown even when it sends the key to the program. Verification asks which chords SicTerm took.
+const shortcutsTaken = new WeakSet<KeyboardEvent>();
 terminal.attachCustomKeyEventHandler(event => {
   if (event.type !== 'keydown') return true;
   const name = shortcutFor(event);
   if (name === null) return true;
+  if (!event.isTrusted) shortcutsTaken.add(event);
   event.preventDefault();
   if (name === 'copy') {
     post({ type: 'shortcut', name, text: terminal.getSelection() });
@@ -534,7 +530,7 @@ const decorations = (): ISearchOptions['decorations'] => ({
   activeMatchBackground: searchActive, activeMatchColorOverviewRuler: searchActive
 });
 
-// The find bar on the alternate screen, where a full-screen program (Claude Code, Codex, OpenCode, Hermes) draws every row itself
+// The find bar on the alternate screen, where a full-screen program (Claude Code, Codex, OpenCode) draws every row itself
 // and scrolls by drawing them again: the terminal keeps no scrollback there, only the screen shown. The addon marks the matches
 // once and marks them again only after 200 ms without output, which a program that redraws all the time never gives it, so the
 // marks stayed where the words had been (Chris, December 2, 2026, in Claude Code). Here they are marked again at most every
@@ -545,7 +541,7 @@ let activeFind: string | undefined;
 // selection's color, the unfocused one while the keyboard is in the find bar, fainter than the marks round it (Chris,
 // December 4, 2026). While a find is open the selection takes the find's own color, with ink that reads on it, through
 // the style sheet (terminal.css, body.finding). Not through the theme: setting it puts back every color a program has
-// set for itself (OSC 4, 10, 11, as Hermes's skin does), and the program does not send them again.
+// set for itself (OSC 4, 10, 11), and the program does not send them again.
 const paintFind = (): void => {
   const open = activeFind !== undefined;
   document.body.classList.toggle('finding', open);
@@ -556,7 +552,7 @@ const paintFind = (): void => {
 };
 const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
 // The search keeps its place in the terminal's selection, and xterm clears the selection at any input to the program, a mouse
-// report included: under a program that takes the mouse (Hermes, Claude Code), the pointer moving over the pane lost the
+// report included: under a program that takes the mouse (Claude Code), the pointer moving over the pane lost the
 // place, and the next marking began again from the foot of the screen, on the last match (Chris, December 4, 2026: F3
 // reached a match and at once went to the last one). The place is noted after each search and put back, where the
 // selection has gone, just before the next one. Not between searches: a selection that came back by itself kept Ctrl+C
@@ -652,7 +648,7 @@ const setFont = (family: string): void => {
   const face = `${terminal.options.fontSize ?? 14}px ${firstFamily(family)}`;
   void Promise.all([document.fonts.load(face), document.fonts.load('bold ' + face)]).catch(() => undefined).then(() => {
     if (request !== fontRequest) return;
-    terminal.options.fontFamily = withPlaceholderFont(family);
+    terminal.options.fontFamily = family;
     fit.fit();
   });
 };
@@ -677,6 +673,8 @@ const setAppearance = (settings: Appearance): void => {
       paintBackground(theme.background!);
     }
   }
+  const contrast = initialContrast && contrastOf(settings.minimumContrast);
+  if (contrast) { terminal.options.minimumContrastRatio = contrast; setContrast(contrast); }
   const findColors = searchMatch + searchActive;
   if (isHex(settings.searchMatch)) searchMatch = settings.searchMatch.slice(0, 7);
   if (isHex(settings.searchActive)) searchActive = settings.searchActive.slice(0, 7);
@@ -695,7 +693,6 @@ const setAppearance = (settings: Appearance): void => {
   }
   if (typeof settings.scrollback === 'number' && Number.isInteger(settings.scrollback) && settings.scrollback >= 1000 && settings.scrollback <= 50000) terminal.options.scrollback = settings.scrollback;
   if (typeof settings.copyOnSelect === 'boolean') copyOnSelect = settings.copyOnSelect;
-  if (typeof settings.petImages === 'boolean') images.setEnabled(settings.petImages);
   if (typeof settings.programOpensLinks === 'boolean') programOpensLinks = settings.programOpensLinks;
   fit.fit();
 };
@@ -724,23 +721,15 @@ bridge?.addEventListener('message', event => {
     // line, PSReadLine's redraw) lands mid-screen over old lines (docs/decisions/console-host.md). From build 21376 xterm also
     // reflows and keeps its line-wrapping guesses for older ConPTY off.
     terminal.options.windowsPty = { backend: 'conpty', buildNumber: message.buildNumber };
-  } else if (message.type === 'kitty-image') {
-    void images.add(event.data as KittyImageMessage);
-  } else if (message.type === 'kitty-image-again') {
-    images.again(event.data as KittyImageAgainMessage);
-  } else if (message.type === 'kitty-delete') {
-    images.remove(Number((event.data as { id?: unknown }).id) || 0);
   } else if (message.type === 'zooming') {
     holdFit((event.data as { on?: unknown }).on === true);
-  } else if (message.type === 'pet-images') {
-    images.setEnabled((event.data as { on?: unknown }).on === true);
   }
 });
 
 window.sic = {
   input: data => terminal.input(data, true),
-  // Every paste, filtered by the host (TerminalView.PasteAsync); xterm adds the bracketed paste markers when the program asked for them.
-  paste: text => terminal.paste(text),
+  // Every paste and drop, filtered by the host (TerminalView.PasteAsync); xterm adds the bracketed paste markers when the program asked for them.
+  paste: pasteText,
   selection: () => terminal.getSelection(),
   clearSelection: () => terminal.clearSelection(),
   clear: () => terminal.clear(),
@@ -871,11 +860,32 @@ window.sic = {
     }
     return '';
   },
+  // Verification: a primary click, drag or vertical notch through the same listeners as a physical mouse.
+  pointer: action => {
+    const target = document.querySelector<HTMLElement>('.xterm-screen')!;
+    const rect = target.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, clientX: rect.left + 5, clientY: rect.top + 5 };
+    if (action === 'wheel') {
+      target.dispatchEvent(new WheelEvent('wheel', { ...at, deltaY: -1, deltaMode: WheelEvent.DOM_DELTA_LINE }));
+      return;
+    }
+    target.dispatchEvent(new MouseEvent('mousedown', { ...at, buttons: 1 }));
+    if (action === 'drag') {
+      at.clientX += 60;
+      target.dispatchEvent(new MouseEvent('mousemove', { ...at, buttons: 1 }));
+    }
+    target.dispatchEvent(new MouseEvent('mouseup', at));
+  },
   // Verification hook: a keydown through xterm's own key pipeline; true when an application chord took it.
-  key: (name, modifiers) => !(terminal.textarea?.dispatchEvent(new KeyboardEvent('keydown', {
-    key: name, code: modifiers?.code ?? '', bubbles: true, cancelable: true,
-    ctrlKey: modifiers?.ctrlKey === true, shiftKey: modifiers?.shiftKey === true, altKey: modifiers?.altKey === true
-  })) ?? true),
+  key: (name, modifiers) => {
+    const event = new KeyboardEvent('keydown', {
+      key: name, code: modifiers?.code ?? '', bubbles: true, cancelable: true,
+      keyCode: verificationKeyCode(name, modifiers?.code),
+      ctrlKey: modifiers?.ctrlKey === true, shiftKey: modifiers?.shiftKey === true, altKey: modifiers?.altKey === true
+    });
+    terminal.textarea?.dispatchEvent(event);
+    return shortcutsTaken.has(event);
+  },
   // Verification hook: the sides Alt+Arrow is taken toward, as the page last heard them.
   neighbors: () => ({ ...neighbors }),
   // Verification hook: a text drop through the page's own drag listeners, which a drop from another app reaches the same way.
@@ -894,12 +904,6 @@ window.sic = {
   },
   // The host's own drop target (TerminalView) shows the same outline as a drag that reaches the page.
   outlineDrop: on => outlineDrop(on),
-  // Verification hooks: an image, a frame sent again and a delete as the host would post them, the switch, and what is held and drawn.
-  image: message => images.add(message),
-  imageAgain: message => images.again(message),
-  deleteImage: id => images.remove(id),
-  petImagesOn: on => images.setEnabled(on),
-  petImages: () => images.check(),
   // Verification hook: the alpha Settings asks for; the alpha and color (red,green,blue) the page is painted in, where a
   // see-through terminal shows a program's OSC 11; and the most alpha any layer over it has (body, viewport, screen): none
   // while see-through, so the layers do not add up, and full while solid.
@@ -917,22 +921,31 @@ window.sic = {
 };
 
 // Refit once the size settles: the panel slides and the window is dragged over many frames, and every fit resizes the
-// pseudoconsole, which makes an agent's interface repaint in full each time. While the host moves the pane for a zoom
-// ('zooming'), the refit waits for the motion's end, so the agent's repaint does not land mid-motion; a hold the host never
-// ends lets go after a second.
+// pseudoconsole, which makes an agent's interface repaint in full each time, and an agent that draws inline on the main screen
+// (agy) print its whole conversation again at each new width. While the host moves the pane for a zoom, a pane divider is
+// dragged or the window is sized by its edge ('zooming'), the refit waits for the end, so the agent repaints once and not at
+// every pause of the pointer; a hold the host never ends lets go a second after the size last changed. The settle stays
+// short (40 ms) on either screen: a longer one on the main screen let the refit after the find bar opens (it takes rows from
+// the terminal) land between F3 steps, and the resize lost find's place.
 let fitTimer: number | undefined;
 let fitHold: number | undefined;
+const HOLD_LIMIT = 1000;
 const settle = (): void => {
   if (document.documentElement.clientWidth > 0 && document.documentElement.clientHeight > 0) fit.fit();
 };
+const letGo = (): void => { fitHold = undefined; settle(); };
 const holdFit = (on: boolean): void => {
   if (fitTimer !== undefined) { clearTimeout(fitTimer); fitTimer = undefined; }
   if (fitHold !== undefined) { clearTimeout(fitHold); fitHold = undefined; }
-  if (on) fitHold = window.setTimeout(() => { fitHold = undefined; settle(); }, 1000);
+  if (on) fitHold = window.setTimeout(letGo, HOLD_LIMIT);
   else settle();
 };
 new ResizeObserver(() => {
-  if (fitHold !== undefined) return;
+  if (fitHold !== undefined) {
+    clearTimeout(fitHold);
+    fitHold = window.setTimeout(letGo, HOLD_LIMIT);
+    return;
+  }
   if (fitTimer !== undefined) clearTimeout(fitTimer);
   fitTimer = window.setTimeout(() => {
     fitTimer = undefined;

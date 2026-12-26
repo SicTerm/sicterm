@@ -98,7 +98,8 @@ internal sealed partial class MainWindow
     /// </summary>
     internal Windows.UI.Color? RowColor(string? folder) =>
         folder is not null && ResolveColor(FolderColors.Normalize(_preferences.FolderColor.GetValueOrDefault(PinnedFolders.Normalize(folder))), _theme.StripDark) is { } hex
-            ? Theme.Legible(Theme.Parse(hex), Theme.Over(_theme.Panel.Color, _theme.Base.Color), 3) : null;
+            ? _theme.Definition.HighContrast ? Theme.Parse(PanelColors.NameInk(hex, _theme.PanelSurfaces, _theme.Needs))
+                : Theme.Legible(Theme.Parse(hex), Theme.Over(_theme.Panel.Color, _theme.Base.Color), _theme.Needs.ColoredName) : null;
 
     /// <summary>The color itself as a brush, one per color, kept: the folder's name and glyph on its rows, and the current workspace's bar.</summary>
     private Microsoft.UI.Xaml.Media.SolidColorBrush RowBar(Windows.UI.Color color)

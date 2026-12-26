@@ -24,10 +24,6 @@ public sealed class AgentPresenceTests
     [InlineData("codex", "Write numbers 1 to 60 | probe-folder", null)]
     [InlineData("opencode", "OpenCode", null)]
     [InlineData("opencode", "OC | Counting to 40 and lighthouse facts", null)]
-    [InlineData("hermes", "Hermes", null)]
-    [InlineData("hermes", "✓ gpt-6-sol-900k · …scratchpad\\probe-folder", false)]
-    [InlineData("hermes", "✓ SIC-749c495e480d4eab9dc01f5… · gpt-6-sol-900k · …scratchpad\\probe-folder", false)]
-    [InlineData("hermes", "⏳ SIC-749c495e480d4eab9dc01f5… · gpt-6-sol-900k · …scratchpad\\probe-folder", true)]
     public void RecordedTitlesAreRead(string agent, string title, bool? working)
     {
         Assert.Equal(working, AgentTitles.Working(agent, title));
@@ -36,7 +32,7 @@ public sealed class AgentPresenceTests
     [Theory]
     [InlineData("shell", "⏳ build")]
     [InlineData("shell", "✳ notes")]
-    [InlineData("hermes", "✳ Claude Code")]
+    [InlineData("codex", "✳ Claude Code")]
     [InlineData("claude", "✓ done")]
     [InlineData("claude", "✳Claude Code")]
     public void AGlyphMeansSomethingOnlyForTheAgentThatUsesItAndOnlyBeforeASpace(string agent, string title)
@@ -98,10 +94,10 @@ public sealed class AgentPresenceTests
     }
 
     [Fact]
-    public void AnIdleTitleWinsOverTheStatusBarTickHermesPrintsEverySecond()
+    public void AnIdleTitleWinsOverOutputThatComesEverySecond()
     {
-        var tracker = new PresenceTracker("hermes", selected: false);
-        tracker.Title("✓ SIC-749c495e480d4eab9dc01f5… · gpt-6-sol-900k · …scratchpad\\probe-folder", At(18.9));
+        var tracker = new PresenceTracker("claude", selected: false);
+        tracker.Title("✳ Fix the build", At(18.9));
         for (var second = 19; second < 80; second++)
         {
             tracker.Output(At(second));
@@ -110,15 +106,15 @@ public sealed class AgentPresenceTests
     }
 
     [Fact]
-    public void AHermesTurnFollowsItsTitlesAndItsEndIsFlaggedInABackgroundTab()
+    public void ATurnFollowsItsTitlesAndItsEndIsFlaggedInABackgroundTab()
     {
-        var tracker = new PresenceTracker("hermes", selected: false);
-        tracker.Title("✓ SIC-749c… · gpt-6-sol-900k · …probe-folder", At(18.9));
+        var tracker = new PresenceTracker("claude", selected: false);
+        tracker.Title("✳ Fix the build", At(18.9));
         tracker.Input(At(35));
-        tracker.Title("⏳ SIC-749c… · gpt-6-sol-900k · …probe-folder", At(35.1));
+        tracker.Title("◐ Fix the build", At(35.1));
         Assert.Equal(PaneState.Working, tracker.State(At(40)));
         Assert.Equal(PaneState.Working, tracker.State(At(43)));
-        tracker.Title("✓ SIC-749c… · gpt-6-sol-900k · …probe-folder", At(43.3));
+        tracker.Title("✳ Fix the build", At(43.3));
         Assert.Equal(PaneState.Attention, tracker.State(At(43.3)));
     }
 
@@ -181,11 +177,11 @@ public sealed class AgentPresenceTests
     [Fact]
     public void AttentionOutranksANewTurnUntilTheTabIsSelected()
     {
-        var tracker = new PresenceTracker("hermes", selected: false);
+        var tracker = new PresenceTracker("claude", selected: false);
         tracker.Input(At(0));
-        tracker.Title("⏳ turn one", At(0));
-        tracker.Title("✓ turn one", At(5));
-        tracker.Title("⏳ turn two", At(6));
+        tracker.Title("◐ turn one", At(0));
+        tracker.Title("✳ turn one", At(5));
+        tracker.Title("◐ turn two", At(6));
         Assert.Equal(PaneState.Attention, tracker.State(At(7)));
         tracker.Selected(true, At(8));
         Assert.Equal(PaneState.Working, tracker.State(At(8)));
@@ -224,22 +220,18 @@ public sealed class AgentPresenceTests
     [Fact]
     public void ALaunchOrAResumeThatNobodyTypedIntoIsNoTurnAndSettlesQuietlyInABackgroundTab()
     {
-        // Claude Code starting: output while its title says nothing, then the idle glyph; Hermes starting: its status bar, then ✓;
+        // Claude Code starting: output while its title says nothing, then the idle glyph;
         // Codex and OpenCode, judged by output, drawing the conversation they brought back. Each was resumed in a background tab.
         var claude = new PresenceTracker("claude", selected: false);
         claude.Title("claude", At(0));
         for (var second = 0.1; second < 9; second += 0.3) claude.Output(At(second));
         claude.Title("✳ Claude Code", At(9));
-        var hermes = new PresenceTracker("hermes", selected: false);
-        hermes.Title("Hermes", At(0));
-        for (var second = 0; second < 12; second++) hermes.Output(At(second));
-        hermes.Title("✓ SIC-749c… · gpt-6-sol-900k · …probe-folder", At(12));
         var codex = new PresenceTracker("codex", selected: false);
         var opencode = new PresenceTracker("opencode", selected: false);
         for (var second = 0.2; second < 6; second += 0.4) { codex.Output(At(second)); opencode.Output(At(second)); }
         // A second burst after the first rest, as an agent finishing its start-up might draw, is no turn either.
         codex.Output(At(15));
-        foreach (var tracker in new[] { claude, hermes, codex, opencode })
+        foreach (var tracker in new[] { claude, codex, opencode })
         {
             Assert.Equal(PaneState.Idle, tracker.State(At(30)));
             Assert.Equal(0, tracker.TurnsEnded);
@@ -254,15 +246,15 @@ public sealed class AgentPresenceTests
     [Fact]
     public void AQuickReplyReadAsItArrivesIsNoTurn()
     {
-        var tracker = new PresenceTracker("hermes", selected: false);
-        tracker.Title("✓ session · model · folder", At(0));
+        var tracker = new PresenceTracker("claude", selected: false);
+        tracker.Title("✳ session · model · folder", At(0));
         tracker.Input(At(5));
-        tracker.Title("⏳ session · model · folder", At(5.1));
-        tracker.Title("✓ session · model · folder", At(5) + PresenceTracker.MinimumTurn - TimeSpan.FromMilliseconds(100));
+        tracker.Title("◐ session · model · folder", At(5.1));
+        tracker.Title("✳ session · model · folder", At(5) + PresenceTracker.MinimumTurn - TimeSpan.FromMilliseconds(100));
         Assert.Equal(0, tracker.TurnsEnded);
         tracker.Input(At(20));
-        tracker.Title("⏳ session · model · folder", At(20.1));
-        tracker.Title("✓ session · model · folder", At(20) + PresenceTracker.MinimumTurn);
+        tracker.Title("◐ session · model · folder", At(20.1));
+        tracker.Title("✳ session · model · folder", At(20) + PresenceTracker.MinimumTurn);
         Assert.Equal(1, tracker.TurnsEnded);
     }
 
@@ -586,20 +578,4 @@ public sealed class AgentPresenceTests
         Assert.True(PaneState.Blocked > PaneState.Attention && PaneState.Attention > PaneState.Error && PaneState.Error > PaneState.Done
             && PaneState.Done > PaneState.Working && PaneState.Working > PaneState.Idle);
     }
-
-    [Theory]
-    [InlineData("h", true)]
-    [InlineData("\r", true)]
-    [InlineData("1", true)]
-    [InlineData("\u0003", true)]
-    [InlineData("\u007f", true)]
-    [InlineData("", false)]
-    [InlineData("\u001b[I", false)]
-    [InlineData("\u001b[O", false)]
-    [InlineData("\u001b[?1;2c", false)]
-    [InlineData("\u001b[12;40R", false)]
-    [InlineData("\u001b]11;rgb:0101/1e1e/2626\u001b\\", false)]
-    [InlineData("\u001b[A", false)]
-    [InlineData("\u001b[200~pasted\u001b[201~", false)]
-    public void TypedTextAndEnterCountAsInputAndTheTerminalsOwnAnswersDoNot(string data, bool expected) => Assert.Equal(expected, PresenceTracker.IsUserInput(data));
 }

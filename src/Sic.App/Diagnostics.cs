@@ -1,3 +1,5 @@
+using Sic.Core.Hosts;
+
 namespace Sic.App;
 
 /// <summary>
@@ -5,6 +7,7 @@ namespace Sic.App;
 /// and what asked for them, and any exception that ends SIC, which otherwise exits without a word when a managed exception
 /// reaches the XAML handler (a crash on October 7, 2026, after an Open in SIC item was chosen, left nothing to read). Written
 /// synchronously and rarely; a line that cannot be written is dropped.
+/// A message of several lines has those after the first set in (<see cref="HostText.LogEntry"/>).
 /// </summary>
 internal static class Diagnostics
 {
@@ -24,7 +27,7 @@ internal static class Diagnostics
             try
             {
                 if (File.Exists(_path) && new FileInfo(_path).Length > RollAt) File.Move(_path, _path + ".1", overwrite: true);
-                File.AppendAllText(_path, DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz") + " [" + Environment.ProcessId + "] " + message + Environment.NewLine);
+                File.AppendAllText(_path, DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss.fff zzz") + " [" + Environment.ProcessId + "] " + HostText.LogEntry(message) + Environment.NewLine);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }

@@ -1,4 +1,5 @@
 using Sic.Core.Appearance;
+using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
@@ -29,9 +30,11 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Pins the tab as a group, or brings its group up to date; saved with the preferences.</summary>
-    private void PinGroup(SavedTab tab) { _preferences.TabGroups = TabGroups.Put(_preferences.TabGroups, tab); SavePreferences(); }
-
-    private void UnpinGroup(string id) { _preferences.TabGroups = TabGroups.Remove(_preferences.TabGroups, id); SavePreferences(); }
+    private void PinGroup(SavedTab tab)
+    {
+        ChangePins(_ => _preferences.TabGroups = TabGroups.Put(_preferences.TabGroups, tab));
+        SavePreferences();
+    }
 
     /// <summary>The open tab a group is, or null while it is closed.</summary>
     private TabHost? HostOfGroup(SavedTab group) => _open.Values.FirstOrDefault(host => host.Saved.Id == group.Id);
@@ -54,13 +57,16 @@ internal sealed partial class MainWindow
             if (TabGroups.IsGroup(now))
             {
                 if (TabGroups.Same(group, now)) continue;
-                _preferences.TabGroups = TabGroups.Put(_preferences.TabGroups, now);
+                ChangePins(_ => _preferences.TabGroups = TabGroups.Put(_preferences.TabGroups, now));
                 relist |= TabGroups.Signature(group, _preferences.ConversationNames) != TabGroups.Signature(now, _preferences.ConversationNames);
             }
             else
             {
-                _preferences.TabGroups = TabGroups.Remove(_preferences.TabGroups, host.Saved.Id);
-                foreach (var key in PinnableKeys(host)) _preferences.PinnedConversations.Add(key);
+                ChangePins(pins =>
+                {
+                    _preferences.TabGroups = TabGroups.Remove(_preferences.TabGroups, host.Saved.Id);
+                    foreach (var key in PinnableKeys(host)) pins.Add(key);
+                });
                 relist = true; pinsChanged = true;
             }
             saved = true;
@@ -91,18 +97,31 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Opens a pinned tab as a tab again, as a launch restores one: every pane a placeholder, the tree, the name and the color as
     /// saved, under the group's own id, so the open tab keeps its group in step. A group whose tab is open is shown instead.
-    /// Returns the tab, or null when it could not be opened.
+    /// One that holds a sub-agent still open elsewhere is not opened; that pane's tab is shown. Returns the tab, or null when it was not opened.
     /// </summary>
     private TabHost? OpenGroup(SavedTab group)
     {
         try
         {
             if (HostOfGroup(group) is { } open) { ShowHost(open); SetActivePane(FocusedPane(open)); return open; }
+            // The group as the preferences hold it now, not as a Sessions row took it, with every pane whose conversation the catalog
+            // records as removed from SicTerm recorded so (no longer unsaved), before any pane is made; the preferences keep that.
+            var current = TabGroups.Find(_preferences.TabGroups, group.Id);
+            group = RemovedConversations.GroupToOpen(_preferences.TabGroups, group, _catalog.DeletedKeys, AllPanes.Select(pane => pane.Descriptor), ToolOfAgent, out var child);
+            // A sub-agent of the tab that is still open, in another tab, has its limits with it, and a copy would have none.
+            if (child is not null && PaneById(child.Id) is { } its)
+            {
+                // The user named the pinned tab, which holds two panes or more (TabGroups.IsGroup), never this one.
+                ShowPickedPane(its);
+                NotifyBriefly(its.Label + " is open", "The pinned tab was not opened: this sub-agent of it is in another tab.");
+                return null;
+            }
+            if (current is not null && !TabGroups.Same(current, group)) { _preferences.TabGroups = TabGroups.Put(_preferences.TabGroups, group); SavePreferences(); }
             if (_tabs.TabItems.Count >= Workspaces.MaxTabs) throw new InvalidOperationException($"A workspace holds up to {Workspaces.MaxTabs} tabs.");
             if (group.Panes.Count is < 1 or > PaneLayout.MaxPanes) throw new InvalidDataException($"A pinned tab must hold one to {PaneLayout.MaxPanes} panes.");
             // The tab takes copies: a host replaces its saved record as the tab changes, and the group's own list stays the file's.
             var host = CreateTab(group with { Panes = group.Panes.ToList() }, select: true);
-            SetActivePane(host.Panes[0]);
+            SetActivePane(KeyboardFor(host.Panes[0]).Pane);
             SaveLayout(); RefreshConversationRows();
             return host;
         }
@@ -126,7 +145,10 @@ internal sealed partial class MainWindow
             else panes.Add(pane);
         }
         if (panes.Count == 0 && failures.Count == 0) return;
-        var running = await Task.WhenAll(panes.Select(pane => ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)))));
+        // The tab's one pane is the pane the user resumed, and takes the keyboard.
+        if (host.Panes.Count > 1) request = request with { Together = true };
+        Task<bool[]> ResumeAsync() => Task.WhenAll(panes.Select(pane => ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)))));
+        var running = await (request.Together ? StartTogetherAsync(ResumeAsync) : ResumeAsync());
         if (_closing) return;
         var started = running.Count(runs => runs);
         if (failures.Count == 0) NotifyBriefly(started == 1 ? "Resumed 1 session" : $"Resumed {started} sessions", "");
@@ -136,9 +158,8 @@ internal sealed partial class MainWindow
     /// <summary>Unpin from a group's row or its menu in Sessions: the group goes, and its open tab, if any, loses its mark.</summary>
     private async Task UnpinGroupAsync(SavedTab group)
     {
-        UnpinGroup(group.Id);
-        RefreshPinMarks();
-        await SearchAsync();
-        NotifyBriefly("Unpinned", TabLabels.TabTitle(group, _preferences.ConversationNames));
+        if (TabGroups.Find(_preferences.TabGroups, group.Id) is not { } current) return;
+        if (await UnpinKeysAsync(RemovedConversations.HeldBy([current]), current.Id))
+            NotifyBriefly("Unpinned", TabLabels.TabTitle(current, _preferences.ConversationNames));
     }
 }

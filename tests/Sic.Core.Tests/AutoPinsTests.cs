@@ -12,7 +12,7 @@ public sealed class AutoPinsTests
         Enumerable.Range(0, count).Select(index => (folder, Now.AddDays(-daysAgo).AddMinutes(-index)));
 
     private static List<string> Choose(IEnumerable<(string?, DateTimeOffset)> activity, IEnumerable<string>? pinned = null,
-        IEnumerable<string>? offered = null, string? home = @"C:\Users\chris", Func<string, bool>? exists = null) =>
+        IEnumerable<string>? offered = null, string? home = @"C:\Users\sam", Func<string, bool>? exists = null) =>
         AutoPins.Choose(AutoPins.Rank(activity, Now), pinned ?? [], offered ?? [], home, exists ?? (_ => true));
 
     [Fact]
@@ -41,7 +41,7 @@ public sealed class AutoPinsTests
     [Fact]
     public void RootsTheHomeFolderLinuxPathsAndMissingFoldersAreSkipped()
     {
-        var activity = Runs(@"C:\", 9).Concat(Runs(@"\\server\share", 8)).Concat(Runs(@"C:\Users\Chris\", 7)).Concat(Runs("/home/chris/repo", 6))
+        var activity = Runs(@"C:\", 9).Concat(Runs(@"\\server\share", 8)).Concat(Runs(@"C:\Users\Sam\", 7)).Concat(Runs("/home/sam/repo", 6))
             .Concat(Runs(@"E:\gone", 5)).Concat(Runs(null, 5)).Concat(Runs("", 5)).Concat(Runs(@"C:\repos\sic", 3));
         Assert.Equal([@"C:\repos\sic"], Choose(activity, exists: folder => !folder.StartsWith('E')));
     }

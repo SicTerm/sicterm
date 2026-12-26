@@ -1,4 +1,5 @@
 using System.Globalization;
+using Sic.Core.Hosts;
 
 namespace Sic.Core.State;
 
@@ -34,10 +35,10 @@ public static class FolderMarks
         return Normalize(last);
     }
 
-    /// <summary>The saved map as it is kept: folders keyed as pins are, marks normalized, anything invalid dropped; compared without case.</summary>
+    /// <summary>The saved map as it is kept: folders keyed as pins are, marks normalized, anything invalid dropped; compared as folders are.</summary>
     public static Dictionary<string, string> Clean(IDictionary<string, string>? marks)
     {
-        var clean = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new Dictionary<string, string>(FolderKeyComparer.Instance);
         foreach (var (folder, mark) in marks ?? new Dictionary<string, string>())
         {
             var key = PinnedFolders.Normalize(folder);
@@ -64,6 +65,9 @@ public static class FolderMarks
     private static bool Under(string root, string inner)
     {
         if (root.Length == 0 || inner.Length == 0) return false;
+        // Told by the keys themselves: a folder on another host is never under one of Windows, nor the other way round.
+        var (first, second) = (HostPath.TryParseHostKey(root, out var rootPath), HostPath.TryParseHostKey(inner, out var innerPath));
+        if (first || second) return first && second && rootPath!.Holds(innerPath!);
         if (string.Equals(root, inner, StringComparison.OrdinalIgnoreCase)) return true;
         return inner.StartsWith(root.EndsWith('\\') ? root : root + '\\', StringComparison.OrdinalIgnoreCase);
     }

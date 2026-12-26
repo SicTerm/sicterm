@@ -16,19 +16,7 @@ public sealed class FolderIdentityTests : IDisposable
     }
 
     [Fact]
-    public void Same_TakesAFolderHoweverItIsWritten()
-    {
-        var folder = Directory.CreateDirectory(Path.Combine(_root, "app")).FullName;
-        Assert.True(FolderIdentity.Same(folder, folder.ToUpperInvariant() + Path.DirectorySeparatorChar));
-        Assert.True(FolderIdentity.Same(folder, Path.Combine(_root, "app", "..", "app")));
-        Assert.False(FolderIdentity.Same(folder, Directory.CreateDirectory(Path.Combine(_root, "other")).FullName));
-        Assert.False(FolderIdentity.Same(folder, Path.Combine(_root, "missing")));
-        Assert.False(FolderIdentity.Same(folder, null));
-        Assert.False(FolderIdentity.Same("", ""));
-    }
-
-    [Fact]
-    public void Same_FollowsAJunctionToTheFolderHermesRecords()
+    public void Resolved_FollowsAJunctionToItsFolder()
     {
         var real = Directory.CreateDirectory(Path.Combine(_root, "real", "app")).FullName;
         var link = Path.Combine(_root, "link");
@@ -38,7 +26,6 @@ public sealed class FolderIdentityTests : IDisposable
             mklink!.WaitForExit();
         var through = Path.Combine(link, "app");
         Assert.True(Directory.Exists(through));
-        Assert.True(FolderIdentity.Same(through, real));
         // The folder the junction leads to, as a plain path: no \\?\ prefix, which Windows returns the final path with.
         var resolved = FolderIdentity.Resolved(through);
         Assert.Equal(FolderIdentity.Resolved(real), resolved);

@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$ApplicationPath,
     [Parameter(Mandatory)] [string]$ScratchRoot,
@@ -30,11 +30,11 @@ foreach ($argument in @('--terminal-smoke-test', '--data-dir', $runDirectory, '-
 $process = [Diagnostics.Process]::Start($start)
 try {
     # About 75 s since the ready chime's check, which waits out real turns past PresenceTracker.MinimumTurn (September 30, 2026);
-    # 360 since December 13, 2026, when runs on a busy build PC took 200 to 280 s (180 from December 2, when a clean run took 142 s).
-    if (-not $process.WaitForExit(360000)) {
+    # 900 since December 24, 2026, when a run on a busy build PC took 530 s; 600 from December 23, when a clean run took 420 s (360 from December 13, when runs on a busy build PC took 200 to 280 s).
+    if (-not $process.WaitForExit(900000)) {
         $process.Kill($true)
         $process.WaitForExit()
-        throw 'The isolated application smoke test exceeded 360 seconds.'
+        throw 'The isolated application smoke test exceeded 900 seconds.'
     }
     if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
         throw "The app exited with code $($process.ExitCode) without producing its test report."
@@ -45,9 +45,10 @@ try {
         'placeholderRestored', 'reopenedNamed', 'inlineRename', 'f2Rename', 'f2FromTerminal', 'tabColored', 'reopenedColored', 'tabStripLegible', 'activeTabJoinsPane', 'harnessNameDropped', 'panePathFits', 'closeToTray', 'minimizeToTray', 'closeAndMinimize', 'paneBorderPreview', 'findMatched', 'dropPastesQuotedPath', 'splitCreated', 'splitRefused', 'splitTiled', 'splitSaved', 'paneFocusMoved', 'paneRenamed', 'tabDuplicated', 'resumeJoined', 'failedStartRecovered', 'backgroundStartHeadless', 'resumeAll', 'resumeAllButton', 'noticeToasted', 'f5ResumesAll', 'keyboardHelp', 'resumeAllOnLaunch', 'hiddenWindowStart', 'dragRegions', 'sidebarRight', 'presenceHeuristic', 'presenceTitle', 'readyChime', 'activeTabColored', 'panelCollapsed', 'panelExpanded', 'panelSlid', 'panelResized',
         'workspacesPanel', 'workspacesGrouped', 'workspaceFolders', 'suggestedWorkspaces', 'workspaceFromFolder', 'sessionsGrouped', 'sectionsRuled', 'pinMarkDrawn', 'newSessionFoldersListed', 'folderEmoji', 'sounds', 'folderExplorer', 'folderRowsPresented', 'updatesSection', 'appIconShipped', 'themeKeptScroll', 'userThemes', 'motionSetting', 'terminalOptionsApplied', 'cursorDrawn', 'copyOnSelect', 'terminalPaletteFixed', 'themesApplied', 'railAccentReadable', 'lightThemeApplied', 'darkThemeApplied', 'lightStartupApplied', 'gracefulExit', 'alwaysExitCleanly', 'quitDialog', 'windowPlacementTracked',
         'consoleHost', 'zeroWidth', 'cursorRowsAgree', 'queryAnswersHidden',
-        'petImageDrawn', 'petImageCleared', 'petImageDeleted', 'petImagesOff', 'petImagesOffAtStart',
         'openFolderReceived', 'openAgentStarted', 'openMissingRefused', 'explorerCommandBuilt', 'explorerPackageSigned', 'explorerMenuOwned', 'explorerCommandEnumerated', 'panelKeptByResumeAll',
-        'contextWindow'
+        'contextWindow', 'removedSessions', 'lightTerminals',
+        'teamPipeAndMcp', 'teamPolicyRefusals', 'teamQuotaEndToEnd', 'teamLifecycleAndWorktree', 'teamAgyFollowerIsolation', 'teamGrokLeadershipRefused', 'teamGrokFollowerIsolation', 'teamGrokFollowerTurn', 'teamHostAutoWake', 'teamRecordKept',
+        'grokLaunch', 'grokExit'
     )
     $identityChecks = @('explorerCommandBuilt', 'explorerPackageSigned', 'explorerMenuOwned', 'explorerCommandEnumerated')
     if ($SkipIdentity) { $required = @($required | Where-Object { $_ -notin $identityChecks }) + 'identitySkipped' }
@@ -59,7 +60,7 @@ try {
     if ($process.ExitCode -ne 0) {
         throw "Application returned exit code $($process.ExitCode). Report: $reportPath"
     }
-    Write-Host 'PASS: Native WinUI shell, the sidebar on either side, grouped and pinned conversations with ruled group labels and the drawn pin, workspaces following the Folders list (a folder added takes its tabs, Scratch comes and goes with a stray tab, a folder removed gives its tabs back) and a second one restored, the Folders list adopted from the old folder list with its tree, emoji, color and sound, Open in File Explorer on folder rows and the listed folder, folder rows that come back on every expand, folders from the history and from a folder row, Settings → Updates in a copy that is not installed, every Settings → App icon option on the taskbar, title bar and tray, a theme chosen in Settings without moving the panel, the Menu Animation setting, the ready chime, terminal options, the cursor as drawn and copy on select, a terminal palette no theme changes, in-place preview, in-place rename, tab colors, split trees of six panes with a refused split, Alt+Arrow between the panes and only between them, Ctrl+Shift+M for the tab menu, Alt with a tab number, and pane names, duplicate tab, a second resume of one pane waiting for the first, a failed start giving back its placeholder, starts in a background tab and in the tray, Resume all tab by tab with its rail button, F5 and launch setting, the F1 keyboard reference, the five Settings tabs, an agent card and its switch, an agent switched off and on again across Sessions, Resume all and New session, window drag areas by hit test, agent state on the tab, find, a dropped path, panel width, every theme, tray, Close and minimize, Always exit cleanly and the quit dialog, window placement tracking, a real console round-trip through the packaged console host (a combining accent one column wide, cursor rows that agree after a resize, no query answers on screen), and a kitty pet image through it drawn in its box, hidden by a clear, removed by a delete, and left alone with Pet images off.'
+    Write-Host 'PASS: Native WinUI shell, the sidebar on either side, grouped and pinned conversations with ruled group labels and the drawn pin, workspaces following the Folders list (a folder added takes its tabs, Scratch comes and goes with a stray tab, a folder removed gives its tabs back) and a second one restored, the Folders list adopted from the old folder list with its tree, emoji, color and sound, Open in File Explorer on folder rows and the listed folder, folder rows that come back on every expand, folders from the history and from a folder row, Settings → Updates in a copy that is not installed, every Settings → App icon option on the taskbar, title bar and tray, a theme chosen in Settings without moving the panel, the Menu Animation setting, the ready chime, terminal options, the cursor as drawn and copy on select, a terminal palette no theme changes, in-place preview, in-place rename, tab colors, split trees of six panes with a refused split, Alt+Arrow between the panes and only between them, Ctrl+Shift+M for the tab menu, Alt with a tab number, and pane names, duplicate tab, a second resume of one pane waiting for the first, a failed start giving back its placeholder, starts in a background tab and in the tray, Resume all tab by tab with its rail button, F5 and launch setting, the F1 keyboard reference, the six Settings tabs (SicTeams holding agent teams'' settings), an agent card and its switch, an agent switched off and on again across Sessions, Resume all and New session, window drag areas by hit test, agent state on the tab, find, a dropped path, panel width, every theme, tray, Close and minimize, Always exit cleanly and the quit dialog, window placement tracking, a real console round-trip through the packaged console host (a combining accent one column wide, cursor rows that agree after a resize, no query answers on screen); and SicTeams over the real control pipe with the published sic.exe and fixture panes (no agent, no model): ls and Direct, the MCP server''s nine tools, the team rules'' refusals, a stop at the usage limit from the Claude Code hook, an OpenCode row and a Codex rollout, a turn''s round trip, a prompt answered, Take over and Hand back, worktrees kept or removed, orphans, and an Antigravity sub-agent left without tools; and conversations removed in their agent kept, marked, refused a resume and removed from SicTerm one at a time and all at once.'
     Write-Host "Report: $reportPath"
     $report | ConvertTo-Json -Depth 8
 
@@ -74,13 +75,13 @@ try {
         if (-not $restored.WaitForExit(30000)) { $restored.Kill($true); throw 'Restored application did not exit within 30 seconds.' }
         if (-not (Test-Path -LiteralPath $restoreReport -PathType Leaf)) { throw 'The second application process did not produce a restoration report.' }
         $restoredReport = Get-Content -LiteralPath $restoreReport -Raw | ConvertFrom-Json
-        foreach ($field in @('success', 'restoredWithoutProcesses', 'workspacesRestored', 'themeRestored', 'nameRestored', 'collapsedRestored', 'panelWidthRestored', 'colorRestored', 'treeRestored', 'paneNameRestored', 'windowPlacementRestored', 'pinRestored', 'foldersRestored', 'soundRestored', 'terminalOptionsRestored', 'alwaysExitCleanlyRestored', 'resumeAllOnLaunchRestored', 'sidebarRestored', 'readyChimeRestored', 'petImagesRestored', 'appIconRestored')) {
+        foreach ($field in @('success', 'restoredWithoutProcesses', 'workspacesRestored', 'themeRestored', 'nameRestored', 'collapsedRestored', 'panelWidthRestored', 'colorRestored', 'treeRestored', 'paneNameRestored', 'windowPlacementRestored', 'pinRestored', 'foldersRestored', 'soundRestored', 'terminalOptionsRestored', 'alwaysExitCleanlyRestored', 'resumeAllOnLaunchRestored', 'sidebarRestored', 'readyChimeRestored', 'appIconRestored')) {
             if ($restoredReport.PSObject.Properties.Name -notcontains $field -or $restoredReport.$field -ne $true) {
                 throw "Second-process restoration check '$field' failed: $restoreReport"
             }
         }
         if ($restored.ExitCode -ne 0) { throw "Second-process restoration failed: $restoreReport" }
-        Write-Host 'PASS: A new application process restored saved tabs, a six-pane split tree with its pane names, theme, names, tab colors, the window placement, the panel width, the sidebar on the right, the pinned conversation, the Folders list, the terminal options, Always exit cleanly, Resume sessions on launch, the ready chime, Pet images off, the app icon and the collapsed panel without starting terminals.'
+        Write-Host 'PASS: A new application process restored saved tabs, a six-pane split tree with its pane names, theme, names, tab colors, the window placement, the panel width, the sidebar on the right, the pinned conversation, the Folders list, the terminal options, Always exit cleanly, Resume sessions on launch, the ready chime, the app icon and the collapsed panel without starting terminals.'
         $restoredReport | ConvertTo-Json -Depth 8
     }
     finally { $restored.Dispose() }
@@ -98,7 +99,7 @@ try {
     $quitStart.WorkingDirectory = $start.WorkingDirectory
     $quitStart.UseShellExecute = $false
     foreach ($argument in @('--data-dir', $quitData)) { $quitStart.ArgumentList.Add($argument) }
-    foreach ($variable in @{ HERMES_HOME = 'hermes'; CLAUDE_CONFIG_DIR = 'claude'; CODEX_HOME = 'codex'; XDG_DATA_HOME = 'share' }.GetEnumerator()) {
+    foreach ($variable in @{ CLAUDE_CONFIG_DIR = 'claude'; CODEX_HOME = 'codex'; GROK_HOME = 'grok'; XDG_DATA_HOME = 'share' }.GetEnumerator()) {
         $quitStart.Environment[$variable.Key] = (New-Item -ItemType Directory -Path (Join-Path $quitRoot $variable.Value) -Force).FullName
     }
     $running = [Diagnostics.Process]::Start($quitStart)

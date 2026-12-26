@@ -190,7 +190,20 @@ internal sealed partial class MainWindow
             Diagnostics.Log("folder drag: ended on " + Paths.Leaf(drag.Folder) + " with nothing moved");
             return;
         }
-        DropFolderAt(drag.Folder, index);
+        DropFolderAt(drag.Folder, ListIndex(drag.Rows(), index));
+    }
+
+    /// <summary>
+    /// A drop place among the rows a panel shows as a place in the whole Folders list: before the folder of the row at
+    /// <paramref name="index"/>, or just after the last row's folder. The two differ while Agent Workspaces leaves inactive
+    /// workspaces out (Hide inactive workspaces); in Folders, which lists them all, they are the same.
+    /// </summary>
+    private int ListIndex(IReadOnlyList<(string Folder, FrameworkElement Container, FrameworkElement Row)> rows, int index)
+    {
+        if (rows.Count == 0) return index;
+        var (folder, after) = index < rows.Count ? (rows[Math.Max(0, index)].Folder, 0) : (rows[^1].Folder, 1);
+        var at = Folders.FindIndex(listed => PinnedFolders.Same(listed, folder));
+        return at < 0 ? index : at + after;
     }
 
     /// <summary>A dragged folder dropped before the row at <paramref name="index"/> (the row count for the end): its own row leaves first, so a place below it is one less.</summary>

@@ -63,6 +63,76 @@ public sealed class OpenCodeHistoryReaderTests : IDisposable
     }
 
     [Fact]
+    public void Read_ASessionWithATimeOutOfRangeIsListedAt1970_AndTheRestAsBefore()
+    {
+        const string far = "ses_ef18561f8fd0QQQQrrrrSSSStt";
+        Create($"INSERT INTO session_v2 VALUES('{far}','p',NULL,'far','C:/Work/cobalt','From far ahead','2.0.23',9223372036854775807,-9223372036854775807,NULL);");
+        var sessions = OpenCodeHistoryReader.Read(Agent);
+        var listed = sessions.Single(session => session.SessionId == far);
+        Assert.Equal((DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch), (listed.StartedAt, listed.UpdatedAt));
+        Assert.Equal("From far ahead", listed.Title);
+        var good = sessions.Single(session => session.SessionId == Session);
+        Assert.Equal((DateTimeOffset.FromUnixTimeMilliseconds(1791244279311), DateTimeOffset.FromUnixTimeMilliseconds(1791244281533)), (good.StartedAt, good.UpdatedAt));
+    }
+
+    [Fact]
+    public void Read_ANewSessionPlaceholderTitlesNothing_TheFirstRequestDoes()
+    {
+        Create("UPDATE session_v2 SET title='New session - 2026-12-17T10:00:00.000Z' WHERE id=$untitled;");
+        var sessions = OpenCodeHistoryReader.Read(Agent);
+        Assert.Equal("First line of the ask", sessions.Single(session => session.SessionId == Untitled).Title);
+        // A title OpenCode gave it stands.
+        Assert.Equal("Friendly greeting", sessions.Single(session => session.SessionId == Session).Title);
+    }
+
+    // OpenCode 2.5.1 (December 16, 2026): an assistant message's content list is empty and its words are "text" rows in
+    // session_part, beside its reasoning and tool calls.
+    private const string Parts = """
+        CREATE TABLE session_part(message_id TEXT NOT NULL,session_id TEXT NOT NULL,ordinal INTEGER NOT NULL,type TEXT NOT NULL,call_id TEXT,
+          time_created INTEGER NOT NULL,time_updated INTEGER NOT NULL,data TEXT NOT NULL,PRIMARY KEY(message_id,ordinal));
+        INSERT INTO session_message VALUES('m7',$untitled,'assistant',5,0,0,'{"agent":"build","model":{"id":"gpt-6.1-sol"},"content":[],"finish":"tool-calls"}');
+        INSERT INTO session_part VALUES('m7',$untitled,0,'reasoning',NULL,0,0,'{"type":"reasoning","text":"PRIVATE-REASONING"}');
+        INSERT INTO session_part VALUES('m7',$untitled,1,'tool','call_1',0,0,'{"type":"tool","name":"read","state":{"status":"completed"}}');
+        INSERT INTO session_message VALUES('m8',$untitled,'assistant',7,0,0,'{"agent":"build","model":{"id":"gpt-6.1-sol"},"content":[],"finish":"stop"}');
+        INSERT INTO session_part VALUES('m8',$untitled,1,'text',NULL,0,0,'{"type":"text","text":"is ready."}');
+        INSERT INTO session_part VALUES('m8',$untitled,0,'text',NULL,0,0,'{"type":"text","text":"The emerald harbor"}');
+        """;
+
+    [Fact]
+    public void Read_OpenCode25RepliesComeFromTheirTextParts_AndOlderRepliesFromTheirContent()
+    {
+        Create(Parts);
+        var sessions = OpenCodeHistoryReader.Read(Agent);
+        Assert.Equal("You\nFirst line of the ask\nsecond line\n\nOpenCode\nThe emerald harbor\nis ready.", sessions.Single(session => session.SessionId == Untitled).Body);
+        // A message from before 2.5 in the same database still reads its own content.
+        Assert.Equal("You\nFind the cobalt lighthouse\n\nOpenCode\nThe lighthouse is ready.", sessions.Single(session => session.SessionId == Session).Body);
+        Assert.DoesNotContain(sessions, session => session.Body.Contains("PRIVATE-REASONING"));
+    }
+
+    [Fact]
+    public void Refresh_AReplysTextPartWrittenAfterItsMessageReadsTheSessionAgain()
+    {
+        Create(Parts);
+        var catalog = new ConversationCatalog(Path.Combine(Path.GetDirectoryName(_root)!, "catalog.db"));
+        var indexer = new HistoryIndexer(catalog);
+        AgentDefinition[] agents = [Agent];
+        Assert.Equal(2, indexer.Refresh(agents).Imported);
+        Assert.Equal(Untitled, Assert.Single(catalog.Search("emerald")).SessionId);
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO session_part VALUES('m8',$untitled,2,'text',NULL,0,0,'{\"type\":\"text\",\"text\":\"Bring the topaz key.\"}');";
+            command.Parameters.AddWithValue("$untitled", Untitled);
+            command.ExecuteNonQuery();
+        }
+        File.SetLastWriteTimeUtc(Database, File.GetLastWriteTimeUtc(Database).AddSeconds(2));
+        var changed = indexer.Refresh(agents);
+        Assert.Equal((1, 1), (changed.Imported, changed.Unchanged));
+        Assert.Equal(Untitled, Assert.Single(catalog.Search("topaz")).SessionId);
+    }
+
+    [Fact]
     public void Exists_FindsOnlyATopLevelSession()
     {
         Create();

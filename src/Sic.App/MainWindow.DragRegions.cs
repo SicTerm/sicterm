@@ -47,7 +47,7 @@ internal sealed partial class MainWindow
             {
                 _dragScaleTracked = true;
                 _root.XamlRoot.Changed += (_, _) => UpdateDragRegions();
-                foreach (var element in new FrameworkElement?[] { _root, _rail, _panel, _panelHeader, _panelBody, _stripHeader, _stripBackdrop, _titleBar, _workspaceChip, _tabs })
+                foreach (var element in new FrameworkElement?[] { _root, _rail, _panel, _panelHeader, _workspaceViewButton, _panelBody, _stripHeader, _stripBackdrop, _titleBar, _workspaceChip, _tabs })
                     if (element is not null) element.SizeChanged += (_, _) => QueueDragRegionsUpdate();
                 _tabs.TabItemsChanged += (_, _) => QueueDragRegionsUpdate();
                 _root.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => DragRegionsAfterInput()), handledEventsToo: true);
@@ -133,7 +133,7 @@ internal sealed partial class MainWindow
         areas.AddRange(DragRegions.Subtract(Box(_rail), [.. _railItems.Values.Select(item => Box(item.Button)), .. covered]));
         // The body is wider than the slot mid-slide and reaches under the rail; only what the slot shows counts.
         if (_panel.Visibility == Visibility.Visible)
-            areas.AddRange(DragRegions.Subtract(DragRegions.Intersect(Box(_panelHeader), Box(_panel)), [Box(_panelHide), .. grip, .. covered]));
+            areas.AddRange(DragRegions.Subtract(DragRegions.Intersect(Box(_panelHeader), Box(_panel)), [Box(_panelHide), Box(_workspaceViewButton), .. grip, .. covered]));
         // The strip's head over the strip's real height, which the backdrop follows (FitStripBackdrop), at the top or the bottom.
         var strip = Box(_stripBackdrop);
         var head = Box(_stripHeader);

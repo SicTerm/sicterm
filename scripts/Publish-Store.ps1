@@ -26,20 +26,25 @@ It stops before changing anything when a submission is already in progress: the 
 wait for it to be published, or cancel it in Partner Center (the update's ... menu). Run again after a failure: a package
 already at the version's address is left as it is.
 
-It needs the Microsoft Entra application that has the Manager role in Partner Center, in four environment variables kept out
-of the repository and the command line:
+It needs the Microsoft Entra application that has the Manager role in Partner Center. Its client ID and secret are read from
+Windows Credential Manager when the script runs (scripts\Read-Credential.ps1), so they are in no environment variable and on no
+command line. In Credential Manager > Windows Credentials > Add a generic credential:
 
-  SICTERM_STORE_TENANT_ID      the Entra tenant's ID
-  SICTERM_STORE_CLIENT_ID      the application's client ID
-  SICTERM_STORE_CLIENT_SECRET  a client secret of the application (it expires; make a new one in Entra before it does)
-  SICTERM_STORE_SELLER_ID      the Partner Center account's seller ID
+  Internet or network address  SicTerm-Store
+  User name                    the application's client ID
+  Password                     a client secret of the application (it expires; make a new one in Entra before it does)
+
+Two IDs that are no secrets are in environment variables:
+
+  SICTERM_STORE_TENANT_ID  the Entra tenant's ID
+  SICTERM_STORE_SELLER_ID  the Partner Center account's seller ID
 #>
 $ErrorActionPreference = 'Stop'
 $api = 'https://api.store.microsoft.com'
 $base = "/submission/v1/product/$ProductId"
-$names = 'SICTERM_STORE_TENANT_ID', 'SICTERM_STORE_CLIENT_ID', 'SICTERM_STORE_CLIENT_SECRET', 'SICTERM_STORE_SELLER_ID'
-$missing = @($names | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
-if ($missing) { throw "Updating the Microsoft Store needs the Partner Center application in $($missing -join ', '). See scripts\Publish-Store.ps1." }
+$application = & (Join-Path $PSScriptRoot 'Read-Credential.ps1') -Name 'SicTerm-Store' -UserNameHolds "the Entra application's client ID" -PasswordHolds "the application's client secret"
+$missing = @('SICTERM_STORE_TENANT_ID', 'SICTERM_STORE_SELLER_ID' | Where-Object { -not [Environment]::GetEnvironmentVariable($_) })
+if ($missing) { throw "Updating the Microsoft Store needs $($missing -join ', '). See scripts\Publish-Store.ps1." }
 
 if (-not $Status) {
     if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "Not a release version: '$Version'." }
@@ -50,13 +55,17 @@ if (-not $Status) {
     $packageUrl = "https://download.sicterm.app/v$Version/SicTerm-win-Setup.exe"
 }
 
+# PowerShell 7 writes a request's body and headers, the secret and the token among them, to its debug output.
+$quiet = @{ Debug = $false; Verbose = $false }
 $script:token = $null
 $script:tokenUntil = [datetime]::MinValue
 function Get-Token {
+    # Hidden from Set-PSDebug -Trace, which prints every value a script assigns, the token among them.
+    [System.Diagnostics.DebuggerHidden()] param()
     # A token lasts an hour, and waiting for package validation can take longer, so a fresh one is asked for well before then.
     if ([datetime]::UtcNow -lt $script:tokenUntil) { return $script:token }
-    $answer = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$env:SICTERM_STORE_TENANT_ID/oauth2/v2.0/token" -Body @{
-        grant_type = 'client_credentials'; client_id = $env:SICTERM_STORE_CLIENT_ID; client_secret = $env:SICTERM_STORE_CLIENT_SECRET
+    $answer = Invoke-RestMethod -Method Post -Uri "https://login.microsoftonline.com/$env:SICTERM_STORE_TENANT_ID/oauth2/v2.0/token" @quiet -Body @{
+        grant_type = 'client_credentials'; client_id = $application.UserName; client_secret = [Net.NetworkCredential]::new('', $application.Password).Password
         scope = "$api/.default"
     }
     $script:token = $answer.access_token
@@ -71,7 +80,12 @@ function Invoke-Store([string]$Method, [string]$Path, $Body) {
         Headers = @{ Authorization = "Bearer $(Get-Token)"; 'X-Seller-Account-Id' = $env:SICTERM_STORE_SELLER_ID } }
     if ($null -ne $Body) { $request.Body = $Body | ConvertTo-Json -Depth 20; $request.ContentType = 'application/json; charset=utf-8' }
     for ($try = 1; ; $try++) {
-        $response = Invoke-WebRequest @request
+        try { $response = Invoke-WebRequest @request @quiet }
+        catch {
+            # The error of a failed connection holds the request, which Get-Error shows: the token comes off it first.
+            if ($_.TargetObject -is [Net.Http.HttpRequestMessage]) { $null = $_.TargetObject.Headers.Remove('Authorization') }
+            throw
+        }
         if ($response.StatusCode -ne 429 -or $try -ge 5) { break }
         $wait = [int]("$($response.Headers['Retry-After'])" -replace '\D', '')
         Start-Sleep -Seconds ([Math]::Max($wait, 10))

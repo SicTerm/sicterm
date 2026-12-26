@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -30,6 +31,18 @@ public sealed class ConPtySession : IAsyncDisposable
     private bool _received;
 
     public ChannelReader<byte[]> Output => _channel.Reader;
+    /// <summary>What the output read so far says, whoever has taken it from <see cref="Output"/> yet.</summary>
+    public OutputWatch Watch { get; }
+
+    /// <summary>The most answers that may wait to be written: past it the program reads none, and no more are given.</summary>
+    private const int MostOwed = 64;
+    private readonly ConcurrentQueue<string> _answers = new();
+    private Task _answering = Task.CompletedTask;
+    private int _owed;
+
+    /// <summary>The next answer the program was given to a question in its output (<see cref="OutputWatch.Answer"/>), for whoever takes the output; it is there before the output that asked.</summary>
+    public bool TryTakeAnswer([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? answer) => _answers.TryDequeue(out answer);
+
     public Task<int> Completion { get; }
     public int ProcessId { get; }
     /// <summary>
@@ -38,8 +51,9 @@ public sealed class ConPtySession : IAsyncDisposable
     /// </summary>
     public string Host => _packaged ? ConsoleHost.Packaged : ConsoleHost.Inbox;
 
-    private ConPtySession(IntPtr console, bool packaged, SafeFileHandle input, SafeFileHandle output, Process process, SafeFileHandle job)
+    private ConPtySession(IntPtr console, bool packaged, SafeFileHandle input, SafeFileHandle output, Process process, SafeFileHandle job, Appearance.TerminalPalette palette)
     {
+        Watch = new(palette);
         _console = console;
         _packaged = packaged;
         _process = process;
@@ -49,10 +63,29 @@ public sealed class ConPtySession : IAsyncDisposable
         _input = new FileStream(input, FileAccess.Write, 0, isAsync: false);
         // Unbuffered: ReadOutput reads into its own buffer, as large as the pipe, so a burst comes out in a few reads rather than many.
         _output = new FileStream(output, FileAccess.Read, 1, isAsync: false);
+        Watch.Answer = Answer;
         // ConPTY pipes are synchronous. Keep the reader off both the UI and writer threads.
         _readTask = Task.Factory.StartNew(ReadOutput, CancellationToken.None,
             TaskCreationOptions.LongRunning, TaskScheduler.Default);
         Completion = ObserveExitAsync();
+    }
+
+    /// <summary>Writes an answer in its turn, on another thread: the one that reads the output must go on, or the program could neither write nor read.</summary>
+    private void Answer(string answer)
+    {
+        if (Volatile.Read(ref _owed) >= MostOwed) return;
+        Interlocked.Increment(ref _owed);
+        _answers.Enqueue(answer);
+        _answering = WriteAsync(_answering);
+
+        async Task WriteAsync(Task before)
+        {
+            await before.ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+            // A program that asked and ended at once has no input left to answer into.
+            try { await WriteInputAsync(answer).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException or NotSupportedException) { }
+            finally { Interlocked.Decrement(ref _owed); }
+        }
     }
 
     public async Task WriteInputAsync(string input, CancellationToken cancellationToken = default)
@@ -63,6 +96,52 @@ public sealed class ConPtySession : IAsyncDisposable
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0 || _inputClosed || Completion.IsCompleted, this);
             await _input.WriteAsync(Encoding.UTF8.GetBytes(input), cancellationToken).ConfigureAwait(false);
             await _input.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _inputGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Writes <paramref name="input"/> only if <paramref name="guard"/> still holds once this write owns the input gate, right
+    /// before its bytes are committed: no keystroke, paste or other write can come between the check and the write. The guard runs
+    /// on a thread of its own, never the caller's, so it reads only thread-safe values (counts, generations): it may read a file, and a
+    /// window's thread held up by that would be the one the keys and reports it looks for are waiting on. Never retried: the outcome says whether
+    /// nothing was written, the bytes went, or a failure mid-write leaves it unknown.
+    /// </summary>
+    public async Task<GuardedWrite> WriteInputGuardedAsync(string input, Func<bool> guard, CancellationToken cancellationToken = default)
+    {
+        try { await _inputGate.WaitAsync(cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return GuardedWrite.RejectedBeforeWrite; }
+        catch (ObjectDisposedException) { return GuardedWrite.RejectedBeforeWrite; }
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0 || _inputClosed || Completion.IsCompleted || cancellationToken.IsCancellationRequested) return GuardedWrite.RejectedBeforeWrite;
+            bool allowed;
+            try { allowed = await Task.Run(guard, CancellationToken.None).ConfigureAwait(false); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { allowed = false; }
+            if (!allowed) return GuardedWrite.RejectedBeforeWrite;
+            var bytes = Encoding.UTF8.GetBytes(input);
+            try
+            {
+                // Not cancellable from here: bytes half written and then dropped would be worse than the whole write.
+                await _input.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
+            {
+                return GuardedWrite.Uncertain;
+            }
+            try
+            {
+                await _input.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                return GuardedWrite.Written;
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
+            {
+                // Every byte was handed over; only its flush failed: the program may have them.
+                return GuardedWrite.FlushFailed;
+            }
         }
         finally
         {
@@ -82,7 +161,8 @@ public sealed class ConPtySession : IAsyncDisposable
     }
 
     /// <summary>Starts the request in the packaged console host, or in Windows' own when the packaged one cannot be used (<see cref="ConsoleHost"/>).</summary>
-    public static ConPtySession Start(TerminalLaunchRequest request) => Start(request, preferPackaged: true);
+    public static ConPtySession Start(TerminalLaunchRequest request) => OperatingSystem.IsWindows() ? Start(request, preferPackaged: true)
+        : throw new PlatformNotSupportedException("Terminals run on Windows' console host.");
 
     /// <summary>
     /// Creates the pseudoconsole in the packaged host when <paramref name="preferPackaged"/> and the process has not fallen back,
@@ -168,9 +248,8 @@ public sealed class ConPtySession : IAsyncDisposable
                 },
                 AttributeList = attributes
             };
-            var arguments = new[] { request.Executable }.Concat(request.Arguments).Select(WindowsCommandLine.QuoteArgument);
-            var commandLine = new StringBuilder(string.Join(" ", arguments));
-            environment = CreateEnvironmentBlock(request.Environment);
+            var commandLine = new StringBuilder(WindowsCommandLine.Build(request.Executable, request.Arguments));
+            environment = CreateEnvironmentBlock(request.Environment, request.PathPrepend);
             ConPtyNative.Check(ConPtyNative.CreateProcessW(request.Executable, commandLine, IntPtr.Zero, IntPtr.Zero, false,
                 ConPtyNative.ExtendedStartupInfoPresent | ConPtyNative.CreateSuspended | ConPtyNative.CreateUnicodeEnvironment, environment,
                 request.WorkingDirectory, ref startup, out processInformation), "CreateProcessW");
@@ -187,7 +266,7 @@ public sealed class ConPtySession : IAsyncDisposable
             ConPtyNative.Check(ConPtyNative.AssignProcessToJobObject(job, processInformation.ProcessHandle), "AssignProcessToJobObject");
             process = Process.GetProcessById(processInformation.ProcessId);
             _ = process.SafeHandle; // Capture the exact process identity before it is allowed to exit.
-            session = new ConPtySession(console, packaged, inputWrite, outputRead, process, job);
+            session = new ConPtySession(console, packaged, inputWrite, outputRead, process, job, request.Palette);
             job = null;
             console = IntPtr.Zero;
             inputWrite = null;
@@ -233,15 +312,15 @@ public sealed class ConPtySession : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfGreaterThan(rows, short.MaxValue);
     }
 
-    private static IntPtr CreateEnvironmentBlock(IReadOnlyDictionary<string, string?>? overrides)
+    private static IntPtr CreateEnvironmentBlock(IReadOnlyDictionary<string, string?>? overrides, IReadOnlyList<string>? pathPrepend)
     {
-        if (overrides is null || overrides.Count == 0) return IntPtr.Zero;
+        if ((overrides is null || overrides.Count == 0) && (pathPrepend is null || pathPrepend.Count == 0)) return IntPtr.Zero;
         var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
         {
             environment[(string)entry.Key] = (string)entry.Value!;
         }
-        foreach (var (name, value) in overrides)
+        foreach (var (name, value) in overrides ?? new Dictionary<string, string?>())
         {
             if (string.IsNullOrEmpty(name) || name.Contains('=') || name.Contains('\0') || value is not null && value.Contains('\0'))
             {
@@ -251,8 +330,22 @@ public sealed class ConPtySession : IAsyncDisposable
             if (value is null) environment.Remove(name);
             else environment[name] = value;
         }
+        if (pathPrepend is { Count: > 0 }) environment["PATH"] = PrependPath(pathPrepend, environment.GetValueOrDefault("PATH"));
         var block = string.Join('\0', environment.Select(entry => entry.Key + "=" + entry.Value)) + '\0';
         return Marshal.StringToHGlobalUni(block);
+    }
+
+    /// <summary>
+    /// <paramref name="folders"/> first, then <paramref name="path"/> without them: a folder already on it moves to the front rather
+    /// than appearing twice. Folders compare without case or a trailing separator.
+    /// </summary>
+    internal static string PrependPath(IReadOnlyList<string> folders, string? path)
+    {
+        static string Key(string folder) => folder.Trim().TrimEnd('\\', '/');
+        var first = folders.Where(folder => folder.Trim().Length > 0).ToList();
+        var rest = (path ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries)
+            .Where(entry => !first.Any(folder => string.Equals(Key(folder), Key(entry), StringComparison.OrdinalIgnoreCase)));
+        return string.Join(';', first.Concat(rest));
     }
 
     /// <summary>The output pipe's buffer, and the size of each read from it (<see cref="ReadOutput"/>).</summary>
@@ -269,14 +362,19 @@ public sealed class ConPtySession : IAsyncDisposable
             {
                 _received = true;
                 if (_discardOutput.IsCancellationRequested) continue;
+                Watch.Add(buffer.AsSpan(0, length));
+                var chunk = buffer[..length];
+                if (_channel.Writer.TryWrite(chunk)) continue;
+                Watch.Held = true;
                 try
                 {
-                    _channel.Writer.WriteAsync(buffer[..length], _discardOutput.Token).AsTask().GetAwaiter().GetResult();
+                    _channel.Writer.WriteAsync(chunk, _discardOutput.Token).AsTask().GetAwaiter().GetResult();
                 }
                 catch (OperationCanceledException) when (_discardOutput.IsCancellationRequested)
                 {
                     // Keep draining the native pipe while a requested shutdown tears down ConPTY.
                 }
+                finally { Watch.Held = false; }
             }
         }
         catch (IOException exception) when ((exception.HResult & 0xffff) is 109 or 232)

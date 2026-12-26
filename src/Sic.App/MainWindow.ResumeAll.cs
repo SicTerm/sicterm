@@ -1,5 +1,6 @@
 using Sic.Core.Agents;
 using Sic.Core.Sessions;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml.Controls;
 
@@ -32,8 +33,9 @@ internal sealed partial class MainWindow
     /// </summary>
     private void ResumeRestoredSessions()
     {
-        if (_preferences.ResumeAllOnLaunch && AllPanes.Any(pane => !pane.IsRunning))
-            _ = ResumeAllAsync(new("Resume all sessions on launch, in Settings", DateTimeOffset.UtcNow));
+        // A pane of a distribution, or of this PC with a folder in one, stays a placeholder: starting it would start the distribution, which only the user does.
+        if (_preferences.ResumeAllOnLaunch && AllPanes.Any(pane => !pane.IsRunning && ResumeAll.MayStartUnasked(pane.Descriptor)))
+            _ = ResumeAllAsync(new("Resume all sessions on launch, in Settings", DateTimeOffset.UtcNow, Unasked: true));
     }
 
     /// <summary>
@@ -56,15 +58,19 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Whether a workspace has a pane that is not running, for its menus' Resume workspace tabs.</summary>
-    internal bool HasResumable(Workspace workspace) => HostsOf(workspace).Any(host => !host.Closing && host.Panes.Any(pane => !pane.IsRunning));
+    internal bool HasResumable(Workspace workspace) => HostsOf(workspace).Any(host => !host.Closing && host.Panes.Any(WaitsToResume));
+
+    /// <summary>Whether Resume all has something to do for <paramref name="pane"/>: it is not running.</summary>
+    private static bool WaitsToResume(SessionPane pane) => !pane.IsRunning;
 
     /// <summary>
     /// Runs Resume all, for every workspace or for <paramref name="only"/>, or joins the run under way (whichever it takes). The
     /// rail button is greyed for the run and re-read after it.
     /// </summary>
+    /// <param name="request">One that nobody asked for passes over the panes that would start a distribution (<see cref="ResumeAll.MayStartUnasked"/>).</param>
     internal async Task<bool> ResumeAllAsync(StartRequest request, Workspace? only = null)
     {
-        var run = _resumeAll.RunAsync(() => ResumeAllOnceAsync(request, only));
+        var run = _resumeAll.RunAsync(() => StartTogetherAsync(() => ResumeAllOnceAsync(request with { Together = true }, only)));
         UpdateStatus();
         try { return await run; }
         finally { if (!_closing) UpdateStatus(); }
@@ -85,14 +91,19 @@ internal sealed partial class MainWindow
         // Every workspace's tabs and panes as they are now, and its plan, the current workspace first and the rest in the panel's
         // order; a tab or pane closed during the run is passed over when its turn comes. The live limit is a workspace's (a
         // start counts the strip's, LiveOrStarting), so each plan has its own room, counted from its own tabs.
+        // The conversations the catalog marks removed in their agent, read once for the run: their placeholders are never resumed and
+        // take none of the room under the limit, which the panes that can resume keep (ResumeAll.Plan, PaneStartState.NotResumable).
+        var keys = taken.SelectMany(HostsOf).SelectMany(host => host.Panes).Select(pane => pane.ConversationKey).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        var removed = await Task.Run(() => _catalog.Find(keys).Where(record => record.RemovedInAgent).Select(record => record.Key).ToHashSet(StringComparer.Ordinal));
+        if (_closing || _quitting) return false;
         var runs = new List<(Workspace Workspace, List<TabHost> Hosts, List<List<SessionPane>> Panes, ResumeAllPlan Plan)>();
         foreach (var workspace in taken.OrderBy(workspace => ReferenceEquals(workspace, home) ? 0 : 1))
         {
             var hosts = HostsOf(workspace).ToList();
-            var panesOf = hosts.Select(host => host.Panes.ToList()).ToList();
+            var panesOf = hosts.Select(host => host.Panes.Where(pane => !request.Unasked || ResumeAll.MayStartUnasked(pane.Descriptor)).ToList()).ToList();
             var selectedId = ReferenceEquals(workspace, home) ? (origin is not null && _open.TryGetValue(origin, out var shown) ? shown.Saved.Id : null) : workspace.SelectedTabId;
             var live = hosts.SelectMany(host => host.Panes).Count(pane => pane.IsRunning || pane.Status == PaneStatus.Starting || pane.Resuming);
-            var plan = ResumeAll.Plan(hosts.Select((host, index) => (IReadOnlyList<PaneStartState>)panesOf[index].Select(pane => StateOf(host, pane)).ToList()).ToList(),
+            var plan = ResumeAll.Plan(hosts.Select((host, index) => (IReadOnlyList<PaneStartState>)panesOf[index].Select(pane => StateOf(host, pane, removed)).ToList()).ToList(),
                 hosts.FindIndex(host => host.Saved.Id == selectedId), live);
             runs.Add((workspace, hosts, panesOf, plan));
         }
@@ -123,18 +134,26 @@ internal sealed partial class MainWindow
             .Select(item => ResumeOneAsync(item.Host, item.Pane)).ToList());
         if (_closing) return false;
         var (title, message, trouble) = ResumeAll.Summarize(new(requested, started, failures, runs.Sum(run => run.Plan.Running), runs.Sum(run => run.Plan.Unlinked),
-            runs.Sum(run => run.Plan.LeftOver), stopped, runs.Sum(run => run.Plan.AgentOff)));
+            runs.Sum(run => run.Plan.LeftOver), stopped, runs.Sum(run => run.Plan.AgentOff), runs.Sum(run => run.Plan.NotResumable)));
         // A clean run's notice confirms what the tabs already show, so it passes; one that fell short stays until read.
         if (trouble) Notify(InfoBarSeverity.Warning, title, message); else NotifyBriefly(title, message);
         UpdateStatus(title);
         return !trouble;
     }
 
-    private PaneStartState StateOf(TabHost host, SessionPane pane) =>
+    /// <summary>
+    /// What Resume all can do for <paramref name="pane"/>. A placeholder whose conversation is in <paramref name="removed"/> (marked
+    /// removed in its agent) or was deleted from SicTerm (PlaceholderRecord) is not resumable; a running pane is never asked.
+    /// </summary>
+    private PaneStartState StateOf(TabHost host, SessionPane pane, IReadOnlySet<string>? removed = null) =>
         pane.IsRunning || pane.Status == PaneStatus.Starting || pane.Resuming ? PaneStartState.Running
         : pane.Closing || host.Closing || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane) ? PaneStartState.Closing
-        : !AgentOn(pane.Descriptor.AgentId) ? PaneStartState.AgentOff
-        : pane.Descriptor.AgentId != "shell" && pane.Descriptor.SessionId is null && pane.Descriptor.CreationName is null && !pane.Descriptor.Unsaved ? PaneStartState.Unlinked
+        : !AgentOn(pane.Descriptor.AgentId) || !HostOn(pane.Descriptor.Host) ? PaneStartState.AgentOff
+        // Before the unsaved mark: a pane started and pinned before its first message, whose conversation was then removed, is not resumable.
+        : pane.Descriptor.AgentId != "shell"
+            && !ChildLink.MayResume(pane.Descriptor, pane.Record == PlaceholderRecord.DeletedFromSicTerm || pane.Descriptor.RemovedFromSicTerm || pane.ConversationKey is { } key && removed?.Contains(key) == true) ? PaneStartState.NotResumable
+        // A sub-agent's conversation is looked for as it is resumed (SettleLinkAsync), linked to one or not.
+        : pane.Descriptor.AgentId != "shell" && pane.Descriptor.SessionId is null && pane.Descriptor is { Unsaved: false, Team: null } ? PaneStartState.Unlinked
         : PaneStartState.Resumable;
 
     /// <summary>A failure as the summary lists it: which pane did not start, unless the message already names the tab (a terminal start's does).</summary>
@@ -142,6 +161,6 @@ internal sealed partial class MainWindow
     {
         var tab = DisplayTitle(host.Saved);
         if (failure.Contains("“" + tab + "”", StringComparison.Ordinal)) return failure;
-        return Theme.AgentName(pane.Descriptor.AgentId) + " in “" + tab + "”" + (host.Panes.Count > 1 ? ", pane “" + pane.Label + "”," : "") + " did not start: " + failure;
+        return Theme.PaneAgentName(pane.Descriptor, _preferences.Agents) + " in “" + tab + "”" + (host.Panes.Count > 1 ? ", pane “" + pane.Label + "”," : "") + " did not start: " + failure;
     }
 }

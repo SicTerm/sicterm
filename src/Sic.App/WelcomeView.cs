@@ -7,10 +7,10 @@ using Microsoft.Web.WebView2.Core;
 namespace Sic.App;
 
 /// <summary>
-/// The first-run film and the card it ends on (docs/decisions/first-run.md): Assets\welcome\welcome.html in a WebView2 laid
+/// The first-run card and the film it plays (docs/decisions/first-run.md): Assets\welcome\welcome.html in a WebView2 laid
 /// over the tab area, served from its own virtual host, as the terminal page is. The host sends the theme's colors and, once
 /// detection and the first history refresh have answered, what SicTerm found on the PC; the page answers with what the card's
-/// buttons asked for. Nothing in the page reaches the network, and no script of the host's runs in it.
+/// buttons asked for. Nothing in the page reaches the network, and the host runs script in it only to verify it (<see cref="EvalAsync"/>).
 /// </summary>
 internal sealed class WelcomeView : Grid
 {
@@ -26,11 +26,13 @@ internal sealed class WelcomeView : Grid
 
     /// <summary>The page has loaded and can take messages.</summary>
     internal Task Ready => _ready.Task;
-    /// <summary>Start on the card, or Esc on it: the film is done with.</summary>
+    /// <summary>Start using SicTerm on the card: the welcome is done with, and what this PC still needs comes next.</summary>
     internal event Action? StartRequested;
-    /// <summary>Show me around on the card.</summary>
+    /// <summary>Esc on the card: the welcome closes and starts nothing.</summary>
+    internal event Action? CloseRequested;
+    /// <summary>Take the tour on the card.</summary>
     internal event Action? TourRequested;
-    /// <summary>The film's F5 and speaker beats: the host rings the chime, since the page itself plays no sound.</summary>
+    /// <summary>The film plays past an agent's finished turn: the host rings the chime, since the page itself plays no sound. A seek past it asks for none.</summary>
     internal event Action? ChimeRequested;
     /// <summary>The card has risen, at the film's end or on a skip; for verification.</summary>
     internal event Action? CardShown;
@@ -95,6 +97,7 @@ internal sealed class WelcomeView : Grid
                     _webView.Focus(FocusState.Programmatic);
                     break;
                 case "start": StartRequested?.Invoke(); break;
+                case "close": CloseRequested?.Invoke(); break;
                 case "tour": TourRequested?.Invoke(); break;
                 case "chime": ChimeRequested?.Invoke(); break;
                 case "card": CardShown?.Invoke(); break;
@@ -106,7 +109,10 @@ internal sealed class WelcomeView : Grid
     /// <summary>The keyboard to the page, as when it first loaded: after the tour hands the card back.</summary>
     internal void FocusPage() => _webView.Focus(FocusState.Programmatic);
 
-    /// <summary>Sends the page a message (init, context, skip, replay); one sent before the page is ready goes once it is.</summary>
+    /// <summary>
+    /// Sends the page a message: init, context, card and skip, and the film's controls, replay, play, pause, seek (ms), speed (rate)
+    /// and chapter (name). One sent before the page is ready goes once it is.
+    /// </summary>
     internal void Send(object message)
     {
         if (_closed) return;
@@ -118,6 +124,19 @@ internal sealed class WelcomeView : Grid
     {
         try { _webView.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(message, CamelCase)); }
         catch (Exception exception) { Diagnostics.Log("welcome page post: " + exception.Message); }
+    }
+
+    /// <summary>A script expression's value in the page, as JSON (window.__welcomeState() says where the film is); for verification.</summary>
+    internal async Task<string> EvalAsync(string expression)
+    {
+        await Ready;
+        try
+        {
+            if (_closed || _webView.CoreWebView2 is not { } core) return "null";
+            return await core.ExecuteScriptAsync(expression);
+        }
+        catch (ObjectDisposedException) { return "null"; }
+        catch (Exception exception) when (_closed && exception is InvalidOperationException or System.Runtime.InteropServices.COMException) { return "null"; }
     }
 
     /// <summary>The page as it stands, to a PNG; for verification.</summary>

@@ -11,8 +11,7 @@ public sealed record IconGroup(int Id, IReadOnlyList<IconImage> Images);
 
 /// <summary>
 /// A resource-only DLL holding icons (docs/decisions/agent-icons.md). Windows 11's own File Explorer menu shows an icon only
-/// from a PE resource (<c>path,-id</c>), not from an .ico or a .png, so an agent whose own icon is not inside an exe (Hermes's
-/// icon.ico, the Codex desktop app's Start-tile logo) has it written into one of these. The file is a 32-bit image with one
+/// from a PE resource (<c>path,-id</c>), not from an .ico or a .png, so an agent whose own icon is not inside an exe (the Codex desktop app's Start-tile logo) has it written into one of these. The file is a 32-bit image with one
 /// section, .rsrc, and no code: Windows reads it as data (LoadLibraryEx with LOAD_LIBRARY_AS_DATAFILE), never runs it. Each frame
 /// is a 32-bit DIB with an empty mask, as an .ico stores one.
 /// </summary>

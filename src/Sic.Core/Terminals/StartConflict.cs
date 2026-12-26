@@ -4,7 +4,9 @@ using System.Text;
 namespace Sic.Core.Terminals;
 
 /// <summary>What asked a pane to start, in the words the notice uses ("a double-click on the conversation in Sessions"), and when.</summary>
-public sealed record StartRequest(string Trigger, DateTimeOffset At);
+/// <param name="Unasked">SicTerm's own, as Resume all on launch is: it starts no pane that would start a distribution (<see cref="Sic.Core.Sessions.ResumeAll.MayStartUnasked"/>).</param>
+/// <param name="Together">One of several asked for at once, as Resume all's are: it leaves the keyboard where it is. A start the user asked for in that one pane takes it.</param>
+public sealed record StartRequest(string Trigger, DateTimeOffset At, bool Unasked = false, bool Together = false);
 
 /// <summary>
 /// A request to start a pane that found another request had already started it. The notice says only that (<see cref="Summary"/>).
@@ -32,7 +34,7 @@ public sealed record StartConflict
     public DateTimeOffset? ProcessStartedAt { get; init; }
     /// <summary>How long this request's history refresh took; null on a path without one, as a shell's or a resume whose saved history matched the catalog.</summary>
     public TimeSpan? Refresh { get; init; }
-    /// <summary>How long this request spent checking the saved history around the refresh (the transcript's identity, a Hermes session's existence); null on a path without checks.</summary>
+    /// <summary>How long this request spent checking the saved history around the refresh (the transcript's identity); null on a path without checks.</summary>
     public TimeSpan? Checks { get; init; }
     public required DateTimeOffset Now { get; init; }
 

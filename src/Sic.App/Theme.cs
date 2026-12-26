@@ -59,12 +59,32 @@ internal sealed class Theme
     /// <summary>
     /// Success, Warning and Danger as a dot's fill on the strip and in the status bar: the theme's hue made vivid for a 6 px dot
     /// (<see cref="StateDots"/>), since the theme's own shades are chosen for text and borders. A pane header's dots are made
-    /// the same way against the header's own surface (TabPaint.HeaderSuccess, HeaderWarning). See docs/decisions/state-dots.md;
+    /// the same way against the header's own surface (TabPaint.HeaderSuccess, HeaderWarning, HeaderDanger). See docs/decisions/state-dots.md;
     /// the danger dot is a tab whose agent reports that it waits for the user or has failed (docs/decisions/program-status.md).
     /// </summary>
     internal SolidColorBrush SuccessDot { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush WarningDot { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush DangerDot { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush StripRing { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush StripHollow { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The marks on the strip's own color: the status bar's, and the workspace indicator's.</summary>
+    internal Controls.StatusInks StripMarks { get; }
+    /// <summary>
+    /// The same states on the side panel, and its ring, its hollow circle and its selected row (<see cref="PanelColors"/>): made
+    /// for the panel's own color, which in several light themes is white beside a dark strip.
+    /// </summary>
+    internal SolidColorBrush PanelSuccess { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelWarning { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelDanger { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelAccent { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush PanelHollow { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush SelectedRow { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The states as small text on the side panel, in Settings and in dialogs.</summary>
+    internal SolidColorBrush SuccessInk { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush WarningInk { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush DangerInk { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>The status marks' brushes in the side panel; a tab and a pane's header have their own (<see cref="TabPaint"/>).</summary>
+    internal Controls.StatusInks PanelMarks { get; }
     internal SolidColorBrush Danger { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Neutral { get; } = new(Microsoft.UI.Colors.Transparent);
     /// <summary>
@@ -107,12 +127,14 @@ internal sealed class Theme
     /// strip. Where the theme's header color sits too close to the strip to show that, it is moved away from the strip.
     /// </summary>
     internal SolidColorBrush SelectedTab { get; } = new(Microsoft.UI.Colors.Transparent);
-    /// <summary>The contrast the active tab keeps against the strip where the theme allows it (near-white on a near-white strip cannot).</summary>
-    internal const double ActiveTabLift = 1.6;
     /// <summary>The opaque color behind the tab strip: the rail over the base (Mica themes approximate Mica with the base).</summary>
     internal Color StripSurface { get; private set; }
     /// <summary>The hairline round the active tab's rounded top, as Windows 11's Explorer draws its tabs: the strip's ink at a fifth, where the native card stroke is a tenth and vanishes on a dark strip.</summary>
     internal Color ActiveTabEdge { get; private set; }
+    /// <summary>How solid the inks take the strip, the selected tab and the pane headers to be, 0 to 1: 1 under the solid chrome.</summary>
+    internal double InkShare { get; private set; } = 1;
+    /// <summary>The contrast the theme's text and marks reach (<see cref="ContrastNeeds"/>).</summary>
+    internal ContrastNeeds Needs { get; private set; } = ContrastNeeds.Usual;
     /// <summary>True when the strip is dark, which selects the bright shade of each tab color preset.</summary>
     internal bool StripDark { get; private set; }
     internal FontFamily Display { get; private set; } = new("Segoe UI Variable Display");
@@ -130,6 +152,8 @@ internal sealed class Theme
     internal Theme(ThemeDefinition definition)
     {
         Definition = definition;
+        StripMarks = new(StripRing, WarningDot, DangerDot, StripHollow);
+        PanelMarks = new(PanelAccent, PanelWarning, PanelDanger, PanelHollow);
         Apply(definition);
     }
 
@@ -138,6 +162,7 @@ internal sealed class Theme
 
     internal void Apply(ThemeDefinition definition)
     {
+        Needs = ContrastNeeds.Of(definition);
         Definition = definition;
         var accent = definition.Accent;
         var accentSoft = definition.AccentSoft;
@@ -150,7 +175,16 @@ internal sealed class Theme
         Panel.Color = Parse(definition.Panel); Layer.Color = Parse(definition.Layer);
         Hover.Color = Parse(definition.Hover); Pressed.Color = Parse(definition.Pressed);
         Stroke.Color = Parse(definition.Stroke); StrokeStrong.Color = Parse(definition.StrokeStrong);
-        Text.Color = Parse(definition.Text); TextSecondary.Color = Parse(definition.TextSecondary); TextTertiary.Color = Parse(definition.TextTertiary);
+        // The palette's inks, deepened or lightened only where the side panel or the window's base would leave them hard to read.
+        // Under a frosted or clear chrome they are to read over a dark and a light desktop alike, at the share now set or the usual
+        // one, whichever is more solid: a less solid choice is the user's own, and no ink follows it down.
+        InkShare = Frosted ? Sic.Core.Appearance.BarOpacity.RailAlpha(Math.Max(BarOpacity, Sic.Core.Appearance.BarOpacity.Default)) : 1;
+        var panelColors = PanelColors.For(definition, accent, Frosted ? Sic.Core.Appearance.BarOpacity.PanelAlpha(Math.Max(BarOpacity, Sic.Core.Appearance.BarOpacity.Default)) : 1);
+        PanelSurfaces = panelColors.Surfaces;
+        Text.Color = Parse(panelColors.Text); TextSecondary.Color = Parse(panelColors.Secondary); TextTertiary.Color = Parse(panelColors.Tertiary);
+        PanelSuccess.Color = Parse(panelColors.Success); PanelWarning.Color = Parse(panelColors.Warning); PanelDanger.Color = Parse(panelColors.Danger);
+        PanelAccent.Color = Parse(panelColors.Accent); PanelHollow.Color = Parse(panelColors.Hollow); SelectedRow.Color = Parse(panelColors.Selected);
+        SuccessInk.Color = Parse(panelColors.SuccessInk); WarningInk.Color = Parse(panelColors.WarningInk); DangerInk.Color = Parse(panelColors.DangerInk);
         Accent.Color = Parse(accent); AccentText.Color = Parse(definition.AccentText); AccentSoft.Color = Parse(accentSoft);
         AccentHover.Color = Blend(Accent.Color, definition.Light ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black, 0.1);
         AccentPressed.Color = Blend(Accent.Color, definition.Light ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black, 0.2);
@@ -174,7 +208,6 @@ internal sealed class Theme
             BarEdge.Color = WithAlpha(Over(Stroke.Color, StripSurface), railAlpha);
             PanelEdge.Color = WithAlpha(Over(Stroke.Color, panel), panelAlpha);
         }
-        SuccessDot.Color = Vivid(Success.Color, StripDark); WarningDot.Color = Vivid(Warning.Color, StripDark); DangerDot.Color = Vivid(Danger.Color, StripDark);
         var limits = LimitColors.For(definition);
         BarInk.Color = Parse(limits.Ink);
         LimitOnPace.Color = Parse(limits.OnPace); LimitAhead.Color = Parse(limits.Ahead); LimitNear.Color = Parse(limits.Near);
@@ -183,15 +216,26 @@ internal sealed class Theme
         var otherAccent = Parse(counterpart.SystemAccent && TryReadSystemAccent(counterpart.Light, out var systemOther) ? systemOther : counterpart.Accent);
         // A palette's own accent and ink can be fainter on its strip than the strip's glyphs and titles need (Solarized Light,
         // Tokyo Night Day): each then deepens, in its own hue, until it reads.
-        RailAccent.Color = Legible(Contrast(Accent.Color, StripSurface) >= Contrast(otherAccent, StripSurface) ? Accent.Color : otherAccent, StripSurface, 3);
-        StripText.Color = Legible(Readable(StripSurface, Text.Color, RailText.Color), StripSurface, 4.5);
-        StripTextSecondary.Color = Readable(StripSurface, TextSecondary.Color, RailText.Color);
+        RailAccent.Color = Legible(Contrast(Accent.Color, StripSurface) >= Contrast(otherAccent, StripSurface) ? Accent.Color : otherAccent, StripSurface, Needs.Mark);
+        Color OnStrip(Color ink) => Parse(PanelColors.StripInk(HexOf(ink), HexOf(StripSurface), InkShare, Needs));
+        StripText.Color = OnStrip(Readable(StripSurface, Text.Color, RailText.Color, Needs.Text));
+        StripTextSecondary.Color = OnStrip(Readable(StripSurface, TextSecondary.Color, RailText.Color, Needs.Text));
         StripDisabled.Color = WithAlpha(StripText.Color, 0.36);
+        var strip = MarksOn(StripSurface, RailAccent.Color, StripTextSecondary.Color);
+        SuccessDot.Color = Parse(strip.Ready); WarningDot.Color = Parse(strip.YourTurn); DangerDot.Color = Parse(strip.NeedsYou);
+        StripRing.Color = Parse(strip.Working); StripHollow.Color = Parse(strip.NotRunning);
         StripHover.Color = WithAlpha(StripText.Color, 0.09);
         StripPressed.Color = WithAlpha(StripText.Color, 0.06);
         StripStroke.Color = WithAlpha(StripText.Color, 0.14);
         ActiveTabEdge = WithAlpha(StripText.Color, 0.2);
-        SelectedTab.Color = Separate(Over(Layer.Color, Terminal.Color), StripSurface, ActiveTabLift);
+        // High contrast shows where one thing ends and the next begins, and an unknown meter as plainly as a known one.
+        if (definition.HighContrast)
+        {
+            ActiveTabEdge = StripText.Color;
+            StripStroke.Color = WithAlpha(StripText.Color, 0.6);
+            LimitUnknown.Color = LimitDivider.Color = WithAlpha(BarInk.Color, 0.7);
+        }
+        SelectedTab.Color = Parse(PanelColors.SelectedTab(definition));
         Display = definition.DisplayFont switch { "Sora" => Sora, "Azeret Mono" => AzeretMono, var name => new FontFamily(name) };
     }
 
@@ -248,6 +292,24 @@ internal sealed class Theme
             dictionary[key] = value;
         }
     }
+
+    /// <summary>A theme's main colors laid over one another as the window lays them, round a terminal of its own palette, for a picture of it (<see cref="ThemePicker"/>).</summary>
+    internal readonly record struct Paint(Color Panel, Color Strip, Color Tab, Color TabText, Color Text, Color Secondary, Color Selected, Color Accent, Color Terminal, Color TerminalText);
+
+    internal static Paint PaintOf(ThemeDefinition definition, TerminalPalette palette)
+    {
+        var accent = definition.SystemAccent && TryReadSystemAccent(definition.Light, out var system) ? system : definition.Accent;
+        var colors = PanelColors.For(definition, accent);
+        var ground = Parse(definition.Base);
+        var panel = Over(Parse(definition.Panel), ground);
+        var strip = Over(Parse(definition.Rail), ground);
+        // The terminals keep their palette in every theme.
+        var terminal = Parse(palette.Background);
+        var tab = Parse(PanelColors.SelectedTab(definition));
+        return new(panel, strip, tab, Readable(tab, Parse(colors.Text), Parse(definition.RailText)), Over(Parse(colors.Text), panel), Over(Parse(colors.Secondary), panel), Over(Parse(colors.Selected), panel),
+            Parse(colors.Accent), terminal, Over(WithAlpha(Parse(palette.Foreground), 0.7), terminal));
+    }
+
     private static bool TryReadSystemAccent(bool light, out string hex)
     {
         try
@@ -279,6 +341,15 @@ internal sealed class Theme
     /// <summary>A translucent color composited over an opaque one.</summary>
     internal static Color Over(Color top, Color bottom) => Blend(Color.FromArgb(255, bottom.R, bottom.G, bottom.B), Color.FromArgb(255, top.R, top.G, top.B), top.A / 255.0);
 
+    /// <summary>Two translucent colors, one over the other, as the one that looks the same on any surface.</summary>
+    internal static Color Stacked(Color top, Color under)
+    {
+        double over = top.A / 255.0, rest = under.A / 255.0 * (1 - over), alpha = over + rest;
+        if (alpha <= 0) return top;
+        byte Part(byte above, byte below) => (byte)Math.Round((above * over + below * rest) / alpha);
+        return Color.FromArgb((byte)Math.Round(255 * alpha), Part(top.R, under.R), Part(top.G, under.G), Part(top.B, under.B));
+    }
+
     /// <summary>A state color as a dot on the surface: the same hue, vivid for the surface's darkness (StateDots).</summary>
     internal static Color Vivid(Color color, Color surface) => Vivid(color, Luminance(surface) < 0.4);
 
@@ -287,6 +358,19 @@ internal sealed class Theme
         var (r, g, b) = StateDots.Vivid(color.R, color.G, color.B, onDark);
         return Color.FromArgb(255, r, g, b);
     }
+
+    /// <summary>A state color as a mark on one surface: vivid for it, and never fainter against it than a mark may be (<see cref="PanelColors.MarkOn"/>).</summary>
+    internal static Color MarkOn(Color color, Color surface) => Parse(PanelColors.MarkOn(Hex(color)[1..].ToUpperInvariant(), Hex(surface)[1..].ToUpperInvariant()));
+
+    /// <summary>The status marks for one opaque surface (<see cref="PanelColors.MarksOn"/>).</summary>
+    internal PanelColors.Marks MarksOn(Color surface, Color accent, Color quiet)
+    {
+        static string Plain(Color color) => Hex(color)[1..].ToUpperInvariant();
+        return PanelColors.MarksOn(Plain(surface), Plain(Success.Color), Plain(Warning.Color), Plain(Danger.Color), Plain(accent), Plain(Over(quiet, surface)), InkShare, Needs);
+    }
+
+    /// <summary>The opacity a blinking dot dims to on an opaque surface (<see cref="PanelColors.DimOn"/>).</summary>
+    internal double DimOn(Color mark, Color surface) => PanelColors.DimOn(Hex(mark)[1..].ToUpperInvariant(), Hex(surface)[1..].ToUpperInvariant(), Needs);
 
     /// <summary>WCAG relative luminance of the opaque part of a color.</summary>
     internal static double Luminance(Color color)
@@ -302,34 +386,9 @@ internal sealed class Theme
         return (Math.Max(a, b) + 0.05) / (Math.Min(a, b) + 0.05);
     }
 
-    /// <summary>
-    /// Moves a surface away from another, lighter or darker as it already leans, until the two reach the ratio or it runs out of
-    /// room. On a dark strip a surface that leans darker and runs out of room rises instead (Harbor dark, whose header is darker
-    /// than its strip): an active tab darker than its strip reads as pressed. A near-white surface on a light strip stays where it
-    /// is; darker would read as pressed too, and the active tab's edge does the work there.
-    /// </summary>
-    internal static Color Separate(Color surface, Color from, double ratio)
-    {
-        var toward = Luminance(surface) >= Luminance(from) ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
-        var moved = Move(surface, from, ratio, toward);
-        if (toward == Microsoft.UI.Colors.Black && Contrast(moved, from) < ratio && Luminance(from) < 0.4)
-        {
-            var risen = Move(surface, from, ratio, Microsoft.UI.Colors.White);
-            if (Contrast(risen, from) > Contrast(moved, from)) moved = risen;
-        }
-        return moved;
-    }
-
-    private static Color Move(Color surface, Color from, double ratio, Color toward)
-    {
-        var moved = surface;
-        for (var amount = 0.01; Contrast(moved, from) < ratio && amount <= 0.3; amount += 0.01) moved = Blend(surface, toward, amount);
-        return moved;
-    }
-
-    /// <summary>The preferred ink when it reaches 4.5:1 on the surface, otherwise whichever of the two reads better.</summary>
-    internal static Color Readable(Color surface, Color preferred, Color fallback) =>
-        Contrast(preferred, surface) >= 4.5 || Contrast(preferred, surface) >= Contrast(fallback, surface) ? preferred : fallback;
+    /// <summary>The preferred ink when it reaches the ratio on the surface, 4.5:1 unless the theme asks for more (<see cref="Needs"/>), otherwise whichever of the two reads better.</summary>
+    internal static Color Readable(Color surface, Color preferred, Color fallback, double ratio = PanelColors.TextContrast) =>
+        Contrast(preferred, surface) >= ratio || Contrast(preferred, surface) >= Contrast(fallback, surface) ? preferred : fallback;
 
     /// <summary>The ink as it is when it reaches the ratio on the surface; otherwise moved toward black or white, whichever the surface reads better with, only as far as the ratio needs.</summary>
     internal static Color Legible(Color ink, Color surface, double ratio)
@@ -341,11 +400,19 @@ internal sealed class Theme
         return Contrast(ink, surface) >= ratio ? ink : moved;
     }
 
+    /// <summary>Every fill a row of the side panel can have, opaque (<see cref="PanelColors.Palette.Surfaces"/>).</summary>
+    internal IReadOnlyList<string> PanelSurfaces { get; private set; } = [];
+
+    /// <summary>The opacity of a quieter text or mark: as given, and full in a high contrast theme (<see cref="ContrastNeeds.Faded"/>).</summary>
+    internal double Faded(double opacity) => Needs.Faded(opacity);
+
     /// <summary>Black or white, whichever reads better on the surface.</summary>
     internal static Color Ink(Color surface) =>
         Contrast(Microsoft.UI.Colors.White, surface) >= Contrast(Microsoft.UI.Colors.Black, surface) ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black;
 
     internal static SolidColorBrush Brush(string hex) => new(Parse(hex));
+    /// <summary>The color as the color rules in Sic.Core take it: RRGGBB, or RRGGBBAA for a translucent one.</summary>
+    internal static string HexOf(Color color) => $"{color.R:X2}{color.G:X2}{color.B:X2}" + (color.A == 255 ? "" : $"{color.A:X2}");
     internal static string Hex(Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
 
     internal SolidColorBrush Agent(string id)
@@ -360,7 +427,20 @@ internal sealed class Theme
         return brush;
     }
 
-    internal static string AgentName(string id) => id switch { "agy" => "Antigravity", "hermes" => "Hermes", "claude" => "Claude Code", "codex" => "Codex", "opencode" => "OpenCode", _ => "PowerShell" };
+    internal static string AgentName(string id) => id switch { "agy" => "Antigravity", "claude" => "Claude Code", "codex" => "Codex", "grok" => "Grok", "opencode" => "OpenCode", _ => "PowerShell" };
+
+    /// <summary>The agent of this id as the user sees it: a built-in one's name, or the name of one defined under another id; the id itself for one SicTerm no longer has.</summary>
+    internal static string AgentName(string id, IEnumerable<Sic.Core.Agents.AgentDefinition> agents) =>
+        AgentName(id) is var name && (name != "PowerShell" || id == "shell") ? name : agents.FirstOrDefault(agent => agent.Id == id) is { Name.Length: > 0 } defined ? defined.Name : id;
+
+    /// <summary>A shell as the user sees it: PowerShell on this PC, and a WSL distribution's by the distribution's name.</summary>
+    internal static string ShellName(Sic.Core.Hosts.HostTarget? host) => host is { Kind: Sic.Core.Hosts.HostKind.Wsl } ? "WSL shell — " + host.Name : AgentName("shell");
+
+    /// <summary>What a pane runs, as the user sees it, with its distribution when it runs in one.</summary>
+    internal static string PaneAgentName(Sic.Core.State.SavedPane pane, IEnumerable<Sic.Core.Agents.AgentDefinition> agents) => pane.AgentId == "shell" ? ShellName(pane.Host) : Sic.Core.Hosts.HostLabels.Named(AgentName(pane.AgentId, agents), pane.Host);
+
+    /// <summary>The tool an agent id starts, whose hue, letter and icon a tile has where the agent has no icon of its own; the id itself until the window sets it.</summary>
+    internal Func<string, string> ToolOf { get; set; } = id => id;
 
     /// <summary>Where the agents' own icons are cached (docs/decisions/agent-icons.md); none, and every agent has its letter tile.</summary>
     internal AgentIconCache? AgentIcons { get; set; }
@@ -377,37 +457,75 @@ internal sealed class Theme
 
     /// <summary>
     /// The single agent mark: the tool's own icon where SIC found one, otherwise a tinted rounded tile with the agent's letter in
-    /// its hue, or for PowerShell the terminal window of <see cref="TerminalArt"/>. Each tile is kept track of, so it follows when
-    /// detection finds the icon or loses it.
+    /// its hue, or for PowerShell the terminal window of <see cref="TerminalArt"/>. It follows when detection finds the icon or loses it:
+    /// redrawn at once while it is on screen, and when it comes back on screen if the icon changed while it was off.
     /// </summary>
     internal Border AgentTile(string id, double size = 24)
     {
         var tile = new Border { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
         PaintAgentTile(tile, id, size);
-        // Every conversation row makes a tile, and the list is rebuilt on each search; the dead references are swept now and
-        // then here, not only when an icon changes, so the list does not grow for the life of the window.
-        if (_agentTiles.Count >= _sweepTilesAt) { _agentTiles.RemoveAll(entry => !entry.Tile.TryGetTarget(out _)); _sweepTilesAt = Math.Max(1024, _agentTiles.Count * 2); }
-        _agentTiles.Add((id, size, new WeakReference<Border>(tile)));
+        // The handlers are this theme's, not closures over the tile, so they hold nothing of it.
+        tile.Loaded += AgentTileLoaded;
+        tile.Unloaded += AgentTileUnloaded;
         return tile;
     }
 
-    private int _sweepTilesAt = 1024;
+    /// <summary>What a tile was last drawn for, kept in its Tag (the element's own, so it outlives the tile's C# object).</summary>
+    private sealed record AgentTileMark(string Id, double Size, int Generation);
 
-    /// <summary>Redraws every live tile of these agents, after their cached icons changed; tiles no longer on screen are dropped.</summary>
+    /// <summary>Whether an element is an agent's icon, which is always drawn at its full strength: nothing that holds one is faded or dimmed.</summary>
+    internal static bool IsAgentTile(DependencyObject element) => element is Border { Tag: AgentTileMark };
+
+    /// <summary>
+    /// What moves in a list whose rows hold agents' icons: a row dragged among the others. WinUI's own set fades a row in as it is added and
+    /// out as it goes, and its icon with it.
+    /// </summary>
+    internal static Microsoft.UI.Xaml.Media.Animation.TransitionCollection IconRowMotion() => [new Microsoft.UI.Xaml.Media.Animation.ReorderThemeTransition()];
+
+    /// <summary>
+    /// The tiles on screen, held for as long as they are loaded. A WinUI element's C# object can be collected while the element
+    /// is still shown, so a weak reference to it (as tiles were kept until December 2026) died with the element on screen, and its
+    /// tile stayed on the letter drawn before detection. Held only while loaded, a closed pane's or tab's tiles are let go.
+    /// </summary>
+    private readonly HashSet<Border> _shownTiles = [];
+
+    /// <summary>Each agent's icon generation, moved on whenever its cached icon changes; a tile drawn for an earlier one is redrawn.</summary>
+    private readonly Dictionary<string, int> _iconGenerations = new(StringComparer.Ordinal);
+
+    /// <summary>How many tiles are held as on screen, for the smoke.</summary>
+    internal int ShownTileCount => _shownTiles.Count;
+
+    private int IconGeneration(string id) => _iconGenerations.GetValueOrDefault(id) + (ToolOf(id) is var tool && tool != id ? _iconGenerations.GetValueOrDefault(tool) : 0);
+
+    private void AgentTileLoaded(object sender, RoutedEventArgs _)
+    {
+        if (sender is not Border { Tag: AgentTileMark mark } tile) return;
+        _shownTiles.Add(tile);
+        if (mark.Generation != IconGeneration(mark.Id)) PaintAgentTile(tile, mark.Id, mark.Size);
+    }
+
+    // A tile moved from one parent to another can be loaded in its new place before it is unloaded from the old one; it is
+    // still loaded then, and stays held.
+    private void AgentTileUnloaded(object sender, RoutedEventArgs _)
+    {
+        if (sender is Border tile && !tile.IsLoaded) _shownTiles.Remove(tile);
+    }
+
+    /// <summary>Redraws the tiles of these agents on screen, after their cached icons changed; the rest are redrawn when next shown.</summary>
     internal void RefreshAgentTiles(IReadOnlyCollection<string> ids)
     {
         foreach (var key in _agentImages.Keys.ToArray())
             if (ids.Any(id => Path.GetFileName(key).StartsWith(id + "-", StringComparison.OrdinalIgnoreCase))) _agentImages.Remove(key);
-        _agentTiles.RemoveAll(entry => !entry.Tile.TryGetTarget(out _));
-        foreach (var (id, size, reference) in _agentTiles)
-            if (ids.Contains(id) && reference.TryGetTarget(out var tile)) PaintAgentTile(tile, id, size);
+        foreach (var id in ids) _iconGenerations[id] = _iconGenerations.GetValueOrDefault(id) + 1;
+        foreach (var tile in _shownTiles.ToArray())
+            if (tile.Tag is AgentTileMark mark && (ids.Contains(mark.Id) || ids.Contains(ToolOf(mark.Id)))) PaintAgentTile(tile, mark.Id, mark.Size);
     }
-
-    private readonly List<(string Id, double Size, WeakReference<Border> Tile)> _agentTiles = [];
 
     private void PaintAgentTile(Border tile, string id, double size)
     {
+        tile.Tag = new AgentTileMark(id, size, IconGeneration(id));
         var icon = AgentImage(id, size);
+        if (icon is null && ToolOf(id) is var tool && tool != id) icon = AgentImage(id = tool, size);
         // Art made for an app's Start tile (Codex's desktop app: the white knot) sits on a tile of the colour its manifest names.
         var plate = icon is null ? null : AgentIcons?.CachedSource(id)?.Plate;
         tile.CornerRadius = icon is null || plate is not null ? new CornerRadius(Math.Max(4, size / 5)) : new CornerRadius(0);
@@ -479,24 +597,27 @@ internal sealed class Theme
         return icon;
     }
 
-    internal TextBlock Caption(string text) => new() { Text = text, FontSize = 12, FontFamily = Body, Foreground = TextSecondary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-    internal TextBlock Tertiary(string text) => new() { Text = text, FontSize = 12, FontFamily = Body, Foreground = TextTertiary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-    internal TextBlock BodyText(string text, double size = 14, ushort weight = 400) => new()
+    /// <summary>The rows' and headers' sizes at the density chosen (Settings → Layout → Interface density).</summary>
+    internal InterfaceSizes Sizes { get; set; } = InterfaceSizes.Default;
+
+    internal TextBlock Caption(string text) => new TextBlock { Text = text, FontFamily = Body, Foreground = TextSecondary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }.Sized(12);
+    internal TextBlock Tertiary(string text) => new TextBlock { Text = text, FontFamily = Body, Foreground = TextTertiary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }.Sized(12);
+    internal TextBlock BodyText(string text, double size = 14, ushort weight = 400) => new TextBlock
     {
-        Text = text, FontSize = size, FontFamily = Body, Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis,
+        Text = text, FontFamily = Body, Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis,
         FontWeight = new Windows.UI.Text.FontWeight { Weight = weight }, VerticalAlignment = VerticalAlignment.Center
-    };
-    internal TextBlock Heading(string text, double size = 14) => new()
+    }.Sized(size);
+    internal TextBlock Heading(string text, double size = 14) => new TextBlock
     {
-        Text = text, FontSize = size, FontFamily = Display, Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis,
+        Text = text, FontFamily = Display, Foreground = Text, TextTrimming = TextTrimming.CharacterEllipsis,
         FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 }, VerticalAlignment = VerticalAlignment.Center
-    };
-    internal TextBlock Eyebrow(string text) => new()
+    }.Sized(size);
+    internal TextBlock Eyebrow(string text) => new TextBlock
     {
-        Text = text.ToUpperInvariant(), FontSize = 11, FontFamily = Display, Foreground = TextSecondary, CharacterSpacing = 60,
+        Text = text.ToUpperInvariant(), FontFamily = Display, Foreground = TextSecondary, CharacterSpacing = 60,
         FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 }, VerticalAlignment = VerticalAlignment.Center
-    };
-    internal TextBlock MonoText(string text) => new() { Text = text, FontSize = 12, FontFamily = Mono, Foreground = TextSecondary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
+    }.Sized(11);
+    internal TextBlock MonoText(string text) => new TextBlock { Text = text, FontFamily = Mono, Foreground = TextSecondary, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center }.Sized(12);
 
     internal Button IconButton(string glyph, string tooltip, double size = 32, double glyphSize = 16, Brush? foreground = null)
         => MarkButton(Icon(glyph, glyphSize, foreground ?? TextSecondary), tooltip, size);
@@ -537,6 +658,8 @@ internal sealed class Theme
         content.Children.Add(new TextBlock { Text = text, FontFamily = Body, VerticalAlignment = VerticalAlignment.Center });
         var button = new Button { Content = content, MinHeight = 32, Padding = new Thickness(10, 4, 12, 5) };
         if (tooltip is not null) ToolTipService.SetToolTip(button, tooltip);
+        // The words are in a panel, which gives the button no name of its own.
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, text);
         return button;
     }
 

@@ -11,8 +11,8 @@ namespace Sic.App;
 /// alias resolves to; <see cref="Definition"/> an alias's text or the file a function was read from; <see cref="Module"/> the module
 /// a function or cmdlet came from. A command whose file is gone, an alias to one, or a function with no program of its name on
 /// PATH behind it is not <see cref="Available"/>: a name that answers in PowerShell is not an installed tool until its file is
-/// there. Hermes's installer writes such a function into the PowerShell profile, which a synced profile carries to a PC where
-/// Hermes was never installed (seen October 16, 2026).
+/// there. An installer may write such a function into the PowerShell profile, which a synced profile carries to a PC where
+/// the tool was never installed (seen October 16, 2026).
 /// </summary>
 internal sealed record DetectedAgent(string Id, bool Available, string? Path, string? Kind = null, string? Definition = null, string? Module = null)
 {
@@ -54,10 +54,11 @@ internal static class AgentDetection
     internal static string PowerShellPath => Sic.Core.Shell.PowerShellLocator.Find()
         ?? throw new FileNotFoundException("Neither PowerShell 7 (pwsh.exe) nor Windows PowerShell (powershell.exe) was found.");
 
+    /// <summary>What this PC's PowerShell finds of each agent on this PC; one on another host is not asked about, and gets no answer.</summary>
     internal static async Task<IReadOnlyList<DetectedAgent>> ProbeAsync(IEnumerable<AgentDefinition> agents)
     {
         static string Quote(string text) => Sic.Core.Terminals.PathPaste.Literal(text);
-        var definitions = string.Join(",", agents.Select(agent => "@{Id=" + Quote(agent.Id) + ";Command=" + Quote(agent.Executable) + "}"));
+        var definitions = string.Join(",", LocalAgents.Of(agents).Select(agent => "@{Id=" + Quote(agent.Id) + ";Command=" + Quote(agent.Executable) + "}"));
         var marker = "SIC_" + Guid.NewGuid().ToString("N") + ":";
         // The command as PowerShell resolves it, with the user's profile loaded, so a tool wrapped in a profile function counts.
         // An alias is followed to its target; a file an Application, a script or an alias names must exist, or the tool is not
@@ -69,7 +70,7 @@ internal static class AgentDetection
             "$command=Get-Command -Name $definition.Command -ErrorAction SilentlyContinue | Select-Object -First 1; " +
             "$program=Get-Command -Name $definition.Command -CommandType Application,ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1; " +
             "$target=$command; if ($command -is [System.Management.Automation.AliasInfo]) { $target=$command.ResolvedCommand }; " +
-            // A function is a wrapper (Hermes's installer writes one into the profile that runs the hermes on PATH): the program
+            // A function is a wrapper (an installer may write one into the profile that runs the program on PATH): the program
             // of the same name is what counts, and a function with no program behind it is a leftover, not an install.
             "if ($null -ne $target -and ($target.CommandType -in 'Function','Filter') -and ($null -ne $program)) { $target=$program }; " +
             "$path=if ($null -ne $target -and ($target.CommandType -in 'Application','ExternalScript')) { [string]$target.Path } else { $null }; " +

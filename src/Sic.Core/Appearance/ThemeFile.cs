@@ -18,6 +18,8 @@ public sealed class ThemeFile
     /// <summary>The family whose light and dark themes Toggle moves between; the name when left out.</summary>
     public string? Family { get; set; }
     public bool? Light { get; set; }
+    /// <summary>Whether text and marks are held to the higher contrast of <see cref="ContrastNeeds.High"/>; false when left out.</summary>
+    public bool? HighContrast { get; set; }
     /// <summary>Whether the window's base is Mica rather than the base color; false when left out.</summary>
     public bool? Mica { get; set; }
     /// <summary>Whether the Windows accent color replaces the accent at runtime; false when left out.</summary>
@@ -168,7 +170,7 @@ public static class ThemeFiles
         if (errors.Count > 0) return null;
         return new ThemeDefinition(id, name, family, light, file.Mica ?? false, file.SystemAccent ?? false,
             @base!, rail, railText, panel, layer, hover, pressed, stroke, strokeStrong,
-            text!, textSecondary, textTertiary, accent!, accentText, accentSoft, success, warning, danger, neutral, font, terminal!);
+            text!, textSecondary, textTertiary, accent!, accentText, accentSoft, success, warning, danger, neutral, font, terminal!) { HighContrast = file.HighContrast ?? false };
     }
 
     /// <summary>The theme as a file, every value written, so a copy is a complete starting point.</summary>
@@ -177,7 +179,7 @@ public static class ThemeFiles
         var t = theme.Terminal;
         var file = new ThemeFile
         {
-            Id = theme.Id, Name = theme.Name, Family = theme.Family, Light = theme.Light, Mica = theme.Mica, SystemAccent = theme.SystemAccent, DisplayFont = theme.DisplayFont,
+            Id = theme.Id, Name = theme.Name, Family = theme.Family, Light = theme.Light, HighContrast = theme.HighContrast ? true : null, Mica = theme.Mica, SystemAccent = theme.SystemAccent, DisplayFont = theme.DisplayFont,
             Chrome = new ThemeChrome
             {
                 Base = "#" + theme.Base, Rail = "#" + theme.Rail, RailText = "#" + theme.RailText, Panel = "#" + theme.Panel, Layer = "#" + theme.Layer,
@@ -198,12 +200,29 @@ public static class ThemeFiles
     }
 
     /// <summary>
+    /// <paramref name="theme"/> under the first id for a copy of it that is not <paramref name="taken"/>, and a name to go with it. The id is also the
+    /// file's name, so a user's own theme beside a built-in one (<see cref="ThemeCatalog.OwnId"/>) gives its copy an id without the ':'.
+    /// </summary>
+    public static ThemeDefinition CopyOf(ThemeDefinition theme, Func<string, bool> taken)
+    {
+        ArgumentNullException.ThrowIfNull(theme);
+        ArgumentNullException.ThrowIfNull(taken);
+        // Cut before the suffix, so the copy's id stays within a theme file's 64 characters and its name within 80, or the file is refused.
+        static string Within(string stem, string suffix, int limit) => stem[..Math.Min(stem.Length, limit - suffix.Length)] + suffix;
+        for (var number = 1; ; number++)
+        {
+            var id = Within(theme.Id.Replace(':', '-'), number == 1 ? "-copy" : "-copy-" + number, 64);
+            if (!taken(id)) return theme with { Id = id, Name = Within(theme.Name, number == 1 ? " Copy" : " Copy " + number, 80) };
+        }
+    }
+
+    /// <summary>
     /// Every theme in a folder's *.json files, in file-name order, and the files that could not be used with why: unreadable,
     /// invalid, an id that is a built-in theme's (<paramref name="builtIn"/>) or one another file already took. A file that is a
     /// built-in theme exactly, as a ready-made file copied in before its theme shipped with SicTerm is, is passed over and is no
     /// problem. A folder that does not exist holds no themes and is no problem.
     /// </summary>
-    public static (IReadOnlyList<ThemeDefinition> Themes, IReadOnlyList<ThemeProblem> Problems) ReadFolder(string folder, IEnumerable<ThemeDefinition> builtIn, Func<bool, TerminalPalette> terminalFallback)
+    public static (IReadOnlyList<ThemeDefinition> Themes, IReadOnlyList<ThemeProblem> Problems) ReadFolder(string folder, IEnumerable<ThemeDefinition> builtIn, Func<bool, TerminalPalette> terminalFallback, Dictionary<string, string>? files = null)
     {
         var themes = new List<ThemeDefinition>();
         var problems = new List<ThemeProblem>();
@@ -219,8 +238,12 @@ public static class ThemeFiles
             var theme = Parse(json, out var errors, terminalFallback);
             if (theme is null) { problems.Add(new(file, string.Join("; ", errors))); continue; }
             if (shipped.TryGetValue(theme.Id, out var same) && same == theme) continue;
+            // One that had its id before the built-in theme came goes on beside it, told apart by its name (ThemeCatalog.OwnId).
+            if (shipped.TryGetValue(theme.Id, out var newcomer) && ThemeCatalog.OwnId(theme.Id) is { } own)
+                theme = theme with { Id = own, Name = theme.Name == newcomer.Name ? theme.Name + " (own)" : theme.Name };
             if (taken.TryGetValue(theme.Id, out var holder)) { problems.Add(new(file, "id '" + theme.Id + "' is " + holder + "'s; choose another")); continue; }
             taken[theme.Id] = file;
+            if (files is not null) files[theme.Id] = file;
             themes.Add(theme);
         }
         return (themes, problems);

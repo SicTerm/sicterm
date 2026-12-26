@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Sic.Core.Agents;
+using Sic.Core.Appearance;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
@@ -13,12 +14,15 @@ namespace Sic.App;
 internal sealed partial class MainWindow
 {
     /// <summary>An agent's card: Install shows while it was not found (MainWindow.Setup.cs), Add to PATH while Claude Code's folder is off Path.</summary>
-    private sealed record AgentRow(ToggleSwitch Switch, FrameworkElement Identity, TextBlock Status, TextBlock Where, Button Install, Button AddPath);
+    private sealed record AgentRow(ToggleSwitch Switch, FrameworkElement Identity, Border Tile, FrameworkElement Labels, TextBlock Status, TextBlock Where, Button Install, Button AddPath);
     private readonly Dictionary<string, AgentRow> _agentRows = new(StringComparer.Ordinal);
     /// <summary>The last detection's answer per agent; empty while none has finished.</summary>
     private readonly Dictionary<string, DetectedAgent> _detection = new(StringComparer.Ordinal);
     private bool _detecting, _detectionFailed, _syncingAgentSwitches;
     private TextBlock _agentSummary = null!;
+
+    /// <summary>This PC's own agents, which have the cards, the detection and the places in File Explorer's menu; a distribution's are under WSL2 (MainWindow.WslAgents.cs).</summary>
+    private List<AgentDefinition> WindowsAgents => [.. LocalAgents.Of(_preferences.Agents)];
 
     private void BuildAgentsPage(StackPanel page)
     {
@@ -32,16 +36,26 @@ internal sealed partial class MainWindow
         detect.Click += async (_, _) => await DetectToolsAsync();
         Grid.SetColumn(detect, 1); top.Children.Add(detect);
         page.Children.Add(top);
-        foreach (var definition in _preferences.Agents) page.Children.Add(BuildAgentCard(definition));
+        foreach (var definition in WindowsAgents) page.Children.Add(BuildAgentCard(definition));
         RefreshAgentRows();
-        // PowerShell, in a section of its own under the agents (MainWindow.Setup.cs).
-        BuildShellSection(page);
-        // The plans behind the agents (MainWindow.Limits.cs); under General until October 15, 2026.
+        // WSL2's distributions, on a PC that has any (MainWindow.Wsl.cs).
+        BuildWslSection(page);
+        // The plans behind the agents (MainWindow.Limits.cs); PowerShell now lives under Terminal & Shell.
         page.Children.Add(Section("Plans"));
         var usageLimits = new ToggleSwitch { Header = "Show usage limits", IsOn = _preferences.ShowUsageLimits };
-        usageLimits.Toggled += (_, _) => SetShowUsageLimits(usageLimits.IsOn);
-        Explain(usageLimits, "Claude and ChatGPT plan limits in the status bar, and each pane's model and context window in its header. Replaces Claude Code's status line.");
-        page.Children.Add(usageLimits);
+        usageLimits.Toggled += (_, _) => { SetShowUsageLimits(usageLimits.IsOn); RefreshSettingsSummaries(); };
+        RegisterSetting(SettingsTabs.Agents, "Show usage limits", usageLimits, "Claude, ChatGPT, Gemini and Grok plan limits in the status bar and pane headers", "plans quota context window status line");
+        // The (i) on the header's line, at the right edge as the other pages' are.
+        var usageRow = new Grid { ColumnSpacing = 4 };
+        usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        usageRow.Children.Add(usageLimits);
+        var usageInfo = SettingsInfo("Show usage limits", () => "Shows Claude, ChatGPT, Gemini, and Grok plan limits in the status bar, plus each pane's model and context window in its header.\n\n" +
+            "Claude Code status line\nNew Claude Code panes use SicTerm's status line to read limits while still running yours; your Claude Code config files stay untouched.");
+        usageInfo.VerticalAlignment = VerticalAlignment.Top;
+        Grid.SetColumn(usageInfo, 1); usageRow.Children.Add(usageInfo);
+        page.Children.Add(usageRow);
+        // Agent teams have a category of their own, SicTeams (MainWindow.SicTeams.cs).
     }
 
     private Border BuildAgentCard(AgentDefinition definition)
@@ -102,7 +116,7 @@ internal sealed partial class MainWindow
         iconRow.Children.Add(icon);
         Grid.SetColumn(browse, 1); iconRow.Children.Add(browse);
         details.Children.Add(executable); details.Children.Add(arguments); details.Children.Add(history); details.Children.Add(iconRow);
-        var error = new TextBlock { Foreground = _theme.Danger, TextWrapping = TextWrapping.Wrap, FontFamily = Theme.Body, FontSize = 12, Visibility = Visibility.Collapsed };
+        var error = new TextBlock { Foreground = _theme.DangerInk, TextWrapping = TextWrapping.Wrap, FontFamily = Theme.Body, Visibility = Visibility.Collapsed }.Sized(12);
         var save = Theme.TextButton("Save " + definition.Name);
         save.Click += async (_, _) =>
         {
@@ -120,10 +134,13 @@ internal sealed partial class MainWindow
                     Executable = executable.Text.Trim(), Arguments = parsed, HistoryDirectory = history.Text.Trim(), Icon = chosenIcon.Length > 0 ? chosenIcon : null
                 };
                 AgentLaunchBuilder.HistoryVariable(revised);
+                // Grok's options are refused here as every launch would refuse them (GrokLaunch).
+                if (revised.ToolId == "grok" && GrokLaunch.Problem(revised.Arguments, follower: false) is { } refused) throw new InvalidDataException(refused);
                 error.Visibility = Visibility.Collapsed;
                 _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == id ? revised : agent).ToList();
                 SavePreferences();
-                await Task.WhenAll(DetectToolsAsync(), RefreshHistoryAsync());
+                RefreshTerminalBackground();
+                await Task.WhenAll(DetectToolsAsync(), RefreshHistoryAsync(asked: Sic.Core.Sessions.HistoryIndexer.ReadOnlyWhenAsked(revised)));
                 UpdateStatus(definition.Name + " settings saved");
             }
             catch (Exception exception) when (exception is JsonException or InvalidDataException) { error.Text = exception.Message; error.Visibility = Visibility.Visible; }
@@ -143,7 +160,8 @@ internal sealed partial class MainWindow
         body.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         body.Children.Add(head);
         Grid.SetRow(details, 1); body.Children.Add(details);
-        _agentRows[id] = new(toggle, identity, status, where, install, addPath);
+        // The tile is kept for the smoke, which checks the icon is drawn at full opacity on a card switched off.
+        _agentRows[id] = new(toggle, identity, tile, labels, status, where, install, addPath);
         return new Border
         {
             Child = body, Background = _theme.Layer, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1),
@@ -175,7 +193,7 @@ internal sealed partial class MainWindow
         var changed = new List<string>();
         // Codex's desktop app, from the Store: its package list is slow to read, so it is read once, off the UI thread.
         var codexApp = await Task.Run(() => StoreAppLogos.Find(AgentIcons.CodexPackage));
-        foreach (var agent in _preferences.Agents)
+        foreach (var agent in WindowsAgents)
         {
             var source = AgentIcons.Source(agent, _detection.GetValueOrDefault(agent.Id)?.Path, File.Exists, name => name == AgentIcons.CodexPackage ? codexApp : null, BundledIcons,
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), ExeIcons.HasIcon);
@@ -184,7 +202,8 @@ internal sealed partial class MainWindow
             catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("agent icon " + agent.Id + ": " + exception.Message); }
         }
         if (changed.Count > 0) _theme.RefreshAgentTiles(changed);
-        await cache.UpdateMenuLibraryAsync(_preferences.Agents.Select(agent => agent.Id));
+        RefreshAgentFilterIcons();
+        await cache.UpdateMenuLibraryAsync(WindowsAgents.Select(agent => agent.Id));
         RefreshAgentRows();
         SyncExplorerMenu();
     }
@@ -200,8 +219,14 @@ internal sealed partial class MainWindow
     internal void SetAgentEnabled(string id, bool on)
     {
         if (_preferences.Agents.FirstOrDefault(agent => agent.Id == id) is not { } current || current.Enabled == on) return;
-        _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == id ? agent with { Enabled = on } : agent).ToList();
+        // Under the removal gate: a refresh judging this agent's history either commits before the switch or sees it off.
+        lock (_removalGate)
+        {
+            _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == id ? agent with { Enabled = on } : agent).ToList();
+            NoteRemovalState();
+        }
         SavePreferences();
+        RefreshTerminalBackground();
         SyncExplorerMenu();
         _ = ApplyAgentSwitchesAsync(refreshHistory: on);
     }
@@ -242,9 +267,9 @@ internal sealed partial class MainWindow
     /// last minute. An agent switched off is the user's, so with none undecided the probe, a PowerShell with its profile, is
     /// not started at all.
     /// </summary>
-    private bool DetectForNewSession => !_closing && _preferences.Agents.Any(agent => agent.Enabled is null) && DateTimeOffset.UtcNow - _detectedAt > DetectionRest;
+    private bool DetectForNewSession => !_closing && WindowsAgents.Any(agent => agent.Enabled is null) && DateTimeOffset.UtcNow - _detectedAt > DetectionRest;
 
-    /// <summary>"Claude Code", "Claude Code and Codex", "Hermes, Claude Code and Codex".</summary>
+    /// <summary>"Claude Code", "Claude Code and Codex", "Antigravity, Claude Code and Codex".</summary>
     private static string Names(IReadOnlyList<string> names)
         => names.Count < 2 ? string.Concat(names) : string.Join(", ", names.Take(names.Count - 1)) + " and " + names[^1];
 
@@ -252,7 +277,7 @@ internal sealed partial class MainWindow
     private bool AgentOn(string id) => id == "shell" || _preferences.Agents.Any(agent => agent.Id == id && agent.IsOn);
 
     /// <summary>The agents switched off, or still undecided, whose conversations Sessions leaves out.</summary>
-    private string[] HiddenAgents() => _preferences.Agents.Where(agent => !agent.IsOn).Select(agent => agent.Id).ToArray();
+    private string[] HiddenAgents() => BuiltInAgents.Hidden(_preferences.Agents);
 
     /// <summary>
     /// After a switch changed, by hand or by detection: the cards, the Sessions filter, the placeholders and Resume all follow.
@@ -261,6 +286,7 @@ internal sealed partial class MainWindow
     private async Task ApplyAgentSwitchesAsync(bool refreshHistory)
     {
         RefreshAgentRows();
+        SyncWslSwitches();
         RefreshAgentFilterBar();
         foreach (var pane in AllPanes.ToArray()) pane.RefreshPreview();
         UpdateStatus();
@@ -270,9 +296,26 @@ internal sealed partial class MainWindow
         catch (Exception exception) when (!_closing) { ShowError(exception.Message); }
     }
 
+    /// <summary>
+    /// Each agent's item in the Sessions filter menu shows its tile's current 16 px frame: set again whenever the cache is
+    /// refreshed, since the menu is built before detection has read every icon and a Settings icon can replace one later.
+    /// </summary>
+    private void RefreshAgentFilterIcons()
+    {
+        foreach (var (id, item) in _agentItems)
+        {
+            if (id.Length == 0) continue;
+            // An agent of a distribution has the tool's own icon.
+            var image = (_theme.AgentImage(id, 16) ?? _theme.AgentImage(ToolOfAgent(id), 16)) as Microsoft.UI.Xaml.Media.Imaging.BitmapImage;
+            if (image is null) item.Icon = null;
+            else if (item.Icon is not ImageIcon { Source: var shown } || !ReferenceEquals(shown, image)) item.Icon = new ImageIcon { Source = image };
+        }
+    }
+
     /// <summary>The Sessions filter menu offers the agents that are on; a filter on one switched off goes back to every agent (the caller searches again).</summary>
     private void RefreshAgentFilterBar()
     {
+        AddAgentFilterItems();
         foreach (var (id, item) in _agentItems)
             if (id.Length > 0) item.Visibility = AgentOn(id) ? Visibility.Visible : Visibility.Collapsed;
         if (_preferences.AgentFilter is { } filter && !AgentOn(filter)) { _preferences.AgentFilter = null; SavePreferences(); }
@@ -286,15 +329,17 @@ internal sealed partial class MainWindow
         _syncingAgentSwitches = true;
         try
         {
-            foreach (var agent in _preferences.Agents)
+            foreach (var agent in WindowsAgents)
             {
                 if (!_agentRows.TryGetValue(agent.Id, out var row)) continue;
                 row.Switch.IsOn = agent.IsOn;
-                row.Identity.Opacity = agent.IsOn ? 1 : 0.6;
+                // Off, the card's name and status dim; its icon never does, for any agent (Chris, December 19, 2026), so an agent's own
+                // logo is always drawn as it is.
+                row.Labels.Opacity = agent.IsOn ? 1 : _theme.Faded(0.6);
                 var found = _detection.GetValueOrDefault(agent.Id);
                 (row.Status.Text, row.Status.Foreground) = found is null
-                    ? _detecting || !_detectionFailed ? ("Checking…", _theme.TextTertiary) : ("Detection unavailable", _theme.Warning)
-                    : found.Available ? ("Detected", _theme.Success) : ("Not found", _theme.Warning);
+                    ? _detecting || !_detectionFailed ? ("Checking…", _theme.TextTertiary) : ("Detection unavailable", _theme.WarningInk)
+                    : found.Available ? ("Detected", _theme.SuccessInk) : ("Not found", _theme.WarningInk);
                 row.Where.Text = found is null ? "" : found.Describe();
                 if (_agentIconSources.TryGetValue(agent.Id, out var iconSource))
                     row.Where.Text += (row.Where.Text.Length == 0 ? "" : "\n") + (iconSource is null ? "Icon: SicTerm's letter tile."
@@ -305,12 +350,13 @@ internal sealed partial class MainWindow
                 // Install takes the switch's place while the agent is not found: beside it the name was cut short ("Claude C…"), and an
                 // agent not found has nothing to switch on yet. The smoke's and --setup-gaps' stand-in reads as not found here too.
                 row.Switch.Visibility = row.Install.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                if (row.Install.Visibility == Visibility.Visible && found?.Available == true) (row.Status.Text, row.Status.Foreground) = ("Not found", _theme.Warning);
+                if (row.Install.Visibility == Visibility.Visible && found?.Available == true) (row.Status.Text, row.Status.Foreground) = ("Not found", _theme.WarningInk);
                 row.AddPath.Visibility = agent.Id == "claude" && ClaudeOffPath() ? Visibility.Visible : Visibility.Collapsed;
             }
         }
         finally { _syncingAgentSwitches = false; }
-        var on = _preferences.Agents.Count(agent => agent.IsOn);
-        _agentSummary.Text = $"{on} of {_preferences.Agents.Count} on" + (_detection.Count == 0 ? "" : $" · {_detection.Values.Count(found => found.Available)} detected");
+        var here = WindowsAgents;
+        _agentSummary.Text = $"{here.Count(agent => agent.IsOn)} of {here.Count} on" + (_detection.Count == 0 ? "" : $" · {_detection.Values.Count(found => found.Available)} detected");
+        RefreshSettingsSummaries();
     }
 }

@@ -25,10 +25,8 @@ internal sealed partial class MainWindow
     {
         internal required string Path { get; init; }
         internal required CheckBox Check { get; init; }
-        internal required TextBox Emoji { get; init; }
-        internal string? Color { get; set; }
+        internal required FolderLook Look { get; init; }
         internal bool Suggested { get; init; }
-        internal Action? Repaint { get; set; }
     }
 
     private List<WizardFolder>? _wizardFolders;
@@ -38,7 +36,7 @@ internal sealed partial class MainWindow
     internal void SetWizardRow(string path, bool ticked, string? color = null, string? emoji = null)
     {
         if (_wizardFolders?.FirstOrDefault(row => PinnedFolders.Same(row.Path, path)) is not { } row) return;
-        row.Check.IsChecked = ticked; row.Color = color; row.Emoji.Text = emoji ?? ""; row.Repaint?.Invoke();
+        row.Check.IsChecked = ticked; row.Look.Choose(color, emoji);
         RefreshWizard();
     }
 
@@ -51,7 +49,7 @@ internal sealed partial class MainWindow
 
     /// <summary>The popup while it is up, with its folders as (path, ticked, color, emoji); for verification.</summary>
     internal IReadOnlyList<(string Path, bool Ticked, string? Color, string? Emoji)>? FolderWizardRows =>
-        _wizardFolders?.Select(row => (row.Path, row.Check.IsChecked == true, row.Color, FolderMarks.Last(row.Emoji.Text))).ToList();
+        _wizardFolders?.Select(row => (row.Path, row.Check.IsChecked == true, row.Look.ChosenColor, row.Look.ChosenEmoji)).ToList();
 
     internal ContentDialog? FolderWizard => _folderWizard;
 
@@ -166,109 +164,18 @@ internal sealed partial class MainWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var label = new StackPanel { Spacing = 0 };
         label.Children.Add(_theme.BodyText(Paths.Leaf(folder), 13, 600));
-        var path = _theme.Tertiary(folder); path.FontFamily = Theme.Mono; path.FontSize = 11;
+        var path = _theme.Tertiary(folder); path.FontFamily = Theme.Mono; path.Sized(11);
         label.Children.Add(path);
         var check = new CheckBox { Content = label, IsChecked = true, MinWidth = 0, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(check, Paths.Leaf(folder));
         check.Checked += (_, _) => RefreshWizard();
         check.Unchecked += (_, _) => RefreshWizard();
         grid.Children.Add(check);
-        // The emoji sits on a button, as a folder's own Emoji… does: the button opens Windows' emoji panel over an unseen box
-        // behind it and shows the emoji chosen; with one chosen, it offers Change emoji… and Remove emoji.
-        var emoji = new TextBox
-        {
-            Width = 32, Height = 32, MinWidth = 0, MinHeight = 0, Padding = new Thickness(0), BorderThickness = new Thickness(0), Opacity = 0,
-            IsHitTestVisible = false, IsTabStop = false, MaxLength = FolderMarks.MaxLength, VerticalAlignment = VerticalAlignment.Center
-        };
-        AutomationProperties.SetName(emoji, "Emoji box for " + Paths.Leaf(folder));
-        var row = new WizardFolder { Path = folder, Check = check, Emoji = emoji, Suggested = suggested };
-        var swatch = new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(1), BorderBrush = _theme.StrokeStrong };
-        var color = new Button { Content = swatch, Width = 32, Height = 32, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
-        void PaintSwatch()
-        {
-            var hex = ResolveColor(row.Color, _theme.StripDark);
-            swatch.Background = hex is null ? _theme.Transparent : new SolidColorBrush(Theme.Parse(hex));
-            ToolTipService.SetToolTip(color, hex is null ? "Color: none" : "Color");
-            AutomationProperties.SetName(color, "Color for " + Paths.Leaf(folder) + (hex is null ? ", none" : ""));
-        }
-        PaintSwatch();
-        color.Click += (_, _) =>
-        {
-            var flyout = new Flyout { Placement = FlyoutPlacementMode.Bottom };
-            void Choose(string? value) { flyout.Hide(); row.Color = value; PaintSwatch(); }
-            var stack = new StackPanel { Spacing = 8, Width = 4 * 32 + 3 * 8 };
-            stack.Children.Add(_theme.Eyebrow("Color for " + Paths.Leaf(folder)));
-            stack.Children.Add(SwatchGrid(TabColors.Presets.Select(preset => (preset.Name, ResolveColor(preset.Id, _theme.StripDark)!, (string?)preset.Id)), row.Color, Choose));
-            AddThemeSwatches(stack, row.Color, Choose);
-            stack.Children.Add(_theme.Divider());
-            var none = FlyoutAction(((char)0xE711).ToString(), "No color");
-            none.IsEnabled = row.Color is not null;
-            none.Click += (_, _) => Choose(null);
-            stack.Children.Add(none);
-            flyout.Content = stack;
-            flyout.ShowAt(color);
-        };
-        Grid.SetColumn(color, 1); grid.Children.Add(color);
-        var pick = new Button { Width = 32, Height = 32, Padding = new Thickness(0), VerticalAlignment = VerticalAlignment.Center };
-        void PaintEmoji()
-        {
-            var mark = FolderMarks.Last(emoji.Text);
-            pick.Content = mark is null
-                ? new FontIcon { Glyph = ((char)0xE76E).ToString(), FontFamily = Theme.Icons, FontSize = 14, Foreground = _theme.TextTertiary }
-                : new TextBlock { Text = mark, FontFamily = EmojiFont, FontSize = 16, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            ToolTipService.SetToolTip(pick, mark is null ? "Emoji: none" : "Emoji");
-            AutomationProperties.SetName(pick, "Emoji for " + Paths.Leaf(folder) + (mark is null ? ", none" : ", " + mark));
-        }
-        async Task OpenPanelAsync()
-        {
-            // A control that is no tab stop takes no focus; the box is one until it loses the focus again.
-            emoji.IsTabStop = true;
-            emoji.Focus(FocusState.Programmatic);
-            if (_options.SmokeTest) return;
-            // The panel attaches to the control focused when the chord arrives; a moment lets the focus settle.
-            await Task.Delay(80);
-            if (!EmojiPanel.Open()) SayInWizard("The emoji panel did not open. Win + . opens it.");
-        }
-        // One emoji kept, the last one chosen. TextChanging, not TextChanged: the box is never drawn (see BuildFolderEmojiBox).
-        var keeping = false;
-        emoji.TextChanging += (_, _) =>
-        {
-            if (keeping) return;
-            DispatcherQueue.TryEnqueue(() =>
-            {
-                var mark = FolderMarks.Last(emoji.Text);
-                if ((mark ?? "") != emoji.Text)
-                {
-                    keeping = true;
-                    try { emoji.Text = mark ?? ""; } finally { keeping = false; }
-                }
-                PaintEmoji();
-            });
-        };
-        // Escape or Enter ends the choosing, back on the button, and not on the popup's own buttons.
-        emoji.KeyDown += (_, args) =>
-        {
-            if (args.Key is not (Windows.System.VirtualKey.Escape or Windows.System.VirtualKey.Enter)) return;
-            args.Handled = true;
-            pick.Focus(FocusState.Keyboard);
-        };
-        emoji.LostFocus += (_, _) => emoji.IsTabStop = false;
-        pick.Click += async (_, _) =>
-        {
-            if (FolderMarks.Last(emoji.Text) is null) { await OpenPanelAsync(); return; }
-            var menu = new MenuFlyout { Placement = FlyoutPlacementMode.Bottom };
-            var change = new MenuFlyoutItem { Text = "Change emoji…", Icon = new FontIcon { Glyph = ((char)0xE76E).ToString(), FontFamily = Theme.Icons } };
-            change.Click += async (_, _) => await OpenPanelAsync();
-            var remove = new MenuFlyoutItem { Text = "Remove emoji", Icon = new FontIcon { Glyph = ((char)0xE711).ToString(), FontFamily = Theme.Icons } };
-            remove.Click += (_, _) => { emoji.Text = ""; PaintEmoji(); };
-            menu.Items.Add(change);
-            menu.Items.Add(remove);
-            menu.ShowAt(pick);
-        };
-        PaintEmoji();
-        row.Repaint = () => { PaintSwatch(); PaintEmoji(); };
-        Grid.SetColumn(emoji, 2); grid.Children.Add(emoji);
-        Grid.SetColumn(pick, 2); grid.Children.Add(pick);
+        var look = new FolderLook(this, folder, SayInWizard);
+        var row = new WizardFolder { Path = folder, Check = check, Look = look, Suggested = suggested };
+        Grid.SetColumn(look.Color, 1); grid.Children.Add(look.Color);
+        Grid.SetColumn(look.EmojiBox, 2); grid.Children.Add(look.EmojiBox);
+        Grid.SetColumn(look.Emoji, 2); grid.Children.Add(look.Emoji);
         _wizardFolders.Add(row);
         _wizardList.Children.Add(grid);
     }
@@ -310,7 +217,7 @@ internal sealed partial class MainWindow
     private void ApplyFolderWizard(List<WizardFolder>? rows)
     {
         if (rows is null) return;
-        ApplyFolderWizard(rows.Select(row => (row.Path, row.Check.IsChecked == true, row.Color, FolderMarks.Last(row.Emoji.Text), row.Suggested)).ToList());
+        ApplyFolderWizard(rows.Select(row => (row.Path, row.Check.IsChecked == true, row.Look.ChosenColor, row.Look.ChosenEmoji, row.Suggested)).ToList());
     }
 
     // ---- The home screen's Folders card ----

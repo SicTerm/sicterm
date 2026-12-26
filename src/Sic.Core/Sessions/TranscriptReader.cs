@@ -7,15 +7,19 @@ public static class TranscriptReader
     /// <summary>Longest first-message excerpt kept when a transcript's full text is not imported.</summary>
     public const int ExcerptLength = 2000;
 
-    /// <summary>Reads identity, folder, title, timing and every user/assistant message of a Claude Code or Codex transcript.</summary>
-    public static Conversation ReadJsonLines(AgentDefinition agent, string path) => Read(agent, path, includeText: true, note: null);
+    /// <summary>
+    /// Reads identity, folder, title, timing and every user/assistant message of a Claude Code or Codex transcript. Null, with no file
+    /// opened, for an agent on another host, as <see cref="ReadMetadata"/> and <see cref="ReadSessionId"/> are: its transcripts are there,
+    /// and a file of the same path here is not one of them.
+    /// </summary>
+    public static Conversation? ReadJsonLines(AgentDefinition agent, string path) => Read(agent, path, includeText: true, note: null);
 
     /// <summary>
     /// Streams the transcript for identity, folder, title, timing and a bounded first-message excerpt without holding the
     /// message text in memory. Applies the same identity checks as <see cref="ReadJsonLines"/>. The result is flagged
     /// <see cref="Conversation.TextIndexed"/> = false and carries <paramref name="note"/> for the interface.
     /// </summary>
-    public static Conversation ReadMetadata(AgentDefinition agent, string path, string? note = null) => Read(agent, path, includeText: false, note);
+    public static Conversation? ReadMetadata(AgentDefinition agent, string path, string? note = null) => Read(agent, path, includeText: false, note);
 
     /// <summary>
     /// The transcript's own session ID, read from the first record that carries one (Claude Code writes it on every record,
@@ -24,8 +28,9 @@ public static class TranscriptReader
     /// (measured October 16, 2026). A record that is not valid JSON, or a transcript with no usable ID before its end, is
     /// refused as the import refuses it; the import's scan of the whole file still catches a later record naming another session.
     /// </summary>
-    public static string ReadSessionId(AgentDefinition agent, string path)
+    public static string? ReadSessionId(AgentDefinition agent, string path)
     {
+        if (agent.Host is not null) return null;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         while (reader.ReadLine() is { } line)
@@ -37,21 +42,22 @@ public static class TranscriptReader
             if (Property(row, "isSidechain").ValueKind == System.Text.Json.JsonValueKind.True ||
                 Property(row, "isMeta").ValueKind == System.Text.Json.JsonValueKind.True) continue;
             string? id = null;
-            if (agent.Id == "claude") id = Text(row, "sessionId");
-            else if (agent.Id == "codex" && Text(row, "type") == "session_meta")
+            if (agent.ToolId == "claude") id = Text(row, "sessionId");
+            else if (agent.ToolId == "codex" && Text(row, "type") == "session_meta")
             {
                 var payload = Property(row, "payload");
                 id = Text(payload, "id") ?? Text(payload, "session_id");
             }
             if (id is null) continue;
-            if (!AgentLaunchBuilder.IsExactSessionId(agent.Id, id)) break;
+            if (!AgentLaunchBuilder.IsExactSessionId(agent.ToolId, id)) break;
             return id;
         }
         throw new InvalidDataException("The transcript has no supported authoritative conversation ID.");
     }
 
-    private static Conversation Read(AgentDefinition agent, string path, bool includeText, string? note)
+    private static Conversation? Read(AgentDefinition agent, string path, bool includeText, string? note)
     {
+        if (agent.Host is not null) return null;
         string? id = null, directory = null, title = null, firstUser = null, firstMeaningful = null;
         DateTimeOffset? started = null, updated = null;
         var messages = new List<string>();
@@ -74,7 +80,7 @@ public static class TranscriptReader
                 if (updated is null || instant > updated) updated = instant;
             }
             System.Text.Json.JsonElement message = default;
-            if (agent.Id == "claude")
+            if (agent.ToolId == "claude")
             {
                 var candidateId = Text(row, "sessionId");
                 if (candidateId is not null && id is not null && candidateId != id)
@@ -85,7 +91,7 @@ public static class TranscriptReader
                 if (type == "custom-title") title = Text(row, "customTitle") ?? title;
                 if (type is "user" or "assistant") message = Property(row, "message");
             }
-            else if (agent.Id == "codex")
+            else if (agent.ToolId == "codex")
             {
                 var payload = Property(row, "payload");
                 if (type == "session_meta")
@@ -102,6 +108,8 @@ public static class TranscriptReader
             if (role is not ("user" or "assistant")) continue;
             var text = ReadText(Property(message, "content"));
             if (string.IsNullOrWhiteSpace(text)) continue;
+            // SicTerm's wake of a Codex lead stands among the user's messages, and is none of theirs.
+            if (role == "user" && agent.ToolId == "codex" && Teams.CodexWake.IdOf(text) is not null) { if (includeText) messages.Add("SicTerm\n" + text); continue; }
             // Codex's preamble (its environment block, the folder's AGENTS.md) is a user message in the rollout but not a request: it neither titles nor opens the excerpt.
             if (role == "user" && !ConversationTitles.IsAgentPreamble(text))
             {
@@ -111,15 +119,16 @@ public static class TranscriptReader
             }
             if (includeText) messages.Add((role == "user" ? "You" : agent.Name) + "\n" + text);
         }
-        if (id is null || !AgentLaunchBuilder.IsExactSessionId(agent.Id, id))
+        if (id is null || !AgentLaunchBuilder.IsExactSessionId(agent.ToolId, id))
             throw new InvalidDataException("The transcript has no supported authoritative conversation ID.");
         // A transcript that opens with /clear is titled after the request that follows it, not "<command-name>/clear</command-name>".
-        title = ConversationTitles.Resolve(title, firstMeaningful ?? firstUser);
+        // Claude Code's ai-title and custom-title are its own; a Codex rollout carries none (its thread names are in session_index.jsonl, HistoryIndexer).
+        (title, var fromPrompt) = ConversationTitles.FromSource(title, firstUser, firstMeaningful);
         var fallback = new DateTimeOffset(File.GetLastWriteTimeUtc(path));
         var body = includeText ? string.Join("\n\n", messages)
             : (firstMeaningful ?? firstUser) is { } first ? "You\n" + (first.Length > ExcerptLength ? first[..ExcerptLength] + "…" : first) : "";
         return new Conversation(agent.Id, id, title, directory, started ?? fallback, updated ?? fallback,
-            Path.GetFullPath(path), agent.HistoryDirectory, body, TextIndexed: includeText, TextNote: includeText ? null : note);
+            Path.GetFullPath(path), agent.HistoryDirectory, body, TextIndexed: includeText, TextNote: includeText ? null : note, TitleFromPrompt: fromPrompt);
     }
 
     private static System.Text.Json.JsonDocument? ParseLine(string line, bool atEnd)

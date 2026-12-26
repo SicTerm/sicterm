@@ -81,7 +81,7 @@ public sealed class TerminalOscScannerTests
         [
             "◐ Claude Code",
             "✳ Ready",
-            "⏳ Hermes working",
+            "⏳ Working",
             "✓ Done",
             "⠋ Codex thinking",
             "🚀 Ship 0.9.66"
@@ -240,6 +240,17 @@ public sealed class TerminalOscScannerTests
             Esc + "]02;leading-zero" + Bel);
 
         Assert.Equal([TerminalOscEvent.TitleChanged("leading-zero")], ScanByteByByte(stream));
+    }
+
+    /// <summary>What a program sets, asks and takes back of the text and background color, whole; the rest of the colors are the page's.</summary>
+    [Fact]
+    public void TextAndBackgroundColorsAreReportedAsTheyCome()
+    {
+        var stream = Bytes("a" + Esc + "]10;?" + St + Esc + "]11;?;?" + Bel + Esc + "]11;#203040" + St + Esc + "]110" + St + Esc + "]111" + Bel + Esc + "]111;" + St
+            + Esc + "]12;?" + St + Esc + "]4;1;?" + St + Esc + "]112" + St + Esc + "]11;?" + (char)0x18 + Esc + "]111" + (char)0x18 + "b");
+        var expected = new[] { "10;?", "11;?;?", "11;#203040", "110;", "111;", "111;" }.Select(value => new TerminalOscEvent(TerminalOscEventKind.Colors, value)).ToArray();
+        Assert.Equal(expected, ScanAll(stream));
+        Assert.Equal(expected, ScanByteByByte(stream));
     }
 
     [Fact]

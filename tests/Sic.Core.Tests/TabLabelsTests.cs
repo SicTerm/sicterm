@@ -7,14 +7,38 @@ namespace Sic.Core.Tests;
 public sealed class TabLabelsTests
 {
     [Theory]
+    [InlineData("Reviewer", "Photo gallery", false, "Reviewer", null)]
+    [InlineData("Reviewer", "Photo gallery", true, "Reviewer", "Not joined to its lead")]
+    [InlineData("Reviewer", "Reviewer", false, null, null)]
+    [InlineData("Reviewer", "reviewer", true, null, "Not joined to its lead")]
+    [InlineData("Reviewer", "Review", false, "Reviewer", null)]
+    [InlineData("Docs · API", "Photo gallery", false, "Docs · API", null)]
+    [InlineData("Docs · API", "Photo gallery", true, "Docs · API", "Not joined to its lead")]
+    [InlineData("Docs · API", "Docs", false, "Docs · API", null)]
+    [InlineData("Docs · API", "Docs", true, "Docs · API", "Not joined to its lead")]
+    [InlineData("Docs · API", "Docs · API", false, null, null)]
+    [InlineData("Docs · API", "Docs · API", true, null, "Not joined to its lead")]
+    [InlineData("Docs · Not joined to its lead", "Photo gallery", false, "Docs · Not joined to its lead", null)]
+    [InlineData("", "Photo gallery", true, null, null)]
+    [InlineData(null, "Photo gallery", true, null, null)]
+    public void ASubAgentsRoleStaysWhole_AndItsStateIsTheSpines(string? given, string title, bool notJoined, string? role, string? state) =>
+        Assert.Equal((role, state), TabLabels.TeamWords(given, title, notJoined));
+
+    [Theory]
+    [InlineData("Error: access denied", "Error: access denied")]
+    [InlineData("Error: the file is in use by another program", "Error: the file is\nin use by another\nprogram")]
+    [InlineData("Folder not found: C:\\Repos\\Harbor\\Website", "Folder not found:\nC:\\Repos\\Harbor\\Webs\nite")]
+    [InlineData("", "")]
+    public void AMessageForAMenuIsBrokenAtSpaces(string text, string lines) => Assert.Equal(lines, TabLabels.Lines(text, 20));
+
+    [Theory]
     [InlineData("Claude Code · web.cloud.portal.docs", "web.cloud.portal.docs")]
-    [InlineData("Hermes · DEVBOX01", "DEVBOX01")]
+    [InlineData("Grok · DEVBOX01", "DEVBOX01")]
     [InlineData("Codex · super-intelligent-chat", "super-intelligent-chat")]
     [InlineData("OpenCode · super-intelligent-chat", "super-intelligent-chat")]
     [InlineData("Antigravity · sicterm", "sicterm")]
     [InlineData("Untitled Antigravity session", "Untitled session")]
     [InlineData("PowerShell · integration check", "integration check")]
-    [InlineData("Untitled Hermes session", "Untitled session")]
     public void DropsTheHarnessNameTheTileAlreadyShows(string title, string expected) =>
         Assert.Equal(expected, TabLabels.WithoutAgentName(title));
 
@@ -41,7 +65,6 @@ public sealed class TabLabelsTests
         Assert.Equal("Blue Maple migration", TabLabels.PaneTitle(linked with { CustomTitle = "Left side" }, Names));
         var shell = new SavedPane("p", "shell", "PowerShell · repo", @"C:\repo", "", CustomTitle: "Build watch");
         Assert.Equal("Build watch", TabLabels.PaneTitle(shell, Names));
-        Assert.Equal("Untitled Hermes session", TabLabels.PaneTitle(new SavedPane("p", "hermes", "SIC-0123456789abcdef0123456789abcdef", @"C:\repo", ""), Names));
     }
 
     [Fact]
@@ -69,10 +92,8 @@ public sealed class TabLabelsTests
     }
 
     [Fact]
-    public void KeysAndCreationTokensAreSpelledTheSameEverywhere()
+    public void KeysAreSpelledTheSameEverywhere()
     {
         Assert.Equal("claude:s1", TabLabels.Key("claude", "s1"));
-        Assert.Equal("Untitled Hermes session", TabLabels.Display("CommandCentral-0123456789abcdef0123456789abcdef"));
-        Assert.Equal("SIC-not-a-token", TabLabels.Display("SIC-not-a-token"));
     }
 }

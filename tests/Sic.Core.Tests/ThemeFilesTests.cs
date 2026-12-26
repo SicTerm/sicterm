@@ -1,4 +1,5 @@
 using Sic.Core.Appearance;
+using Sic.Core.State;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -16,11 +17,17 @@ public sealed class ThemeFilesTests
             "garnet-dark", "garnet-light", "aurora", "outrun",
             "catppuccin-mocha", "catppuccin-macchiato", "catppuccin-frappe", "catppuccin-latte", "nord", "dracula", "solarized-dark", "solarized-light",
             "gruvbox-dark", "gruvbox-light", "tokyo-night", "tokyo-night-storm", "tokyo-night-moon", "tokyo-night-day",
-            "rose-pine", "rose-pine-moon", "rose-pine-dawn", "one-half-dark", "one-half-light"], ThemeCatalog.BuiltIn.Select(theme => theme.Id));
+            "rose-pine", "rose-pine-moon", "rose-pine-dawn", "one-half-dark", "one-half-light",
+            "high-contrast-dark", "high-contrast-light", "paper"], ThemeCatalog.BuiltIn.Select(theme => theme.Id));
         Assert.All(ThemeCatalog.BuiltIn, theme => Assert.True(ThemeCatalog.IsBuiltIn(theme.Id)));
         Assert.False(ThemeCatalog.IsBuiltIn("ocean-dark"));
         Assert.Equal(ThemeCatalog.BuiltIn[0].Terminal, ThemeCatalog.Terminal);
         Assert.Equal("011726", ThemeCatalog.TerminalFor(false).Background);
+        // Every live terminal is drawn in these, whatever becomes of the window's own colors.
+        var palette = ThemeCatalog.Terminal;
+        Assert.Equal("E3EBF0 88CADF 003C55 01263E E5342B 2E9E4F E0A526 3E699A B07AC4 009AAD E6E7E4 6C7C85 F0736A 5FC27A F2C55E 6F97C8 CFA3DE 88D7DF FFFFFF", string.Join(" ",
+            palette.Foreground, palette.Cursor, palette.Selection, palette.Black, palette.Red, palette.Green, palette.Yellow, palette.Blue, palette.Magenta, palette.Cyan, palette.White,
+            palette.BrightBlack, palette.BrightRed, palette.BrightGreen, palette.BrightYellow, palette.BrightBlue, palette.BrightMagenta, palette.BrightCyan, palette.BrightWhite));
         Assert.Equal("FFFFFF", ThemeCatalog.TerminalFor(true).Background);
     }
 
@@ -193,6 +200,148 @@ public sealed class ThemeFilesTests
             Assert.Empty(none); Assert.Empty(noProblems);
         }
         finally { Directory.Delete(folder, recursive: true); }
+    }
+
+    [Fact]
+    public void AThemeWhoseFileCannotBeUsedIsAwayOnlyWhileTheFileIsThere()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "sic-themes-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            static string Minimal(string id) => $$"""{ "id": "{{id}}", "name": "{{id}}", "light": false, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""";
+            var (file, other) = (Path.Combine(folder, "ocean.json"), Path.Combine(folder, "other.json"));
+            File.WriteAllText(other, "{");
+            ThemeCatalog.Reload(folder);
+            // Not read since the start: its file may be the one that cannot be used.
+            Assert.True(ThemeCatalog.IsAway("own-ocean"));
+            File.WriteAllText(file, Minimal("own-ocean"));
+            ThemeCatalog.Reload(folder);
+            Assert.False(ThemeCatalog.IsAway("own-ocean"));
+            File.WriteAllText(file, "{ \"id\": ");
+            ThemeCatalog.Reload(folder);
+            Assert.True(ThemeCatalog.IsAway("own-ocean"));
+            File.WriteAllText(file, Minimal("own-ocean"));
+            ThemeCatalog.Reload(folder);
+            Assert.True(ThemeCatalog.Has("own-ocean") && !ThemeCatalog.IsAway("own-ocean"));
+            // Gone, and the other file is not its.
+            File.Delete(file);
+            ThemeCatalog.Reload(folder);
+            Assert.False(ThemeCatalog.IsAway("own-ocean"));
+            Assert.False(ThemeCatalog.IsAway("nord"));
+        }
+        finally
+        {
+            ThemeCatalog.Reload(null);
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void AnOwnThemeWithTheIdOfOneThatCameLaterStaysListed_AndStaysTheOneChosen()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "sic-themes-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            static string Own(string id, string name, string family, bool light) => $$"""{ "id": "{{id}}", "name": "{{name}}", "family": "{{family}}", "light": {{(light ? "true" : "false")}}, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""";
+            File.WriteAllText(Path.Combine(folder, "paper.json"), Own("paper", "Paper", "Paper", false));
+            File.WriteAllText(Path.Combine(folder, "hc-dark.json"), Own("high-contrast-dark", "Loud", "High Contrast", false));
+            File.WriteAllText(Path.Combine(folder, "hc-light.json"), Own("high-contrast-light", "Loud light", "High Contrast", true));
+            Assert.Empty(ThemeCatalog.Reload(folder));
+            Assert.Equal(["own:high-contrast-dark", "own:high-contrast-light", "own:paper"], ThemeCatalog.All.Skip(ThemeCatalog.BuiltIn.Count).Select(theme => theme.Id).Order());
+            Assert.Equal(("Paper (own)", "101010"), (ThemeCatalog.Find("own:paper").Name, ThemeCatalog.Find("own:paper").Base));
+            Assert.Equal("Loud", ThemeCatalog.Find("own:high-contrast-dark").Name);
+            Assert.NotEqual("101010", ThemeCatalog.Find("paper").Base);
+            // A pair of its own goes on being one.
+            Assert.Equal("own:high-contrast-light", ThemeCatalog.Toggle(ThemeCatalog.Find("own:high-contrast-dark")).Id);
+            Assert.Equal("high-contrast-light", ThemeCatalog.Toggle(ThemeCatalog.Find("high-contrast-dark")).Id);
+            Assert.Equal("own:high-contrast-light", ThemeGroups.ForMode(ThemeCatalog.Find("own:high-contrast-dark"), light: true, null, ThemeCatalog.All).Id);
+
+            // Chosen before the built-in one came, it stays chosen; from then on the id is the built-in theme's.
+            var before = new AppPreferences { Theme = "paper", OtherModeTheme = "high-contrast-dark" };
+            Assert.True(ThemeCatalog.KeepOwnChoices(before));
+            Assert.Equal(("own:paper", "own:high-contrast-dark"), (before.Theme, before.OtherModeTheme));
+            before.Theme = "paper";
+            Assert.False(ThemeCatalog.KeepOwnChoices(before));
+            Assert.Equal("paper", before.Theme);
+            var other = new AppPreferences { Theme = "nord" };
+            Assert.False(ThemeCatalog.KeepOwnChoices(other));
+            Assert.Equal("nord", other.Theme);
+            ThemeCatalog.Reload(null);
+            var none = new AppPreferences { Theme = "paper" };
+            Assert.False(ThemeCatalog.KeepOwnChoices(none));
+            Assert.Equal("paper", none.Theme);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            ThemeCatalog.Reload(null);
+        }
+    }
+
+    [Fact]
+    public void ACopyOfAnOwnThemeBesideABuiltInOne_LoadsFromItsFile()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "sic-themes-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, "paper.json"), """{ "id": "paper", "name": "Mine", "light": false, "chrome": { "base": "#101010", "text": "#EEEEEE", "accent": "#4CC2FF" } }""");
+            Assert.Empty(ThemeCatalog.Reload(folder));
+            var own = ThemeCatalog.Find("own:paper");
+            Assert.Equal("Mine", own.Name);
+            foreach (var (id, name) in new[] { ("own-paper-copy", "Mine Copy"), ("own-paper-copy-2", "Mine Copy 2") })
+            {
+                var copy = ThemeFiles.CopyOf(own, taken => ThemeCatalog.All.Any(theme => theme.Id == taken));
+                Assert.Equal((id, name), (copy.Id, copy.Name));
+                File.WriteAllText(Path.Combine(folder, copy.Id + ThemeFiles.Extension), ThemeFiles.Write(copy));
+                Assert.Empty(ThemeCatalog.Reload(folder));
+                Assert.Equal(copy, ThemeCatalog.Find(id));
+            }
+            Assert.Equal(3, Directory.GetFiles(folder).Length);
+            // Within a theme file's 64 and 80 characters, as before.
+            var longest = ThemeFiles.CopyOf(own with { Id = new('a', 64), Name = new('b', 80) }, _ => false);
+            Assert.Equal((new string('a', 59) + "-copy", new string('b', 75) + " Copy"), (longest.Id, longest.Name));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            ThemeCatalog.Reload(null);
+        }
+    }
+
+    [Fact]
+    public void OwnThemesNamedPaperAndPaperOwn_AreBothListed_AndAChoiceStaysItsFiles()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), "sic-themes-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            static string Own(string id, string @base) => $$"""{ "id": "{{id}}", "name": "{{id}}", "light": false, "chrome": { "base": "#{{@base}}", "text": "#EEEEEE", "accent": "#4CC2FF" } }""";
+            // Each alone first, chosen, and then the other beside it, before it in the folder's order and after it.
+            foreach (var (paper, other) in new[] { ("paper.json", "paper-own.json"), ("a.json", "b.json") })
+            {
+                File.WriteAllText(Path.Combine(folder, paper), Own("paper", "101010"));
+                Assert.Empty(ThemeCatalog.Reload(folder));
+                var chosen = new AppPreferences { Theme = "paper" };
+                Assert.True(ThemeCatalog.KeepOwnChoices(chosen));
+                Assert.Equal("101010", ThemeCatalog.Find(chosen.Theme).Base);
+
+                File.WriteAllText(Path.Combine(folder, other), Own("paper-own", "202020"));
+                Assert.Empty(ThemeCatalog.Reload(folder));
+                Assert.Equal(["101010", "202020"], ThemeCatalog.All.Skip(ThemeCatalog.BuiltIn.Count).Select(theme => theme.Base).Order());
+                Assert.Equal("101010", ThemeCatalog.Find(chosen.Theme).Base);
+                Assert.Equal("202020", ThemeCatalog.Find("paper-own").Base);
+
+                File.Delete(Path.Combine(folder, paper));
+                ThemeCatalog.Reload(folder);
+                Assert.Equal("202020", ThemeCatalog.Find("paper-own").Base);
+                Assert.False(ThemeCatalog.Has(chosen.Theme));
+                File.Delete(Path.Combine(folder, other));
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+            ThemeCatalog.Reload(null);
+        }
     }
 
     [Fact]

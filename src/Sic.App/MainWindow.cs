@@ -40,12 +40,13 @@ internal sealed partial class MainWindow : Window
     // Windows' caption buttons, 32 px; along the bottom (Settings → Tabs) it adds nothing, and is only as tall as its tabs.
     // From October 15 to 16, 2026 a tab was 24 px round a 20 px row, under the template's 8 px; before that it was 28 px,
     // the row inside the padding, with the feet in its last 4 px, and the strip 36.
-    private const double TabContentHeight = 24;
-    private const double TabHeight = 28;
-    private const double TabContentOverhang = TabContentHeight - (TabHeight - 8);
+    // The row is as tall as the title's line where a large Windows text size needs more than 24 px, and the tab and the strip with it.
+    private static double TabContentHeight => Math.Max(24, TextSizes.Line(13));
+    private static double TabHeight => TabContentHeight + TabContentOverhang;
+    private const double TabContentOverhang = 4;
     private const double StripPadding = 4;
-    private const double StripHeight = StripPadding + TabHeight;
-    private const double BottomStripHeight = TabHeight;
+    private static double StripHeight => StripPadding + TabHeight;
+    private static double BottomStripHeight => TabHeight;
     private readonly StartupOptions _options;
     private readonly JsonStateStore<AppPreferences> _preferencesStore;
     private readonly JsonStateStore<WorkspaceLayout> _layoutStore;
@@ -80,7 +81,7 @@ internal sealed partial class MainWindow : Window
     // The open panel's width: the body's width at all times, and the slot's while the panel is open and at rest.
     private double _panelWidth;
     private PaneSplitter _panelEdge = null!;
-    /// <summary>Whether the panel slides open and shut: Settings → Menu Animation. The notices, the working ring and the Your turn blink always move.</summary>
+    /// <summary>Whether the panel slides open and shut: Settings → Menu Animation. The notices and the working ring always move.</summary>
     private bool PanelSlides => MotionSetting.Resolve(_preferences.Motion);
     /// <summary>
     /// Whether closing the window hides it to the tray rather than quitting: unless Settings → Close and minimize says close quits,
@@ -123,7 +124,7 @@ internal sealed partial class MainWindow : Window
     private TextBlock _panelTitle = null!;
     /// <summary>The rail's Resume all glyph, inked in the rail accent while there is something to resume (see UpdateStatus).</summary>
     private Shape _resumeGlyph = null!;
-    private Ellipse _statusDot = null!;
+    private StatusMarkView _statusMark = null!;
     private TextBlock _statusText = null!;
     private TextBlock _statusDetail = null!;
     private Grid _welcome = null!;
@@ -158,7 +159,11 @@ internal sealed partial class MainWindow : Window
             if (BuiltInAgents.ForgetDetectedOffs(_preferences.Agents) is { } forgotten) { _preferences.Agents = forgotten; SavePreferences(); }
         }
         _preferences.Theme = ThemeCatalog.Normalize(_preferences.Theme);
+        _preferences.InterfaceText = InterfaceText.Normalize(_preferences.InterfaceText);
+        _preferences.InterfaceDensity = InterfaceDensity.Normalize(_preferences.InterfaceDensity);
+        _preferences.SidebarDetail = SidebarDetail.Normalize(_preferences.SidebarDetail);
         _preferences.PanelWidth = PanelLayout.ClampWidth(_preferences.PanelWidth);
+        _preferences.AdoptSettingsHeight();
         _preferences.CursorStyle = TerminalOptions.NormalizeCursorStyle(_preferences.CursorStyle);
         _preferences.Scrollback = TerminalOptions.ClampScrollback(_preferences.Scrollback);
         _preferences.Motion = MotionSetting.Normalize(_preferences.Motion);
@@ -173,6 +178,7 @@ internal sealed partial class MainWindow : Window
         _preferences.FolderColor = FolderColors.Clean(_preferences.FolderColor);
         _preferences.Sound = SoundCatalog.Normalize(_preferences.Sound);
         _preferences.Sidebar = SidebarSide.Normalize(_preferences.Sidebar);
+        _preferences.SidebarAutoHideMode = SidebarAutoHideMode.Normalize(_preferences.SidebarAutoHideMode);
         _preferences.TabBar = TabBarSide.Normalize(_preferences.TabBar);
         // A width saved by 0.9.26 or 0.9.27 as a word is read once into pixels, and not written again.
         if (_preferences.PaneBorder is { } borderWord) { _preferences.PaneBorderWidth = PaneBorder.FromWord(borderWord); _preferences.PaneBorder = null; }
@@ -181,6 +187,7 @@ internal sealed partial class MainWindow : Window
         // The Frosted chrome switch of an early build (0.9.52-trial.1) is read once into the Chrome choice, and not written again.
         if (_preferences.FrostedChrome is { } frosted) { if (frosted) _preferences.Chrome = ChromeStyle.Frosted; _preferences.FrostedChrome = null; }
         _preferences.Chrome = ChromeStyle.Normalize(_preferences.Chrome);
+        _preferences.TerminalBackground = TerminalBackground.Normalize(_preferences.TerminalBackground);
         // Window opacity, which faded the whole window with its text (0.9.63 and 0.9.64), is read once into the chrome and the two opacities.
         _preferences.FoldWindowOpacity();
         _preferences.TerminalOpacity = TerminalOpacity.Clamp(_preferences.TerminalOpacity);
@@ -188,20 +195,37 @@ internal sealed partial class MainWindow : Window
         _preferences.PaneBorderColor = PaneBorder.NormalizeColor(_preferences.PaneBorderColor);
         _preferences.CloseAndMinimize = CloseAndMinimize.Normalize(_preferences.CloseAndMinimize);
         _preferences.SettingsTab = SettingsTabs.Normalize(_preferences.SettingsTab);
+        Sic.Core.Teams.TeamSettings.Normalize(_preferences);
+        // A file from before the setup guide that had shown the welcome is an upgrade: the guide never opens there on its own,
+        // and one notice says SicTeams is new (ShowSicTeamsNoticeAtLaunch).
+        SetupGuide.Adopt(_preferences);
         // The shipped icon is the only one since October 8, 2026 (MainWindow.AppIcon.cs); a trial choice saved before is dropped here.
         _preferences.AppIcon = AppIcon.Default;
         _panelWidth = _preferences.PanelWidth;
         PlaceWindow();
         if (!options.SmokeTest) TrackWindowPlacement();
         // The user's theme files, read before the saved theme is looked up, so a theme of the user's own comes back at launch
-        // (docs/decisions/theme-files.md); a file that cannot be used is logged here and shown under Settings → Theme.
+        // (docs/decisions/theme-files.md); a file that cannot be used is logged here and shown under Settings → Appearance.
         foreach (var problem in ThemeCatalog.Reload(Path.Combine(options.DataDirectory, "themes"))) Diagnostics.Log("theme file " + problem.File + ": " + problem.Error);
+        if (ThemeCatalog.KeepOwnChoices(_preferences)) SavePreferences();
         foreach (var problem in SoundCatalog.Reload(Path.Combine(options.DataDirectory, "sounds"))) Diagnostics.Log("sound file " + problem.File + ": " + problem.Error);
-        _theme = new Theme(ThemeCatalog.Find(_preferences.Theme)) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity, TerminalOpacity = _preferences.TerminalOpacity };
+        // Windows may have changed mode while SicTerm was closed. A saved theme whose file cannot be used now stays the saved one.
+        var theme = SettledTheme(_preferences.Theme);
+        if (ThemeCatalog.Has(_preferences.Theme)) TakeTheme(theme);
+        _themePreview.Choose(theme.Id);
+        // Before any text is made: each takes the size chosen as it is made.
+        TextSizes.Use(_preferences.InterfaceText);
+        _theme = new Theme(theme) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity, TerminalOpacity = _preferences.TerminalOpacity, ToolOf = ToolOfAgent, Sizes = InterfaceSizes.For(_preferences.InterfaceDensity) };
         if (_theme.Frosted) _theme.Apply(_theme.Definition);
         SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
-        _indexer = new HistoryIndexer(_catalog);
+        // A complete scan keeps a pinned conversation gone from its agent, marked, and drops any other (MainWindow.RemovedSessions.cs).
+        NoteRemovalState();
+        // The bridges to WSL2 distributions (MainWindow.Wsl.cs), which the histories there are read over; none is made until something is started in one.
+        StartWsl();
+        _indexer = CreateIndexer();
+        // The control pipe for agent teams (MainWindow.Teams.cs), one per data folder; it closes with the window.
+        StartTeamServer();
         CreateUpdates();
         BuildShell();
         Content = _root;
@@ -231,7 +255,12 @@ internal sealed partial class MainWindow : Window
                 () => CloseAndMinimize.MinimizesToTray(_preferences.CloseAndMinimize) && !_closing && !_options.RestoreOnly,
                 () => { SaveLayout(); AppWindow.Hide(); },
                 _appIconPath,
-                () => { SaveLayout(); foreach (var pane in AllPanes.Where(item => item.IsRunning)) _ = pane.TryExitAsync(TimeSpan.FromSeconds(3)); },
+                () =>
+                {
+                    FreezeTeamRecords();
+                    SaveLayout();
+                    _ = ThawedLaterAsync([.. AllPanes.Where(item => item.IsRunning).Select(pane => pane.TryExitAsync(TimeSpan.FromSeconds(3)))]);
+                },
                 ApplyAppIcon,
                 text => DispatcherQueue.TryEnqueue(async () => await OpenRequestedAsync(OpenRequest.Decode(text))),
                 EnvironmentChanged);
@@ -245,10 +274,15 @@ internal sealed partial class MainWindow : Window
         {
             if (_started) return;
             _started = true;
+#if SICTERM_TEST_RIG
+            // The isolated live test rig, in a -p:SicTermTestRig=true build only (MainWindow.Rig.cs); it closes with the window.
+            StartRigIfRequested();
+#endif
             try
             {
                 if (_options.RestoreOnly) { await RunRestoreCheckAsync(); return; }
                 if (_options.Measure is { } measure) { await MeasureHiddenOutputAsync(measure); return; }
+                if (_options.WslCheck is { } wslCheck) { await RunWslCheckAsync(wslCheck); return; }
                 if (_options.SmokeTest) CreateSmokeHistory();
                 // The browser that every terminal runs in is brought up now, so the first session does not wait for it.
                 TerminalView.WarmUp(Path.Combine(_options.DataDirectory, "WebView2"));
@@ -271,6 +305,9 @@ internal sealed partial class MainWindow : Window
                 ShowSetupNoticeAtLaunch();
                 StartUpdateChecks();
                 FollowShellTone();
+                _ = ClearRemovedAgentAsync();
+                // Once on an upgrade, when nothing above has a notice up (MainWindow.SetupGuide.cs).
+                ShowSicTeamsNoticeAtLaunch();
                 // Started by Open in SIC: the dialog, or the session, once detection has said which agents are here and the layout is back.
                 if (_options.Open is { } open) await OpenRequestedAsync(open);
                 if (_options.SmokeTest) await RunSmokeTestAsync();
@@ -302,9 +339,7 @@ internal sealed partial class MainWindow : Window
     private AppPreferences CreateDefaults()
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-        var hermesHome = Environment.GetEnvironmentVariable("HERMES_HOME");
-        if (string.IsNullOrWhiteSpace(hermesHome)) hermesHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "hermes");
-        var preferences = new AppPreferences { Agents = BuiltInAgents.Create(home, hermesHome).ToList() };
+        var preferences = new AppPreferences { Agents = BuiltInAgents.Create(home).ToList() };
         // The first run's theme follows Windows' app mode (Settings → Personalization → Colors): SicTerm Light in light mode,
         // SicTerm Dark in dark (Chris, November 27, 2026). Chosen once, with the settings file; a theme picked later stays.
         // The smoke keeps the dark default its checks are written for.
@@ -349,21 +384,26 @@ internal sealed partial class MainWindow : Window
         // The unseen emoji box, for the Emoji… item on a folder's menu in either panel (docs/decisions/folder-emoji.md): under the root, so it is there whichever panel shows.
         _root.Children.Add(BuildFolderEmojiBox());
         var status = BuildStatusBar(); Grid.SetRow(status, 1); _root.Children.Add(status);
-        _terminalPool = new TerminalViewPool(_root, DispatcherQueue, SpareKey, key => new TerminalView(Path.Combine(_options.DataDirectory, "WebView2"))
+        _terminalPool = new TerminalViewPool(_root, DispatcherQueue, SpareKey, key => new TerminalView(Path.Combine(_options.DataDirectory, "WebView2"), key.Light)
         {
-            FontFamily = key.FontFamily, FontSize = key.FontSize, BackgroundOpacity = key.BackgroundOpacity, PetImages = key.PetImages
+            Contrast = key.Contrast, FontFamily = key.FontFamily, FontSize = key.FontSize, BackgroundOpacity = key.BackgroundOpacity
         });
         // Where the keyboard went, for a tab switch to read, and the active pane's border faint while it is on the tab strip (MainWindow.Focus.cs).
         FocusManager.GettingFocus += (_, args) => FocusMoving(args);
-        FocusManager.GotFocus += (_, _) => FocusMoved();
+        FocusManager.GotFocus += (_, args) => { SidebarFocusMoved(args.NewFocusedElement); FocusMoved(); };
         RegisterShortcuts();
         ApplySidebarSide();
         ApplyTabBarSide();
         var panelOpen = _preferences.PanelOpen;
         // A saved "workplaces", the panel's name until November 8, 2026, opens Folders.
         if (_preferences.ActivePanel == "workplaces") _preferences.ActivePanel = "folders";
-        OpenPanel(_preferences.ActivePanel is "folders" or "workspaces" or "settings" ? _preferences.ActivePanel : "sessions", persist: false, animate: false);
+        // Settings was a panel of its own until December 18, 2026: one saved open comes back as the drawer, under Sessions.
+        if (_preferences.ActivePanel == "settings") { _preferences.ActivePanel = "sessions"; _preferences.SettingsOpen = true; }
+        OpenPanel(_preferences.ActivePanel is "folders" or "workspaces" ? _preferences.ActivePanel : "sessions", persist: false, animate: false);
+        SetSettingsOpen(_preferences.SettingsOpen, persist: false, animate: false);
         _ = SetPanelOpen(panelOpen, persist: false, animate: false);
+        // An open panel that autohides with the rail starts away, as it is after the pointer has left it.
+        AutoHideSidebar(animate: false);
     }
 
     /// <summary>
@@ -404,8 +444,10 @@ internal sealed partial class MainWindow : Window
         var scale = _root.XamlRoot?.RasterizationScale ?? 1;
         var slot = _panel.Visibility == Visibility.Visible ? _panel.ActualWidth : 0;
         // Full screen has no caption buttons either: Windows' presenter draws none.
-        // A rail put away by Autohide sidebar covers none of the buttons, so the strip keeps clear of all of them.
-        var (strip, header) = PanelLayout.CaptionReserve(SidebarRight, TabsBottom || _fullScreen ? 0 : AppWindow.TitleBar.RightInset / scale, SidebarOverlays ? 0 : RailWidth, slot);
+        // A sidebar over the terminals, or away from them, lies below the strip (PlaceWork) and covers none of the buttons, so the
+        // strip keeps clear of all of them and the panel's header of none.
+        var docked = Grid.GetColumnSpan(_work) == 1;
+        var (strip, header) = PanelLayout.CaptionReserve(SidebarRight && docked, TabsBottom || _fullScreen ? 0 : AppWindow.TitleBar.RightInset / scale, RailWidth, slot);
         _captionSpacer.Width = strip;
         _panelHeader.Padding = SidebarRight ? new Thickness(6, 0, header + 8, 0) : new Thickness(16, 0, 6, 0);
     }
@@ -432,10 +474,11 @@ internal sealed partial class MainWindow : Window
         _panelEdge.HorizontalAlignment = right ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         _panelEdge.Margin = right ? new Thickness(-PaneSplitter.GrabSize / 2, _panelEdge.Margin.Top, 0, _panelEdge.Margin.Bottom) : new Thickness(0, _panelEdge.Margin.Top, -PaneSplitter.GrabSize / 2, _panelEdge.Margin.Bottom);
         _panelEdge.Reversed = right;
+        // Hide panel at the end towards the terminals, View beside it, then the title with the rest of the width.
         _panelHeader.ColumnDefinitions[0].Width = right ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        _panelHeader.ColumnDefinitions[1].Width = right ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        Grid.SetColumn(_panelHide, right ? 0 : 1);
-        Grid.SetColumn(_panelTitle, right ? 1 : 0);
+        _panelHeader.ColumnDefinitions[2].Width = right ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        Grid.SetColumn(_panelHide, right ? 0 : 2);
+        Grid.SetColumn(_panelTitle, right ? 2 : 0);
         _panelTitle.Margin = new Thickness(right ? 8 : 0, 0, 0, 0);
         PaintPanelHeader();
         if (_panelHide.Content is FontIcon hide) { hide.Glyph = right ? "" : ""; }
@@ -448,6 +491,7 @@ internal sealed partial class MainWindow : Window
         }
         foreach (var frame in _railFrames.Values) ToolTipService.SetPlacement(frame, placement);
         PlaceMark();
+        if (_commsToggle is not null) LayoutComms();
         UpdateCaptionInset();
     }
 
@@ -476,7 +520,7 @@ internal sealed partial class MainWindow : Window
         var band = SidebarRight && !TabsBottom;
         _panelHeader.Background = band ? _theme.Rail : _theme.Panel;
         _panelTitle.Foreground = band ? _theme.StripText : _theme.Text;
-        if (_panelHide.Content is FontIcon hide) hide.Foreground = band ? _theme.StripTextSecondary : _theme.TextSecondary;
+        foreach (var button in new[] { _panelHide, _workspaceViewButton }) if (button.Content is FontIcon icon) icon.Foreground = band ? _theme.StripTextSecondary : _theme.TextSecondary;
     }
 
     /// <summary>
@@ -504,6 +548,7 @@ internal sealed partial class MainWindow : Window
         _welcome.Margin = new Thickness(0, bottom ? 0 : StripHeight, 0, bottom ? BottomStripHeight : 0);
         _welcomeHost.Margin = _welcome.Margin;
         _workBacking.Margin = _welcome.Margin;
+        if (_commsToggle is not null) LayoutComms();
         ApplyCaptionButtons();
         PlaceMark();
         PaintPanelHeader();
@@ -583,6 +628,7 @@ internal sealed partial class MainWindow : Window
             if (FindNamed<Grid>(_tabs, "TabContainerGrid") is not { ColumnDefinitions.Count: 4 } found
                 || FindNamed<ListView>(found, "TabListView") is not { } foundList || FindNamed<ItemsPresenter>(foundList, "TabsItemsPresenter") is not { } foundItems) return;
             _tabListParts = (found, foundList, foundItems);
+            foundList.ItemContainerTransitions = Theme.IconRowMotion();
         }
         var (strip, list, items) = _tabListParts.Value;
         var footer = StripFooterWidth();
@@ -597,8 +643,9 @@ internal sealed partial class MainWindow : Window
             if (cramped != _chipCramped) { _chipCramped = cramped; RefreshWorkspaceChip(); return; }
         }
         var room = Math.Max(0, _tabs.ActualWidth - strip.ColumnDefinitions[0].ActualWidth - strip.ColumnDefinitions[2].ActualWidth - footer);
+        if (Math.Abs(room - _tabRoom) >= 0.5) { _tabRoom = room; QueueTabFit(); }
         var overflow = items.ActualWidth > room;
-        var visibility = overflow ? ScrollBarVisibility.Visible : ScrollBarVisibility.Hidden;
+        var visibility = overflow && TabArrows(room) > 0 ? ScrollBarVisibility.Visible : ScrollBarVisibility.Hidden;
         var column = strip.ColumnDefinitions[1];
         if (Math.Abs(column.MaxWidth - room) < 0.5 && Math.Abs(list.MaxWidth - room) < 0.5 && ScrollViewer.GetHorizontalScrollBarVisibility(list) == visibility
             && Math.Abs(strip.ColumnDefinitions[3].MinWidth - footer) < 0.5) return;
@@ -676,7 +723,15 @@ internal sealed partial class MainWindow : Window
         bottom.Children.Add(RailFrame(RailButton("resume", resumeGlyph, "Resume all (F5)", async () => await ResumeAllFromUserAsync(new("the rail's Resume all button", DateTimeOffset.UtcNow)))));
         // Consolidate tabs left the rail on November 8, 2026: it is on the workspace's menu and F6, since workspaces keep the strip short.
         // No light / dark toggle here since October 8, 2026: a theme is chosen in Settings \u2192 Appearance, and the rail is for actions.
-        bottom.Children.Add(RailButton("settings", "\uE713", "Settings", () => TogglePanel("settings")));
+        // Settings opens as a drawer under the panel shown, the side panel opening with it when shut (MainWindow.SettingsDrawer.cs).
+        var settings = RailButton("settings", "\uE713", "Settings", ToggleSettings);
+        // Its right-click menu: Quit, as the tray menu's Quit does, asking about live agents first (General's foot has it too).
+        var settingsMenu = new MenuFlyout();
+        var quit = new MenuFlyoutItem { Text = "Quit SicTerm", Icon = new FontIcon { Glyph = "\uE7E8", FontFamily = Theme.Icons } };
+        quit.Click += async (_, _) => await CloseAsync();
+        settingsMenu.Items.Add(quit);
+        settings.ContextFlyout = settingsMenu;
+        bottom.Children.Add(settings);
         Grid.SetRow(bottom, 3); _rail.Children.Add(bottom);
         return _rail;
     }
@@ -696,6 +751,7 @@ internal sealed partial class MainWindow : Window
         };
         ToolTipService.SetToolTip(button, tooltip);
         ToolTipService.SetPlacement(button, Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Right);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, tooltip);
         button.Click += (_, _) => action();
         _railItems[id] = (button, pill);
         return button;
@@ -725,17 +781,15 @@ internal sealed partial class MainWindow : Window
 
     private Grid _panelFoot = null!;
     private Button _panelFootHide = null!;
-    private Grid? _settingsBar;
 
-    /// <summary>What a panel's scrolling content keeps clear at its end, so its last row can be brought out from under Hide panel.</summary>
-    internal const double PanelFootBuffer = 36;
+    /// <summary>How far a panel's content ends above its usual foot while Hide panel is there: the button, its distance from the foot and a little air, less the 12 every panel keeps clear itself.</summary>
+    internal const double PanelFootRoom = 32;
 
     /// <summary>
     /// Hide panel at the foot of every panel (Chris, November 13 and 14, 2026; docs/decisions/sidebar-side.md): the header's
-    /// button again, drawn over the content's bottom corner towards the terminals, level with the rail's Settings button. In
-    /// Settings it stands directly above the bar's button at that end, Quit or General, so the bar keeps the panel's foot. It
-    /// is as far from the panel's edge as the header's button, so the two are one above the other in every panel (a grid of
-    /// the bar's columns centred it over Quit until November 14, 2026). Each panel's content keeps <see cref="PanelFootBuffer"/> clear at its end.
+    /// button again, at the panel's bottom corner towards the terminals, level with the rail's Settings button. It is as far
+    /// from the panel's edge as the header's button, so the two are one above the other in every panel. The panel's content ends
+    /// above it (<see cref="PanelFootRoom"/>), so it never lies over a row's mark, wherever a long list is scrolled to.
     /// </summary>
     private Grid BuildPanelFoot()
     {
@@ -748,41 +802,52 @@ internal sealed partial class MainWindow : Window
         return _panelFoot;
     }
 
-    /// <summary>Hide panel's place: the end towards the terminals, above Settings' bar when Settings is the panel shown.</summary>
+    /// <summary>
+    /// Hide panel's place: the end towards the terminals, at the panel's foot. Put away while the Settings drawer is open, whose
+    /// search bar lies along the foot then; the header's Hide panel is always there.
+    /// </summary>
     private void PlacePanelFoot()
     {
         if (_panelFoot is null) return;
+        _panelFoot.Visibility = _preferences.SettingsOpen ? Visibility.Collapsed : Visibility.Visible;
         _panelFootHide.HorizontalAlignment = SidebarRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         if (_panelFootHide.Content is FontIcon icon) icon.Glyph = SidebarRight ? "" : "";
-        var bar = _preferences.ActivePanel == "settings" && _settingsBar is { ActualHeight: > 0 } shown ? shown.ActualHeight : 0;
-        _panelFoot.Margin = new Thickness(0, 0, 0, bar > 0 ? bar + 4 : 10);
+        _panelFoot.Margin = new Thickness(0, 0, 0, 10);
+        _panelContent.Margin = new Thickness(0, 0, 0, _preferences.SettingsOpen ? 0 : PanelFootRoom);
     }
 
     private FrameworkElement BuildPanel()
     {
         _panelBody.BorderBrush = _theme.PanelEdge;
+        // The header, the panel shown (Agent Workspaces, Folders or Sessions), and under it the Settings drawer on its drag edge.
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         // The fill is the rows', not the body's: with the rail on the right the header joins the title band and takes the rail's
         // color over the window's base, as the tab strip beside it does, which it could not over a panel fill.
-                var surface = new Border { Background = _theme.Panel };
-        Grid.SetRow(surface, 1); _panelBody.Children.Add(surface);
+        var surface = new Border { Background = _theme.Panel };
+        Grid.SetRow(surface, 1); Grid.SetRowSpan(surface, 3); _panelBody.Children.Add(surface);
         // Its columns, padding and colors follow the side the rail is on (ApplySidebarSide, UpdateCaptionInset).
         var header = _panelHeader = new Grid { Height = StripHeight };
         header.ColumnDefinitions.Add(new ColumnDefinition());
-        header.ColumnDefinitions.Add(new ColumnDefinition());
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _panelTitle = _theme.Heading("Sessions", 14); _displayText.Add(_panelTitle);
         header.Children.Add(_panelTitle);
         var close = _panelHide = _theme.IconButton("\uE89F", "Hide panel (Ctrl+Shift+S)", 32, 14);
         close.Click += (_, _) => _ = SetPanelOpen(false);
         header.Children.Add(close);
+        var view = BuildWorkspaceViewButton();
+        Grid.SetColumn(view, 1); header.Children.Add(view);
         _panelBody.Children.Add(header);
         Grid.SetRow(_panelContent, 1); _panelBody.Children.Add(_panelContent);
         Grid.SetRow(BuildPanelFoot(), 1); _panelBody.Children.Add(_panelFoot);
         _panels["folders"] = ("Folders", BuildFoldersPanel());
         _panels["workspaces"] = ("Agent Workspaces", BuildWorkspacesPanel());
         _panels["sessions"] = ("Sessions", BuildSessionsPanel());
-        _panels["settings"] = ("Settings", BuildSettingsPanel());
+        _settingsRoot = BuildSettingsPanel();
+        BuildSettingsDrawer();
         // The body keeps its full width whatever the slot's, so nothing reflows mid-slide: it is pinned to the slot's edge
         // towards the terminals (PinPanelBody), so it moves under the rail as one piece, and the slot clips it, since panels do not clip.
         _panelBody.Width = _panelWidth;
@@ -813,6 +878,7 @@ internal sealed partial class MainWindow : Window
         _panelEdge = new PaneSplitter(rows: false, () => _panelBody.ActualWidth, ResizePanel, _theme, line: false);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_panelEdge, "Panel width: drag to resize, double-click to reset");
         _panelEdge.Released += () => SetPanelWidth((int)Math.Round(_panelBody.Width));
+        HoldFitsWhileDragged(_panelEdge);
         _panelEdge.AddHandler(UIElement.DoubleTappedEvent, new DoubleTappedEventHandler((_, args) => { args.Handled = true; SetPanelWidth(PanelLayout.DefaultWidth); }), handledEventsToo: true);
         Grid.SetColumn(_panelEdge, 1);
         return _panelEdge;
@@ -891,6 +957,8 @@ internal sealed partial class MainWindow : Window
         _tabs.TabCloseRequested += async (_, args) => await CloseTabAsync(args.Tab);
         _tabs.SelectionChanged += (_, _) => OnTabSelected();
         WatchWindowInView();
+        WatchWindowsSettings();
+        WatchPreviewKeys();
         WatchTabDrags();
         WatchTabDrops();
         // On the tab strip (reached with a click or Tab; Alt+Arrow never goes there), Down and Enter go into the focused tab and
@@ -915,6 +983,8 @@ internal sealed partial class MainWindow : Window
             if (into is not null && EnterTab(into)) args.Handled = true;
         }), handledEventsToo: true);
         work.Children.Add(_tabs);
+        // Team Comms, docked right of the panes or under them, over the room the tab content gives up (MainWindow.TeamComms.cs).
+        work.Children.Add(BuildCommsDrawer());
         _welcome = BuildWelcome();
         work.Children.Add(_welcome);
         // The first-run film and its card lie over the tab area, welcome page or tabs (MainWindow.Welcome.cs).
@@ -928,6 +998,9 @@ internal sealed partial class MainWindow : Window
         _noticeHost.Children.Add(_notice);
         _noticeHost.SizeChanged += (_, changed) => (_noticeHost.Clip ??= new RectangleGeometry()).Rect = new Windows.Foundation.Rect(0, 0, changed.NewSize.Width, changed.NewSize.Height);
         Grid.SetRow(_noticeHost, 1); work.Children.Add(_noticeHost);
+        // A sidebar lying over the terminals keeps clear of the strip where it is now (MainWindow.FullScreen.cs).
+        _noticeHost.SizeChanged += (_, _) => ClearStrip();
+        _stripBackdrop.SizeChanged += (_, _) => ClearStrip();
         return work;
     }
 
@@ -959,9 +1032,9 @@ internal sealed partial class MainWindow : Window
         foreach (var line in new[] { "Super-Intelligent-Chat", "Terminal" })
             tagline.Children.Add(new TextBlock
             {
-                Text = line, FontFamily = Theme.AzeretMono, FontSize = 16, Foreground = _theme.TextSecondary, TextAlignment = TextAlignment.Center,
+                Text = line, FontFamily = Theme.AzeretMono, Foreground = _theme.TextSecondary, TextAlignment = TextAlignment.Center,
                 FontWeight = new Windows.UI.Text.FontWeight { Weight = 600 }, HorizontalAlignment = HorizontalAlignment.Center
-            });
+            }.Sized(16));
         stack.Children.Add(tagline);
         _homeTagline = tagline;
         // Get set up, while the PC lacks PowerShell 7 or an agent (MainWindow.Setup.cs): the panel takes the mark's and the tagline's room.
@@ -970,6 +1043,9 @@ internal sealed partial class MainWindow : Window
         // Then the Folders card, while the list is empty and Get set up has nothing to show (MainWindow.FolderWizard.cs).
         _foldersHomeSlot = new Border();
         stack.Children.Add(_foldersHomeSlot);
+        // And the last sessions worked in (MainWindow.RecentWork.cs).
+        _recentHomeSlot = new Border();
+        stack.Children.Add(_recentHomeSlot);
         // No line of explanation under the name: the buttons say what to do (Chris, October 19, 2026; rotating tips may come later).
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 0) };
         var create = _theme.PrimaryButton("New session", "Ctrl+Shift+T");
@@ -985,26 +1061,33 @@ internal sealed partial class MainWindow : Window
 
     private FrameworkElement BuildStatusBar()
     {
-        var bar = new Grid { Height = 26, Padding = new Thickness(12, 0, 12, 0), BorderBrush = _theme.BarEdge, BorderThickness = new Thickness(0, 1, 0, 0), Background = _theme.Rail };
-        // The running count at the left; the history line takes what is left and trims; the usage limits at the right end
-        // (MainWindow.Limits.cs). The ink is the rail text lifted to 4.5:1 on the bar (Theme.BarInk), for any theme file.
+        var bar = new Grid { MinHeight = 26, Padding = new Thickness(12, 0, 12, 0), BorderBrush = _theme.BarEdge, BorderThickness = new Thickness(0, 1, 0, 0), Background = _theme.Rail };
+        // Column 0 holds the Comms toggle when the sidebar is on the right (Comms docks left); column 4 holds it otherwise
+        // (Comms docks right, beside usage limits). The running count sits in column 1, the history line takes what is left
+        // in column 2, and usage limits sit in column 3 (MainWindow.Limits.cs).
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-        _statusDot = Theme.Dot(_theme.Neutral);
+        _statusMark = StatusMarkView.ForRow();
+        _statusMark.Visibility = Visibility.Collapsed;
         _statusText = _theme.Tertiary("");
         _statusText.Foreground = _theme.BarInk;
-        left.Children.Add(_statusDot); left.Children.Add(_statusText);
-        bar.Children.Add(left);
+        left.Children.Add(_statusMark); left.Children.Add(_statusText);
+        Grid.SetColumn(left, 1); bar.Children.Add(left);
         _statusDetail = _theme.Tertiary("Local history · detecting tools");
         _statusDetail.Foreground = _theme.BarInk;
         _statusDetail.HorizontalAlignment = HorizontalAlignment.Right;
         _statusDetail.Margin = new Thickness(12, 0, 0, 0);
-        Grid.SetColumn(_statusDetail, 1); bar.Children.Add(_statusDetail);
+        Grid.SetColumn(_statusDetail, 2); bar.Children.Add(_statusDetail);
         var limits = BuildLimitsPanel();
         limits.Margin = new Thickness(10, 0, 0, 0);
-        Grid.SetColumn(limits, 2); bar.Children.Add(limits);
+        Grid.SetColumn(limits, 3); bar.Children.Add(limits);
+        var comms = BuildCommsToggle();
+        comms.Margin = new Thickness(10, 0, 0, 0);
+        Grid.SetColumn(comms, 4); bar.Children.Add(comms);
         bar.SizeChanged += (_, args) => FitStatusBar(args.NewSize.Width);
         return bar;
     }
@@ -1101,30 +1184,23 @@ internal sealed partial class MainWindow : Window
         else OpenPanel(name);
     }
 
+    /// <summary>
+    /// Shows a panel in the side panel's upper part, opening the side panel if it is shut: Agent Workspaces, Folders or Sessions.
+    /// The Settings drawer under it stays as it is, so a change in Settings can be watched in the panel above. "settings" opens
+    /// that drawer instead (<see cref="OpenSettings"/>), over whichever panel is shown.
+    /// </summary>
     private void OpenPanel(string name, bool persist = true, bool animate = true)
     {
+        if (name == "settings") { OpenSettings(persist: persist, animate: animate); return; }
+        // A panel chosen claims the side panel from Settings: closing Settings then leaves it open.
+        _settingsBorrowedPanel = false;
         var (title, content) = _panels[name];
         _panelTitle.Text = title;
-        // Settings restored at launch on General or Agents ended SIC a second or two after its window appeared, in
-        // Microsoft.UI.Xaml.dll (0xC000027B, E_UNEXPECTED, no managed exception), as an Image in the title bar once did:
-        // without the app-icon previews (General) or the agent tiles (Agents) it ran, and opened after launch it runs. The
-        // single Settings page before the tabs (0.9.5) held the same images and did not crash; why was not found. So when
-        // Settings is the panel restored at launch, its content joins once the window has loaded.
-        if (name == "settings" && !_root.IsLoaded)
-        {
-            _panelContent.Content = null;
-            void Attach(object sender, RoutedEventArgs args)
-            {
-                _root.Loaded -= Attach;
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-                {
-                    if (_preferences.ActivePanel == "settings" && _panelContent.Content is null) _panelContent.Content = content;
-                });
-            }
-            _root.Loaded += Attach;
-        }
-        else _panelContent.Content = content;
+        _panelContent.Content = content;
         _preferences.ActivePanel = name;
+        _workspaceViewButton.Visibility = name == "workspaces" ? Visibility.Visible : Visibility.Collapsed;
+        // Its place in the header drags the window while it is not there, and takes a press while it is.
+        QueueDragRegionsUpdate();
         PlacePanelFoot();
         _ = SetPanelOpen(true, persist, animate);
     }
@@ -1137,21 +1213,37 @@ internal sealed partial class MainWindow : Window
     private async Task SetPanelOpen(bool open, bool persist = true, bool animate = true)
     {
         _panelOpen = open;
+        if (!open) _themes?.Forget();
+        // Hiding a panel Settings borrowed closes Settings with it, so it does not come back up when a panel is next opened. The
+        // drawer stays in place as the panel slides shut and rests after, so the panel above never shows on its own.
+        var settingsClosed = !open && _settingsBorrowedPanel;
+        if (settingsClosed)
+        {
+            _settingsBorrowedPanel = false;
+            _preferences.SettingsOpen = false;
+        }
         // The Workspaces panel's rows wait while it is not showing (WorkspaceRowsWait); it shows now.
         if (open && _workspacePanelDirty && _preferences.ActivePanel == "workspaces") RefreshWorkspacePanel();
-        foreach (var (id, item) in _railItems)
-            item.Pill.Visibility = open && id == _preferences.ActivePanel ? Visibility.Visible : Visibility.Collapsed;
+        RefreshRailPills();
+        // The indicator's mark for the other workspaces shows only while the Agent Workspaces list does not.
+        RefreshElsewhereMark();
         _preferences.PanelOpen = open;
         if (persist) SavePreferences();
         // Folders coming into view reads its open folder trees again, for a folder made since they were listed.
         if (open) RefreshOpenFolders();
         // In full screen a panel opening brings the sidebar out, held while the keyboard is in it (Ctrl+Shift+K, Ctrl+Shift+S); the
         // panel closing sends the rail away with it, once the panel has slid shut.
-        // With Autohide sidebar on, in the window, a panel opening docks the rail in its column first, and the panel closing
-        // puts the rail away once the panel has slid shut.
-        if (_fullScreen && open) RevealSidebar(held: true, slide: false);
+        // In the window, Autohide sidebar on Rail & open panel does the same, and on Rail only a panel opening docks the rail in
+        // its column first; on both the panel closing puts the rail away once the panel has slid shut.
+        if (open && SidebarOverlays) { RevealSidebar(held: true, slide: false); PinSidebar(); }
         else if (open && _preferences.SidebarAutoHide) DockSidebar();
         await SlidePanelAsync(open, animate && PanelSlides);
+        // Settings opened again meanwhile keeps its drawer; a panel opened again meanwhile sees it slide down.
+        if (settingsClosed && !SettingsOpen)
+        {
+            _ = SlideSettingsAsync(false, animate && PanelSlides && _panelOpen);
+            PlacePanelFoot();
+        }
         if (_fullScreen && !open && !_panelOpen) HideSidebar();
         else if (!open && !_panelOpen) AutoHideSidebar(animate);
     }
@@ -1214,15 +1306,14 @@ internal sealed partial class MainWindow : Window
         _search.Focus(FocusState.Programmatic);
     }
 
-    private void ApplyTheme(string id)
+    /// <summary>Draws the window in a theme, chosen (ApplyTheme) or previewed; what is saved and the terminals' palette are not touched.</summary>
+    private void PaintTheme(ThemeDefinition definition)
     {
-        _terminalPool?.Invalidate();
-        var definition = ThemeCatalog.Find(id);
         // A theme change left the Settings panel scrolled to its end (reported October 1, 2026), so the panel goes back to where
         // the theme was chosen: once now, and once more after the re-layout the new theme brings has run.
         var settingsOffset = _settingsScroll is { } settings ? settings.VerticalOffset : (double?)null;
+        var contrast = _theme.Definition.HighContrast != definition.HighContrast;
         _theme.Apply(definition);
-        _preferences.Theme = definition.Id;
         ApplyThemeChrome();
         PaintTabs();
         // The indicator's tint is mixed over the strip, which the theme sets.
@@ -1230,11 +1321,9 @@ internal sealed partial class MainWindow : Window
         // The rows wear their folders' colors in the shade for the theme's surface.
         RefreshWorkspaceStates();
         PaintGroupHeaders();
+        if (contrast) RefreshFaded();
         // A border in one of the theme's colors takes the new theme's shade, and the button's dot with it.
         RepaintPaneBorder();
-        SavePreferences();
-        // The terminals keep their own palette (ThemeCatalog.Terminal): recoloring under a running agent broke its interface.
-        RefreshThemePicker();
         if (settingsOffset is { } offset)
         {
             _settingsScroll.ChangeView(null, offset, null, disableAnimation: true);
@@ -1408,7 +1497,11 @@ internal sealed partial class MainWindow : Window
             {
                 // A drag of the window waits; the read after it lands every change at once.
                 if (_inSizeMove) return;
+                // A window that took the active one from SicTerm may have gone, or another taken its place (MainWindow.Presence.cs).
+                if (ReadFrontWindow()) RefreshInView();
                 foreach (var host in _open.Values.ToArray()) RefreshPresence(host);
+                RefreshLimitsReached();
+                foreach (var id in _paneTeams.Keys.ToArray()) LookAtHeldResults(id);
                 if (!AllPanes.Any(pane => pane.IsRunning)) _presenceTimer.Stop();
             };
         }
@@ -1418,25 +1511,27 @@ internal sealed partial class MainWindow : Window
     private void UpdateStatus(string? detail = null)
     {
         var running = AllPanes.Count(pane => pane.IsRunning);
-        var working = AllPanes.Count(pane => pane.IsRunning && pane.PresenceState == PaneState.Working);
-        // Panes whose agent says it waits for the user, or whose turn ended unseen without saying how (docs/decisions/program-status.md).
-        var waiting = AllPanes.Count(pane => pane.IsRunning && pane.PresenceState is PaneState.Blocked or PaneState.Attention);
+        // Each pane's state as its row and header show it.
+        // One that ended unseen is among them, as its tab is marked for it.
+        var sessions = AllPanes.Select(pane => pane.Session.State).ToList();
         // The tabs are the strip's, the current workspace's; the running counts are the window's, since every pane costs the same wherever it sits.
         var tabs = _tabs.TabItems.Count;
         var where = _workspaces.Count > 1 && _workspace is not null ? WorkspaceName(_workspace) + " · " : "";
-        _statusDot.Fill = running > 0 ? _theme.SuccessDot : _theme.Neutral;
-        _statusText.Text = where + (running > 0
-            ? $"{running} running{(working > 0 ? $" · {working} working" : "")}{(waiting > 0 ? $" · {waiting} {(waiting == 1 ? "needs" : "need")} you" : "")} · {tabs} {(tabs == 1 ? "tab" : "tabs")}"
-            : $"{tabs} {(tabs == 1 ? "tab" : "tabs")} · nothing running");
+        // The most urgent of them, in the marks the tabs and the sidebar use: none while all is ready, which leaves the words alone.
+        var mark = StatusMarks.Of(StatusMarks.MostUrgent(sessions), running > 0, starting: false, failed: false);
+        _statusMark.Show(mark, _theme.StripMarks);
+        _statusMark.Visibility = mark == StatusMark.None ? Visibility.Collapsed : Visibility.Visible;
+        _statusText.Text = where + StatusMarks.Line(running, sessions, tabs) + CaughtUpWords(running, sessions);
         if (detail is not null) _statusDetail.Text = detail;
         _welcome.Visibility = tabs == 0 ? Visibility.Visible : Visibility.Collapsed;
+        FollowRecentWork();
         RefreshBlink();
         FollowLimits();
         // The rail's Resume all: in the rail accent, standing out, while something waits to be resumed; otherwise, and while a
         // run is under way, disabled but drawn in the rail's text colour like the glyphs round it, not dimmed. The icon keeps
         // its own brush, so the button's template does not grey it. Both brushes are live, so a theme change recolours it.
         // Disabled, its tooltip says why, keeping the key so the button is still named.
-        var resumable = !ResumingAll && AllPanes.Any(pane => !pane.IsRunning && AgentOn(pane.Descriptor.AgentId));
+        var resumable = !ResumingAll && AllPanes.Any(pane => WaitsToResume(pane) && AgentOn(pane.Descriptor.AgentId));
         SetRailButton("resume", resumable, resumable ? "Resume all (F5)" : ResumingAll ? "Resuming all (F5)" : "Nothing to resume (F5)");
         _resumeGlyph.Fill = resumable ? _theme.RailAccent : _theme.RailText;
     }

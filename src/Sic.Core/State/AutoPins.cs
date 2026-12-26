@@ -1,3 +1,5 @@
+using Sic.Core.Hosts;
+
 namespace Sic.Core.State;
 
 /// <summary>
@@ -6,7 +8,8 @@ namespace Sic.Core.State;
 /// Choosing only adds after the existing pins and never reorders or removes one. Skipped: drive and share roots and the home
 /// folder, where an agent started from a bare terminal lands; a folder inside one already pinned or chosen, so a repository is
 /// pinned once and not again for each of its subfolders; a folder auto-pinned before and since unpinned, so a second run never
-/// undoes the user's choice; and a folder that no longer exists. At most <see cref="MaxAdded"/> are added at a time.
+/// undoes the user's choice; a folder on another host or on a distribution's network path, which is not looked at unasked
+/// (<see cref="WindowsFolders.CanProbe"/>); and a folder that no longer exists. At most <see cref="MaxAdded"/> are added at a time.
 /// </summary>
 public static class AutoPins
 {
@@ -19,7 +22,7 @@ public static class AutoPins
     /// <summary>
     /// The folders that pass the count within the window before <paramref name="now"/>, keyed as pins are keyed, most
     /// conversations first, then the most recently used. A folder written in two cases is one, spelled as most recently.
-    /// A path that is not a full Windows path (a Linux one from WSL, a relative one) is left out.
+    /// A path that is neither a full Windows path nor another host's key (a bare Linux one, a relative one) is left out.
     /// </summary>
     public static IReadOnlyList<Candidate> Rank(IEnumerable<(string? Folder, DateTimeOffset UpdatedAt)> activity, DateTimeOffset now)
     {
@@ -28,7 +31,7 @@ public static class AutoPins
             .Where(item => item.UpdatedAt >= since)
             .Select(item => (Folder: Key(item.Folder), item.UpdatedAt))
             .Where(item => item.Folder.Length > 0)
-            .GroupBy(item => item.Folder, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(item => item.Folder, FolderKeyComparer.Instance)
             .Where(group => group.Count() >= MinConversations)
             .Select(group =>
             {
@@ -36,7 +39,7 @@ public static class AutoPins
                 return new Candidate(latest.Folder, group.Count(), latest.UpdatedAt);
             })
             .OrderByDescending(item => item.Conversations).ThenByDescending(item => item.LastUsed)
-            .ThenBy(item => item.Folder, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Folder, FolderKeyComparer.Instance)
             .ToList();
     }
 
@@ -56,15 +59,16 @@ public static class AutoPins
             if (chosen.Count == MaxAdded) break;
             var folder = PinnedFolders.Normalize(candidate.Folder);
             if (folder.Length == 0 || IsRoot(folder) || PinnedFolders.Same(folder, home) || PinnedFolders.Contains(before, folder)
-                || pins.Concat(chosen).Any(pin => FolderMarks.IsUnder(pin, folder)) || !exists(folder)) continue;
+                || pins.Concat(chosen).Any(pin => FolderMarks.IsUnder(pin, folder)) || !WindowsFolders.CanProbe(folder) || !exists(folder)) continue;
             chosen.Add(folder);
         }
         return chosen;
     }
 
-    /// <summary>A recorded working folder as pins key it, or "" when it is not a full Windows path.</summary>
+    /// <summary>A recorded working folder as pins key it, or "" when it is neither a full Windows path nor another host's key.</summary>
     public static string Key(string? folder)
     {
+        if (HostPath.TryParseHostKey(folder, out var elsewhere)) return elsewhere.Key;
         var path = (folder ?? "").Trim();
         if (path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) path = @"\\" + path[8..];
         else if (path.StartsWith(@"\\?\", StringComparison.Ordinal)) path = path[4..];
@@ -73,9 +77,10 @@ public static class AutoPins
         catch (ArgumentException) { return ""; }
     }
 
-    /// <summary>A drive root (C:\) or a share's root (\\server\share): where agents land, not a project.</summary>
+    /// <summary>A drive root (C:\), a share's root (\\server\share) or another host's: where agents land, not a project.</summary>
     public static bool IsRoot(string folder)
     {
+        if (HostPath.TryParseHostKey(folder, out var elsewhere)) return elsewhere.Path == "/";
         var key = PinnedFolders.Normalize(folder);
         try { return string.Equals(PinnedFolders.Normalize(Path.GetPathRoot(key)), key, StringComparison.OrdinalIgnoreCase); }
         catch (ArgumentException) { return true; }

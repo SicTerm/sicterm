@@ -15,6 +15,10 @@ internal static class EnvironmentRefresh
     private static Dictionary<string, string>? _lastRead;
     private static long _readAt;
     private static bool _read, _changed;
+    private static string[] _left = [];
+
+    /// <summary>For the verification run: from now on these variables are as the process has them, whatever the registry says. None ends it.</summary>
+    internal static void Leave(params string[] names) { lock (Gate) _left = names; }
 
     /// <summary>How long a read stands for terminal starts (<see cref="ApplyIfStale"/>), unless Windows says the variables changed.</summary>
     internal static readonly TimeSpan Fresh = TimeSpan.FromSeconds(2);
@@ -50,6 +54,7 @@ internal static class EnvironmentRefresh
         {
             var now = PersistentEnvironment.Combine(Read(EnvironmentVariableTarget.Machine), Read(EnvironmentVariableTarget.User));
             var changes = PersistentEnvironment.Changes(Environment.GetEnvironmentVariable, _lastRead, now);
+            foreach (var name in _left) changes.Remove(name);
             var path = Environment.GetEnvironmentVariable("Path");
             foreach (var (name, value) in changes) Environment.SetEnvironmentVariable(name, value);
             _lastRead = now;

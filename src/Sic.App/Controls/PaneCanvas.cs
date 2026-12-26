@@ -27,6 +27,9 @@ internal sealed class PaneCanvas : Panel
     // hit-tested, so the drag goes on reaching the panes under it.
     private readonly Grid _dropMark = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     private readonly Border _dropFill = new() { CornerRadius = new CornerRadius(6), BorderThickness = new Thickness(2) };
+    // The fill itself, a sheet with the icons under it left out, as the dim's is (_sheet).
+    private readonly Microsoft.UI.Xaml.Shapes.Path _dropSheet = new() { IsHitTestVisible = false };
+    private (double Width, double Height, List<Rect> Icons)? _dropSheetFor;
     private readonly Border _dropPill = new() { CornerRadius = new CornerRadius(11), Padding = new Thickness(12, 3, 12, 4), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 360 };
     private readonly TextBlock _dropLabel;
     // The mark's brushes, recolored for each showing rather than made anew at every step of a drag.
@@ -35,6 +38,13 @@ internal sealed class PaneCanvas : Panel
     // The zoom (Sic.Core.Appearance.PaneZoom): the zoomed pane's id and its card, in the canvas's own pixels, which may reach past
     // its edges over the window's body; and the dim over the other panes, which takes a press so it never reaches their terminals.
     private readonly Border _dim = new() { Visibility = Visibility.Collapsed };
+    // What the dim is drawn by: a sheet with the icons of the panes under it left out, each on its own shade (IconWell), since an
+    // agent's icon is never dimmed. The border itself is clear, and takes the presses, the icons' too.
+    private readonly Microsoft.UI.Xaml.Shapes.Path _sheet = new() { Fill = new SolidColorBrush(DimColor), IsHitTestVisible = false };
+    private static readonly Windows.UI.Color DimColor = Theme.WithAlpha(Microsoft.UI.Colors.Black, 0.55);
+    private readonly SolidColorBrush _shade = new(DimColor);
+    private readonly List<IconWell> _shaded = [];
+    private (double Width, double Height, List<Rect> Icons)? _sheetFor;
     // The zoomed pane's own place, filled with the terminal's background while the card is out (and while it goes back), so it
     // matches the dimmed panes beside it instead of showing the window's background through (Chris, November 28, 2026): the
     // fill of a pane that is not running (Theme.PaneFill), see-through at Terminal opacity when the terminals are.
@@ -77,13 +87,16 @@ internal sealed class PaneCanvas : Panel
         _dropLabel = _theme.BodyText("", 12, 600);
         _dropLabel.TextTrimming = TextTrimming.CharacterEllipsis;
         _dropLabel.Foreground = _dropInkBrush;
-        _dropFill.Background = _dropFillBrush; _dropFill.BorderBrush = _dropBorderBrush; _dropPill.Background = _dropPillBrush;
+        _dropSheet.Fill = _dropFillBrush; _dropFill.Child = _dropSheet; _dropFill.BorderBrush = _dropBorderBrush; _dropPill.Background = _dropPillBrush;
         _dropPill.Child = _dropLabel;
         _dropMark.Children.Add(_dropFill);
         _dropMark.Children.Add(_dropPill);
         Canvas.SetZIndex(_dropMark, DropLayer);
         Children.Add(_dropMark);
-        _dim.Background = new SolidColorBrush(Theme.WithAlpha(Microsoft.UI.Colors.Black, 0.55));
+        _dim.Background = _theme.Transparent;
+        _dim.Child = _sheet;
+        // An icon moves with its pane, a header's fit or a page scrolled, so the sheet is looked at after every layout while it shows.
+        LayoutUpdated += (_, _) => { if (Dimmed) CutSheet(); if (_dropMark.Visibility == Visibility.Visible) CutDropSheet(); };
         Canvas.SetZIndex(_dim, DimLayer);
         _dim.PointerPressed += (_, args) =>
         {
@@ -104,6 +117,66 @@ internal sealed class PaneCanvas : Panel
 
     /// <summary>Whether the dim behind the zoomed pane shows, for verification.</summary>
     internal bool Dimmed => _dim.Visibility == Visibility.Visible;
+
+    /// <summary>The icons the dim leaves out, in the canvas's pixels, for verification.</summary>
+    internal IReadOnlyList<Rect> IconsLeftOut => Dimmed && _sheetFor is { } sheet ? sheet.Icons : [];
+
+    /// <summary>How many icons the drop mark's fill leaves out, for verification.</summary>
+    internal int IconsOutOfDrop => DropShown is not null && _dropSheetFor is { } sheet ? sheet.Icons.Count : 0;
+
+    /// <summary>Cuts the icons of the panes under the dim out of it, and puts a shade behind each. A pane above the dim, or on its way there or back, has none.</summary>
+    private void CutSheet()
+    {
+        var wells = new List<(IconWell Well, Rect At)>();
+        if (Dimmed)
+            foreach (var pane in Panes)
+                if (pane.Descriptor.Id != _zoomed && !_moving.Contains(pane))
+                    foreach (var well in pane.IconWells)
+                        if (well.ShownIn(this) is { } at) wells.Add((well, at));
+        foreach (var gone in _shaded.Where(well => wells.All(item => !ReferenceEquals(item.Well, well))).ToList())
+        {
+            gone.Shade.Visibility = Visibility.Collapsed;
+            _shaded.Remove(gone);
+        }
+        foreach (var (well, _) in wells)
+        {
+            if (_shaded.Contains(well)) continue;
+            well.Shade.Background = _shade; well.Shade.Opacity = 1; well.Shade.Visibility = Visibility.Visible;
+            _shaded.Add(well);
+        }
+        var icons = wells.Select(item => item.At).ToList();
+        if (!Dimmed || _sheetFor is { } was && was.Width == ActualWidth && was.Height == ActualHeight && was.Icons.SequenceEqual(icons)) return;
+        _sheetFor = (ActualWidth, ActualHeight, icons);
+        _sheet.Data = SheetOf(ActualWidth, ActualHeight, icons);
+    }
+
+    /// <summary>Cuts the icons under the drop mark out of its fill. One under the zoomed pane's card is out of sight, and is not cut out of the card's.</summary>
+    private void CutDropSheet()
+    {
+        var edge = _dropFill.BorderThickness.Left;
+        var (width, height) = (Math.Max(0, _dropFill.ActualWidth - 2 * edge), Math.Max(0, _dropFill.ActualHeight - 2 * edge));
+        var icons = new List<Rect>();
+        foreach (var pane in Panes)
+            foreach (var well in pane.IconWells)
+            {
+                if (_zoomed is not null && pane.Descriptor.Id != _zoomed && well.ShownIn(this) is { } at && at.Right > _zoomCard.X && at.X < _zoomCard.Right && at.Bottom > _zoomCard.Y && at.Y < _zoomCard.Bottom) continue;
+                if (well.ShownIn(_dropFill) is not { } icon) continue;
+                icon = new Rect(icon.X - edge, icon.Y - edge, icon.Width, icon.Height);
+                icon.Intersect(new Rect(0, 0, width, height));
+                if (icon is { IsEmpty: false, Width: > 0, Height: > 0 }) icons.Add(icon);
+            }
+        if (_dropSheetFor is { } was && was.Width == width && was.Height == height && was.Icons.SequenceEqual(icons)) return;
+        _dropSheetFor = (width, height, icons);
+        _dropSheet.Data = SheetOf(width, height, icons);
+    }
+
+    private static GeometryGroup SheetOf(double width, double height, List<Rect> icons)
+    {
+        var sheet = new GeometryGroup { FillRule = FillRule.EvenOdd };
+        sheet.Children.Add(new RectangleGeometry { Rect = new Rect(0, 0, width, height) });
+        foreach (var icon in icons) sheet.Children.Add(new RectangleGeometry { Rect = icon });
+        return sheet;
+    }
 
     /// <summary>
     /// Shows the pane <paramref name="pane"/> as a card of <paramref name="percent"/> of the canvas, centred (<see cref="Sic.Core.Appearance.PaneZoom.Card"/>),
@@ -140,7 +213,7 @@ internal sealed class PaneCanvas : Panel
         if (arriving is not null) KeepZoomedLast();
         ForgetPlacements();
         InvalidateMeasure();
-        if (!moves) return Task.CompletedTask;
+        if (!moves) { CutSheet(); return Task.CompletedTask; }
 
         var motion = new Storyboard();
         if (arriving is not null) Flip(motion, arriving, arrivingFrom, card);
@@ -156,6 +229,15 @@ internal sealed class PaneCanvas : Panel
             Storyboard.SetTarget(fade, _dim);
             Storyboard.SetTargetProperty(fade, "Opacity");
             motion.Children.Add(fade);
+            // The shades behind the icons come and go with it.
+            CutSheet();
+            foreach (var well in _shaded)
+            {
+                var shade = new DoubleAnimation { From = fade.From, To = fade.To, Duration = fade.Duration, EasingFunction = fade.EasingFunction };
+                Storyboard.SetTarget(shade, well.Shade);
+                Storyboard.SetTargetProperty(shade, "Opacity");
+                motion.Children.Add(shade);
+            }
         }
         if (motion.Children.Count == 0) { FinishZoomMotion(); return Task.CompletedTask; }
         var moved = _zoomMoved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -171,18 +253,27 @@ internal sealed class PaneCanvas : Panel
     /// WebView2, which WinUI composes outside XAML's own drawing (a ContentExternalOutputLink, with a hole in the XAML beneath
     /// it): <see cref="Canvas.ZIndex"/> orders the headers, the dim and the dividers, but once a pane has been zoomed and put
     /// back the terminals' outputs no longer follow it, and other panes' text showed inside the card. They do follow the order
-    /// of the children, the last on top (tested on DOVE, November 28, 2026; put back at its own index instead, the first child
-    /// still had two panes above it). The pane is moved within the same canvas, as a pane moved to another tab is, so its
-    /// terminal is neither reloaded nor refitted; the keyboard focus it held is lost, and given back here.
+    /// of the children, the last on top (tested on DEVBOX, November 28, 2026; put back at its own index instead, the first child
+    /// still had two panes above it). A pane is moved within the same canvas, as a pane moved to another tab is, so its
+    /// terminal is neither reloaded nor refitted, but it loses the keyboard until it has loaded again, and the keys typed meanwhile
+    /// are lost: a zoomed pane that has the keyboard stays, and those after it are moved before it.
     /// </summary>
     private void KeepZoomedLast()
     {
         if (_zoomed is null || PaneById(_zoomed) is not { } zoomed) return;
-        var focused = zoomed.HoldsFocus();
-        Children.Remove(zoomed);
-        Children.Insert(Children.IndexOf(_dropMark), zoomed);
-        // The pane reads as not loaded until it has loaded again, so the focus waits for that (SessionPane.FocusInput).
-        if (focused) zoomed.FocusInput();
+        var above = Panes.SkipWhile(pane => pane != zoomed).Skip(1).ToList();
+        if (above.Count == 0) return;
+        if (!zoomed.HoldsFocus())
+        {
+            Children.Remove(zoomed);
+            Children.Insert(Children.IndexOf(_dropMark), zoomed);
+            return;
+        }
+        foreach (var pane in above)
+        {
+            Children.Remove(pane);
+            Children.Insert(Children.IndexOf(zoomed), pane);
+        }
     }
 
     private SessionPane? PaneById(string id) => Panes.FirstOrDefault(item => item.Descriptor.Id == id);
@@ -241,6 +332,7 @@ internal sealed class PaneCanvas : Panel
             ForgetPlacements();
             InvalidateMeasure();
         }
+        CutSheet();
         _zoomMoved?.TrySetResult();
         _zoomMoved = null;
     }
@@ -275,7 +367,9 @@ internal sealed class PaneCanvas : Panel
         foreach (var (path, direction) in PaneLayout.Splits(tree))
         {
             var splitter = new PaneSplitter(rows: direction == PaneSplit.Rows, () => Before(path), size => Resize(path, size), _theme);
-            splitter.Released += () => RatioChanged?.Invoke(path, RatioAt(path));
+            // The terminals refit once, at the drag's end, not at every pause of the pointer (HoldFit).
+            splitter.DragStarted += () => HoldPaneFits(true);
+            splitter.Released += () => { HoldPaneFits(false); RatioChanged?.Invoke(path, RatioAt(path)); };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(splitter, direction == PaneSplit.Rows ? "Pane divider: drag to resize the panes above and below" : "Pane divider: drag to resize the panes on either side");
             _dividers[path] = splitter;
             Children.Add(splitter);
@@ -287,6 +381,7 @@ internal sealed class PaneCanvas : Panel
         foreach (var pane in panes) Canvas.SetZIndex(pane, pane.Descriptor.Id == _zoomed ? ZoomedLayer : 0);
         // A pane added by the retile lands after the zoomed one.
         KeepZoomedLast();
+        CutSheet();
         ForgetPlacements();
         InvalidateMeasure();
     }
@@ -298,6 +393,7 @@ internal sealed class PaneCanvas : Panel
         Children.Remove(pane);
         Canvas.SetZIndex(pane, 0);
         if (pane.Descriptor.Id == _zoomed) { _zoomed = null; _dim.Visibility = Visibility.Collapsed; }
+        CutSheet();
         ForgetPlacements();
     }
 
@@ -364,6 +460,16 @@ internal sealed class PaneCanvas : Panel
     private DividerPlacement? Placed(string path) => _arrangement?.Dividers.FirstOrDefault(divider => divider.Path == path);
 
     private double Before(string path) => Placed(path)?.Before ?? 0;
+
+    /// <summary>
+    /// Holds every pane's refit while a divider is dragged, or lets them refit once it is released: each refit resizes the
+    /// pseudoconsole, and an agent that draws inline (agy) prints its whole conversation again at each new width. A pane in a
+    /// zoom's motion is left to the motion, which ends its own hold.
+    /// </summary>
+    internal void HoldPaneFits(bool held)
+    {
+        foreach (var pane in Children.OfType<SessionPane>()) if (!_moving.Contains(pane)) pane.Terminal?.HoldFit(held);
+    }
 
     /// <summary>A drag step: the size asked for before the divider, as the split's ratio, clamped, and the panes laid out again.</summary>
     private void Resize(string path, double size)

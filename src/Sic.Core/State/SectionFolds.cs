@@ -1,9 +1,11 @@
+using Sic.Core.Hosts;
+
 namespace Sic.Core.State;
 
 /// <summary>
 /// The sections folded down to their headers (<c>FoldedSections</c> in settings.json): the conversation list's groups by their
 /// keys (<see cref="Sessions.ConversationSection.Key"/>), the folders of the Folders panel folded to their rows, their
-/// trees hidden (<see cref="Root"/>), and the workspaces folded to their rows in the Workspaces panel (<see cref="Tabs"/>). A folder key is compared without case, as the folders are. A fold stays in the file while
+/// trees hidden (<see cref="Root"/>), and the workspaces folded to their rows in the Workspaces panel (<see cref="Tabs"/>). A folder key is compared as the folders are (<see cref="FolderKeyComparer"/>). A fold stays in the file while
 /// its section is not shown (a folder with no conversations under the filter, say) and applies again when it is.
 /// </summary>
 public static class SectionFolds
@@ -23,12 +25,12 @@ public static class SectionFolds
     /// <summary>The key a folder of the Folders panel folds under: its row alone showing, its tree hidden.</summary>
     public static string Root(string folder) => RootPrefix + PinnedFolders.Normalize(folder);
 
-    /// <summary>The saved set as it is kept: trimmed keys, nothing blank, compared without case; the keys of sections that no longer exist dropped.</summary>
+    /// <summary>The saved set as it is kept: trimmed keys (but for one with another host's folder, whose spaces are part of its name), nothing blank, compared as the folders in them are; the keys of sections that no longer exist dropped.</summary>
     public static HashSet<string> Clean(IEnumerable<string>? folded)
     {
-        var clean = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var clean = new HashSet<string>(FolderKeyComparer.Instance);
         foreach (var key in folded ?? [])
-            if (key?.Trim() is { Length: > 0 } valid && !LegacyKeys.Contains(valid, StringComparer.OrdinalIgnoreCase) && !LegacyPrefixes.Any(prefix => valid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
+            if ((FolderKeyComparer.Elsewhere(key) ? key : key?.Trim()) is { Length: > 0 } valid && !LegacyKeys.Contains(valid, StringComparer.OrdinalIgnoreCase) && !LegacyPrefixes.Any(prefix => valid.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)))
                 clean.Add(valid);
         return clean;
     }

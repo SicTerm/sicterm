@@ -33,11 +33,11 @@ public sealed class StartConflictTests
         {
             Request = new("the Resume button in Sessions", Now.AddSeconds(-0.9)),
             Holder = new("a double-click on the conversation in Sessions", Now.AddSeconds(-1.2)),
-            Running = false, Agent = "Hermes", Tab = "nightly", PaneNumber = 2, PaneCount = 3, SessionId = "20260928_101500_ab12",
+            Running = false, Agent = "Codex", Tab = "nightly", PaneNumber = 2, PaneCount = 3, SessionId = "20260928_101500_ab12",
             Refresh = TimeSpan.FromSeconds(0.4), Checks = TimeSpan.FromSeconds(0.1), Now = Now
         };
         Assert.Equal("This pane is still starting, so this request to start it was skipped and the starting terminal left as it is. "
-            + "Hermes in tab “nightly”, pane 2 of 3, session 20260928_101500_ab12. "
+            + "Codex in tab “nightly”, pane 2 of 3, session 20260928_101500_ab12. "
             + "This request came from the Resume button in Sessions 0.9 s ago; its history refresh took 0.4 s and its saved-history checks 0.1 s. "
             + "The starting terminal was asked for 0.3 s earlier, from a double-click on the conversation in Sessions, and its terminal has not finished loading.",
             conflict.Describe());

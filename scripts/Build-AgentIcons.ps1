@@ -4,7 +4,8 @@ param(
 )
 <#
 Draws <agent>.ico, SIC's letter tile for each agent, for File Explorer's Open in SIC submenu (docs/decisions/explorer-menu.md
-and agent-icons.md), and opencode.png, OpenCode's logo for its tile in the app. Otherwise SIC ships no agent's logo: in the app
+and agent-icons.md), and opencode.png, OpenCode's logo for its tile in the app; packs grok.ico from grok.png, Grok's own published
+icon, which is kept in Assets\icons as provided and never redrawn here. Otherwise SIC ships no agent's logo: in the app
 a tile is the tool's own icon, read from the user's install, or a letter on the agent's hue; the menu shows the tool's exe
 where its icon is in one, and this tile otherwise. The tile is the agent's hue from the light themes (ThemeDefinition.AgentHue
 in Sic.Core), opaque so it reads on light and dark menus alike, with the letter (AgentIcons.Letter) in white. Each frame is
@@ -20,7 +21,6 @@ $IconsDir = (Resolve-Path -LiteralPath $IconsDir).Path
 # id = hue, letter. Keep in step with ThemeDefinition.AgentHue (its light shade) and AgentIcons.Letter.
 $Agents = [ordered]@{
     agy      = @('A3366B', 'A')
-    hermes   = @('9A6700', 'H')
     claude   = @('B5502A', 'C')
     codex    = @('0F7A6B', 'X')
     opencode = @('6E4BB8', 'O')
@@ -99,6 +99,20 @@ foreach ($agent in $Agents.Keys) {
     [IO.File]::WriteAllBytes((Join-Path $IconsDir "$agent.ico"), $ico.ToArray())
     "Wrote $agent.ico ($($ico.Length) bytes; frames $($sizes -join ', '))"
 }
+
+# Grok's own published icon (white mark on a black rounded square), used exactly as provided: grok.png is its 512 px PNG,
+# and grok.ico carries those bytes unchanged as its one image, a PNG entry with the directory's size 0 (256 and above), the one
+# size at which the resource compiler takes a PNG frame. Windows scales it for the menu's smaller sizes; nothing is resampled
+# or redrawn here, so a rerun writes the same file.
+$grokPng = [IO.File]::ReadAllBytes((Join-Path $IconsDir 'grok.png'))
+if ($grokPng.Length -lt 24 -or [Text.Encoding]::ASCII.GetString($grokPng, 12, 4) -ne 'IHDR') { throw 'grok.png is not a PNG.' }
+$ico = [IO.MemoryStream]::new(); $writer = [IO.BinaryWriter]::new($ico)
+$writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]1)
+$writer.Write([byte]0); $writer.Write([byte]0); $writer.Write([byte]0); $writer.Write([byte]0)
+$writer.Write([uint16]1); $writer.Write([uint16]32); $writer.Write([uint32]$grokPng.Length); $writer.Write([uint32]22)
+$writer.Write($grokPng); $writer.Flush()
+[IO.File]::WriteAllBytes((Join-Path $IconsDir 'grok.ico'), $ico.ToArray())
+"Wrote grok.ico ($($ico.Length) bytes; grok.png as it is)"
 
 # OpenCode's own logo (its published opencode-logo-light.svg: a #211E1E 240x300 frame round a 120x180 window
 # whose lower half is #CFCECD), drawn as art for a plated tile: AgentIcons.Source gives it SIC's #F1F1F1 plate, and the tile

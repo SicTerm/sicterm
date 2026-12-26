@@ -17,14 +17,21 @@ namespace Sic.App;
 /// smoke's isolation. <see cref="WithoutIdentity"/> (<c>--without-identity</c>) tells the smoke the build left out the Explorer
 /// command DLL and the signed identity package on purpose (Publish-App.ps1 -SkipIdentity), so it does not check them. <see cref="SetupGaps"/>
 /// (<c>--setup-gaps both|powershell|agent</c>) has the run stand in for a PC without PowerShell 7, without an agent, or without
-/// either, so Get set up (MainWindow.Setup.cs) can be looked at on a PC that has them; nothing is uninstalled or hidden.
+/// either, so Get set up (MainWindow.Setup.cs) can be looked at on a PC that has them; nothing is uninstalled or hidden. <see cref="WslCheck"/>
+/// (<c>--wsl-check &lt;distribution&gt;</c>) runs the WSL2 check instead of the smoke (MainWindow.WslCheck.cs), with the smoke's isolation.
 /// </summary>
 internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, string? ReportPath, bool RestoreOnly = false, bool MigrateLegacyState = false, bool Quit = false,
-    Sic.Core.Shell.OpenRequest? Open = null, bool Isolated = false, OutputMeasure? Measure = null, bool WithoutIdentity = false, Sic.Core.Shell.SetupGap? SetupGaps = null)
+    Sic.Core.Shell.OpenRequest? Open = null, bool Isolated = false, OutputMeasure? Measure = null, bool WithoutIdentity = false, Sic.Core.Shell.SetupGap? SetupGaps = null, WslCheck? WslCheck = null
+#if SICTERM_TEST_RIG
+    , string? RigPipe = null, string? RigWorkspace = null
+#endif
+    )
 {
     /// <summary>Never the package id (SicTerm): that names the install folder in %LOCALAPPDATA%, which an uninstall deletes (docs/decisions/installer.md).</summary>
     internal const string DataFolderName = "SuperIntelligentChat";
     internal const string LegacyDataFolderName = "CommandCentral";
+
+    private static IEnumerable<string> OwnDataFolders => new[] { DataFolderName, LegacyDataFolderName }.Select(name => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), name));
 
     internal static StartupOptions Parse(string[] arguments)
     {
@@ -37,6 +44,12 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
         var explicitDirectory = false;
         string? report = null, openFolder = null, openAgent = null;
         OutputMeasure? measure = null;
+        string? wslCheck = null;
+        var wslShutdown = false;
+        var wslAgents = false;
+#if SICTERM_TEST_RIG
+        string? rigPipe = null, rigWorkspace = null;
+#endif
         static double Number(string text) => double.Parse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
         for (var index = 0; index < arguments.Length; index++)
         {
@@ -50,6 +63,9 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
                 case "--measure-tray-minutes" when index + 1 < arguments.Length: measure = (measure ?? new OutputMeasure()) with { TrayMinutes = Number(arguments[++index]) }; break;
                 case "--measure-burst" when index + 1 < arguments.Length: measure = (measure ?? new OutputMeasure()) with { BurstMegabytes = (int)Number(arguments[++index]) }; break;
                 case "--measure-burst-after" when index + 1 < arguments.Length: measure = (measure ?? new OutputMeasure()) with { BurstAfterSeconds = Number(arguments[++index]) }; break;
+                case "--wsl-check" when index + 1 < arguments.Length: smokeTest = true; wslCheck = arguments[++index]; break;
+                case "--wsl-allow-shutdown": wslShutdown = true; break;
+                case "--wsl-check-agents": wslAgents = true; break;
                 case "--data-dir" when index + 1 < arguments.Length: directory = Path.GetFullPath(arguments[++index]); explicitDirectory = true; break;
                 case "--report" when index + 1 < arguments.Length: report = Path.GetFullPath(arguments[++index]); break;
                 case "--quit": quit = true; break;
@@ -58,6 +74,10 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
                 // Explorer hands a drive over as "C:\" and a folder without its trailing separator; both are kept as given, made full.
                 case "--open" when index + 1 < arguments.Length: openFolder = Path.GetFullPath(arguments[++index]); break;
                 case "--agent" when index + 1 < arguments.Length: openAgent = arguments[++index]; break;
+#if SICTERM_TEST_RIG
+                case "--rig-pipe" when index + 1 < arguments.Length: rigPipe = arguments[++index]; break;
+                case "--rig-workspace" when index + 1 < arguments.Length: rigWorkspace = arguments[++index]; break;
+#endif
                 default: throw new ArgumentException("Unknown or incomplete application option: " + arguments[index]);
             }
         }
@@ -69,9 +89,61 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
         if (measure is not null && (restoreOnly || !explicitDirectory || measure.Kilobytes is < 1 or > 100_000 || measure.HiddenMinutes < 0 || measure.TrayMinutes < 0
             || measure.BurstMegabytes is < 0 or > 1000 || measure.BurstAfterSeconds < 0))
             throw new ArgumentException("--measure-hidden-output needs --data-dir, a rate from 1 to 100000 KB/s, a burst of at most 1000 MB and no negative times, and is not a restore check.");
-        return new StartupOptions(smokeTest, directory, report, restoreOnly, MigrateLegacyState: !explicitDirectory && !smokeTest && !quit, Quit: quit,
-            Open: openFolder is null ? null : new Sic.Core.Shell.OpenRequest(openFolder, openAgent), Isolated: explicitDirectory, Measure: measure, WithoutIdentity: withoutIdentity, SetupGaps: setupGaps);
+        if ((wslShutdown || wslAgents) && wslCheck is null || wslCheck is not null && (restoreOnly || measure is not null || !Sic.Core.Hosts.HostTarget.IsValidName(wslCheck)))
+            throw new ArgumentException("--wsl-check needs a distribution's name and runs alone; --wsl-allow-shutdown and --wsl-check-agents are only for it.");
+        // It enables and disables a distribution for real, so it never runs on settings that anyone uses.
+        if (wslCheck is not null && Sic.Core.Shell.ScratchData.Problem(directory, OwnDataFolders) is { } refusedData) throw new ArgumentException("--wsl-check needs an empty --data-dir of its own: " + refusedData + ".");
+        var options = new StartupOptions(smokeTest, directory, report, restoreOnly, MigrateLegacyState: !explicitDirectory && !smokeTest && !quit, Quit: quit,
+            Open: openFolder is null ? null : new Sic.Core.Shell.OpenRequest(openFolder, openAgent), Isolated: explicitDirectory, Measure: measure, WithoutIdentity: withoutIdentity, SetupGaps: setupGaps, WslCheck: wslCheck is null ? null : new(wslCheck, wslShutdown, wslAgents));
+#if SICTERM_TEST_RIG
+        if (rigPipe is not null) options = options with { RigPipe = CheckRigPipe(rigPipe, directory, explicitDirectory, smokeTest, quit, openFolder is not null) };
+        if (rigWorkspace is not null) options = options with { RigWorkspace = CheckRigWorkspace(rigWorkspace, directory, rigPipe is not null, explicitDirectory) };
+#endif
+        return options;
     }
+
+#if SICTERM_TEST_RIG
+    /// <summary>
+    /// The rig build's <c>--rig-pipe &lt;name&gt;</c> (MainWindow.Rig.cs), checked before anything starts; the name itself never goes
+    /// into a message, which the launch log would keep. Only with <c>--data-dir</c>; never with a smoke run, <c>--quit</c> or
+    /// <c>--open</c>; a name of exactly <c>sic-rig-</c> and 32 lower-case hex digits, which the driver makes at random; and the
+    /// scratch layout <see cref="Sic.Rig.RigRules.CheckRigLaunch"/> asks for: never SicTerm's own or legacy data folder, a data
+    /// folder named data, TEMP and TMP both its sibling temp, so the worktrees and task files SicTerm keeps under %TEMP% stay in the
+    /// run's scratch too, and no junction or link at or above any of them.
+    /// </summary>
+    internal static string CheckRigPipe(string name, string dataDirectory, bool explicitDirectory, bool smokeTest, bool quit, bool open)
+    {
+        if (!explicitDirectory) throw new ArgumentException("--rig-pipe needs --data-dir.");
+        if (smokeTest || quit || open) throw new ArgumentException("--rig-pipe cannot be combined with a smoke test, --quit or --open.");
+        if (!Sic.Rig.RigRules.IsValidPipeName(name)) throw new ArgumentException("--rig-pipe needs a name of sic-rig- and 32 lower-case hex digits.");
+        if (Sic.Rig.RigRules.CheckRigLaunch(dataDirectory, Environment.GetEnvironmentVariable("TEMP"), Environment.GetEnvironmentVariable("TMP"),
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)) is { } refused)
+            throw new ArgumentException("--rig-pipe refused: " + refused);
+        return name;
+    }
+
+    /// <summary>
+    /// The rig build's <c>--rig-workspace &lt;folder&gt;</c>: a shared workspace the driver reuses run after run (so an agent's
+    /// trust in a folder is asked once), where panes may open besides the run's scratch folder. Only with <c>--rig-pipe</c> and
+    /// <c>--data-dir</c>; resolved and checked by <see cref="Sic.Rig.RigRules.CheckRigWorkspace"/>: a plain long drive path with no
+    /// junction or link at or above it, never SicTerm's own folders, ~\.gemini, the user profile, %LOCALAPPDATA% or the system
+    /// temp folder itself, never overlapping the data folder, the run's scratch folder or this app's folder, and holding the
+    /// rig's marker file, which the driver writes.
+    /// </summary>
+    internal static string CheckRigWorkspace(string workspace, string dataDirectory, bool rigPipe, bool explicitDirectory)
+    {
+        if (!rigPipe || !explicitDirectory) throw new ArgumentException("--rig-workspace needs --rig-pipe and --data-dir.");
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var scratch = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(dataDirectory));
+        // TEMP and TMP are the run's own here (CheckRigPipe saw to that): the system's is %LOCALAPPDATA%\Temp.
+        if (Sic.Rig.RigRules.CheckRigWorkspace(workspace, localAppData, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                [Path.Combine(localAppData, "Temp")],
+                [("the data folder", dataDirectory), ("the run's scratch folder", scratch), ("SicTerm's own folder", AppContext.BaseDirectory)],
+                requireMarker: true, out var resolved) is { } refused)
+            throw new ArgumentException("--rig-workspace refused: " + refused);
+        return resolved;
+    }
+#endif
 
     /// <summary>
     /// First launch after the rename from Command Central: copies the previous settings, tab layout and catalog into the
@@ -133,8 +205,25 @@ internal static class Program
         {
             options = StartupOptions.Parse(arguments);
             Directory.CreateDirectory(options.DataDirectory);
+#if SICTERM_TEST_RIG
+            // Checked again once the data folder exists: nothing may have put a junction in its way between the check and the creation.
+            if (options.RigPipe is not null && Sic.Rig.RigRules.FindReparsePoint(options.DataDirectory) is { } reparse)
+                throw new ArgumentException("--rig-pipe refused: a junction or link lies at or above the data folder: " + reparse);
+            if (options.RigWorkspace is not null && Sic.Rig.RigRules.CheckWorkspaceMarker(options.RigWorkspace) is { } unowned) throw new ArgumentException("--rig-workspace refused: " + unowned);
+            if (options.RigWorkspace is not null && Sic.Rig.RigRules.FindReparsePoint(options.RigWorkspace) is { } linked)
+                throw new ArgumentException("--rig-workspace refused: a junction or link lies at or above the workspace: " + linked);
+#endif
             Diagnostics.Start(options.DataDirectory);
-            Diagnostics.Log("launch: " + (arguments.Length == 0 ? "(no arguments)" : string.Join(' ', arguments)) + " from " + Environment.ProcessPath);
+            var logged = arguments;
+#if SICTERM_TEST_RIG
+            // The rig pipe's name stays out of the data folder, the log included.
+            logged = Sic.Rig.RigRules.Redact(arguments);
+#endif
+            Diagnostics.Log("launch: " + (logged.Length == 0 ? "(no arguments)" : string.Join(' ', logged)) + " from " + Environment.ProcessPath);
+            // Started from a pane (of another SicTerm, or under Claude Code), SicTerm would hand that pane's pipe and token, or Claude
+            // Code's child-session mark, down to every pane of its own: cleared before any pane starts; the names alone are logged.
+            if (Sic.Core.Teams.TeamVariables.ClearInherited(Environment.GetEnvironmentVariable, Environment.SetEnvironmentVariable) is { Count: > 0 } cleared)
+                Diagnostics.Log("launch: inherited variables cleared: " + string.Join(", ", cleared));
             if (options.Quit) { Diagnostics.Log("quit requested of the running SIC"); SingleInstance.RequestQuit(options.DataDirectory); return; }
             // The smoke holds its data folder too, so that a second SicTerm.exe --open for that folder reaches it the way one reaches a real SIC.
             if (!SingleInstance.TryAcquire(options.DataDirectory, options.Open)) { Diagnostics.Log("handed to the running SIC; exiting"); return; }
@@ -230,3 +319,5 @@ public sealed partial class SicApplication : Application
     [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "MessageBoxW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, ExactSpelling = true)]
     private static extern int MessageBox(nint owner, string text, string caption, uint type);
 }
+/// <summary>The WSL2 check's settings (MainWindow.WslCheck.cs): the distribution, whether the check may stop it, with everything in it, and whether it also looks for agents there and reads their history.</summary>
+internal sealed record WslCheck(string Distribution, bool AllowShutdown = false, bool Agents = false);

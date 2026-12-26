@@ -29,7 +29,7 @@ internal sealed partial class MainWindow
     private void SetZoomOn(bool on, TabHost host, SessionPane pane)
     {
         _zoomOn = on;
-        if (on) { SetZoomed(host, pane); return; }
+        if (on) { pane.Chosen = true; SetZoomed(host, pane); return; }
         foreach (var other in _open.Values.Where(item => !ReferenceEquals(item, host) && item.Saved.Zoomed is not null).ToList())
         {
             other.Saved = other.Saved with { Zoomed = null };
@@ -40,19 +40,19 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Zooms <paramref name="pane"/> in its tab, or with null puts the tab's zoomed pane back, gives the pane the keyboard and
-    /// saves the tab. Nothing is started or reloaded: the pane is only laid out again, and its terminal resized. The card grows
+    /// Zooms <paramref name="pane"/> in its tab, or with null puts the tab's zoomed pane back, gives the pane the keyboard unless
+    /// <paramref name="focus"/> is false, and saves the tab. Nothing is started or reloaded: the pane is only laid out again, and its terminal resized. The card grows
     /// out of the pane's place and shrinks back into it as Menu Animation says (<see cref="PanelSlides"/>); everything else that
     /// shows a zoom (a tab switched to, a restore, a resize, a setting) places it at once.
     /// </summary>
-    private void SetZoomed(TabHost host, SessionPane? pane)
+    private void SetZoomed(TabHost host, SessionPane? pane, bool focus = true)
     {
         host.Saved = host.Saved with { Zoomed = pane?.Descriptor.Id };
         host.Item.Tag = host.Saved;
         ApplyZoom(host, animate: PanelSlides);
-        var focus = pane ?? FocusedPane(host);
-        SetActivePane(focus);
-        if (ReferenceEquals(host, SelectedHost)) focus.FocusInput();
+        var active = pane ?? FocusedPane(host);
+        SetActivePane(active);
+        if (focus && ReferenceEquals(host, SelectedHost)) active.FocusInput();
         if (_started && !_closing) SaveLayout();
     }
 
@@ -81,23 +81,23 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// A tab is shown, from the strip, Ctrl+Tab or a workspace switched to: with the zoom on, its focused pane is zoomed, or the
-    /// card it kept is placed again; with it off, the tab is shown tiled.
+    /// A tab is shown, from the strip, Ctrl+Tab or a workspace switched to: with the zoom on, <paramref name="active"/>, which gets
+    /// the keyboard, is zoomed, or the card it kept is placed again; with it off, the tab is shown tiled.
     /// </summary>
-    private void ShowZoom(TabHost host)
+    private void ShowZoom(TabHost host, SessionPane? active)
     {
-        if (_zoomOn && host.Panes.Count > 0 && !host.Panes.Any(pane => pane.Descriptor.Id == host.Saved.Zoomed))
+        if (_zoomOn && active is not null && !host.Panes.Any(pane => pane.Descriptor.Id == host.Saved.Zoomed))
         {
-            host.Saved = host.Saved with { Zoomed = FocusedPane(host).Descriptor.Id };
+            host.Saved = host.Saved with { Zoomed = active.Descriptor.Id };
             host.Item.Tag = host.Saved;
         }
         ApplyZoom(host);
     }
 
-    /// <summary>The keyboard moved to <paramref name="pane"/>: with the zoom on, the zoom goes with it.</summary>
-    private void FollowZoom(SessionPane pane)
+    /// <summary>The keyboard moved to <paramref name="pane"/>: with the zoom on, the zoom goes with it, and by itself gives no sub-agent the keyboard.</summary>
+    private void FollowZoom(SessionPane pane, bool focus)
     {
-        if (_zoomOn && HostOf(pane) is { } host && host.Saved.Zoomed != pane.Descriptor.Id) SetZoomed(host, pane);
+        if (_zoomOn && HostOf(pane) is { } host && host.Saved.Zoomed != pane.Descriptor.Id) SetZoomed(host, pane, focus && KeyboardFor(pane) == (pane, false));
     }
 
     /// <summary>A press on a dimmed pane behind the card: that pane takes the zoom and the keyboard; the press never reaches its terminal.</summary>
@@ -105,6 +105,7 @@ internal sealed partial class MainWindow
     {
         if (host.Panes.FirstOrDefault(pane => pane.Descriptor.Id == id) is not { } pane) return;
         ForgetSelectedFolder();
+        pane.Chosen = true;
         SetZoomed(host, pane);
     }
 

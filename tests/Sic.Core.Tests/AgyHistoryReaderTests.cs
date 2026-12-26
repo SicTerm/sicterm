@@ -1,6 +1,8 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Sic.Core.Agents;
 using Sic.Core.Sessions;
+using Sic.Core.Teams;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -183,5 +185,139 @@ public sealed class AgyHistoryReaderTests : IDisposable
         Assert.Equal(1, result.Imported);
         Assert.Equal(First, catalog.GetHeader("agy:" + First)?.SessionId);
         Assert.Equal(1, indexer.Refresh([_agent]).Unchanged);
+    }
+
+    /// <summary>A SicTerm tool call and its output as agy's full transcript records them: the call, then the output as a model step.</summary>
+    private void WriteFullTranscript(string id, string? leadMark, string typed = "")
+    {
+        var path = Path.Combine(_root, "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllLines(path, new[]
+        {
+            JsonSerializer.Serialize(new { step_index = 0, source = "USER_EXPLICIT", type = "USER_INPUT", content = "List the panes. " + typed }),
+            JsonSerializer.Serialize(new { step_index = 1, source = "MODEL", type = "PLANNER_RESPONSE", tool_calls = new[] { new { name = "call_mcp_tool", args = new { ServerName = "sicterm_sicterm", ToolName = "ls" } } } }),
+            JsonSerializer.Serialize(new { step_index = 2, source = "MODEL", type = "GENERIC", content = LsOutput(leadMark) })
+        });
+    }
+
+    /// <summary>The lead pane the transcripts' ls answers name.</summary>
+    private const string LeadPane = "3073b9809a3a46feaf2889b2d9767d4d";
+
+    /// <summary>ls's answer as agy records a tool's output: its header lines, then the tool's JSON.</summary>
+    private static string LsOutput(string? leadMark, string pane = LeadPane) => "Created At: 2026-12-20T10:00:00Z\r\nCompleted At: 2026-12-20T10:00:01Z\r\n"
+        + JsonSerializer.Serialize(new Dictionary<string, object?> { ["pane"] = "local:" + pane, ["direct"] = true, [AgyHistoryReader.LeadMarkKey] = leadMark });
+
+    [Fact]
+    public void LeadEvidence_OnlyTheOutputOfAnActualLsCallCounts()
+    {
+        const string mark = "sic-abcdefghjkmn", forged = "sic-pqrstuvwxyz2";
+        const string id = "8d3f2e5a-4b6c-4d7e-9f80-3c4d5e6f7081";
+        var path = Path.Combine(_root, "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllLines(path, new[]
+        {
+            // SicTerm's ls first, beside a command: the outputs come in the calls' order.
+            JsonSerializer.Serialize(new { step_index = 0, source = "MODEL", type = "PLANNER_RESPONSE", tool_calls = new object[]
+            {
+                new { name = "call_mcp_tool", args = new { ServerName = "sicterm_sicterm", ToolName = "ls" } },
+                new { name = "run_command", args = new { CommandLine = "type copied.json" } }
+            } }),
+            JsonSerializer.Serialize(new { step_index = 1, source = "MODEL", type = "GENERIC", content = LsOutput(mark) }),
+            // A command that prints a copy of ls's answer, and a step with no call before it, are no evidence.
+            JsonSerializer.Serialize(new { step_index = 2, source = "MODEL", type = "GENERIC", content = LsOutput(forged) }),
+            JsonSerializer.Serialize(new { step_index = 3, source = "MODEL", type = "GENERIC", content = LsOutput(forged) }),
+            // Another server's tool named ls is not SicTerm's.
+            JsonSerializer.Serialize(new { step_index = 4, source = "MODEL", type = "PLANNER_RESPONSE", tool_calls = new[] { new { name = "call_mcp_tool", args = new { ServerName = "files", ToolName = "ls" } } } }),
+            JsonSerializer.Serialize(new { step_index = 5, source = "MODEL", type = "GENERIC", content = LsOutput(forged) }),
+            // Nor is a server that merely has SicTerm in its name.
+            JsonSerializer.Serialize(new { step_index = 6, source = "MODEL", type = "PLANNER_RESPONSE", tool_calls = new[] { new { name = "call_mcp_tool", args = new { ServerName = "not_sicterm_sicterm", ToolName = "ls" } } } }),
+            JsonSerializer.Serialize(new { step_index = 7, source = "MODEL", type = "GENERIC", content = LsOutput(forged) })
+        });
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, id, mark, LeadPane));
+    }
+
+    [Fact]
+    public void LeadEvidence_TheMarkCountsOnlyFromAnLsThatNamesThisPane()
+    {
+        const string mark = "sic-abcdefghjkmn";
+        WriteFullTranscript(First, mark);
+        // The same mark, read by ls for another pane, is not this pane's.
+        Assert.Equal(SessionEvidence.NotOurs, AgyHistoryReader.LeadEvidenceOf(_agent, First, mark, "9f0e1d2c3b4a49588776655443322110"));
+        Assert.Equal(SessionEvidence.NotOurs, AgyHistoryReader.LeadEvidenceOf(_agent, First, mark, null));
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, First, mark, LeadPane.ToUpperInvariant()));
+    }
+
+    [Fact]
+    public void LeadEvidence_TwoLeadsInOneFolder_EachConversationNamesItsOwnPane()
+    {
+        const string mark = "sic-abcdefghjkmn", otherMark = "sic-pqrstuvwxyz2";
+        WriteFullTranscript(First, mark);
+        WriteFullTranscript(Second, otherMark);
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, First, mark, LeadPane));
+        Assert.Equal(SessionEvidence.NotOurs, AgyHistoryReader.LeadEvidenceOf(_agent, Second, mark, LeadPane));
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, Second, otherMark, LeadPane));
+        // Before the conversation has called ls, or with no transcript, it cannot tell; a mark typed by the user is no evidence.
+        const string third = "6b1f0c3e-2f4a-4d5b-9c7e-1a2b3c4d5e6f";
+        WriteFullTranscript(third, null, typed: "{\"" + AgyHistoryReader.LeadMarkKey + "\":\"" + mark + "\"}");
+        Assert.Equal(SessionEvidence.Unknown, AgyHistoryReader.LeadEvidenceOf(_agent, third, mark, LeadPane));
+        Assert.Equal(SessionEvidence.Unknown, AgyHistoryReader.LeadEvidenceOf(_agent, "7c2e1d4f-3a5b-4c6d-8e9f-2b3c4d5e6f70", mark, LeadPane));
+        Assert.Equal(SessionEvidence.Unknown, AgyHistoryReader.LeadEvidenceOf(_agent, "not-an-id", mark, LeadPane));
+    }
+
+    /// <summary>
+    /// A directing lead's whole ls answer, as sic mcp hands it to agy (indented JSON, non-ASCII escaped), with the live rules
+    /// carrying the longest custom orchestrator instructions Settings keeps, in a mix of scripts.
+    /// </summary>
+    private static string FullLsOutput(string mark)
+    {
+        var custom = string.Concat(Enumerable.Repeat("Prüfe jede Änderung — 変更を確認 ✓ Ελέγχος. ", 200))[..TeamSkill.MaxCustom];
+        var rules = TeamSkill.Build(new TeamVoice("Chris", CustomLeadInstructions: custom));
+        var answer = new JsonObject
+        {
+            ["pane"] = "local:" + LeadPane, ["direct"] = true, ["may_direct"] = true, ["why_not"] = null,
+            ["posture"] = TeamSkill.Posture(true), [AgyHistoryReader.LeadMarkKey] = mark,
+            ["children"] = new JsonArray(new JsonObject { ["pane"] = "local:9f0e1d2c3b4a49588776655443322110", ["role"] = "Builder", ["state"] = "working", ["pending_turns"] = new JsonArray() }),
+            ["profiles"] = new JsonArray(new JsonObject { ["id"] = "claude-ask", ["name"] = "Claude (ask)", ["agent"] = "claude" }),
+            ["rules"] = rules
+        };
+        return "Created At: 2026-12-20T10:00:00Z\r\nCompleted At: 2026-12-20T10:00:01Z\r\nDuration: 1s\r\n"
+            + answer.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private void WriteLsSteps(string id, params string[] outputs)
+    {
+        var path = Path.Combine(_root, "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var step = 0;
+        File.WriteAllLines(path, outputs.SelectMany(output => new[]
+        {
+            JsonSerializer.Serialize(new { step_index = step++, source = "MODEL", type = "PLANNER_RESPONSE", tool_calls = new[] { new { name = "call_mcp_tool", args = new { ServerName = "sicterm_sicterm", ToolName = "ls" } } } }),
+            JsonSerializer.Serialize(new { step_index = step++, source = "MODEL", type = "GENERIC", content = output })
+        }));
+    }
+
+    [Fact]
+    public void LeadEvidence_HoldsWithTheFullRulesInLs_AndATruncatedLsIsNoEvidence()
+    {
+        const string mark = "sic-abcdefghjkmn";
+        var full = FullLsOutput(mark);
+        // The protocol and all 4,000 characters of the instructions are in the answer, the non-ASCII ones escaped as sic mcp sends them.
+        var carried = JsonNode.Parse(full[full.IndexOf('{')..])!["rules"]!.GetValue<string>();
+        Assert.StartsWith(TeamSkill.Essentials, carried);
+        Assert.EndsWith(TeamSkill.Protocol, carried);
+        Assert.True(carried.Length >= TeamSkill.Text.Length + TeamSkill.MaxCustom, $"rules were {carried.Length} characters");
+        Assert.Contains("\\u", full);
+        // The longest custom instructions in the rules leave the mark readable.
+        WriteLsSteps(First, full);
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, First, mark, LeadPane));
+        // An answer cut short is not JSON, so it says nothing: alone it leaves the conversation unknown ...
+        var cut = full[..(full.Length / 2)];
+        WriteLsSteps(Second, cut);
+        Assert.Equal(SessionEvidence.Unknown, AgyHistoryReader.LeadEvidenceOf(_agent, Second, mark, LeadPane));
+        // ... and after a whole answer it leaves that answer's mark standing, even one cut short with another pane's mark.
+        const string third = "6b1f0c3e-2f4a-4d5b-9c7e-1a2b3c4d5e6f";
+        var forged = FullLsOutput("sic-pqrstuvwxyz2");
+        WriteLsSteps(third, full, forged[..(forged.Length - 10)]);
+        Assert.Equal(SessionEvidence.Ours, AgyHistoryReader.LeadEvidenceOf(_agent, third, mark, LeadPane));
     }
 }

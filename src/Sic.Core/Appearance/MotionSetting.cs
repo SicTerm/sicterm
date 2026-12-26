@@ -2,7 +2,7 @@ namespace Sic.Core.Appearance;
 
 /// <summary>
 /// Settings → Menu Animation (Slide Menu until October 15, 2026): whether the panel slides open and shut, or snaps. On or off, whatever Windows' animation effects
-/// setting says (docs/decisions/motion-setting.md); the notices, the working ring and the Your turn blink always move. Kept as a word so a settings file reads plainly,
+/// setting says (docs/decisions/motion-setting.md); a finished session's pulse follows it too (<see cref="Agents.CompletionPulse"/>), and Windows' setting besides; the notices and the working ring always move, and the blinking dots have a switch of their own. Kept as a word so a settings file reads plainly,
 /// and normalized on load: the earlier "always" and "never" are on and off, and "system" or an unknown word is on, the default.
 /// </summary>
 public static class MotionSetting

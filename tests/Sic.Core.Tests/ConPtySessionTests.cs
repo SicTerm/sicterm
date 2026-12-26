@@ -35,6 +35,69 @@ public sealed class ConPtySessionTests(Xunit.Abstractions.ITestOutputHelper test
         }
     }
 
+    /// <summary>With the output taken by nobody, as when the page holds it up.</summary>
+    [Fact]
+    public async Task Watch_KnowsWhatWasReportedAndDrawn_BeforeAnybodyTakesTheOutput()
+    {
+        const string script = """
+            $esc = [char]27; $bell = [char]7
+            function Say($text) { [Console]::Write($text); $null = [Console]::ReadKey($true) }
+            Say "$esc]7501;state=blocked:id=build$bell$esc[5;1HPART"
+            Say "$esc]7501;state=blocked:kind=permission$bell$esc]7501;state=working:id=build$bell$esc[5;1HROOT"
+            Say "$esc]7501;state=working$bell$esc[5;1HWORK"
+            while ($true) { [Console]::Write("$esc[$(Get-Random -Min 1 -Max 20);1H" + (Get-Random)) }
+            """;
+        await using var session = ConPtySession.Start(new TerminalLaunchRequest(PowerShell, ["-NoLogo", "-NoProfile", "-Command", script], AppContext.BaseDirectory));
+        var drawn = session.Watch.Drawn = new DrawnText();
+        async Task UntilAsync(Func<bool> holds) { for (var left = 400; !holds(); left--) { Assert.True(left > 0, "It was not known in time."); await Task.Delay(50); } }
+        foreach (var (word, waits) in new[] { ("PART", false), ("ROOT", true), ("WORK", false) })
+        {
+            drawn.Restart(word);
+            if (word != "PART") await session.WriteInputAsync(" ");
+            await UntilAsync(() => drawn.Input().Lines == 1);
+            Assert.Equal((word, waits, false), (word, session.Watch.Waits, session.Watch.Held));
+        }
+        // More than there is room for: what may stand behind it is not known, until it is taken.
+        await session.WriteInputAsync(" ");
+        await UntilAsync(() => session.Watch.Held);
+        using var stop = new CancellationTokenSource();
+        var taken = Task.Run(async () => { try { await foreach (var _ in session.Output.ReadAllAsync(stop.Token)) { } } catch (OperationCanceledException) { } });
+        await UntilAsync(() => !session.Watch.Held);
+        await stop.CancelAsync();
+        await taken;
+    }
+
+    /// <summary>
+    /// What a program asks of the terminal is answered while nobody takes its output, as when the window's thread or the page is busy: once each, and
+    /// the colors as the program last set them.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTheProgramAsks_IsAnswered_WithNobodyTakingTheOutput(bool light)
+    {
+        var palette = light ? Sic.Core.Appearance.ThemeCatalog.LightTerminal : Sic.Core.Appearance.ThemeCatalog.Terminal;
+        var (text, back) = (palette.Foreground.ToLowerInvariant(), palette.Background.ToLowerInvariant());
+        static string Answer(int color, string hex) => "]" + color + ";rgb:" + string.Join('/', hex.Chunk(2).Select(part => new string(part) + new string(part))) + "\\";
+        var expected = Answer(10, text) + Answer(11, back) + Answer(11, "203040") + Answer(11, back) + "]7501;?\\";
+        var script = """
+            $esc = [char]27; $st = "$esc\"; $got = ''
+            [Console]::Write("$esc]10;?;?$st$esc]11;#203040$st$esc]11;?$st$esc]111$st$esc]11;?$st$esc]7501;?$st")
+            while ($got.Length -lt LENGTH) { $key = [Console]::ReadKey($true).KeyChar; if ($key -ne $esc) { $got += $key } }
+            [Console]::Write("$esc[2J$esc[5;1H" + $(if ($got -ceq 'EXPECTED') { 'ANSWERED' } else { $got }))
+            $null = [Console]::ReadKey($true)
+            """.Replace("LENGTH", expected.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)).Replace("EXPECTED", expected);
+        await using var session = ConPtySession.Start(new TerminalLaunchRequest(PowerShell, ["-NoLogo", "-NoProfile", "-Command", script], AppContext.BaseDirectory, Light: light));
+        var drawn = session.Watch.Drawn = new DrawnText();
+        drawn.Restart("ANSWERED");
+        for (var left = 400; drawn.Input().Lines != 1; left--) { Assert.True(left > 0, "It was not answered in time."); await Task.Delay(50); }
+        // For whoever takes the output later: what was answered, to be noted and not given again.
+        var answers = new List<string>();
+        while (session.TryTakeAnswer(out var answer)) answers.Add(answer);
+        Assert.Equal(expected, string.Concat(answers).Replace("\u001b", ""));
+        Assert.Equal(5, answers.Count);
+    }
+
     [Fact]
     public async Task Start_UsesThePackagedConsoleHostShippedBesideTheApp()
     {
@@ -108,45 +171,6 @@ public sealed class ConPtySessionTests(Xunit.Abstractions.ITestOutputHelper test
         if (!packaged) return;
         Assert.Equal(("2", "4"), (columns.Groups[1].Value, columns.Groups[2].Value));
         Assert.Contains("áb\U0001F50C", output);
-    }
-
-    /// <summary>
-    /// A kitty graphics frame written the way the smoke fixture's PET verb and Hermes write one (an APC in two chunks, m=1 then
-    /// m=0, then a row of placeholder cells in the image ID's colour), split as it arrives the way TerminalView splits it. The
-    /// packaged host passes the image through and the splitter takes it out whole, leaving the text around it; Windows' own host
-    /// drops it (docs/decisions/pet-images.md), which is printed, not asserted.
-    /// </summary>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Start_PassesAKittyImageThroughThePackagedHost(bool packaged)
-    {
-        // A 16×16 PNG of one colour, as in MainWindow.Smoke.cs.
-        const string png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAFklEQVR42mP4sECBJMQwqmFUw/DVAAB52rAQuKcD2QAAAABJRU5ErkJggg==";
-        var script = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $e = [char]27; $p = [char]::ConvertFromUtf32(0x10EEEE); " +
-            "[Console]::Write('BEFORE' + $e + '_Ga=T,U=1,i=4660,c=4,r=2,f=100,q=2,m=1;" + png[..40] + "' + $e + '\\' + $e + '_Gm=0;" + png[40..] + "' + $e + '\\' + " +
-            "'AFTER' + $e + '[38;2;0;18;52m' + $p + [char]0x305 + ($p * 3) + $e + '[39m'); [Console]::WriteLine()";
-        await using var session = ConPtySession.Start(new TerminalLaunchRequest(PowerShell,
-            ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script], AppContext.BaseDirectory), preferPackaged: packaged);
-        Assert.Equal(packaged ? ConsoleHost.Packaged : ConsoleHost.Inbox, session.Host);
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var splitter = new KittyGraphicsSplitter();
-        var commands = new List<KittyGraphicsCommand>();
-        using var text = new MemoryStream();
-        var reading = Task.Run(async () =>
-        {
-            await foreach (var chunk in session.Output.ReadAllAsync(timeout.Token)) text.Write(splitter.Split(chunk, commands));
-        });
-        Assert.Equal(0, await session.Completion.WaitAsync(timeout.Token));
-        await reading;
-        var output = Encoding.UTF8.GetString(text.ToArray());
-        testOutput.WriteLine($"[KITTY] {session.Host}: {commands.Count} command(s); text {System.Text.Json.JsonSerializer.Serialize(output)}");
-        if (!packaged) return;
-        var command = Assert.Single(commands);
-        Assert.Equal((4660u, 4, 2, png), (command.ImageId, command.Columns, command.Rows, command.Payload));
-        Assert.Contains("BEFOREAFTER", output);
-        Assert.Contains("\u001b[38;2;0;18;52m\U0010EEEE̅\U0010EEEE\U0010EEEE\U0010EEEE", output);
-        Assert.DoesNotContain("_G", output);
     }
 
     [Theory]

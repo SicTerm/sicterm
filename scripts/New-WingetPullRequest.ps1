@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     # The released version: its GitHub release v<Version> must already have SicTerm-win-Setup.exe.
     [Parameter(Mandatory)] [string]$Version,
@@ -76,7 +76,7 @@ PackageName: SicTerm
 PackageUrl: https://sicterm.app
 License: MIT
 LicenseUrl: $repository/blob/main/LICENSE
-ShortDescription: Run and resume Claude Code, Codex, OpenCode and Hermes terminal sessions side by side, and search every conversation they have saved.
+ShortDescription: Run and resume Antigravity, Claude Code, Codex and OpenCode terminal sessions side by side, and search every conversation they have saved.
 Description: |-
   SicTerm (Super-Intelligent-Chat Terminal) runs the coding agents already installed on the PC, signed in with their own accounts, in tabs and split panes next to PowerShell.
   Conversations come from each agent's own saved history, which SicTerm reads but never changes, and resume through the agent itself in the folder they belong to.
@@ -85,6 +85,7 @@ Description: |-
 Moniker: sicterm
 Tags:
 - ai
+- antigravity
 - claude-code
 - codex
 - coding-agent

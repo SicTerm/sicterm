@@ -1,5 +1,7 @@
 using Sic.Core.Alerts;
+using Sic.Core.Hosts;
 using Sic.Core.Sessions;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -8,7 +10,7 @@ namespace Sic.App;
 
 /// <summary>
 /// The first-run welcome (docs/decisions/first-run.md): the film and its card (<see cref="WelcomeView"/>, Assets\welcome\welcome.html)
-/// over the tab area, shown once on a PC and again from Settings → About → Welcome tour; the card's facts come from detection,
+/// over the tab area, shown once on a PC and again from Settings → General → Welcome tour or F1; the card's facts come from detection,
 /// the catalog and the pins. The tour the card offers is MainWindow.Tour.cs.
 /// </summary>
 internal sealed partial class MainWindow
@@ -22,6 +24,9 @@ internal sealed partial class MainWindow
     private WelcomeView? _welcomeFilm;
     /// <summary>Whether the card has risen in this run, at the film's end or on a skip; for verification.</summary>
     internal bool WelcomeCardShown { get; private set; }
+    /// <summary>How many times the card has risen in this run, and how many times the film has asked for the chime; for verification.</summary>
+    internal int WelcomeCardCount { get; private set; }
+    internal int WelcomeChimeCount { get; private set; }
     /// <summary>The film while it shows; for verification.</summary>
     internal WelcomeView? WelcomeFilm => _welcomeFilm;
 
@@ -32,14 +37,15 @@ internal sealed partial class MainWindow
     private bool WelcomeDue => _preferences.WelcomeSeen < WelcomeVersion && !_options.SmokeTest && !_options.RestoreOnly && _options.Open is null;
 
     /// <summary>
-    /// Plays the film over the tab area and leaves the card up until Start, Esc or Show me around. Marked seen as it starts, so a
-    /// run that ends during the film does not show it again. The theme goes to the page at once; the PC's facts go now when
+    /// Opens the welcome over the tab area, its card up until Start, Esc or Take the tour. Marked seen as it starts, so a
+    /// run that ends during the welcome does not show it again. The theme goes to the page at once; the PC's facts go now when
     /// detection and the first refresh have answered, and again when they do (<see cref="SendWelcomeContext"/>).
     /// </summary>
     internal async Task ShowWelcomeAsync()
     {
         if (_welcomeFilm is not null || _closing) return;
-        if (_preferences.WelcomeSeen != WelcomeVersion) { _preferences.WelcomeSeen = WelcomeVersion; SavePreferences(); }
+        var replay = _preferences.WelcomeSeen == WelcomeVersion;
+        if (!replay) { _preferences.WelcomeSeen = WelcomeVersion; SavePreferences(); }
         var view = _welcomeFilm = new WelcomeView(Path.Combine(_options.DataDirectory, "WebView2"), _theme.Base.Color);
         // The card comes first, with Watch the demo, Take the tour and Start using SicTerm; the demo and the tour each come back to it
         // (Chris, November 27, 2026). Start using SicTerm leads on to what this PC still needs (<see cref="StartAfterWelcomeAsync"/>).
@@ -47,9 +53,11 @@ internal sealed partial class MainWindow
         {
             CloseWelcome();
             // On the dispatcher, where a throw would end the app.
-            try { await StartAfterWelcomeAsync(); }
+            try { await StartAfterWelcomeAsync(replay); }
             catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("welcome start: " + exception); if (!_closing) ShowError(exception.Message); }
         });
+        // Esc on the card only closes it: no guide, no Add folders.
+        view.CloseRequested += () => DispatcherQueue.TryEnqueue(CloseWelcome);
         view.TourRequested += () => DispatcherQueue.TryEnqueue(async () =>
         {
             // A tour already running, or a quit under way, starts nothing (StartTourAsync's own test), and the card stays.
@@ -60,8 +68,8 @@ internal sealed partial class MainWindow
             await StartTourAsync();
         });
         // The film's own beats: the chime the window rings for a finished turn, as a demonstration, whatever Settings → Alerts says.
-        view.ChimeRequested += () => { if (!_options.SmokeTest) ChimeSound.Play(SoundCatalog.Find(_preferences.ReadyChime ? _preferences.Sound : null)); };
-        view.CardShown += () => WelcomeCardShown = true;
+        view.ChimeRequested += () => { WelcomeChimeCount++; if (!_options.SmokeTest) ChimeSound.Play(SoundCatalog.Find(_preferences.ReadyChime ? _preferences.Sound : null)); };
+        view.CardShown += () => { WelcomeCardShown = true; WelcomeCardCount++; };
         _welcomeHost.Children.Add(view);
         _welcomeHost.Visibility = Visibility.Visible;
         view.Send(new { type = "init", theme = WelcomeTheme() });
@@ -102,12 +110,17 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Start using SicTerm: the home screen shows Get set up while an agent or PowerShell 7 is missing; with an agent and no folder
-    /// listed, Add folders opens, since the person asked to start.
+    /// Start using SicTerm: on a fresh install the two-step Get set up guide opens first (MainWindow.SetupGuide.cs), whatever this
+    /// PC already has, so the agents found and SicTeams are both seen once; an upgrade never gets it here (<see cref="SetupGuide.Adopt"/>).
+    /// Then, with an agent and no folder listed, Add folders opens, since the person asked to start; not when the guide gave way
+    /// to an install's tab, which Add folders would cover (<see cref="SetupGuide.OffersFolders"/>), nor when the welcome was
+    /// played again on a PC that had seen it (<paramref name="replay"/>). The home screen still shows its Get set up panel while an agent or PowerShell 7 is missing.
     /// </summary>
-    private async Task StartAfterWelcomeAsync()
+    private async Task StartAfterWelcomeAsync(bool replay)
     {
-        if (_closing || Folders.Count > 0 || !_detection.Values.Any(found => found.Available)) return;
+        if (_closing) return;
+        var guide = SetupGuide.Due(_preferences.SetupGuideSeen) ? await ShowSetupGuideAsync() : SetupGuideResult.Closed;
+        if (_closing || replay || !SetupGuide.OffersFolders(guide, Folders.Count, _detection.Values.Any(found => found.Available))) return;
         await ShowFolderWizardAsync();
     }
 
@@ -139,15 +152,15 @@ internal sealed partial class MainWindow
             text = Rgba(_theme.Text.Color), textSecondary = Rgba(_theme.TextSecondary.Color), textTertiary = Rgba(_theme.TextTertiary.Color), stripText = Rgba(_theme.StripText.Color),
             accent = Theme.Hex(_theme.Accent.Color), accentText = Theme.Hex(_theme.AccentText.Color), accentSoft = Rgba(_theme.AccentSoft.Color),
             success = Theme.Hex(_theme.SuccessDot.Color), warning = Theme.Hex(_theme.WarningDot.Color), danger = Theme.Hex(_theme.Danger.Color),
-            hermes = "#" + definition.AgentHue("hermes"), claude = "#" + definition.AgentHue("claude"), codex = "#" + definition.AgentHue("codex"), opencode = "#" + definition.AgentHue("opencode"),
+            claude = "#" + definition.AgentHue("claude"), codex = "#" + definition.AgentHue("codex"), opencode = "#" + definition.AgentHue("opencode"),
+            agy = "#" + definition.AgentHue("agy"), grok = "#" + definition.AgentHue("grok"),
             displayFont = definition.DisplayFont, name = definition.Name
         };
     }
 
     /// <summary>
     /// What the card says about this PC: the agents detection found among those that are on, how many conversations and folders
-    /// the catalog holds, the latest conversation, and the folders pinned. The film lays only the agents over its script; its
-    /// folders are its own examples, never the PC's (a personal folder name had shown up in it; October 18, 2026).
+    /// the catalog holds, the latest conversation, and the folders pinned. The film uses its own example agents and folders.
     /// </summary>
     private object WelcomeContext()
     {
@@ -161,7 +174,7 @@ internal sealed partial class MainWindow
         {
             recent = _catalog.Search("", limit: 200, aliases: _preferences.ConversationNames, hiddenAgents: hidden);
             conversations = _catalog.Count(hidden);
-            folders = _catalog.FolderActivity(DateTimeOffset.MinValue).Select(item => PinnedFolders.Normalize(item.Folder ?? "")).Where(key => key.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            folders = _catalog.FolderActivity(DateTimeOffset.MinValue).Select(item => PinnedFolders.Normalize(item.Folder ?? "")).Where(key => key.Length > 0).Distinct(FolderKeyComparer.Instance).Count();
         }
         catch (Exception exception) { Diagnostics.Log("welcome context: " + exception.Message); }
         var latest = recent.FirstOrDefault();

@@ -44,19 +44,76 @@ public static class PaneOrigin
     }
 
     /// <summary>
+    /// Whether <paramref name="process"/> is of the program <paramref name="pane"/>, the process a pane was started with, runs itself: between the two stand shells alone, and
+    /// below those the program's own processes. One started from a shell of the program's own, as an agent's command runs, has another program above that shell. False too when
+    /// the line between them cannot be told.
+    /// </summary>
+    public static bool RunsIn(int pane, int process, Func<int, (int Parent, string Image)?> parentOf)
+    {
+        ArgumentNullException.ThrowIfNull(parentOf);
+        var shell = false;
+        for (var (step, current) = (0, process); step < 16 && current > 0 && current != pane; step++)
+        {
+            if (parentOf(current) is not { } entry) return false;
+            if (Shells.Contains(entry.Image)) shell = true;
+            else if (shell) return false;
+            if (entry.Parent == pane) return parentOf(pane) is not null;
+            current = entry.Parent;
+        }
+        return false;
+    }
+
+    /// <summary>As above, by the processes running now; null when Windows does not list them.</summary>
+    public static bool? RunsIn(int pane, int process)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            var processes = Snapshot();
+            return RunsIn(pane, process, id => processes.TryGetValue(id, out var entry) ? entry : null);
+        }
+        catch (System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    /// <summary>
     /// Whether a reading from the pane (its <see cref="ContextReading.Pane"/> already matched) moves the pane to the reading's
     /// session: it names another session than <paramref name="paneSession"/>, its Claude Code process is known, and it is the
-    /// process the pane's own session reported from (<paramref name="paneProcess"/>), or none has reported yet.
+    /// process the pane's own session reported from (<paramref name="paneProcess"/>), or none has reported yet. A reading of before
+    /// <paramref name="launchedAt"/>, when what runs in the pane was started, or no newer than <paramref name="lastReadAt"/>, the one the pane was
+    /// last told by, moves nothing.
     /// </summary>
-    public static bool Moves(string? paneSession, int? paneProcess, ContextReading reading) =>
-        reading.AgentProcess is { } agent && (paneProcess is null || paneProcess == agent)
+    public static bool Moves(string? paneSession, int? paneProcess, ContextReading reading, DateTimeOffset? launchedAt = null, DateTimeOffset? lastReadAt = null) =>
+        !(reading.ReadAt < launchedAt) && !(reading.ReadAt <= lastReadAt)
+        && reading.AgentProcess is { } agent && (paneProcess is null || paneProcess == agent)
         && !string.Equals(paneSession, reading.SessionId, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether a reading tells which process a lead's pane runs: one of the pane's own session, <paramref name="paneSession"/>, that names
+    /// the pane, of this launch and newer than the last the pane was told by.
+    /// </summary>
+    public static bool Tells(string pane, string? paneSession, ContextReading? reading, DateTimeOffset launchedAt, DateTimeOffset lastReadAt) =>
+        reading is { AgentProcess: not null } && reading.Pane == pane && string.Equals(reading.SessionId, paneSession, StringComparison.OrdinalIgnoreCase)
+        && reading.ReadAt >= launchedAt && reading.ReadAt > lastReadAt;
+
+    /// <summary>
+    /// <see cref="Moves"/> for a Claude Code lead, whose approvals rest on which conversation the pane is in: a Claude Code started inside the
+    /// pane may report before the lead does, so while the lead's process is not known only <paramref name="own"/> tells it, and until then nothing
+    /// moves the pane. Returns the process known after it, the reading it was last told by, and whether the pane moves to <paramref name="reading"/>'s session.
+    /// </summary>
+    /// <param name="own">What is kept of the pane's own session, whose word may be there though its turn to be looked at has not come.</param>
+    public static (int? Process, DateTimeOffset ReadAt, bool Moves) LeadMoves(string pane, string? paneSession, int? paneProcess, ContextReading reading, ContextReading? own,
+        DateTimeOffset launchedAt, DateTimeOffset lastReadAt)
+    {
+        if (paneProcess is null && Tells(pane, paneSession, own, launchedAt, lastReadAt)) (paneProcess, lastReadAt) = (own!.AgentProcess, own.ReadAt);
+        return paneProcess is not null && Moves(paneSession, paneProcess, reading, launchedAt, lastReadAt) ? (paneProcess, reading.ReadAt, true) : (paneProcess, lastReadAt, false);
+    }
 
     /// <summary>The pane and the Claude Code process of the running status line helper, either null when not known.</summary>
     public static (string? Pane, int? AgentProcess) Current()
     {
         var pane = Environment.GetEnvironmentVariable(PaneVariable);
         if (!IsPaneId(pane)) return (null, null);
+        if (!OperatingSystem.IsWindows()) return (pane, null);
         try
         {
             var processes = Snapshot();
@@ -69,7 +126,7 @@ public static class PaneOrigin
     }
 
     /// <summary>Every running process's parent and image name, from one Toolhelp snapshot.</summary>
-    private static Dictionary<int, (int Parent, string Image)> Snapshot()
+    internal static Dictionary<int, (int Parent, string Image)> Snapshot()
     {
         var snapshot = CreateToolhelp32Snapshot(SnapProcess, 0);
         if (snapshot == InvalidHandle) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());

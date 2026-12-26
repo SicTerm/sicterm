@@ -3,13 +3,13 @@ param(
     # A built-in theme to show the film under: a file name under src\Sic.Core\Appearance\Themes, with or without its number and
     # extension (08-navy-light, navy-light, garnet-dark). Without it the page's own colors, SicTerm Dark.
     [string]$Theme,
-    # Open the film as the app shows it, without the scrub toolbar.
+    # Open the film as the app shows it, without scrub mode's additions: with -Theme the card first, without it the film.
     [switch]$NoScrub
 )
 <#
 Opens the welcome film (src\Sic.App\Assets\welcome\welcome.html, docs/decisions/first-run.md) in Microsoft Edge in scrub mode:
-a toolbar under the film plays, pauses, speeds, scrubs and jumps between its beats, and a chime cue stands in for the window's
-chime. A cut of the film is iterated here, by editing the page and reloading (F5 in the window), not through a publish: the
+the player bar under the film also has quarter and four-times speed, tenths of a second and an error count, and a chime cue
+stands in for the window's chime. A cut of the film is iterated here, by editing the page and reloading (F5 in the window), not through a publish: the
 publish smoke is for the host (MainWindow.Welcome.cs, WelcomeView.cs) and for a release.
 
 Edge is started with file access allowed, so the page's fonts load from the repository, in a window of its own with a profile
@@ -58,7 +58,7 @@ if ($Theme) {
         success = Hex (Rgb $c.success); warning = Hex (Rgb $c.warning); danger = Hex (Rgb $c.danger); displayFont = $def.displayFont; name = $def.name
     }
     if ($def.agents) {
-        foreach ($id in 'hermes', 'claude', 'codex', 'opencode') {
+        foreach ($id in 'claude', 'codex', 'opencode', 'agy', 'grok') {
             $hue = $def.agents.$id
             if ($hue) { $colors[$id] = if ($hue -is [string]) { $hue } else { $hue.hue } }
         }

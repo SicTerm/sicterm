@@ -6,9 +6,8 @@ namespace Sic.Core.Tests;
 public sealed class AgentIconsTests
 {
     private const string Home = @"C:\Users\me";
-    private const string LocalHermes = @"C:\Users\me\AppData\Local\hermes";
     private const string CodexLogo = @"C:\Program Files\WindowsApps\OpenAI.Codex_26.1002.7124.0_x64__2p2nqsd0c76g0\assets\Square44x44Logo.png";
-    private static readonly IReadOnlyList<AgentDefinition> Agents = BuiltInAgents.Create(Home, LocalHermes);
+    private static readonly IReadOnlyList<AgentDefinition> Agents = BuiltInAgents.Create(Home);
     private static AgentDefinition Agent(string id) => Agents.Single(agent => agent.Id == id);
     private static Func<string, bool> Existing(params string[] files) => path => files.Contains(path, StringComparer.OrdinalIgnoreCase);
     private static Func<string, PackagedAppLogo?> Packages(string? backgroundColor = "#3143FF")
@@ -48,26 +47,6 @@ public sealed class AgentIconsTests
         Assert.Null(AgentIcons.Source(Agent("agy"), null, _ => true));
         // The menu names the desktop app's exe, so Windows 11's menu shows its icon too.
         Assert.Equal(userApp, AgentIcons.MenuIcon(Source(Existing(userApp)), @"C:\SicTerm\icons\agy.ico"));
-    }
-
-    [Fact]
-    public void HermesIconIsItsDesktopAppsBesideTheBinFolder()
-    {
-        const string exe = @"C:\Users\me\AppData\Local\hermes\bin\hermes.exe";
-        const string icon = @"C:\Users\me\AppData\Local\hermes\hermes-agent\apps\desktop\assets\icon.ico";
-        Assert.Equal(icon, AgentIcons.Source(Agent("hermes"), exe, Existing(icon))?.Path);
-        // The home has it too, so it is found before detection has run.
-        Assert.Equal(icon, AgentIcons.Source(Agent("hermes"), null, Existing(icon))?.Path);
-        Assert.Null(AgentIcons.Source(Agent("hermes"), exe, Existing(exe)));
-    }
-
-    [Fact]
-    public void HermesWithItsHomeElsewhereIsStillFoundFromItsCommand()
-    {
-        const string exe = @"D:\Tools\hermes\bin\hermes.exe";
-        const string icon = @"D:\Tools\hermes\hermes-agent\apps\desktop\assets\icon.ico";
-        var moved = Agent("hermes") with { HistoryDirectory = @"D:\HermesHome" };
-        Assert.Equal(icon, AgentIcons.Source(moved, exe, Existing(icon))?.Path);
     }
 
     [Fact]
@@ -141,18 +120,18 @@ public sealed class AgentIconsTests
     public void EachAgentHasADistinctLetter()
     {
         var letters = Agents.Select(agent => AgentIcons.Letter(agent.Id)).ToArray();
-        Assert.Equal(["A", "C", "X", "H", "O"], letters);
+        Assert.Equal(["A", "C", "X", "G", "O"], letters);
     }
 
     [Fact]
     public void TheMenuShowsAnExeTheLibrarysCopyOrTheLetterTile()
     {
-        const string tile = @"C:\SIC\Assets\icons\hermes.ico";
-        const string library = @"C:\Data\agent-icons\menu-icons-0123456789ab.dll,-103";
+        const string tile = @"C:\SIC\Assets\icons\opencode.ico";
+        const string library = @"C:\Data\agent-icons\menu-icons-0123456789ab.dll,-104";
         Assert.Equal(@"C:\bin\claude.exe", AgentIcons.MenuIcon(new(@"C:\bin\claude.exe"), tile));
         Assert.Equal(@"C:\bin\claude.exe", AgentIcons.MenuIcon(new(@"C:\bin\claude.exe"), tile, library));
-        Assert.Equal(tile, AgentIcons.MenuIcon(new(@"C:\hermes\icon.ico"), tile));
-        Assert.Equal(library, AgentIcons.MenuIcon(new(@"C:\hermes\icon.ico"), tile, library));
+        Assert.Equal(tile, AgentIcons.MenuIcon(new(@"C:\opencode\icon.ico"), tile));
+        Assert.Equal(library, AgentIcons.MenuIcon(new(@"C:\opencode\icon.ico"), tile, library));
         Assert.Equal(library, AgentIcons.MenuIcon(new(CodexLogo, "3143FF"), tile, library));
         Assert.Equal(tile, AgentIcons.MenuIcon(new(CodexLogo, "3143FF"), tile));
         // No source, no icon of its own: a library entry left from before does not count.

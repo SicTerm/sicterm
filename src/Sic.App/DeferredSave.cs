@@ -28,6 +28,9 @@ internal sealed class DeferredSave<T> where T : class
         _timer.Tick += (_, _) => WriteNow();
     }
 
+    /// <summary>For the smoke check: a write begun from here on waits for this first, and fails when it does.</summary>
+    internal Task Held { get; set; } = Task.CompletedTask;
+
     /// <summary>Whether a request is waiting out its quiet period or a write is still under way.</summary>
     public bool Pending => _timer.IsRunning || !_writes.IsCompleted;
 
@@ -36,6 +39,16 @@ internal sealed class DeferredSave<T> where T : class
     {
         _timer.Stop();
         _timer.Start();
+    }
+
+    /// <summary>
+    /// Writes the state as it is now, a pending request with it, and says once it is on disk. False when it could not be written, which is
+    /// reported too.
+    /// </summary>
+    public Task<bool> SaveNowAsync()
+    {
+        _timer.Stop();
+        return WriteNow();
     }
 
     /// <summary>Writes a pending request now and waits for the writes to land. A write that fails is reported, not thrown.</summary>
@@ -50,15 +63,18 @@ internal sealed class DeferredSave<T> where T : class
         catch (AggregateException) { /* Reported by the write itself. */ }
     }
 
-    private void WriteNow()
+    private Task<bool> WriteNow()
     {
         byte[] serialized;
         try { serialized = _store.Serialize(_state()); }
-        catch (Exception exception) { _failed(exception); return; }
-        _writes = _writes.ContinueWith(_ =>
+        catch (Exception exception) { _failed(exception); return Task.FromResult(false); }
+        var held = Held;
+        var write = _writes.ContinueWith(_ =>
         {
-            try { _store.Write(serialized); }
-            catch (Exception exception) { _failed(exception); }
+            try { held.GetAwaiter().GetResult(); _store.Write(serialized); return true; }
+            catch (Exception exception) { _failed(exception); return false; }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        _writes = write;
+        return write;
     }
 }

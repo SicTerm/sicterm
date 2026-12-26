@@ -18,23 +18,41 @@
     <PublishReadyToRun>true</PublishReadyToRun>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\brand\sic.ico</ApplicationIcon>
-    <Version>0.9.66</Version>
+    <Version>0.9.80</Version>
     <Product>SicTerm</Product>
     <AssemblyTitle>SicTerm</AssemblyTitle>
     <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
+  <!-- The isolated live test rig (tests\Sic.RigDriver): compiled only into a build made with -p:SicTermTestRig=true, never into a
+       release. Every other build leaves its files out, and scripts\Build-Release.ps1 refuses a publish that carries any of it. -->
+  <PropertyGroup Condition="'$(SicTermTestRig)' == 'true'">
+    <DefineConstants>$(DefineConstants);SICTERM_TEST_RIG</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SicTermTestRig)' != 'true'">
+    <Compile Remove="MainWindow.Rig.cs" />
+    <Compile Remove="Rig\**" />
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" />
     <PackageReference Include="Velopack" />
     <!-- The console host under every pane: conpty.dll beside SicTerm.exe, OpenConsole.exe in x64\ and arm64\ (docs/decisions/console-host.md). -->
     <PackageReference Include="Microsoft.Windows.Console.ConPTY" />
-    <ProjectReference Include="../Sic.Core/Sic.Core.csproj" />
+    <!-- Every project reference and PublishSicCli remove SicTermTestRig: the isolated live test rig is compiled into Sic.App alone,
+         never into Sic.Core, sic.exe or SicTermStatusLine.exe, even in a -p:SicTermTestRig=true build (scripts\Run-TeamMatrix.ps1). -->
+    <ProjectReference Include="../Sic.Core/Sic.Core.csproj" GlobalPropertiesToRemove="SicTermTestRig" />
     <!-- SicTermStatusLine.exe, copied beside SicTerm.exe: Claude Code's status line in the panes SIC starts (Sic.Core.Limits.ClaudeStatusLine). -->
-    <ProjectReference Include="../Sic.StatusLine/Sic.StatusLine.csproj" />
+    <ProjectReference Include="../Sic.StatusLine/Sic.StatusLine.csproj" GlobalPropertiesToRemove="SicTermTestRig" />
+    <!-- sic.exe, built with the app but not beside it: PublishSicCli publishes it into cli\, the one folder SicTerm puts first on its
+         panes' PATH (MainWindow.Teams.cs). Referenced only so it is restored and built in order. -->
+    <ProjectReference Include="../Sic.Cli/Sic.Cli.csproj" ReferenceOutputAssembly="false" Private="false" SkipGetTargetFrameworkProperties="true" GlobalPropertiesToRemove="SicTermTestRig" />
     <Content Update="Assets/terminal/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- The first-run film and card (docs/decisions/first-run.md), one page served to a WebView2 over the tab area. -->
     <Content Update="Assets/welcome/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The plugin an OpenCode lead is started with, by which it is woken (Sic.Core.Teams.OpenCodeWake). -->
+    <Content Update="Assets/opencode/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The plugin that sends the first prompt of an OpenCode sub-agent, once its model is certain (Sic.Core.Teams.OpenCodeStart). -->
+    <Content Update="Assets/opencode-start/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets/icons/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets/brand/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Sora and Azeret Mono (SIL Open Font License, each with its OFL.txt): the headings, the wordmark and the welcome page, the same on a PC that has neither installed. -->
@@ -48,6 +66,29 @@
     <Content Remove="Package/**" />
     <None Include="Package/**" />
   </ItemGroup>
+  <!-- The digest file beside the Linux sic: lowercase hexadecimal and one line feed, which WriteLinesToFile cannot write on Windows. -->
+  <UsingTask TaskName="WriteSha256File" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        using (var sha = SHA256.Create())
+        using (var file = File.OpenRead(Source))
+          File.WriteAllText(Destination, BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant() + "\n");
+      ]]></Code>
+    </Task>
+  </UsingTask>
+  <!-- sic.exe into cli\ beside SicTerm.exe, and the Linux sic with its SHA-256 into cli\linux-x64\, each one self-contained file at the
+       app's version. One after the other: both publish the same project. -->
+  <Target Name="PublishSicCli" AfterTargets="Publish">
+    <MSBuild Projects="../Sic.Cli/Sic.Cli.csproj" Targets="Publish" Properties="Configuration=$(Configuration);RuntimeIdentifier=win-x64;PublishDir=$(PublishDir)cli\;Version=$(Version)" RemoveProperties="SicTermTestRig" />
+    <MSBuild Projects="../Sic.Cli/Sic.Cli.csproj" Targets="Publish" Properties="Configuration=$(Configuration);RuntimeIdentifier=linux-x64;PublishDir=$(PublishDir)cli\linux-x64\;Version=$(Version)" RemoveProperties="SicTermTestRig" />
+    <WriteSha256File Source="$(PublishDir)cli\linux-x64\sic" Destination="$(PublishDir)cli\linux-x64\sic.sha256" />
+  </Target>
   <Target Name="PublishApplicationResources" AfterTargets="ComputeFilesToPublish">
     <Error Condition="!Exists('$(ProjectPriFullPath)')" Text="The application resource index was not generated." />
     <ItemGroup>

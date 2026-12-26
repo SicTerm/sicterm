@@ -10,6 +10,46 @@ public static class PanelLayout
     public const int DefaultWidth = 320, MinWidth = 240, MaxWidth = 560, MinTerminalWidth = 400;
 
     /// <summary>
+    /// The height saved for a Settings drawer nobody has dragged, which it also has until the window is laid out; its least, in
+    /// pixels; and the share of the panel's room it may take at most.
+    /// </summary>
+    public const int DefaultSettingsHeight = 420, MinSettingsHeight = 200;
+    public const double MaxSettingsShare = 0.85;
+
+    /// <summary>
+    /// The Settings drawer's height for a requested one: at least <see cref="MinSettingsHeight"/>, at most
+    /// <see cref="MaxSettingsShare"/> of <paramref name="room"/> (the panel's height under its header), never under the minimum.
+    /// With the room unknown (before the window is laid out) only the minimum applies.
+    /// </summary>
+    public static int ClampSettingsHeight(int requested, double room = double.PositiveInfinity)
+    {
+        var ceiling = double.IsFinite(room) && room > 0 ? Math.Max(MinSettingsHeight, (int)Math.Floor(room * MaxSettingsShare)) : int.MaxValue;
+        return Math.Clamp(requested, MinSettingsHeight, ceiling);
+    }
+
+    /// <summary>The strip of the panel left in view above a Settings drawer nobody has dragged: a workspace and a few of its rows, in pixels.</summary>
+    public const int SettingsStrip = 180;
+
+    /// <summary>
+    /// The height the Settings drawer has while open. One the user dragged (<paramref name="draggedHeight"/>) is kept, fitted to
+    /// <paramref name="room"/>. Without one it takes the room but for <see cref="SettingsStrip"/>, at the interface's
+    /// <paramref name="textScale"/>, and never less than three quarters of a small room. Always within
+    /// <see cref="ClampSettingsHeight"/>; <see cref="DefaultSettingsHeight"/> while the room is unknown.
+    /// </summary>
+    public static int OpenSettingsHeight(double room, int? draggedHeight, double textScale = 1)
+    {
+        if (draggedHeight is { } dragged) return ClampSettingsHeight(dragged, room);
+        if (!double.IsFinite(room) || room <= 0) return DefaultSettingsHeight;
+        return ClampSettingsHeight((int)Math.Round(room - Math.Min(SettingsStrip * textScale, room / 4)), room);
+    }
+
+    /// <summary>
+    /// The height a drag of the Settings drawer's edge chose, or null when it left the drawer as tall as it was: a click, a slip
+    /// sideways, or a pull against the drawer's most or least. The height saved, which a small window may be showing fitted, then stays.
+    /// </summary>
+    public static int? HeightDraggedTo(double from, double to) => (int)Math.Round(to) is var height && height != (int)Math.Round(from) ? height : null;
+
+    /// <summary>
     /// The width to use for a requested one. <paramref name="sharedWidth"/> is the room the panel and the terminal area share
     /// (the window less the rail); unknown, as when settings load before the window is laid out, it is unbounded. When the
     /// window is too narrow for both floors the panel keeps its own minimum, since a panel narrower than that is no use.

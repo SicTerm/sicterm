@@ -20,9 +20,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 {
     private const string Host = "appassets.sic.local";
     private const string PageBase = "https://appassets.sic.local/terminal.html";
-    private static readonly TerminalPalette Palette = ThemeCatalog.Terminal;
-    /// <summary>The page's colors (<see cref="RendererTheme"/>), made once: the palette never changes.</summary>
-    private static readonly object PageTheme = RendererTheme(Palette);
+    /// <summary>The page's colors (<see cref="RendererTheme"/>), made once: neither palette ever changes.</summary>
+    private static readonly object DarkPage = RendererTheme(ThemeCatalog.Terminal), LightPage = LightRendererTheme();
     private static readonly JsonSerializerOptions CamelCase = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly WebView2 _webView = new() { Opacity = 0 };
     private string? _page;
@@ -40,10 +39,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     private bool _starting;
     private PaneNeighbors _neighbors;
     private bool _dropOutlined;
-    // Settings → Pet images: whether kitty graphics leave the output for the page (docs/decisions/pet-images.md). Read by the
-    // output pump on its own thread, set on the UI thread.
-    private volatile bool _petImages = true;
-    private readonly KittyImagePoster _images = new();
 
     internal Task Ready => _ready.Task;
     /// <summary>How long the terminal page may take to load once the view is in the window. Verification shortens it.</summary>
@@ -63,8 +58,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal event Action<string>? TitleChanged;
     /// <summary>The program reported its state over OSC 7501 (docs/decisions/program-status.md): the report's body as sent, for <see cref="Sic.Core.Agents.ProgramStatus.Parse"/>.</summary>
     internal event Action<string>? StatusReported;
-    /// <summary>What the terminal sends the process: keystrokes and pastes, xterm's own answers to the process's queries, and the host's answer to an OSC 7501 query.</summary>
-    internal event Action<string>? Input;
+    /// <summary>Terminal input before the write. A completed mouse click reports no additional bytes.</summary>
+    internal event Action<TerminalInput>? Input;
+    internal Func<bool>? ConsumeFocusingClick { get; set; }
+    /// <summary>The user pressed the mouse in the terminal of a running program.</summary>
+    internal event Action? Pressed;
+    private bool _focusOnlyPress;
     internal event Action<TerminalContextMenuRequest>? ContextMenuRequested;
     internal event Action<string, string?>? Shortcut;
     /// <summary>
@@ -93,12 +92,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal string FileDropCaption { get; set; } = "Paste path";
 
     /// <summary>
-    /// Settings → Pet images as the view starts; a change later comes with the appearance (<see cref="ApplyAppearanceAsync"/>).
-    /// Off, the output reaches the page untouched, as before images were drawn, and the page draws none.
-    /// </summary>
-    internal bool PetImages { get => _petImages; init => _petImages = value; }
-
-    /// <summary>
     /// Whether the program in the view opens a link itself when it has the mouse, as Claude Code does in its fullscreen mode:
     /// the page then leaves Ctrl+click on a link to it, which would otherwise open the link a second time (terminal.ts, openLink).
     /// </summary>
@@ -115,7 +108,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     /// <summary>
     /// Settings → Terminal opacity, in percent (<see cref="TerminalOpacity"/>), as the view starts; carried in the page's address
-    /// so the first paint has it. A change later comes with the appearance (<see cref="ApplyAppearanceAsync"/>).
+    /// so the first paint has it. A change later comes with <see cref="ApplyBackgroundOpacityAsync"/> or the
+    /// appearance (<see cref="ApplyAppearanceAsync"/>). Dark and light terminals take it alike.
     /// </summary>
     internal int BackgroundOpacity
     {
@@ -123,10 +117,26 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         init { _backgroundOpacity = TerminalOpacity.Clamp(value); PaintBacking(); }
     }
 
+    /// <summary>
+    /// Whether the terminal is light, from the view's making to its end (<see cref="TerminalBackground"/>): the page, the backing,
+    /// find and, by the request it starts (<see cref="TerminalLaunchRequest.Light"/>), the answers to the program go by the one palette.
+    /// </summary>
+    internal bool Light { get; }
+    private TerminalPalette Palette => Light ? ThemeCatalog.LightTerminal : ThemeCatalog.Terminal;
+    private string Accent => Css(Light ? ThemeCatalog.LightTerminalAccent : ThemeCatalog.TerminalAccent);
+
+    /// <summary>
+    /// The contrast the page brings a program's text to in a light terminal (xterm's minimumContrastRatio), since a program picks
+    /// some of its colors for a dark one whatever it is told: 4.5:1, or a high contrast theme's 7:1. A dark terminal's colors
+    /// are drawn as they come, and nothing of this reaches its page.
+    /// </summary>
+    internal double Contrast { get; set; } = ContrastNeeds.Usual.Text;
+
     /// <summary>The page's address, with the colors, the font, the size and the opacity it opens with; what every navigation and message is checked against.</summary>
     private string Page => _page ??= PageBase + "?bg=" + Palette.Background.ToLowerInvariant() + "&fg=" + Palette.Foreground.ToLowerInvariant()
         + "&font=" + Uri.EscapeDataString(FontFamily) + "&size=" + FontSize.ToString(System.Globalization.CultureInfo.InvariantCulture)
-        + "&opacity=" + TerminalOpacity.Alpha(_backgroundOpacity).ToString(System.Globalization.CultureInfo.InvariantCulture);
+        + "&opacity=" + TerminalOpacity.Alpha(_backgroundOpacity).ToString(System.Globalization.CultureInfo.InvariantCulture)
+        + (Light ? "&contrast=" + Contrast.ToString(System.Globalization.CultureInfo.InvariantCulture) : "");
 
     /// <summary>
     /// The color WinUI's WebView2 fills its browser's backing layer with, where the page has painted nothing yet or paints
@@ -149,7 +159,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// Settings → Terminal opacity changed while the view is open. WinUI reads the backing brush as the browser's visual is
+    /// Settings → Terminal opacity changed while the view is open, dark or light; a card stays solid (<see cref="Card"/>). WinUI reads the backing brush as the browser's visual is
     /// attached, on every Loaded, so a view on screen that crosses between solid and see-through has its browser taken out
     /// and put back to have it read again; a view not on screen reads it as its tab is next shown. Turning the control's
     /// theme over and back, the other time WinUI reads it, was tried first: after the view had been off screen once (a tab
@@ -188,15 +198,16 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         static string Hex(Windows.UI.Color color) => $"#{color.R:x2}{color.G:x2}{color.B:x2}";
         return FindColor is { } color
             ? (Hex(color), Hex(Theme.Over(Theme.WithAlpha(color, 0.4), Theme.Parse(Palette.Background))))
-            : (Css(ThemeCatalog.TerminalAccent), Css(Palette.Selection));
+            : (Accent, Css(Palette.Selection));
     }
 
-    /// <summary>Settings → Highlight color changed, or the theme whose accent it is: find's two colors alone, to a page that is up.</summary>
+    /// <summary>Settings → Highlight color changed, or the theme whose accent it is: find's two colors alone, to a page that is up, and a light one's contrast, which the theme sets too.</summary>
     internal async Task ApplyFindColorAsync()
     {
         if (!Ready.IsCompletedSuccessfully || _webView.CoreWebView2 is null) return;
         var (active, others) = FindColors();
-        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(new { searchMatch = others, searchActive = active }) + ")");
+        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + (Light ? JsonSerializer.Serialize(new { searchMatch = others, searchActive = active, minimumContrast = Contrast })
+            : JsonSerializer.Serialize(new { searchMatch = others, searchActive = active })) + ")");
     }
 
     /// <summary>
@@ -235,9 +246,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         }
     }
 
-    /// <summary>The terminal's colors are <see cref="ThemeCatalog.Terminal"/> whatever the app theme; see that property for why.</summary>
-    internal TerminalView(string browserDirectory)
+    /// <summary>The terminal's colors are <see cref="ThemeCatalog.Terminal"/>, or <see cref="ThemeCatalog.LightTerminal"/>, whatever the app theme; see the first for why.</summary>
+    internal TerminalView(string browserDirectory, bool light = false)
     {
+        Light = light;
         _browserDirectory = browserDirectory;
         // The page paints the terminal's background itself, at Settings → Terminal opacity; the browser's own default is clear
         // so nothing solid lies under a see-through page, and the backing under it is the view's (BackingKeys).
@@ -345,10 +357,31 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     _ready.TrySetException(rendererError);
                     Failed?.Invoke(rendererError);
                     break;
+                case "renderer-warning":
+                    Diagnostics.Log("Terminal renderer: " + message.GetProperty("message").GetString());
+                    break;
+                case "pointer-down" when IsRunning:
+                    // Keep the press and its drag and release together, even if control changes mid-gesture.
+                    _focusOnlyPress = message.GetProperty("focusing").GetBoolean() && ConsumeFocusingClick?.Invoke() == true;
+                    Pressed?.Invoke();
+                    break;
+                case "focus-input" when IsRunning:
+                    await FocusInputAsync();
+                    break;
+                case "program-click" when IsRunning && !_focusOnlyPress:
+                    Input?.Invoke(TerminalInput.ProgramClick);
+                    break;
                 case "input" when IsRunning:
-                    var input = message.GetProperty("data").GetString() ?? "";
+                    var clicked = message.TryGetProperty("button", out var button) && button.ValueKind == JsonValueKind.True;
+                    var input = new TerminalInput(message.GetProperty("data").GetString() ?? "",
+                        !message.TryGetProperty("fromUser", out var user) || user.ValueKind != JsonValueKind.False,
+                        message.TryGetProperty("wheel", out var wheel) && wheel.ValueKind == JsonValueKind.True,
+                        message.TryGetProperty("enter", out var enter) && enter.ValueKind == JsonValueKind.True,
+                        clicked ? InputSource.Click : !message.TryGetProperty("source", out var source) ? InputSource.Typing : source.GetString() == "drop" ? InputSource.Drop : InputSource.Paste)
+                    { FromKey = message.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.True };
+                    if (_focusOnlyPress && input.FromUser && clicked) break;
                     Input?.Invoke(input);
-                    await _session!.WriteInputAsync(input);
+                    await _session!.WriteInputAsync(input.Data);
                     break;
                 case "output-ack":
                     OutputAcknowledged();
@@ -364,7 +397,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     if (IsRunning && _columns > 0 && _rows > 0) ResizePty(_session!, _columns, _rows);
                     _measured?.TrySetResult();
                     break;
-                case "link":
+                case "link" when !_focusOnlyPress:
                     // Web addresses only, and none longer than the page sends (terminal.ts, MAX_LINK).
                     if (message.GetProperty("uri").GetString() is { Length: <= 2048 } address && Uri.TryCreate(address, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
                         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
@@ -400,11 +433,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     AlternateScreen = message.GetProperty("alternate").GetBoolean();
                     ScreenChanged?.Invoke(AlternateScreen);
                     break;
-                case "kitty-miss" when _petImages:
-                    // The page was sent a frame by reference and no longer holds it: the image goes again in full, if still remembered.
-                    if (message.TryGetProperty("key", out var key) && key.TryGetInt64(out var missing) && _images.Resend(missing) is { } resent)
-                        _webView.CoreWebView2.PostWebMessageAsJson(resent);
-                    break;
                 case "drop" when IsRunning:
                     // Files and folders from Explorer arrive as File objects whose full paths only the host can read; text arrives as text.
                     PasteDrop(args.AdditionalObjects is { Count: > 0 } files
@@ -418,8 +446,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// Tells the page a zoom's motion has begun or ended (PaneCanvas): it refits only at the end, so the agent's repaint does
-    /// not land mid-motion. A page not ready yet fits when it is.
+    /// Tells the page a zoom's motion, a pane divider's drag or the window's sizing by an edge has begun or ended (PaneCanvas,
+    /// MainWindow.SizeMove): it refits only at the end, so the agent repaints once and not mid-motion. A page not ready yet fits
+    /// when it is.
     /// </summary>
     internal void HoldFit(bool held)
     {
@@ -445,26 +474,32 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// selected tab's content, so a view made for a pane in another tab is not loaded and its page cannot start; the budget
     /// used to run from the moment the view was made, and a start whose tab was not showing then failed with "The operation
     /// has timed out." unless the tab was shown in time. It now waits for the tab, without a limit. Disposing the view ends
-    /// the wait with a cancellation, whichever part of it is under way.
+    /// the wait with a cancellation, whichever part of it is under way, and so does <paramref name="cancellationToken"/>.
     /// </summary>
-    private async Task WaitForPageAsync()
+    private async Task WaitForPageAsync(CancellationToken cancellationToken = default)
     {
-        await _loaded.Task;
-        try { await Ready.WaitAsync(LoadBudget); }
+        await _loaded.Task.WaitAsync(cancellationToken);
+        try { await Ready.WaitAsync(LoadBudget, cancellationToken); }
         catch (TimeoutException) { throw new TimeoutException("The terminal page did not load within " + StartConflict.Elapsed(LoadBudget) + "."); }
     }
 
     /// <summary>
     /// Starts <paramref name="request"/> once the page is ready. <paramref name="mayStart"/> is asked again at that moment,
     /// since the wait can be long: a close decided meanwhile (a tab, a pane, a Quit) has already asked the running agents to
-    /// exit, and one started after that would be stopped by the teardown without being asked.
+    /// exit, and one started after that would be stopped by the teardown without being asked. <paramref name="cancellationToken"/>
+    /// ends the wait for the page. <paramref name="refusal"/> is asked once, on the worker that makes the process, right before it is made:
+    /// a reason not to start (a resume whose conversation was marked removed in its agent, or deleted from SicTerm, while the start
+    /// waited) ends the start with that reason, and nothing is started. A terminal already running is never asked.
+    /// Started, it takes no keyboard: its pane gives it that (SessionPane.StartAsync).
     /// </summary>
-    internal async Task StartAsync(TerminalLaunchRequest request, Func<bool>? mayStart = null, (int Columns, int Rows)? headless = null)
+    internal async Task StartAsync(TerminalLaunchRequest request, Func<bool>? mayStart = null, (int Columns, int Rows)? headless = null, CancellationToken cancellationToken = default,
+        Func<string?>? refusal = null)
     {
-        if (headless is { } grid && !Ready.IsCompleted) { await StartHeadlessAsync(request, mayStart, grid); return; }
+        if (request.Light != Light) throw new ArgumentException("The program would be told of another background than the terminal's.", nameof(request));
+        if (headless is { } grid && !Ready.IsCompleted) { await StartHeadlessAsync(request, mayStart, grid, refusal); return; }
         // A page ready before its start was asked for was made elsewhere (TerminalViewPool's spare) and measured that place.
         var prewarmed = Ready.IsCompletedSuccessfully;
-        await WaitForPageAsync();
+        await WaitForPageAsync(cancellationToken);
         if (prewarmed) await RemeasureAsync();
         // The page can report ready and the view be closed before this continuation runs; nothing may start in a closed view.
         if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
@@ -475,7 +510,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         _starting = true;
         var (columns, rows) = (_columns, _rows);
         ConPtySession session;
-        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); return ConPtySession.Start(request with { Columns = columns, Rows = rows }); }); }
+        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtySession.Start(request with { Columns = columns, Rows = rows }); }); }
         finally { _starting = false; }
         // A close decided while it started ends it here, as one decided before would have kept it from starting.
         if (_disposal is not null || mayStart?.Invoke() == false || _webView.CoreWebView2 is null)
@@ -490,28 +525,33 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) ResizePty(session, _columns, _rows);
         ProcessStartedAt = DateTimeOffset.UtcNow;
         SendPty(_session.Host);
-        // The settings follow the start (SessionPane); this one must be in place before the first output, or with pet images
-        // off the page would paint over a pet's placeholder cells until they came.
-        _webView.CoreWebView2.PostWebMessageAsJson(_petImages ? """{"type":"pet-images","on":true}""" : """{"type":"pet-images","on":false}""");
         _outputPump = PumpOutputAsync(_session);
-        await FocusInputAsync();
     }
 
     /// <summary>
     /// Starts <paramref name="request"/> now, at <paramref name="grid"/>, without waiting for the page (December 13, 2026): a pane
     /// in a tab that is not showing has no page until the tab is shown (TabView holds the selected tab's content alone), and
-    /// Resume all used to show every tab in turn to start its panes. The output pump runs at once, so the program's questions
-    /// (OSC 7501) are answered and its title, bell and status reach the tab, while its output is kept for the page
+    /// Resume all used to show every tab in turn to start its panes. The session answers the program's questions
+    /// itself (OutputWatch), and the output pump runs at once, so its title, bell and status reach the tab, while its output is kept for the page
     /// (<see cref="HeadlessOutputBuffer"/>). When the page reports ready it is told the console host, given the output, and
     /// the pseudoconsole is resized once to the page's own measure, never to anything older (<see cref="AttachHeadless"/>).
     /// </summary>
-    private async Task StartHeadlessAsync(TerminalLaunchRequest request, Func<bool>? mayStart, (int Columns, int Rows) grid)
+    /// <summary>
+    /// The start's last question (<see cref="StartAsync"/>'s refusal), asked on the worker that makes the process, after the
+    /// variables are brought in line and immediately before the process is made, so nothing on the UI thread waits on it.
+    /// </summary>
+    private static void Authorize(Func<string?>? refusal)
+    {
+        if (refusal?.Invoke() is { } refused) throw new StartRefusedException(refused);
+    }
+
+    private async Task StartHeadlessAsync(TerminalLaunchRequest request, Func<bool>? mayStart, (int Columns, int Rows) grid, Func<string?>? refusal)
     {
         if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
         if (IsRunning || _starting) throw new InvalidOperationException("This pane already owns a running terminal.");
         _starting = true;
         ConPtySession session;
-        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); return ConPtySession.Start(request with { Columns = grid.Columns, Rows = grid.Rows }); }); }
+        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtySession.Start(request with { Columns = grid.Columns, Rows = grid.Rows }); }); }
         finally { _starting = false; }
         if (_disposal is not null || mayStart?.Invoke() == false)
         {
@@ -536,7 +576,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     {
         var core = _webView.CoreWebView2;
         SendPty(session.Host);
-        core.PostWebMessageAsJson(_petImages ? """{"type":"pet-images","on":true}""" : """{"type":"pet-images","on":false}""");
         if (held is not null)
         {
             var (chunks, dropped) = held.Drain();
@@ -576,6 +615,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     // Output kept for a page not loaded yet (StartHeadlessAsync); null once the page has it, and for a terminal started with its page.
     private volatile HeadlessOutputBuffer? _headless;
+    /// <summary>What the program's output says as soon as it is read, before any page is given it; null before it starts.</summary>
+    internal OutputWatch? Watch => _session?.Watch;
     private (int Columns, int Rows) _ptySize;
 
     /// <summary>Whether the terminal runs without its page yet: started headless, its tab not shown since.</summary>
@@ -601,6 +642,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         var build = Environment.OSVersion.Version.Build;
         var buildNumber = host == ConsoleHost.Packaged ? Math.Max(build, 21376) : build;
         _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "pty", buildNumber }));
+        // The address gave the page its background and text alone; the rest of a light palette is there before the first output too,
+        // which may ask for the cursor's color or one of the sixteen, and the page answers those.
+        if (Light) _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "settings", theme = LightPage }));
     }
 
     /// <summary>
@@ -612,19 +656,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     private async Task PumpOutputAsync(ConPtySession session)
     {
-        // Kitty graphics (Hermes's pet) leave the stream here while Settings → Pet images is on, since xterm swallows APC
-        // unread; see docs/decisions/pet-images.md. Off, there is no splitter and the output goes through untouched.
-        KittyGraphicsSplitter? graphics = null;
-        var commands = new List<KittyGraphicsCommand>();
-        // One hand-over's messages: the text in as few output messages as the images in it allow, in the order they came.
-        var messages = new List<string>();
         var text = new ArrayBufferWriter<byte>(16384);
-        void FlushText()
-        {
-            if (text.WrittenCount == 0) return;
-            messages.Add(OutputMessage(text.WrittenMemory));
-            text.ResetWrittenCount();
-        }
         // The bell, titles and OSC 7501 (see Bell above), read without changing the stream; the page no longer reports them.
         var scanner = new TerminalOscScanner();
         var found = new List<TerminalOscEvent>();
@@ -634,64 +666,46 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             var output = session.Output;
             while (await output.WaitToReadAsync().ConfigureAwait(false))
             {
-                var taken = 0;
-                while (taken < OutputBatchLimit && output.TryRead(out var chunk))
+                while (text.WrittenCount < OutputBatchLimit && output.TryRead(out var chunk))
                 {
-                    taken += chunk.Length;
                     scanner.Scan(chunk, found);
-                    var bytes = chunk;
-                    if (_petImages) graphics ??= new KittyGraphicsSplitter();
-                    if (graphics is not null)
-                    {
-                        bytes = graphics.Split(chunk, commands);
-                        foreach (var command in commands)
-                            if (_petImages && _images.ToPageMessage(command) is { } image) { FlushText(); messages.Add(image); }
-                        commands.Clear();
-                        // Turned off: once no command is part-read, the output goes on without the splitter.
-                        if (!_petImages && graphics.Idle) graphics = null;
-                    }
-                    if (bytes.Length > 0) text.Write(bytes);
+                    text.Write(chunk);
                 }
-                FlushText();
-                // A program asking whether the terminal reads OSC 7501 (Claude Code, Antigravity) reports only once answered: the
-                // same body back, written here at once rather than by a page that may be hidden and throttled.
-                var asked = false;
-                foreach (var item in found)
-                    if (item.Kind == TerminalOscEventKind.ProgramStatusQuery)
-                    {
-                        // A program that asked and ended at once has no input left to answer into.
-                        try { await session.WriteInputAsync(TerminalOscScanner.ProgramStatusQueryResponse).ConfigureAwait(false); asked = true; }
-                        catch (Exception exception) when (exception is ObjectDisposedException or IOException) { }
-                    }
-                var events = found.Count == 0 ? Array.Empty<TerminalOscEvent>() : found.Where(item => item.Kind != TerminalOscEventKind.ProgramStatusQuery).ToArray();
+                var message = text.WrittenCount > 0 ? OutputMessage(text.WrittenMemory) : null;
+                text.ResetWrittenCount();
+                // A program asking whether the terminal reads OSC 7501 (Claude Code, Antigravity) reports only once answered, and Codex asks
+                // for the terminal's colors as it starts. The session answered as it read the question (OutputWatch), without waiting for
+                // this thread, the window or a page that may be hidden or not loaded; what it answered is only noted here.
+                var answers = new List<string>();
+                while (session.TryTakeAnswer(out var answer)) answers.Add(answer);
+                var events = found.Count == 0 ? Array.Empty<TerminalOscEvent>()
+                    : found.Where(item => item.Kind is not (TerminalOscEventKind.ProgramStatusQuery or TerminalOscEventKind.Colors)).ToArray();
                 found.Clear();
-                if (messages.Count == 0 && events.Length == 0 && !asked) continue;
-                var batch = messages.ToArray();
-                messages.Clear();
+                if (message is null && events.Length == 0 && answers.Count == 0) continue;
                 // A shown page is kept at most OutputCredits messages ahead of xterm's parsing; a hidden one is never waited for.
-                var outputs = batch.Count(message => message.StartsWith(OutputPrefix, StringComparison.Ordinal));
-                if (outputs > 0) await TakeOutputCreditsAsync(outputs).ConfigureAwait(false);
+                if (message is not null) await TakeOutputCreditsAsync(1).ConfigureAwait(false);
                 // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
                 // October 7, 2026, as a null reference from here); output with nowhere to go is dropped rather than failing the pane,
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
                 await DispatchAsync(() =>
                 {
-                    if (_headless is { } held)
+                    if (message is null) { }
+                    else if (_headless is { } held)
                     {
-                        foreach (var message in batch) held.Add(message);
+                        held.Add(message);
                         // The page reports output as activity once it writes it (terminal.ts, noteActivity); with no page yet the
                         // host does, so a tab not shown still says its agent works.
-                        if (outputs > 0 && !_disposed) Activity?.Invoke(TimeSpan.Zero);
+                        if (!_disposed) Activity?.Invoke(TimeSpan.Zero);
                     }
-                    else if (_webView.CoreWebView2 is { } core) foreach (var message in batch) core.PostWebMessageAsJson(message);
-                    else if (batch.Length > 0 && !droppedLogged && _disposal is null)
+                    else if (_webView.CoreWebView2 is { } core) core.PostWebMessageAsJson(message);
+                    else if (!droppedLogged && _disposal is null)
                     {
                         droppedLogged = true;
                         Diagnostics.Log("terminal: output dropped, the view has no browser (process " + session.ProcessId + ")");
                     }
                     if (_disposed) return;
-                    // The answer is recorded as sent, like xterm's own, so the redraw it brings is not taken for work.
-                    if (asked) Input?.Invoke(TerminalOscScanner.ProgramStatusQueryResponse);
+                    // An answer is recorded as sent, like xterm's own, so the redraw it brings is not taken for work.
+                    foreach (var answer in answers) Input?.Invoke(new(answer, FromUser: false));
                     foreach (var item in events)
                         switch (item.Kind)
                         {
@@ -787,6 +801,14 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     private static string Css(string hex) => "#" + hex.ToLowerInvariant();
 
+    /// <summary>The light palette's, and the letter under a block cursor in its background: xterm's black does not read on the cursor's color.</summary>
+    private static System.Text.Json.Nodes.JsonObject LightRendererTheme()
+    {
+        var theme = JsonSerializer.SerializeToNode(RendererTheme(ThemeCatalog.LightTerminal))!.AsObject();
+        theme["cursorAccent"] = Css(ThemeCatalog.LightTerminal.Background);
+        return theme;
+    }
+
     private static object RendererTheme(TerminalPalette palette) => new
     {
         background = Css(palette.Background), foreground = Css(palette.Foreground), cursor = Css(palette.Cursor), selectionBackground = Css(palette.Selection),
@@ -797,30 +819,23 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     };
 
     /// <summary>
-    /// The font and the terminal options from Settings, with the fixed palette. The app theme plays no part. Pet images turned
-    /// off stop the pump posting images before the page drops its own; turned on, the pump posts again only once the page takes them.
+    /// The font and the terminal options from Settings, with the view's own palette. The app theme plays no part.
     /// </summary>
     internal async Task ApplyAppearanceAsync(AppPreferences preferences)
     {
         await WaitForPageAsync();
-        var accent = Css(ThemeCatalog.TerminalAccent);
         var (searchActive, searchMatch) = FindColors();
         SetBackgroundOpacity(TerminalOpacity.Effective(preferences.Chrome, preferences.TerminalOpacity));
         var settings = new
         {
-            theme = PageTheme, preferences.FontFamily, preferences.FontSize, searchMatch, searchActive, accent,
+            theme = Light ? LightPage : DarkPage, preferences.FontFamily, preferences.FontSize, searchMatch, searchActive, accent = Accent,
             cursorStyle = TerminalOptions.NormalizeCursorStyle(preferences.CursorStyle), preferences.CursorBlink,
-            scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect, preferences.PetImages,
+            scrollback = TerminalOptions.ClampScrollback(preferences.Scrollback), preferences.CopyOnSelect,
             programOpensLinks = ProgramOpensLinks,
             backgroundOpacity = TerminalOpacity.Alpha(_backgroundOpacity)
         };
-        if (!preferences.PetImages && _petImages)
-        {
-            _petImages = false;
-            _images.Clear();
-        }
-        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(settings, CamelCase) + ")");
-        if (preferences.PetImages) _petImages = true;
+        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(settings, CamelCase) + ")"
+            + (Light ? ";window.sic.setAppearance({ minimumContrast: " + Contrast.ToString(System.Globalization.CultureInfo.InvariantCulture) + " })" : ""));
     }
 
     private async Task<string> ScriptAsync(string expression)
@@ -887,6 +902,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task<bool> ProgramCopiedAsync() => JsonSerializer.Deserialize<bool>(await ScriptAsync("window.sic.programCopied()"));
     /// <summary>Verification: a press of the left button sent to the page's window, where its own listeners hear it and xterm's do not.</summary>
     internal async Task PressLeftAsync() => await ScriptAsync("window.dispatchEvent(new MouseEvent('mousedown', { button: 0 }))");
+    internal async Task PointerAsync(string action) => await ScriptAsync("window.sic.pointer(" + JsonSerializer.Serialize(action) + ")");
     /// <summary>Verification: a wheel notch over the terminal with Ctrl held, and Shift if asked; true when the page took it (Ctrl+wheel, Ctrl+Shift+wheel).</summary>
     internal async Task<bool> WheelAsync(int deltaY, bool shift) => JsonSerializer.Deserialize<bool>(await ScriptAsync($"!(document.querySelector('.xterm-screen') ?? document.body).dispatchEvent(new WheelEvent('wheel', {{ deltaY: {deltaY}, ctrlKey: true, shiftKey: {(shift ? "true" : "false")}, bubbles: true, cancelable: true }}))"));
     /// <summary>Verification: the page forgets the user's last key or click, so a program's copy that follows is one nobody asked for.</summary>
@@ -917,6 +933,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
     /// <summary>Whether the window's keyboard focus is on this terminal, for verification.</summary>
     internal bool HasFocus => _webView.FocusState != FocusState.Unfocused;
+    /// <summary>What has the window's focus while the terminal has the keyboard.</summary>
+    internal WebView2 FocusTarget => _webView;
     private static bool Droppable(DataPackageView data) => data.Contains(StandardDataFormats.StorageItems) || data.Contains(StandardDataFormats.Text);
 
     private void OnDragOver(object sender, DragEventArgs args)
@@ -932,14 +950,17 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         OutlineDrop(false);
         if (!IsRunning || !Droppable(args.DataView)) return;
         var deferral = args.GetDeferral();
-        try
-        {
-            PasteDrop(args.DataView.Contains(StandardDataFormats.StorageItems)
-                ? PathPaste.Join((await args.DataView.GetStorageItemsAsync()).Select(item => item.Path))
-                : PathPaste.FromText(await args.DataView.GetTextAsync()));
-        }
+        try { await OnDropAsync(args.DataView); }
         catch (Exception exception) { Failed?.Invoke(exception); }
         finally { deferral.Complete(); }
+    }
+
+    /// <summary>The Windows drop handler, also exercised with a storage item in verification.</summary>
+    internal async Task OnDropAsync(DataPackageView data)
+    {
+        PasteDrop(data.Contains(StandardDataFormats.StorageItems)
+            ? PathPaste.Join((await data.GetStorageItemsAsync()).Select(item => item.Path))
+            : PathPaste.FromText(await data.GetTextAsync()));
     }
 
     /// <summary>Lights or clears the page's accent outline, once per change, for a drag the page itself never sees.</summary>
@@ -962,7 +983,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// Types text as a paste. Every paste reaches the page through here, so the filter is applied here whoever calls: control
     /// characters out but the tab, each line break one Enter (<see cref="ClipboardText.ForPaste"/>), as Windows Terminal pastes.
     /// </summary>
-    internal async Task PasteAsync(string text) => await ScriptAsync("window.sic.paste(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + ")");
+    internal async Task PasteAsync(string text, bool dropped = false) =>
+        await ScriptAsync("window.sic.paste(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (dropped ? ", true)" : ")"));
     /// <summary>
     /// Verification: drops text through the page's own drag listeners, the way a drop from another app arrives. Reports whether
     /// the page took it, whether the outline showed while the drag was over the terminal and in which color, and whether it cleared.
@@ -984,12 +1006,6 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task<int> ColumnOfAsync(string text) => JsonSerializer.Deserialize<int>(await ScriptAsync("window.sic.columnOf(" + JsonSerializer.Serialize(text) + ")"));
     /// <summary>The screen row of the last line that holds <paramref name="text"/> (negative in the scrollback, -1000 when none does), for verification.</summary>
     internal async Task<int> RowOfAsync(string text) => JsonSerializer.Deserialize<int>(await ScriptAsync("window.sic.rowOf(" + JsonSerializer.Serialize(text) + ")"));
-    /// <summary>What the page's image overlay holds and last drew (window.sic.petImages(), kittyImages.ts), for verification.</summary>
-    internal async Task<JsonElement> ReadPetImagesAsync()
-    {
-        using var json = JsonDocument.Parse(await ScriptAsync("window.sic.petImages()"));
-        return json.RootElement.Clone();
-    }
     /// <summary>The renderer's windowsPty option as set, for verification.</summary>
     internal async Task<(string? Backend, int? BuildNumber)> ReadWindowsPtyAsync()
     {
@@ -1023,10 +1039,26 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         using var randomAccess = stream.AsRandomAccessStream();
         await _webView.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, randomAccess);
     }
-    /// <summary>Writes straight to the pseudoconsole, for exit commands that must reach the agent even when the renderer has no focus.</summary>
-    internal async Task WriteAsync(string text)
+    /// <summary>
+    /// Writes straight to the pseudoconsole, for exit commands that must reach the agent even when the renderer has no focus. False
+    /// when nothing was written, the session having stopped or never started.
+    /// </summary>
+    internal async Task<bool> WriteAsync(string text)
     {
-        if (_session is not null && IsRunning) await _session.WriteInputAsync(text);
+        if (_session is null || !IsRunning) return false;
+        await _session.WriteInputAsync(text);
+        return true;
+    }
+
+    /// <summary>
+    /// Writes straight to the pseudoconsole only if <paramref name="guard"/> still holds once the write owns the session's input
+    /// gate (<see cref="Sic.Core.Terminals.ConPtySession.WriteInputGuardedAsync"/>): checked against the user's keys and every other
+    /// write at the moment the bytes are committed. Refused before a byte when the session has stopped or never started.
+    /// </summary>
+    internal async Task<Sic.Core.Terminals.GuardedWrite> WriteGuardedAsync(string text, Func<bool> guard)
+    {
+        if (_session is not { } session || !IsRunning) return Sic.Core.Terminals.GuardedWrite.RejectedBeforeWrite;
+        return await session.WriteInputGuardedAsync(text, guard);
     }
 
     /// <summary>True when the process ended within the budget.</summary>

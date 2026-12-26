@@ -22,7 +22,7 @@ public sealed class JsonStateStoreTests : IDisposable
         {
             SelectedTabId = "tab-1",
             Tabs = [new("tab-1", "Workspace", [
-                new("pane-1", "hermes", "First", _root, _root, "20260926_140330_dbff4d"),
+                new("pane-1", "claude", "First", _root, _root, "01234567-89ab-4def-8123-456789abcdef"),
                 new("pane-2", "codex", "Unlinked new Codex", _root, _root)])]
         };
         store.Save(layout);
@@ -31,6 +31,21 @@ public sealed class JsonStateStoreTests : IDisposable
         Assert.Equal(layout.Tabs[0].Panes, Assert.Single(restored.Tabs).Panes);
         Assert.DoesNotContain("ProcessId", File.ReadAllText(path));
         Assert.Empty(Directory.GetFiles(_root, "*.tmp"));
+    }
+
+    [Theory]
+    [InlineData("true")]
+    [InlineData("false")]
+    public void Load_ReadsSettingsThatStillHoldShowReadyIndicators_AndASaveDropsIt(string saved)
+    {
+        var path = Path.Combine(_root, "settings.json");
+        File.WriteAllText(path, $$"""{ "ShowSubfolderNames": false, "ShowReadyIndicators": {{saved}}, "SteadyDots": true }""");
+        var store = new JsonStateStore<AppPreferences>(path);
+        var preferences = store.Load(() => throw new InvalidOperationException("The file was not read."));
+        Assert.False(preferences.ShowSubfolderNames);
+        Assert.True(preferences.SteadyDots);
+        store.Save(preferences);
+        Assert.DoesNotContain("ShowReadyIndicators", File.ReadAllText(path));
     }
 
     [Fact]
@@ -150,7 +165,7 @@ public sealed class JsonStateStoreTests : IDisposable
         Assert.Equal(new bool?[] { false, null }, restored.Agents.Select(agent => agent.Enabled));
         Assert.DoesNotContain("IsOn", File.ReadAllText(path));
 
-        File.WriteAllText(path, """{"Version":1,"Agents":[{"Id":"hermes","Name":"Hermes","Executable":"hermes","Arguments":[],"HistoryDirectory":"C:\\h\\hermes"}]}""");
+        File.WriteAllText(path, """{"Version":1,"Agents":[{"Id":"codex","Name":"Codex","Executable":"codex","Arguments":[],"HistoryDirectory":"C:\\h\\codex"}]}""");
         var older = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
         Assert.True(Assert.Single(older.Agents).IsOn);
     }
@@ -168,6 +183,46 @@ public sealed class JsonStateStoreTests : IDisposable
         var older = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
         Assert.Equal("left", older.Sidebar);
         Assert.False(older.ReadyChime);
+    }
+
+    [Theory]
+    [InlineData("off", false)]
+    [InlineData("rail", true)]
+    [InlineData("all", true)]
+    public void Save_KeepsTheAutohideModeAndWritesTheSwitchAnEarlierVersionReads(string mode, bool on)
+    {
+        var path = Path.Combine(_root, "settings.json");
+        new JsonStateStore<AppPreferences>(path).Save(new AppPreferences { SidebarAutoHideMode = mode });
+        var text = File.ReadAllText(path);
+        Assert.Contains($"\"SidebarAutoHideMode\": \"{mode}\"", text);
+        Assert.Contains($"\"SidebarAutoHide\": {(on ? "true" : "false")}", text);
+        var restored = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
+        Assert.Equal(mode, restored.SidebarAutoHideMode);
+        Assert.Equal(on, restored.SidebarAutoHide);
+    }
+
+    [Theory]
+    [InlineData("{\"Version\":1,\"SidebarAutoHide\":true}", "rail")]
+    [InlineData("{\"Version\":1,\"sidebarAutoHide\":true}", "rail")]
+    [InlineData("{\"Version\":1,\"SidebarAutoHide\":false}", "off")]
+    [InlineData("{\"Version\":1,\"Theme\":\"sic-dark\"}", "off")]
+    // A mode saved beside the switch wins, whichever comes first.
+    [InlineData("{\"SidebarAutoHideMode\":\"all\",\"SidebarAutoHide\":true}", "all")]
+    [InlineData("{\"SidebarAutoHide\":true,\"SidebarAutoHideMode\":\"off\"}", "off")]
+    // Read by the store itself, without the window's own pass over the settings.
+    [InlineData("{\"SidebarAutoHideMode\":\" ALL \"}", "all")]
+    [InlineData("{\"SidebarAutoHideMode\":\"sideways\",\"SidebarAutoHide\":true}", "off")]
+    [InlineData("{\"SidebarAutoHideMode\":null,\"SidebarAutoHide\":true}", "off")]
+    public void Load_ReadsTheAutohideSwitchOfAnEarlierFileAsItsMode(string text, string expected)
+    {
+        var path = Path.Combine(_root, "settings.json");
+        File.WriteAllText(path, text);
+        var store = new JsonStateStore<AppPreferences>(path);
+        var loaded = store.Load(() => throw new Exception("Missing preferences"));
+        Assert.Equal(expected, loaded.SidebarAutoHideMode);
+        // Saved once more, it reads the same.
+        store.Save(loaded);
+        Assert.Equal(expected, store.Load(() => throw new Exception("Missing preferences")).SidebarAutoHideMode);
     }
 
     [Fact]
@@ -192,21 +247,6 @@ public sealed class JsonStateStoreTests : IDisposable
         Assert.Equal(PaneBorder.Default, older.PaneBorderWidth);
         Assert.Equal(3, PaneBorder.FromWord(older.PaneBorder));
         Assert.Equal(CloseAndMinimize.Tray, older.CloseAndMinimize);
-    }
-
-    [Fact]
-    public void Save_KeepsPetImagesOffAndReadsAnOlderFileWithThemOn()
-    {
-        var path = Path.Combine(_root, "settings.json");
-        Assert.True(new AppPreferences().PetImages);
-        new JsonStateStore<AppPreferences>(path).Save(new AppPreferences { PetImages = false });
-        Assert.Contains("\"PetImages\": false", File.ReadAllText(path));
-        Assert.False(new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences")).PetImages);
-
-        File.WriteAllText(path, "{\"Version\":1,\"Theme\":\"sic-dark\",\"CopyOnSelect\":true}");
-        var older = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
-        Assert.True(older.PetImages);
-        Assert.True(older.CopyOnSelect);
     }
 
     [Fact]
@@ -242,7 +282,7 @@ public sealed class JsonStateStoreTests : IDisposable
     [Fact]
     public void Save_RetainsTheFolderSicKeptForAConversationAndOlderSettingsHaveNone()
     {
-        var key = "hermes:20261006_134457_62b6bf";
+        var key = "claude:01234567-89ab-4def-8123-456789abcdef";
         var settings = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
         settings.Save(new AppPreferences { ConversationFolders = new Dictionary<string, string> { [key] = _root } });
         Assert.Equal(_root, new JsonStateStore<AppPreferences>(settings.FilePath).Load(() => throw new Exception("Missing preferences")).ConversationFolders[key]);
@@ -302,6 +342,43 @@ public sealed class JsonStateStoreTests : IDisposable
         settings.Save(new AppPreferences { PanelWidth = 412 });
         var loaded = new JsonStateStore<AppPreferences>(settings.FilePath).Load(() => throw new Exception("Missing preferences"));
         Assert.Equal(412, loaded.PanelWidth);
+    }
+
+    [Theory]
+    // The default, saved along with everything else, and a file from before the drawer: nobody dragged it.
+    [InlineData("\"SettingsHeight\": 420,", null)]
+    [InlineData("", null)]
+    // Any other height was set on its edge.
+    [InlineData("\"SettingsHeight\": 612,", 612)]
+    [InlineData("\"SettingsHeight\": 260,", 260)]
+    // Since a drag is recorded, one that ends at the default is told from it.
+    [InlineData("\"SettingsHeight\": 420, \"SettingsHeightDragged\": true,", 420)]
+    public void Load_TellsADraggedSettingsHeightFromTheDefaultSavedAlong(string saved, int? expected)
+    {
+        var path = Path.Combine(_root, "settings.json");
+        File.WriteAllText(path, "{ " + saved + " \"Version\": 1, \"Theme\": \"sic-dark\" }");
+        var loaded = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
+        loaded.AdoptSettingsHeight();
+        Assert.Equal(expected, loaded.DraggedSettingsHeight);
+        // Saved and read again, it is told the same way.
+        var settings = new JsonStateStore<AppPreferences>(path);
+        settings.Save(loaded);
+        var again = settings.Load(() => throw new Exception("Missing preferences"));
+        again.AdoptSettingsHeight();
+        Assert.Equal(expected, again.DraggedSettingsHeight);
+    }
+
+    [Fact]
+    public void Save_KeepsTheSicTeamsNoticeWhileDueAndLeavesItOutOtherwise()
+    {
+        var settings = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
+        settings.Save(new AppPreferences { SicTeamsNoticeDue = true });
+        var loaded = new JsonStateStore<AppPreferences>(settings.FilePath).Load(() => throw new Exception("Missing preferences"));
+        Assert.True(loaded.SicTeamsNoticeDue);
+        loaded.SicTeamsNoticeDue = false;
+        settings.Save(loaded);
+        Assert.DoesNotContain("SicTeamsNoticeDue", File.ReadAllText(settings.FilePath));
+        Assert.False(new JsonStateStore<AppPreferences>(settings.FilePath).Load(() => throw new Exception("Missing preferences")).SicTeamsNoticeDue);
     }
 
     [Fact]

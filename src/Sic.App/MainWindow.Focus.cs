@@ -4,6 +4,7 @@ using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -30,10 +31,15 @@ internal sealed partial class MainWindow
         _paintedSelected = host;
         if (previous is not null && previous != host && _open.ContainsKey(previous.Item)) PaintTab(previous);
         if (host is not null) PaintTab(host);
-        // With the zoom on, the tab shown zooms its focused pane (MainWindow.Zoom.cs).
-        if (host is not null) ShowZoom(host);
-        var pane = host is { Panes.Count: > 0 } ? FocusedPane(host) : null;
-        SetActivePane(pane);
+        // With Expand selected tab on, the tab chosen widens and every other goes back to the usual width (MainWindow.AutoTitles.cs):
+        // all the strip's tabs, so none keeps a width from an earlier selection, a workspace switch or a change of the setting.
+        foreach (var shown in StripHosts.ToList()) RefreshTabLabel(shown);
+        FitTabs();
+        var pane = host is { Panes.Count: > 0 } ? KeyboardPaneOf(host) : null;
+        // With the zoom on, the tab shown zooms that pane (MainWindow.Zoom.cs).
+        if (host is not null) ShowZoom(host, pane);
+        SetActivePane(pane, focusZoomed: host is not null && !HasSubAgent(host));
+        QueueCommsRefresh();
         // A tab chosen on the tab strip from the keyboard (Space on a tab the arrow keys reached) keeps the keyboard there, as a
         // list does; Enter, Down and any Alt+Arrow there go into the tab (EnterTab, the strip's KeyDown handler, MoveFocus). A click,
         // a shortcut or a new tab gives it to the pane, running or not (a placeholder's first control, so Enter starts it). The
@@ -42,15 +48,18 @@ internal sealed partial class MainWindow
         // not the strip chosen from the keyboard; only moves that began on the strip are (_focusMovesBeganOnStrip).
         var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item)
             && _focusMovesBeganOnStrip;
-        if (pane is not null && host?.Editor is null && !onStrip) pane.FocusInput();
+        if (pane is not null && host?.Editor is null && !onStrip && !(_tabClosedByLead && KeyboardHeldOutsidePanes())) pane.FocusInput();
         if (_started && !_closing) SaveLayout();
     }
 
     // Counts activations, so each pane's LastActive says which of two panes was focused later.
     private long _activations;
 
-    private void SetActivePane(SessionPane? pane)
+    /// <param name="focusZoomed">False when the zoom follows without giving the pane the keyboard: the caller does, or it stays where it is.</param>
+    private void SetActivePane(SessionPane? pane, bool focusZoomed = true)
     {
+        // The user's choice of a sub-agent stands until another pane of its tab is the active one.
+        if (pane is not null && HostOf(pane) is { } home) foreach (var other in home.Panes) if (other != pane) other.Chosen = false;
         if (_activePane == pane) return;
         _activePane?.SetActive(false);
         _activePane?.CancelFocus();
@@ -58,9 +67,125 @@ internal sealed partial class MainWindow
         if (pane is not null) pane.LastActive = ++_activations;
         RefreshActiveRing();
         // With the zoom on, it goes where the keyboard does (MainWindow.Zoom.cs).
-        if (pane is not null) FollowZoom(pane);
+        if (pane is not null) FollowZoom(pane, focusZoomed);
         // The Workspaces panel lights the row of the pane with the keyboard.
         if (!_restoring) RefreshWorkspaceStates();
+        // Team Comms shows the focused pane's team.
+        QueueCommsRefresh();
+    }
+
+    // ---- the keyboard's gate ----
+    //
+    // A key typed in a sub-agent takes it over from its lead, so only the user gives one the keyboard. Whoever asks, it is asked as the
+    // keyboard is given, of the pane's team as it is then (KeyboardFor, KeyboardGate): by SessionPane.FocusInput, which every giver of
+    // the keyboard calls, and by KeepFromSubAgents for each move of the focus that WinUI makes by itself. What the user does in or with
+    // one pane marks it as their choice (ChoosePane, SessionPane.Chosen). A tab without a sub-agent never meets any of this.
+
+    /// <summary>Makes <paramref name="pane"/> the active one because the user chose it: a click in it, a key or a command that names it. A sub-agent may have the keyboard then.</summary>
+    private void ChoosePane(SessionPane pane)
+    {
+        pane.Chosen = true;
+        SetActivePane(pane);
+    }
+
+    /// <summary>The pane that has the keyboard when it is meant for <paramref name="pane"/>, and whether that pane only holds it (<see cref="KeyboardGate.For"/>).</summary>
+    private (SessionPane Pane, bool Hold) KeyboardFor(SessionPane pane)
+    {
+        if (LeadIdOf(pane) is null || pane.Chosen || HostOf(pane) is not { } host) return (pane, false);
+        var (id, hold) = KeyboardGate.For(KeyboardPanes(host, pane), pane.Descriptor.Id);
+        return (host.Panes.First(other => other.Descriptor.Id == id), hold);
+    }
+
+    /// <summary>The tab's panes for the gate: <paramref name="asked"/>, and the others that are not on their way out.</summary>
+    private List<KeyboardPane> KeyboardPanes(TabHost host, SessionPane asked) =>
+        [.. host.Panes.Where(pane => pane == asked || !pane.Closing && !_closingPanes.Contains(pane)).Select(pane => new KeyboardPane(pane.Descriptor.Id, LeadIdOf(pane), pane.LastActive, pane.Chosen))];
+
+    /// <summary>The pane of the tab that SicTerm gives the keyboard: its focused pane, or the one in place of a sub-agent the user did not choose.</summary>
+    private SessionPane KeyboardPaneOf(TabHost host) => KeyboardFor(FocusedPane(host)).Pane;
+
+    /// <summary>The pane id of the lead whose sub-agent <paramref name="pane"/> is, wherever that lead is; null for any other pane.</summary>
+    private string? LeadIdOf(SessionPane pane) => _paneTeams.TryGetValue(pane.Descriptor.Id, out var team) ? team.LeadId : pane.Descriptor.Team?.LeadPaneId;
+
+    private bool HasSubAgent(TabHost host) => host.Panes.Any(pane => LeadIdOf(pane) is not null);
+
+    /// <summary>
+    /// A move of the focus into a sub-agent the user did not choose, before it is made: WinUI makes one by itself when what had the focus is
+    /// disabled or taken away, to the next control. It goes to the pane the gate names instead. A press in the pane and the Tab key are the
+    /// user's, told by the button or the key being down: WinUI calls its own move from a control that was clicked a pointer's too.
+    /// </summary>
+    private void KeepFromSubAgents(GettingFocusEventArgs args)
+    {
+        if (args.NewFocusedElement is not { } next || PaneHolding(next) is not { } pane || pane.Chosen || LeadIdOf(pane) is null || !pane.SendsKeysFrom(next)) return;
+        if (args.FocusState == FocusState.Pointer && PressedOn(pane) || args.Direction != FocusNavigationDirection.None && KeyHeld(Windows.System.VirtualKey.Tab)) { pane.Chosen = true; return; }
+        var (to, hold) = KeyboardFor(pane);
+        if (to.KeyboardStop(hold) is { } stop && args.TrySetNewFocusedElement(stop)) return;
+        // That pane has not loaded: the focus stays, or falls nowhere, until it has.
+        args.TryCancel();
+        DispatcherQueue.TryEnqueue(() => { if (!_closing && HostOf(to) == SelectedHost && !KeyboardHeldOutsidePanes()) to.FocusInput(); });
+    }
+
+    /// <summary>Whether a mouse button is down with the cursor on <paramref name="pane"/>. A touch is not told so: the pane takes the keyboard as its press arrives (SessionPane).</summary>
+    private static bool PressedOn(SessionPane pane)
+    {
+        if (!KeyHeld(Windows.System.VirtualKey.LeftButton) && !KeyHeld(Windows.System.VirtualKey.RightButton) && !KeyHeld(Windows.System.VirtualKey.MiddleButton)) return false;
+        if (pane.XamlRoot is not { } root || !GetCursorPos(out var screen)) return false;
+        try
+        {
+            var at = root.CoordinateConverter.ConvertScreenToLocal(new Windows.Graphics.PointInt32(screen.X, screen.Y));
+            return pane.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, pane.ActualWidth, pane.ActualHeight)).Contains(at);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("keyboard: the cursor's place could not be read: " + exception.Message); return false; }
+    }
+
+    private static SessionPane? PaneHolding(DependencyObject element)
+    {
+        for (var at = element; at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at)) if (at is SessionPane pane) return pane;
+        return null;
+    }
+
+    /// <summary>A pane has just become a sub-agent: keys that would have gone to the program of an ordinary pane go where the gate says, unless the user chose the pane.</summary>
+    private void PassFromNewSubAgent(SessionPane pane)
+    {
+        if ((pane.HoldsKeys() || pane.FocusWanted) && KeyboardFor(pane) != (pane, false)) pane.FocusInput();
+    }
+
+    /// <summary>
+    /// Runs starts of several panes at once (<see cref="StartRequest.Together"/>). In a tab with a sub-agent they leave the keyboard where it
+    /// is; the rail's Resume all, greyed for the run, gives it to the tab first, and it is given to it afterwards when nothing has it. A
+    /// sub-agent the user chose stays chosen unless it is itself started (SessionPane.StartAsync).
+    /// </summary>
+    private async Task<T> StartTogetherAsync<T>(Func<Task<T>> starts)
+    {
+        void Give(TabHost host)
+        {
+            var pane = KeyboardPaneOf(host);
+            SetActivePane(pane, focusZoomed: false);
+            pane.FocusInput();
+        }
+        if (SelectedHost is { Editor: null } host && HasSubAgent(host) && _root.XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), _railItems["resume"].Button))
+            Give(host);
+        try { return await starts(); }
+        finally
+        {
+            if (!_closing && SelectedHost is { Editor: null } shown && HasSubAgent(shown) && !KeyboardHeldOutsidePanes() && !KeyboardOnStrip() && !shown.Panes.Any(pane => pane.HoldsFocus() || pane.FocusWanted)) Give(shown);
+        }
+    }
+
+    /// <summary>Whether a start asked for so gives the pane the keyboard: always when the user asked for that pane alone, and never one of several beside a sub-agent.</summary>
+    private bool StartTakesKeyboard(SessionPane pane, StartRequest request) => !request.Together || HostOf(pane) is { } host && !HasSubAgent(host);
+
+    // Set while a tab goes that its lead closed: the tab shown next leaves the keyboard to a setting, a search box or a dialog that has it (OnTabSelected).
+    private bool _tabClosedByLead;
+
+    /// <summary>Before a pane of a team's tab goes, so that nothing typed meanwhile is lost or lands in the next sub-agent: the keyboard goes on by <see cref="KeyboardGate.After"/>.</summary>
+    /// <param name="decided">Its lead closed it: the keyboard moves only when the pane had it.</param>
+    private void PassKeyboardOn(TabHost host, SessionPane pane, bool decided)
+    {
+        if (!HasSubAgent(host) || FocusedPane(host) != pane || KeyboardGate.After(KeyboardPanes(host, pane), pane.Descriptor.Id) is not { } to) return;
+        var next = host.Panes.First(other => other.Descriptor.Id == to.Pane);
+        var had = !decided || pane.HoldsFocus() || pane.FocusWanted;
+        if (_activePane == pane) SetActivePane(next, focusZoomed: false); else next.LastActive = ++_activations;
+        if (had && SelectedHost == host) next.FocusInput();
     }
 
     // Set while Settings → Session Indicator Width's slider has the keyboard.
@@ -96,6 +221,7 @@ internal sealed partial class MainWindow
 
     private void FocusMoving(GettingFocusEventArgs args)
     {
+        KeepFromSubAgents(args);
         if (_focusMovesOpen) return;
         _focusMovesOpen = true;
         _focusMovesBeganOnStrip = OnStrip(args.OldFocusedElement);
@@ -151,7 +277,7 @@ internal sealed partial class MainWindow
         var panes = host.Panes.ToDictionary(pane => pane.Descriptor.Id, StringComparer.Ordinal);
         var next = PaneLayout.Neighbor(host.Content.Tree, FocusedPane(host).Descriptor.Id, direction, id => panes.TryGetValue(id, out var pane) ? pane.LastActive : 0);
         if (next is null || !panes.TryGetValue(next, out var target)) return false;
-        SetActivePane(target);
+        ChoosePane(target);
         target.FocusInput();
         return true;
     }
@@ -173,7 +299,7 @@ internal sealed partial class MainWindow
     {
         if (!_open.TryGetValue(tab, out var host)) return false;
         _tabs.SelectedItem = tab;
-        var pane = FocusedPane(host);
+        var pane = KeyboardPaneOf(host);
         SetActivePane(pane);
         pane.FocusInput();
         return true;
@@ -217,5 +343,7 @@ internal sealed partial class MainWindow
         });
     }
 
-    private static bool AltHeld => (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(Windows.System.VirtualKey.Menu) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+    private static bool AltHeld => KeyHeld(Windows.System.VirtualKey.Menu);
+
+    private static bool KeyHeld(Windows.System.VirtualKey key) => (Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(key) & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
 }

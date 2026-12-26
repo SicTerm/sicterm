@@ -1,4 +1,6 @@
 using Sic.Core.State;
+using Sic.Core.Hosts;
+using Sic.Core.Teams;
 
 namespace Sic.Core.Sessions;
 
@@ -50,7 +52,8 @@ public static class ConversationListing
 /// are calendar days in the given time zone, not 24-hour windows, so a conversation from 23:50 is "Yesterday" ten minutes
 /// after midnight, the way a person reads it, and a time later than now (a clock that ran ahead on another machine) counts as
 /// today rather than falling off the list. By folder each section is a folder: a conversation's own, rolled up to the nearest
-/// pinned folder or workspace that holds it (<see cref="RootOf"/>), so a chat in docs\welcome sits under its repo; the
+/// pinned folder or workspace that holds it (<see cref="RootOf"/>), so a chat in docs\welcome sits under its repo, as does a
+/// sub-agent's in a separate copy of the repo (<see cref="SeparateCopies.ShownFolder"/>); the
 /// conversations whose folder nothing knows come last under "Folder unknown". By agent each section is an agent. Sections of
 /// folders and agents are ordered newest first, or by name with the name sort, which also orders the conversations within
 /// every section; otherwise those are newest first.
@@ -73,15 +76,15 @@ public static class ConversationGroups
         var today = TimeZoneInfo.ConvertTime(now, zone).Date;
         folderOf ??= conversation => conversation.WorkingDirectory;
         agentName ??= id => id;
-        var listed = (roots ?? []).Select(PinnedFolders.Normalize).Where(root => root.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        int Listed(string? folder) => folder is { Length: > 0 } ? listed.FindIndex(root => string.Equals(root, folder, StringComparison.OrdinalIgnoreCase)) : -1;
+        var listed = (roots ?? []).Select(PinnedFolders.Normalize).Where(root => root.Length > 0).Distinct(FolderKeyComparer.Instance).ToList();
+        int Listed(string? folder) => folder is { Length: > 0 } ? listed.FindIndex(root => FolderKeyComparer.Instance.Equals(root, folder)) : -1;
         (ConversationGroup Group, string Key, string Label, string? Folder) SectionOf(Conversation conversation)
         {
             if (pinned.Contains(conversation.Key)) return (ConversationGroup.Pinned, "pinned", "Pinned", null);
             switch (grouping)
             {
                 case ConversationListing.ByFolder:
-                    var root = RootOf(folderOf(conversation), listed);
+                    var root = RootOf(SeparateCopies.ShownFolder(folderOf(conversation), listed), listed);
                     // With folders listed the sections are the workspaces: a conversation outside every listed folder is in Scratch.
                     if (listed.Count > 0 && Listed(root) < 0) return (ConversationGroup.Folder, "folder:", Workspaces.ScratchName, "");
                     return (ConversationGroup.Folder, "folder:" + root, root.Length == 0 ? UnknownFolderLabel : Leaf(root), root);
@@ -110,7 +113,7 @@ public static class ConversationGroups
             .ThenBy(section => Math.Max(0, Listed(section.Folder)))
             .ThenBy(section => byName ? section.Label : "", StringComparer.OrdinalIgnoreCase)
             .ThenByDescending(section => byName ? DateTimeOffset.MinValue : section.Newest)
-            .ThenBy(section => section.Key, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(section => section.Key, FolderKeyComparer.Instance)
             .ToList();
     }
 
@@ -137,13 +140,19 @@ public static class ConversationGroups
     public static string Under(string? folder, string root)
     {
         var own = PinnedFolders.Normalize(folder);
+        if (HostPath.TryParseHostKey(own, out var inner)) return HostPath.TryParseHostKey(root, out var outer) ? outer.Under(inner) : "";
         if (root.Length == 0 || own.Length <= root.Length || !FolderMarks.IsUnder(root, own)) return "";
         return own[(root.Length + 1)..];
     }
 
+    /// <summary>A row's folder line in the section of <paramref name="root"/>: "Separate copy of sicterm" for a folder in a sub-agent's copy, unless the section is itself in one, and otherwise the part under the root (<see cref="Under"/>).</summary>
+    public static string FolderLine(string? folder, string root) =>
+        SeparateCopies.CopyRoot(root) is null && SeparateCopies.Label(folder) is { } copy ? copy : Under(folder, root);
+
     /// <summary>A folder's own name: the last segment of its path, or the whole path for a drive root.</summary>
     public static string Leaf(string path)
     {
+        if (HostPath.TryParseHostKey(path, out var elsewhere)) return elsewhere.Path == "/" ? path : elsewhere.Leaf;
         var trimmed = path.TrimEnd('\\', '/');
         var cut = trimmed.LastIndexOfAny(['\\', '/']);
         var leaf = cut >= 0 ? trimmed[(cut + 1)..] : trimmed;

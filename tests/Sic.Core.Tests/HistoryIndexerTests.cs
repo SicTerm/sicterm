@@ -36,6 +36,96 @@ public sealed class HistoryIndexerTests : IDisposable
         Assert.Single(catalog.Search("sapphire"));
     }
 
+    /// <summary>
+    /// A home in a WSL distribution is not looked at by a refresh nobody asked for, since that would start the distribution. What the catalog
+    /// has of it stands, and the other agents are read. The distribution named here is none, and nothing asks for it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\wsl.localhost\sicterm-no-such\home\me\.claude")]
+    [InlineData(@"\\WSL$\sicterm-no-such\home\me\.claude")]
+    [InlineData("//wsl.localhost/sicterm-no-such/home/me/.claude")]
+    public void Refresh_Unasked_LeavesAHomeInADistributionAsTheCatalogHasIt(string home)
+    {
+        const string id = "01234567-89ab-4def-8123-456789abcdef";
+        AgentDefinition there = new("claude", "Claude", "claude", [], home), here = new("claudehere", "Claude", "claude", [], _root, Tool: "claude");
+        var project = Path.Combine(_root, "projects", "fixture-project");
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(project, id + ".jsonl"), JsonSerializer.Serialize(new { type = "user", sessionId = id, cwd = project, message = new { role = "user", content = "cobalt lighthouse" } }) + "\n");
+        var catalog = new ConversationCatalog(Path.Combine(_root, "catalog.db"));
+        catalog.Upsert(new Conversation(there.Id, id, "There", @"C:\Work", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, home + "/projects/p/" + id + ".jsonl", home, "sapphire"));
+        Assert.True(HistoryIndexer.ReadOnlyWhenAsked(there));
+        Assert.False(HistoryIndexer.ReadOnlyWhenAsked(here));
+        var result = new HistoryIndexer(catalog).Refresh([there, here]);
+        Assert.Equal(there, Assert.Single(result.Incomplete!).Agent);
+        Assert.Equal((1, 0, 0), (result.Imported, result.Failed, result.MarkedRemoved));
+        Assert.Empty(result.Dropped!);
+        Assert.False(catalog.Get("claude:" + id)!.RemovedInAgent);
+    }
+
+    /// <summary>A transcript read before, whose record now points into a distribution, is not read again, as it is for one that is gone.</summary>
+    [Fact]
+    public void Refresh_DoesNotLookForARecordedTranscriptInADistribution()
+    {
+        const string id = "01234567-89ab-4def-8123-456789abcdef";
+        var project = Path.Combine(_root, "projects", "fixture-project");
+        Directory.CreateDirectory(project);
+        File.WriteAllText(Path.Combine(project, id + ".jsonl"), JsonSerializer.Serialize(new { type = "user", sessionId = id, cwd = project, message = new { role = "user", content = "cobalt lighthouse" } }) + "\n");
+        var catalog = new ConversationCatalog(Path.Combine(_root, "catalog.db"));
+        AgentDefinition agent = new("claude", "Claude", "claude", [], _root);
+        Assert.Equal(1, new HistoryIndexer(catalog).Refresh([agent]).Imported);
+        IndexResult WithRecordAt(string source)
+        {
+            catalog.Upsert(catalog.Get("claude:" + id)! with { SourcePath = source });
+            return new HistoryIndexer(catalog).Refresh([agent]);
+        }
+        Assert.Equal((0, 1), WithRecordAt(@"\\wsl.localhost\sicterm-no-such\home\me\.claude\projects\p\" + id + ".jsonl") is var share ? (share.Imported, share.Unchanged) : default);
+        Assert.Equal((1, 0), WithRecordAt(Path.Combine(_root, "gone", id + ".jsonl")) is var gone ? (gone.Imported, gone.Unchanged) : default);
+    }
+
+    /// <summary>
+    /// The same record with no copy here, beside another transcript that is: nothing says the one in the distribution is gone, so the scan
+    /// judges nothing, and every row stays as it is until the record leads elsewhere.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\wsl.localhost\sicterm-no-such\home\me\.claude\projects\p\")]
+    [InlineData("//wsl$/sicterm-no-such/home/me/.claude/projects/p/")]
+    public void Refresh_KeepsARecordInADistribution_WithNoCopyHere(string there)
+    {
+        const string kept = "01234567-89ab-4def-8123-456789abcdef", gone = "11234567-89ab-4def-8123-456789abcdef", present = "ec293be8-e3af-4365-8862-633825531a60";
+        var project = Path.Combine(_root, "projects", "fixture-project");
+        Directory.CreateDirectory(project);
+        string PathOf(string id) => Path.Combine(project, id + ".jsonl");
+        foreach (var id in (string[])[kept, gone, present])
+            File.WriteAllText(PathOf(id), JsonSerializer.Serialize(new { type = "user", sessionId = id, cwd = project, message = new { role = "user", content = "cobalt lighthouse" } }) + "\n");
+        var catalog = new ConversationCatalog(Path.Combine(_root, "catalog.db"));
+        AgentDefinition agent = new("claude", "Claude", "claude", [], _root);
+        Assert.Equal(3, new HistoryIndexer(catalog).Refresh([agent]).Imported);
+        catalog.Upsert(catalog.Get("claude:" + kept)! with { SourcePath = there + kept + ".jsonl" });
+        File.Delete(PathOf(kept));
+        File.Delete(PathOf(gone));
+        var result = new HistoryIndexer(catalog).Refresh([agent]);
+        Assert.Equal((0, 1, 0), (result.Imported, result.Unchanged, result.MarkedRemoved));
+        Assert.Empty(result.Dropped!);
+        foreach (var id in (string[])[kept, gone, present]) Assert.False(catalog.Get("claude:" + id)!.RemovedInAgent);
+        // The same two with no copy anywhere, once the record no longer leads there: the scan is judged again.
+        catalog.Upsert(catalog.Get("claude:" + kept)! with { SourcePath = PathOf(kept) });
+        Assert.Equal(["claude:" + kept, "claude:" + gone], new HistoryIndexer(catalog).Refresh([agent]).Dropped!.Order(StringComparer.Ordinal));
+        Assert.NotNull(catalog.Get("claude:" + present));
+    }
+
+    /// <summary>Of a home in the distribution itself, which is read only when asked for, its own transcripts are looked for as ever.</summary>
+    [Fact]
+    public void OnlyARecordOutsideItsHome_IsOutOfReach()
+    {
+        const string there = @"\\wsl.localhost\Ubuntu\home\me\.claude", transcript = there + @"\projects\p\one.jsonl";
+        AgentDefinition here = new("claude", "Claude", "claude", [], _root);
+        Assert.True(HistoryReader.OutOfReach(here, transcript));
+        Assert.False(HistoryReader.OutOfReach(here with { HistoryDirectory = there }, transcript));
+        Assert.False(HistoryReader.OutOfReach(here, Path.Combine(_root, "one.jsonl")));
+        Assert.False(HistoryReader.OutOfReach(here, "/home/me/.claude/projects/p/one.jsonl"));
+        Assert.False(HistoryReader.OutOfReach(here, null));
+    }
+
     [Fact]
     public void Refresh_ImportsOversizedTranscriptsAsMetadataInsteadOfSkippingThem()
     {

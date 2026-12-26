@@ -1,6 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
+    <!-- The two sic is published for, so that every restore, a test run's too, writes the same lock file. The assembly itself is
+         the same on both: without IsRidAgnostic, naming them would build it once more for each, into folders of their own. -->
+    <RuntimeIdentifiers>win-x64;linux-x64</RuntimeIdentifiers>
+    <IsRidAgnostic>true</IsRidAgnostic>
+    <!-- For Bridges/LinuxNative.cs, whose calls to glibc take its structures as they are. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" />

@@ -15,7 +15,7 @@ public static class StateDots
     public const double LightnessOnDark = 0.58;
     /// <summary>The most lightness of a dot on a light surface.</summary>
     public const double LightnessOnLight = 0.40;
-    /// <summary>A Your turn dot's opacity on the off beat of its blink: dimmed enough to read as a blink, not so far that the dot is gone.</summary>
+    /// <summary>The least opacity of a blinking dot on its off beat; where that would leave it too faint on its surface it dims less (<see cref="PanelColors.DimOn"/>).</summary>
     public const double BlinkDim = 0.3;
     /// <summary>Half a blink, the terminal cursor's cadence: xterm shows its cursor 600 ms and hides it 600 ms.</summary>
     public static readonly TimeSpan BlinkHalf = TimeSpan.FromMilliseconds(600);
@@ -28,6 +28,14 @@ public static class StateDots
         saturation = Math.Max(saturation, Saturation);
         lightness = onDark ? Math.Max(lightness, LightnessOnDark) : Math.Min(lightness, LightnessOnLight);
         return FromHsl(hue, saturation, lightness);
+    }
+
+    /// <summary>The same for a color as RRGGBB.</summary>
+    public static string Vivid(string color, bool onDark)
+    {
+        static byte Part(string text, int offset) => byte.Parse(text.AsSpan(offset, 2), System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture);
+        var (r, g, b) = Vivid(Part(color, 0), Part(color, 2), Part(color, 4), onDark);
+        return $"{r:X2}{g:X2}{b:X2}";
     }
 
     /// <summary>Hue in degrees from 0 up to 360, saturation and lightness from 0 to 1; a grey has hue 0 and saturation 0.</summary>

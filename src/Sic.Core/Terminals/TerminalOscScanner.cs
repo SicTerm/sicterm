@@ -11,6 +11,8 @@ public enum TerminalOscEventKind
     ProgramStatusQuery,
     /// <summary><c>ESC ] 7501 ; body ST</c> (or BEL): a Program Status Protocol report, its raw body within <see cref="ProgramStatus.BodyLimit"/>.</summary>
     ProgramStatusReport,
+    /// <summary><c>ESC ] 10 ; … ST</c> or 11 (or BEL), a program setting or asking for the terminal's text or background color, and 110 or 111, taking its own back: the number, ';' and the body, for <see cref="TerminalColors"/>.</summary>
+    Colors,
     /// <summary><c>ESC ] 0 ; title</c> or <c>ESC ] 2 ; title</c> (terminated by BEL or ST): the window title, decoded as UTF-8 and capped at <see cref="TerminalOscScanner.TitleLimit"/> characters.</summary>
     TitleChanged,
     /// <summary>A standalone BEL (<c>0x07</c>) outside any escape or string sequence.</summary>
@@ -37,10 +39,11 @@ public readonly record struct TerminalOscEvent(TerminalOscEventKind Kind, string
 
 /// <summary>
 /// Passive streaming scanner over a pseudoconsole's UTF-8 output for OSC 7501 (<see cref="ProgramStatus"/>), OSC 0/2 window
-/// titles and standalone BELs, so the host can update tab state, ring chimes and answer OSC 7501 queries immediately even while
-/// a background tab's WebView2 timers are throttled.
+/// titles, OSC 10/11 colors and standalone BELs, so the host can update tab state, ring chimes and answer queries immediately even while
+/// a background tab's WebView2 timers are throttled, or its page has not loaded: a program soon stops waiting for an answer, and one that
+/// comes later is taken for typed text.
 /// <para>
-/// Unlike <see cref="KittyGraphicsSplitter"/>, this scanner never removes or alters bytes in the stream. Sequences may cross
+/// The scanner never removes or alters bytes in the stream. Sequences may cross
 /// arbitrary chunk boundaries, including multi-byte UTF-8 glyphs in titles. Over-limit OSC 7501 bodies (&gt;
 /// <see cref="ProgramStatus.BodyLimit"/> bytes) are dropped cleanly, titles longer than <see cref="TitleLimit"/> characters are
 /// truncated without unbounded buffering, and malformed or aborted sequences (<c>CAN</c>, <c>SUB</c>, or a stray <c>ESC</c>)
@@ -83,7 +86,7 @@ public sealed class TerminalOscScanner
         IgnoreStringEscape,
         /// <summary>Inside an OSC numeric code (<c>ESC ] digits</c>) before ';'.</summary>
         OscCode,
-        /// <summary>Inside an OSC 7501 body.</summary>
+        /// <summary>Inside the body of an OSC 7501, 10, 11, 110 or 111.</summary>
         Osc7501,
         /// <summary>Inside an OSC 0 or OSC 2 window title.</summary>
         OscTitle,
@@ -93,7 +96,7 @@ public sealed class TerminalOscScanner
         OscEscape
     }
 
-    private enum OscKind { None, ProgramStatus, Title }
+    private enum OscKind { None, ProgramStatus, Color, Title }
 
     private State _state = State.Ground;
     private OscKind _oscKind = OscKind.None;
@@ -204,9 +207,9 @@ public sealed class TerminalOscScanner
                     }
                     if (value == (byte)';')
                     {
-                        if (_hasOscCode && !_oscCodeOverflow && _oscCode == 7501)
+                        if (IsColor || _hasOscCode && !_oscCodeOverflow && _oscCode == 7501)
                         {
-                            _oscKind = OscKind.ProgramStatus;
+                            _oscKind = IsColor ? OscKind.Color : OscKind.ProgramStatus;
                             _statusLength = 0;
                             _state = State.Osc7501;
                         }
@@ -226,8 +229,10 @@ public sealed class TerminalOscScanner
                         }
                         break;
                     }
-                    if (value == BellByte) { AbortOsc(); _state = State.Ground; break; }
-                    if (value == EscapeByte) { _oscKind = OscKind.None; _state = State.OscEscape; break; }
+                    // A color is taken back with no body at all.
+                    if (value is BellByte or EscapeByte) _oscKind = IsColor ? OscKind.Color : OscKind.None;
+                    if (value == BellByte) { EmitOsc(events); _state = State.Ground; break; }
+                    if (value == EscapeByte) { _state = State.OscEscape; break; }
                     if (value is CanByte or SubByte) { AbortOsc(); _state = State.Ground; break; }
                     _oscKind = OscKind.None;
                     _state = State.OscIgnore;
@@ -299,6 +304,8 @@ public sealed class TerminalOscScanner
         }
     }
 
+    private bool IsColor => _hasOscCode && !_oscCodeOverflow && _oscCode is 10 or 11 or 110 or 111;
+
     private void BeginOsc()
     {
         _oscKind = OscKind.None;
@@ -362,6 +369,9 @@ public sealed class TerminalOscScanner
                     if (body.Length is > 0 and <= ProgramStatusLimit)
                         events.Add(TerminalOscEvent.ProgramStatusReport(body));
                 }
+                break;
+            case OscKind.Color:
+                events.Add(new(TerminalOscEventKind.Colors, _oscCode + ";" + Encoding.UTF8.GetString(_statusBuffer, 0, _statusLength)));
                 break;
             case OscKind.Title:
             {

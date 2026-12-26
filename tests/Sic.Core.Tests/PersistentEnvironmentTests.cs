@@ -42,11 +42,11 @@ public sealed class PersistentEnvironmentTests
         var process = Values(("Path", @"C:\Windows\system32"), ("CODEX_HOME", @"D:\scratch\codex"), ("CLAUDE_CONFIG_DIR", @"C:\Users\someone\.claude-old"), ("GONE", "1"));
         var before = Values(("Path", @"C:\Windows\system32"), ("CODEX_HOME", @"C:\Users\someone\.codex"), ("CLAUDE_CONFIG_DIR", @"C:\Users\someone\.claude-old"), ("GONE", "1"));
         var after = Values(("Path", @"C:\Windows\system32;C:\Users\someone\.local\bin"), ("CODEX_HOME", @"C:\Users\someone\.codex2"),
-            ("CLAUDE_CONFIG_DIR", @"C:\Users\someone\.claude"), ("HERMES_HOME", @"C:\hermes"));
+            ("CLAUDE_CONFIG_DIR", @"C:\Users\someone\.claude"), ("GROK_HOME", @"C:\grok"));
         var changes = PersistentEnvironment.Changes(name => process.GetValueOrDefault(name), before, after);
         Assert.Equal(@"C:\Windows\system32;C:\Users\someone\.local\bin", changes["PATH"]);
         Assert.Equal(@"C:\Users\someone\.claude", changes["CLAUDE_CONFIG_DIR"]);
-        Assert.Equal(@"C:\hermes", changes["HERMES_HOME"]);
+        Assert.Equal(@"C:\grok", changes["GROK_HOME"]);
         Assert.True(changes.ContainsKey("GONE") && changes["GONE"] is null);
         // The smoke test's own CODEX_HOME, say: not the registry's, so a change there does not reach it.
         Assert.False(changes.ContainsKey("CODEX_HOME"));

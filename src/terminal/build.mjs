@@ -2,20 +2,11 @@ import { build } from 'esbuild';
 import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { buildPlaceholderFont } from './placeholderFont.mjs';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const output = path.resolve(root, '../Sic.App/Assets/terminal');
 await mkdir(output, { recursive: true });
-// The placeholder font goes into the bundle as bytes (`import font from 'sic:placeholder-font'`), built fresh each time.
-const placeholderFont = {
-  name: 'placeholder-font',
-  setup(plugin) {
-    plugin.onResolve({ filter: /^sic:placeholder-font$/ }, () => ({ path: 'placeholder-font', namespace: 'sic' }));
-    plugin.onLoad({ filter: /^placeholder-font$/, namespace: 'sic' }, async () => ({ contents: await buildPlaceholderFont(), loader: 'binary' }));
-  }
-};
-await build({ entryPoints: [path.join(root, 'terminal.ts')], outfile: path.join(output, 'terminal.js'), bundle: true, format: 'esm', target: 'es2022', minify: true, sourcemap: false, legalComments: 'linked', plugins: [placeholderFont] });
+await build({ entryPoints: [path.join(root, 'terminal.ts')], outfile: path.join(output, 'terminal.js'), bundle: true, format: 'esm', target: 'es2022', minify: true, sourcemap: false, legalComments: 'linked' });
 await copyFile(path.join(root, 'terminal.html'), path.join(output, 'terminal.html'));
 const css = await readFile(path.join(root, 'node_modules/@xterm/xterm/css/xterm.css'), 'utf8') + '\n' + await readFile(path.join(root, 'terminal.css'), 'utf8');
 await writeFile(path.join(output, 'terminal.css'), css, 'utf8');
