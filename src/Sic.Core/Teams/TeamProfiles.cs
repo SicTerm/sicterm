@@ -333,6 +333,30 @@ public static class TeamModes
     public static List<TeamProfile> Apply(IEnumerable<TeamProfile> profiles, string mode, Func<string, string?>? toolOf = null) =>
         Presets.Contains(mode) ? profiles.Select(profile => profile with { AllowSpawn = Vetted(profile, Profiles(mode), toolOf) }).ToList() : profiles.ToList();
 
+    /// <summary>
+    /// The profiles as the consent question's Save as default leaves them: the presets' own built-ins set as <paramref name="mode"/> sets
+    /// them, and every other profile's switch as it is. Grok, OpenCode, Antigravity · Plan and custom profiles are in no preset, and a
+    /// ceiling saved in passing says nothing of them. Picking a mode in Settings is <see cref="Apply"/>, which turns them off.
+    /// </summary>
+    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
+    public static List<TeamProfile> ApplyKeepingOthers(IEnumerable<TeamProfile> profiles, string mode, Func<string, string?>? toolOf = null) =>
+        Presets.Contains(mode) ? [.. profiles.Select(profile => InPresets(profile, toolOf) ? profile with { AllowSpawn = Profiles(mode).Contains(profile.Id) } : profile)] : [.. profiles];
+
+    /// <summary>
+    /// The preset the presets' own built-ins are set to, whatever other profiles agents may start; <see cref="Custom"/> when they match
+    /// none, or none of them is there. <see cref="Of"/> is Custom as soon as one other profile is on.
+    /// </summary>
+    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
+    public static string OfPresetProfiles(IEnumerable<TeamProfile> profiles, Func<string, string?>? toolOf = null)
+    {
+        var own = profiles.Where(profile => InPresets(profile, toolOf)).ToList();
+        return own.Count == 0 ? Custom : Presets.FirstOrDefault(mode => own.All(profile => profile.AllowSpawn == Profiles(mode).Contains(profile.Id))) ?? Custom;
+    }
+
+    /// <summary>Whether a preset decides <paramref name="profile"/>'s switch: one of its built-ins, which the consent question does not show as custom.</summary>
+    private static bool InPresets(TeamProfile profile, Func<string, string?>? toolOf) =>
+        Presets.Any(mode => Profiles(mode).Contains(profile.Id)) && Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom;
+
     /// <summary>Whether <paramref name="profile"/> is one of <paramref name="ids"/>, as SicTerm defines it, on the tool SicTerm gives it.</summary>
     private static bool Vetted(TeamProfile profile, IReadOnlyList<string> ids, Func<string, string?>? toolOf) => ids.Contains(profile.Id) && Vouched(profile, toolOf);
 
@@ -381,13 +405,13 @@ public static class TeamTiers
 
     /// <summary>
     /// The profiles a first question previews and a start resolves against: <paramref name="profiles"/> as they are, or, when the
-    /// ceiling is to be saved as the default (<paramref name="saveAsDefault"/>), as that preset will set them
-    /// (<see cref="TeamModes.Apply"/>), so what the question shows is what starts once the preset is saved. A tier with no preset
+    /// ceiling is to be saved as the default (<paramref name="saveAsDefault"/>), as the save will leave them
+    /// (<see cref="TeamModes.ApplyKeepingOthers"/>), so what the question shows is what starts once it is saved. A tier with no preset
     /// (Read-only) is never saved, so its list is the profiles as they are.
     /// </summary>
     /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
     public static List<TeamProfile> Effective(IEnumerable<TeamProfile> profiles, string tier, bool saveAsDefault, Func<string, string?>? toolOf = null) =>
-        saveAsDefault && ModeOf(tier) is { } mode ? TeamModes.Apply(profiles, mode, toolOf) : [.. profiles];
+        saveAsDefault && ModeOf(tier) is { } mode ? TeamModes.ApplyKeepingOthers(profiles, mode, toolOf) : [.. profiles];
 
     /// <summary>The highest built-in level <paramref name="tier"/> lets start; an unknown word is Ask.</summary>
     public static TeamLevel Ceiling(string tier) => tier switch
@@ -406,6 +430,55 @@ public static class TeamTiers
         TeamModes.SafeAsk => Ask,
         _ => Level(requested) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, TeamLevel.ReadOnly => ReadOnly, _ => Ask }
     };
+
+    /// <summary>
+    /// The tier a first question opens on, with no approval that holds: the ceiling the presets' own profiles are set to
+    /// (<see cref="TeamModes.OfPresetProfiles"/>), so one saved as the default is the default whatever other profiles are on, and never
+    /// below the requested profile's own level, so leaving the choice as it is starts what the lead asked for.
+    /// </summary>
+    /// <param name="profiles">Every profile, never a host's alone (<see cref="TeamProfiles.On"/>): with Antigravity's left out, a list that turns
+    /// them all off would read as Auto.</param>
+    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
+    public static string Opening(IEnumerable<TeamProfile> profiles, TeamProfile requested, Func<string, string?>? toolOf = null)
+    {
+        var own = Of(TeamModes.Custom, requested);
+        var saved = Of(TeamModes.OfPresetProfiles(profiles, toolOf), requested);
+        return Ceiling(saved) > Ceiling(own) ? saved : own;
+    }
+
+    /// <summary>
+    /// Every switch Save as default would change at <paramref name="tier"/>, by the profiles' names, for the question to say before it is
+    /// answered; null when it changes none.
+    /// </summary>
+    /// <param name="profiles">Every profile, as the save sets them: those of other hosts and of agents the question does not show too.</param>
+    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
+    public static string? SaveNote(IReadOnlyList<TeamProfile> profiles, string tier, Func<string, string?>? toolOf = null)
+    {
+        var changed = profiles.Zip(Effective(profiles, tier, saveAsDefault: true, toolOf)).Where(pair => pair.First.AllowSpawn != pair.Second.AllowSpawn).Select(pair => pair.Second).ToList();
+        string? Said(string verb, bool on) => changed.Where(profile => profile.AllowSpawn == on).Select(profile => profile.NameAndMode).ToList() is { Count: > 0 } names ? verb + " " + string.Join(", ", names) : null;
+        return changed.Count == 0 ? null : "Save as default " + string.Join("; ", new[] { Said("turns on", true), Said("turns off", false) }.OfType<string>()) + ".";
+    }
+
+    /// <summary>
+    /// Why nothing starts for <paramref name="requested"/> under <paramref name="tier"/>, where <see cref="Resolve"/> gives null: a custom
+    /// profile under Read-only, one that nothing stands in for (<see cref="NoStandIn"/>), or an agent with nothing low enough. The first two
+    /// hold though the agent has another profile the ceiling covers.
+    /// </summary>
+    public static string Refusal(TeamProfile requested, string tier, string agentName, string? tool = null)
+    {
+        var level = Level(requested, tool);
+        if (level == TeamLevel.Custom) return $"{TeamProfiles.FullName(requested, agentName)} is a custom profile. {ShortLabel(tier)} starts only built-in profiles.";
+        if (NoStandIn.Contains(requested.Id))
+            return $"{TeamProfiles.FullName(requested, agentName)} starts only under {LevelLabel(level)}. A profile that edits files is never started in its place.";
+        return $"{agentName} has no built-in profile at or below {ShortLabel(tier)}.";
+    }
+
+    /// <summary>
+    /// What both consent questions say when <paramref name="tier"/> starts <paramref name="starts"/> in place of the profile the lead
+    /// asked for; null when it starts as asked.
+    /// </summary>
+    public static string? Lowered(TeamProfile requested, TeamProfile starts, string agentName, string tier) => requested.Id == starts.Id ? null
+        : $"{TeamProfiles.FullName(requested, agentName)} was requested; the {ShortLabel(tier)} ceiling lowers it.";
 
     private static readonly Dictionary<string, TeamProfile> BuiltIns = TeamProfiles.Defaults().ToDictionary(profile => profile.Id);
 

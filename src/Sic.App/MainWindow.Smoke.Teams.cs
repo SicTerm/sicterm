@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Sic.Core.Agents;
 using Sic.Core.Limits;
@@ -1539,7 +1540,7 @@ internal sealed partial class MainWindow
             return _spawnQuestion!;
         }
         static SpawnView View(ContentDialog question) => (SpawnView)question.Tag;
-        // Every line of text under an element, whether or not an expander shows it. An agent's tile (Theme.AgentTile tags its own) is
+        // Every line of text under an element, the hidden tab's too. An agent's tile (Theme.AgentTile tags its own) is
         // passed over: with no icon of the agent's on this PC it draws a letter, which is no text of the question's.
         static IEnumerable<string> Words(object? element) => element switch
         {
@@ -1548,7 +1549,7 @@ internal sealed partial class MainWindow
             Border { Tag: not null } => [],
             Border border => Words(border.Child),
             ScrollViewer scroll => Words(scroll.Content),
-            Expander expander => [.. Words(expander.Header), .. Words(expander.Content)],
+            SelectorBar bar => bar.Items.Select(item => item.Text),
             CheckBox check => Words(check.Content),
             ContentControl control => control.Content is string text ? [text] : [],
             _ => []
@@ -1559,7 +1560,6 @@ internal sealed partial class MainWindow
             Panel panel => panel.Children.All(PlainIcons),
             Border border => border.Child is null || PlainIcons(border.Child),
             ScrollViewer scroll => PlainIcons(scroll.Content),
-            Expander expander => PlainIcons(expander.Content),
             CheckBox check => PlainIcons(check.Content),
             _ => true
         };
@@ -1625,25 +1625,46 @@ internal sealed partial class MainWindow
             var dialog = await Question();
             var view = View(dialog);
             var box = view.Ceiling!;
-            string[] Agents() => [.. view.Agents!.Children.Select(row => string.Join(" ", Words(row)))];
+            // Each level's row: its label, then its agents as their icons are named. An icon of the agent's own stands alone; a letter has the name beside it.
+            string Level(Grid row) => Words(row.Children[0]).Single() + ": " + string.Join(", ", ((Panel)row.Children[1]).Children.Select(mark => AutomationProperties.GetName(mark)));
+            string[] Agents() => [.. view.Agents!.Children.Select(row => row is Grid level ? Level(level) : string.Join(" ", Words(row)))];
+            bool Named() => view.Agents!.Children.OfType<Grid>().SelectMany(row => ((Panel)row.Children[1]).Children).All(mark =>
+                AutomationProperties.GetName(mark) is var name && ToolTipService.GetToolTip(mark) as string == name
+                && Words(mark).SequenceEqual(_theme.HasAgentImage(name.StartsWith("Grok", StringComparison.Ordinal) ? "grok" : "claude", 20) ? [] : [name[..name.IndexOf(" · ", StringComparison.Ordinal)]]));
             string[] Lines() => [.. Words(view.Profiles)];
-            string Covered() => Words(view.Covered!.Header).Single();
+            string Covered() => view.CoveredTab!.Text;
             if (!Lines().Any(line => line.StartsWith("Auto · ", StringComparison.Ordinal) && line.EndsWith("Profile grok-auto", StringComparison.Ordinal))
-                || !Agents().Contains("Grok up to Auto (2 profiles)") || Covered() != "Covered profiles (3)" || view.Profiles!.Children.Count != 3
-                || Words(view.NotCovered).FirstOrDefault() != "Not covered" || !Words(view.NotCovered).Any(line => line.EndsWith("Profile " + customId, StringComparison.Ordinal)))
+                || !Agents().SequenceEqual(["Up to Auto: Grok · up to Auto · 2 profiles", "Up to Ask: Claude Code · up to Ask · 1 profile"]) || !Named()
+                || Covered() != "Covered profiles (3)" || view.Profiles!.Children.Count != 3
+                || Words(view.NotCovered).FirstOrDefault() != "Not covered" || !Words(view.NotCovered).Any(line => line.EndsWith("Profile " + customId, StringComparison.Ordinal))
+                || !Words(view.CoveredPane).Contains("Manage profiles in Settings → SicTeams"))
                 throw new InvalidOperationException("The Auto ceiling's agents or profiles were wrong: " + string.Join(" | ", [.. Agents(), Covered(), .. Lines()]));
-            // Headed by the profile's name, never its id. Asked every time, the full task is open; with it folded, as once per
-            // conversation opens, a window tall enough for the question has nothing to scroll.
-            var heading = Words(view.Content.Children[0]).ToList();
-            await WaitForAsync(() => Task.FromResult(view.Scroll!.ActualHeight > 0));
-            var taskOpen = view.Task.IsExpanded;
-            view.Task.IsExpanded = false;
-            var fits = _root.ActualHeight < 860 || await EventuallyAsync(() => view.Scroll!.ScrollableHeight <= 0);
+            // Headed by the profile's name, never its id. The full task is the tab shown, in the height left; it alone scrolls, unless that is too little.
+            var heading = Words(view.Request).ToList();
+            bool Shows(bool task) => view.TaskPane.Visibility == (task ? Visibility.Visible : Visibility.Collapsed) && view.CoveredPane.Visibility == (task ? Visibility.Collapsed : Visibility.Visible);
+            var taskShown = view.TaskTab!.IsSelected && Shows(task: true);
+            // One scroll bar: the reader's where it has room, or else (a short window, large text) the whole question's.
+            bool Placed()
+            {
+                var whole = view.Scroll.ActualHeight - view.Head.ActualHeight - ReaderGap < LeastReader;
+                return view.TaskPane.ActualHeight > 0 && view.Scroll.VerticalScrollMode == (whole ? ScrollMode.Auto : ScrollMode.Disabled) && view.TaskPane.VerticalScrollMode == (whole ? ScrollMode.Disabled : ScrollMode.Auto)
+                    && (whole || (view.Scroll.ScrollableHeight < 1 && view.TaskPane.ActualHeight >= LeastReader - 4));
+            }
+            var fits = await EventuallyAsync(Placed);
+            view.Tabs!.SelectedItem = view.CoveredTab;
+            var turned = await EventuallyAsync(() => Shows(task: false));
+            view.Tabs.SelectedItem = view.TaskTab;
+            turned &= await EventuallyAsync(() => Shows(task: true));
+            // Deny is what Enter presses, and where the keyboard is as the question opens.
+            var denies = dialog.DefaultButton == ContentDialogButton.Close && await EventuallyAsync(() =>
+                Microsoft.UI.Xaml.Input.FocusManager.GetFocusedElement(_root.XamlRoot) is Button { Name: "CloseButton" });
+            // Allow for the rest is under what scrolls, never in it.
+            var pinned = view.Rest is { } pinnedRest && view.Shell.Children.Contains(pinnedRest);
             if (view.Target.Text != "Grok · Auto" || heading.Any(line => line.Contains("grok-auto")) || !heading.Contains("Effort: high requested")
-                || !heading.Contains("Ceiling") || view.Brief.Text != "Fixture task in full." || !taskOpen || view.Covered!.IsExpanded
-                || !PlainIcons(view.Content) || !fits)
-                throw new InvalidOperationException($"The question was not headed or laid out as it should be: task open={taskOpen} scrolls={view.Scroll!.ScrollableHeight} of {view.Scroll.ActualHeight} in {_root.ActualHeight}: " + string.Join(" | ", heading));
-            var copy = Words(view.Content).Append(dialog.Title as string ?? "").ToList();
+                || !heading.Contains("Ceiling") || heading.Contains("Task") || view.Brief.Text != "Fixture task in full." || !taskShown || !turned || !denies || !pinned
+                || !PlainIcons(view.Shell) || !fits)
+                throw new InvalidOperationException($"The question was not headed or laid out as it should be: task shown={taskShown} tabs turn={turned} Deny has the keyboard={denies} rest pinned={pinned} whole scrolls={view.Scroll.VerticalScrollMode} by {view.Scroll.ScrollableHeight} of {view.Scroll.ActualHeight} reader={view.TaskPane.ActualHeight} head={view.Head.ActualHeight} in {_root.ActualHeight}: " + string.Join(" | ", heading));
+            var copy = Words(view.Shell).Append(dialog.Title as string ?? "").ToList();
             if (copy.FirstOrDefault(line => System.Text.RegularExpressions.Regex.IsMatch(line, @"\byou(r|rs)?\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) is { } addressed)
                 throw new InvalidOperationException("The question addresses its reader: " + addressed);
             void Ceiling(string tier) => box.SelectedItem = box.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == tier);
@@ -1658,26 +1679,68 @@ internal sealed partial class MainWindow
             Ceiling(TeamTiers.Ask);
             if (!save.IsEnabled || Agents().Any(line => line.StartsWith("No profile", StringComparison.Ordinal))) throw new InvalidOperationException("The Ask ceiling kept the Read-only state.");
             var lines = Lines();
-            // The custom profile's tick is in view beside its options, outside every expander.
+            // The custom profile's tick is in view beside its options, above the tabs.
             var tick = view.Custom!.Children.OfType<CheckBox>().Single();
-            if (tick.IsChecked != false || view.Custom.Visibility != Visibility.Visible || !Words(view.Custom).Any(line => line.StartsWith("Custom options · --permission-mode default", StringComparison.Ordinal))
+            if (tick.IsChecked != false || view.Custom.Visibility != Visibility.Visible || !view.Head.Children.Contains(view.Custom) || !Words(view.Custom).Any(line => line.StartsWith("Custom options · --permission-mode default", StringComparison.Ordinal))
                 || !lines.Any(line => line.StartsWith("Default (Ask level)", StringComparison.Ordinal) && line.EndsWith("Profile grok-default", StringComparison.Ordinal))
                 || !lines.Any(line => line.StartsWith("Ask · ", StringComparison.Ordinal) && line.EndsWith("Profile claude-ask", StringComparison.Ordinal))
                 || lines.Any(line => line.Contains("Profile grok-auto")) || view.CeilingText!.Text != TeamTiers.Label(TeamTiers.Ask)
-                || view.Target.Text != "Grok · Default" || !view.Notice.Text.StartsWith("Grok · Auto was requested; this ceiling lowers it.", StringComparison.Ordinal)
-                || !Agents().SequenceEqual(["Claude Code up to Ask (1 profile)", "Grok up to Ask (1 profile)"]) || Covered() != "Covered profiles (2)"
+                || view.Target.Text != "Grok · Default" || !view.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
+                || !Agents().SequenceEqual(["Up to Ask: Claude Code · up to Ask · 1 profile, Grok · up to Ask · 1 profile"]) || !Named() || Covered() != "Covered profiles (2)"
                 || dialog.Title as string != "Allow sub-agents in this conversation?")
                 throw new InvalidOperationException("The question did not follow the selected ceiling: " + string.Join(" | ", [view.Target.Text, view.Notice.Text, .. Agents(), Covered(), .. lines]));
             tick.IsChecked = true;
             if (Covered() != "Covered profiles (3)" || view.Profiles!.Children.Count != 3 || !Lines().Any(line => line.EndsWith("Profile " + customId, StringComparison.Ordinal))
                 || view.NotCovered!.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("A selected custom profile was not counted and listed as covered: " + string.Join(" | ", [Covered(), .. Lines()]));
+            // It stays selected through every ceiling and Save as default, and cleared once cleared. Saving keeps Grok's profiles, which are in no preset.
+            CheckBox Tick() => view.Custom!.Children.OfType<CheckBox>().Single();
+            var kept = true;
+            foreach (var tier in new[] { TeamTiers.Auto, TeamTiers.ReadOnly, TeamTiers.Ask }) { Ceiling(tier); kept &= tier == TeamTiers.ReadOnly || Tick().IsChecked == true; }
+            save.IsChecked = true;
+            kept &= Tick().IsChecked == true && view.Target.Text == "Grok · Default" && Agents().Any(line => line.Contains("Grok · up to Ask · 1 profile"));
+            Tick().IsChecked = false;
+            save.IsChecked = false;
+            kept &= Tick().IsChecked == false;
+            Tick().IsChecked = true;
+            if (!kept || !dialog.IsPrimaryButtonEnabled) throw new InvalidOperationException("A custom profile's tick or Grok's profiles did not hold through the ceiling and Save as default: " + string.Join(" | ", [view.Target.Text, .. Agents(), Covered()]));
             Press(FindNamed<Button>(dialog, "PrimaryButton")!);
             var lowered = await first;
             await Close(lowered);
             if (lowered?["profile"]?.GetValue<string>() != "grok-default" || lowered["requested_profile"]?.GetValue<string>() != "grok-auto"
                 || lowered["substitution"]?.GetValue<string>().Contains("grok-default") != true)
                 throw new InvalidOperationException("The spawn response did not name the lower profile.");
+
+            // Save as default, answered with Allow: said before it is done, on disk after it with every other switch as it was, and the ceiling
+            // the next conversation's first question opens on. Its approvals are of conversations of their own, put aside again after.
+            var (askedIn, switches) = (lead.Conversation, _preferences.TeamProfiles);
+            try
+            {
+                bool On(IEnumerable<TeamProfile> list, string id) => list.Single(item => item.Id == id).AllowSpawn;
+                lead.Conversation = new(askedIn.SessionId);
+                var saving = Spawn("grok-default", "Saved");
+                var saveDialog = await Question(dialog);
+                var saveView = View(saveDialog);
+                var openedAt = (string)((ComboBoxItem)saveView.Ceiling!.SelectedItem).Tag;
+                saveView.Ceiling.SelectedItem = saveView.Ceiling.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == TeamTiers.AutoEdit);
+                saveView.Save!.IsChecked = true;
+                var saveSaid = saveView.SaveNote!.Text;
+                Press(FindNamed<Button>(saveDialog, "PrimaryButton")!);
+                await Close(await saving);
+                var stored = TeamProfiles.Merge(SavedPreferences(() => new AppPreferences()).TeamProfiles, ToolOfAgent);
+                lead.Conversation = new(askedIn.SessionId);
+                var reopening = Spawn("grok-default", "Reopened");
+                var reopened = await Question(saveDialog);
+                var reopenedAt = (string)((ComboBoxItem)View(reopened).Ceiling!.SelectedItem).Tag;
+                var grokNamed = View(reopened).Agents!.Children.OfType<Grid>().SelectMany(row => ((Panel)row.Children[1]).Children).Any(mark => AutomationProperties.GetName(mark).StartsWith("Grok · ", StringComparison.Ordinal));
+                Press(FindNamed<Button>(reopened, "CloseButton")!);
+                try { await reopening; throw new InvalidOperationException("Deny started a sub-agent after a save."); }
+                catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
+                if (openedAt != TeamTiers.Ask || reopenedAt != TeamTiers.AutoEdit || !grokNamed || !saveSaid.StartsWith("Save as default turns on ", StringComparison.Ordinal) || !saveSaid.Contains("Antigravity · Auto-edit", StringComparison.Ordinal)
+                    || new[] { "claude-auto-edit", "codex-auto", "agy-accept-edits", "grok-auto", "grok-default", customId }.Any(id => !On(stored, id)) || On(stored, "claude-auto") || On(stored, "agy-auto"))
+                    throw new InvalidOperationException($"Save as default was not said, kept or opened on: opened at {openedAt} then {reopenedAt}, Grok covered={grokNamed}, said '{saveSaid}', on disk {string.Join(" ", stored.Where(item => item.AllowSpawn).Select(item => item.Id))}.");
+            }
+            finally { (lead.Conversation, _preferences.TeamProfiles) = (askedIn, switches); SavePreferences(); }
 
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);
@@ -1690,11 +1753,21 @@ internal sealed partial class MainWindow
                 catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.SettingsChanged) { }
             }
             finally { _preferences.TeamProfiles = original; }
+            // A later start the held ceiling lowers says so too, in its own question.
+            var lowering = Spawn("grok-auto", "Lowered");
+            var lowers = await Question(updating);
+            var (lowerView, said) = (View(lowers), Words(View(lowers).Request).ToList());
+            Press(FindNamed<Button>(lowers, "CloseButton")!);
+            try { await lowering; throw new InvalidOperationException("Deny started a lowered sub-agent."); }
+            catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
+            if (lowerView.Target.Text != "Grok · Default" || !lowerView.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
+                || lowerView.Ceiling is not null || lowerView.Tabs is not null || !said.Any(line => line.EndsWith("Profile grok-default", StringComparison.Ordinal)))
+                throw new InvalidOperationException("A later start's question did not say that the ceiling lowers it: " + string.Join(" | ", said));
             var charged = lead.Spawns.Count;
             var denied = Spawn(customId, "Denied");
             var later = Spawn(customId, "Allowed");
             var next = await Question(dialog);
-            if (later.IsCompleted || _pendingSpawns != 2 || View(next) is not { Brief.Text: "Fixture task in full.", Task.IsExpanded: true })
+            if (later.IsCompleted || _pendingSpawns != 2 || View(next) is not { Brief.Text: "Fixture task in full.", TaskPane.Visibility: Visibility.Visible })
                 throw new InvalidOperationException("The questions did not queue with the full task.");
             Press(FindNamed<Button>(next, "CloseButton")!);
             try { await denied; throw new InvalidOperationException("Deny started a sub-agent."); }

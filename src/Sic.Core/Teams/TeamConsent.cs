@@ -94,6 +94,51 @@ public sealed record SpawnCoverage(AgentDefinition Agent, TeamLevel Highest, int
     public static List<SpawnCoverage> Of(IEnumerable<SpawnChoice> choices) =>
         [.. choices.Where(choice => choice.Preview is not null && choice.Level != TeamLevel.Custom).GroupBy(choice => choice.Agent.Id)
             .Select(group => new SpawnCoverage(group.First().Agent, group.Max(choice => choice.Level), group.Count()))];
+
+    /// <summary>The agent's name and line in one, for its icon's tooltip and a screen reader.</summary>
+    public string Spoken => $"{Agent.Name} · up to {TeamTiers.LevelLabel(Highest)} · {Profiles} {(Profiles == 1 ? "profile" : "profiles")}";
+
+    /// <summary>The agents by the highest level Allow covers of each, the highest level first; a level no agent reaches is left out.</summary>
+    public static List<(TeamLevel Level, List<SpawnCoverage> Agents)> ByLevel(IEnumerable<SpawnCoverage> coverage) =>
+        [.. coverage.GroupBy(item => item.Highest).OrderByDescending(group => group.Key).Select(group => (group.Key, group.ToList()))];
+
+    /// <summary>
+    /// The agents that are on and not in <see cref="Of"/>, by name. None: those with no built-in profile at or below <paramref name="tier"/>
+    /// that agents may start; under Read-only, one with no profile agents may start at all as well (<see cref="SpawnChoice.ReadOnlyCoverage"/>).
+    /// CannotStart: those that have one, but no built-in of theirs can start as the agent is set up (<see cref="SpawnChoice.Problem"/>).
+    /// An agent with custom profiles alone is in neither under a ceiling that admits them, unless none of those can start.
+    /// </summary>
+    /// <param name="choices">What <see cref="SpawnChoice.ForTier"/> gives for the same agents, profiles and tier.</param>
+    public static (List<string> None, List<string> CannotStart) Uncovered(IReadOnlyList<AgentDefinition> agents, IReadOnlyList<TeamProfile> profiles, IReadOnlyList<SpawnChoice> choices, string tier)
+    {
+        var none = tier == TeamTiers.ReadOnly ? SpawnChoice.ReadOnlyCoverage(agents, profiles).Uncovered : [];
+        var cannotStart = new List<string>();
+        foreach (var group in TeamProfiles.Presented(profiles.Where(item => item.AllowSpawn)).GroupBy(item => item.Agent))
+        {
+            var agent = agents.FirstOrDefault(item => item.Id == group.Key);
+            if (agent is not { IsOn: true } || !AgentAdapters.Of(agent).CanBeChild || none.Contains(agent.Name)) continue;
+            var available = choices.Where(item => item.Agent.Id == agent.Id).ToList();
+            var builtIns = available.Where(item => item.Level != TeamLevel.Custom).ToList();
+            if (builtIns.Any(item => item.Preview is not null)) continue;
+            if (builtIns.Count == 0 && (available.Count == 0 || group.Any(item => TeamTiers.Level(item, agent.ToolId) != TeamLevel.Custom))) none.Add(agent.Name);
+            else if (builtIns.Count > 0 || available.All(item => item.Preview is null)) cannotStart.Add(agent.Name);
+        }
+        return (none, cannotStart);
+    }
+}
+
+/// <summary>
+/// The custom profiles' ticks while a consent question is open. Its rows are made anew whenever the ceiling or Save as default changes;
+/// what was ticked or unticked by hand holds through that, a ceiling that offers no custom profile included.
+/// </summary>
+public sealed class CustomTicks
+{
+    private readonly Dictionary<string, bool> _byHand = new(StringComparer.Ordinal);
+
+    public void Set(string profileId, bool ticked) => _byHand[profileId] = ticked;
+
+    /// <summary>Whether the profile's row is ticked: as set by hand, or else <paramref name="approved"/>, whether the approval that holds covers it.</summary>
+    public bool IsTicked(string profileId, bool approved) => _byHand.GetValueOrDefault(profileId, approved);
 }
 
 /// <summary>

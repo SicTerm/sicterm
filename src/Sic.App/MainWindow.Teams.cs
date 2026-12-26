@@ -858,7 +858,7 @@ internal sealed partial class MainWindow
             var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, TeamLimitsNow, caller, facts);
             if (!decision.Allowed) throw decision.ToRefusal();
             var profile = approval is not null
-                ? TeamTiers.Resolve(named!, approval.Tier, profiles, agent!.ToolId) ?? throw NoProfile(agent!, approval.Tier)
+                ? TeamTiers.Resolve(named!, approval.Tier, profiles, agent!.ToolId) ?? throw NoProfile(named!, agent!, approval.Tier)
                 : named!;
             TeamLaunch.RefuseCustomClaudeSettings(agent!.ToolId, agent.Arguments, profile.Arguments);
             return (named!, profile, agent);
@@ -909,21 +909,24 @@ internal sealed partial class MainWindow
         var question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
         if (question == SpawnQuestion.First)
         {
-            var original = ProfilesThere();
+            // Every profile, as the question takes them: a save sets them all, and the start is among those of its host.
+            var original = Profiles;
             // Ticks and the ceiling start from the approval only where it holds; one granted elsewhere decides nothing here.
             var held = conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null;
-            var answer = await Ask(() => ConfirmFirstSpawnAsync(lead, named, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), summary, task, requestedEffort, requestedModel, useWorktree, held, canTrack, ChargeQuestion, stop));
+            var answer = await Ask(() => ConfirmFirstSpawnAsync(lead, named, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), task, requestedEffort, requestedModel, useWorktree, held, canTrack, ChargeQuestion, stop));
             askedNow = true;
             var grantedFor = await AnsweredFor();
             CheckSettings();
-            // With the ceiling to be saved as the default, the question previewed the profiles as that preset sets them, and the start
-            // resolves against the same list (TeamTiers.Effective), checked in full before the preset is saved. Without a save, the
+            // With the ceiling to be saved as the default, the question previewed the profiles as the save leaves them, and the start
+            // resolves against the same list (TeamTiers.Effective), checked in full before it is saved. Without a save, the
             // profiles as they are: a Manual only profile is never put in the request's place.
             var answeredTier = answer.Consent.Tier;
-            var saveMode = answer.SaveAsDefault ? TeamTiers.ModeOf(answeredTier) : null;
-            List<TeamProfile> AsStarted(IEnumerable<TeamProfile> list) => TeamTiers.Effective(list, answeredTier, saveMode is not null, ToolOfAgent);
-            var shown = TeamTiers.Resolve(named, answeredTier, AsStarted(original), definition.ToolId) ?? throw NoProfile(definition, answeredTier);
-            var effectiveNow = AsStarted(ProfilesThere());
+            var saves = answer.SaveAsDefault && TeamTiers.ModeOf(answeredTier) is not null;
+            List<TeamProfile> AsStarted(IEnumerable<TeamProfile> all) => TeamProfiles.On(target, TeamTiers.Effective(all, answeredTier, saves, ToolOfAgent), _preferences.Agents);
+            // The switches the question said the save changes are the ones it changes.
+            if (saves && TeamTiers.SaveNote(original, answeredTier, ToolOfAgent) != TeamTiers.SaveNote(Profiles, answeredTier, ToolOfAgent)) throw SettingsChanged();
+            var shown = TeamTiers.Resolve(named, answeredTier, AsStarted(original), definition.ToolId) ?? throw NoProfile(named, definition, answeredTier);
+            var effectiveNow = AsStarted(Profiles);
             profile = TeamTiers.Resolve(named, answeredTier, effectiveNow, definition.ToolId) ?? throw SettingsChanged();
             if (profile.Id != shown.Id) throw SettingsChanged();
             effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, effectiveNow);
@@ -938,9 +941,9 @@ internal sealed partial class MainWindow
             confirmedFor = grantedFor;
             // Read-only has no preset, so it is never saved as the default (the question offers no save there). Saving sets the
             // profiles to the list the start was just resolved and checked against.
-            if (saveMode is not null)
+            if (saves)
             {
-                SetTeamMode(saveMode);
+                SaveDefaultCeiling(answeredTier);
                 _teamModeChanged?.Invoke();
                 RefreshSettingsSummaries();
                 savedPreset = true;
@@ -948,7 +951,7 @@ internal sealed partial class MainWindow
         }
         else if (question == SpawnQuestion.Start)
         {
-            var rest = await Ask(() => ConfirmNextSpawnAsync(lead, profile, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), summary, task, effort, useWorktree, canTrack, ChargeQuestion, stop));
+            var rest = await Ask(() => ConfirmNextSpawnAsync(lead, named, profile, conversation.ConsentOn(target)!.Tier, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), task, effort, useWorktree, canTrack, ChargeQuestion, stop));
             askedNow = true;
             var answeredFor = await AnsweredFor();
             CheckSettings();
@@ -2737,6 +2740,16 @@ internal sealed partial class MainWindow
     private void SetTeamMode(string mode)
     {
         _preferences.TeamProfiles = TeamModes.Apply(Profiles, mode, ToolOfAgent);
+        SavePreferences();
+    }
+
+    /// <summary>
+    /// The consent question's Save as default: the preset's own profiles set as <paramref name="tier"/>'s preset has them, every other one
+    /// left as it is. The same list the question previewed and the start resolved against (<see cref="TeamTiers.Effective"/>).
+    /// </summary>
+    private void SaveDefaultCeiling(string tier)
+    {
+        _preferences.TeamProfiles = TeamTiers.Effective(Profiles, tier, saveAsDefault: true, ToolOfAgent);
         SavePreferences();
     }
 

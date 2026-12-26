@@ -455,6 +455,9 @@ internal sealed class Theme
         return image;
     }
 
+    /// <summary>Whether <see cref="AgentTile"/> draws the agent's own icon at this size, or its tool's; otherwise it draws a letter.</summary>
+    internal bool HasAgentImage(string id, double size) => (AgentImage(id, size) ?? AgentImage(ToolOf(id), size)) is not null;
+
     /// <summary>
     /// The single agent mark: the tool's own icon where SIC found one, otherwise a tinted rounded tile with the agent's letter in
     /// its hue, or for PowerShell the terminal window of <see cref="TerminalArt"/>. It follows when detection finds the icon or loses it:
