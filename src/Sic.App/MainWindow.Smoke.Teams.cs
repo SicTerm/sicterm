@@ -947,6 +947,7 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Host auto-wake did not run as expected: quiet while off={quietWhileOff} off said={offSaid} ({lsOff?.ToJsonString()}) sent={sent} ({woken}) taken={taken} "
                     + $"on said={onSaid} ({lsOn?.ToJsonString()}) no repeat={noRepeat} (charges={leadTeam.WakeLedger.Charges.Count}) quiet bar={quietBar} ('{quietSaid}') off bar={offBar} stopped={stopped} ({leadTeam.CarrierHold}) "
                     + $"untouched={untouched} budget={budgetSaid} ({lsBudget?.ToJsonString()} {lsAgain?.ToJsonString()}) back={back} ended={ended} comms=[{string.Join(" | ", _comms.Of(leadId).Where(entry => entry.Kind == CommsKind.Wake).Select(entry => entry.Text))}].");
+            await CheckCommsFilterAsync(data, leadId, childId);
             return ok;
         }
         finally
@@ -1148,6 +1149,181 @@ internal sealed partial class MainWindow
         {
             _preferences.TeamCommsDetails = details;
             (_preferences.TeamCommsDock, _preferences.TeamCommsHeight) = (dock, height);
+            RenderComms();
+        }
+    }
+
+    // Team Comms' roster and its filter, on a narrow side panel with more sub-agents than fit, one of them failed and one waiting on a
+    // prompt: those two stay on the roster and "+N" opens it in place. A chip's click shows its sub-agent's lines alone, the newest in
+    // view, with the other's prompt still pinned; the chip is filled, keeps the keyboard and never goes behind "+N". The bar under the
+    // roster keeps both its buttons in a narrow panel, goes to the header of a short one, where they stay whole beside Jump to latest
+    // however narrow it is, and ✕ shows every line again. The sub-agent's pane closing does so too. Opened in a low panel, the roster
+    // scrolls, with Show less and the messages in view, a prompt too; without the room it is a menu, as in a short one. A low
+    // panel full of strips has the filter's bar in its header and the tasks folded, for the messages' sake.
+    private async Task CheckCommsFilterAsync(string data, string leadId, string blockedId)
+    {
+        var (dock, width, height) = (_preferences.TeamCommsDock, _preferences.TeamCommsWidth, _preferences.TeamCommsHeight);
+        var selected = SelectedHost?.Item;
+        TabHost? extra = null;
+        var ids = new List<string>();
+        var step = "";
+        void Must(bool held, string what) { if (!held) throw new InvalidOperationException("Team Comms' roster or filter failed at " + step + ": " + what + "."); }
+        Button Chip(string id) => (Button)_commsRosterChips.Single(item => item.Id == id).Chip;
+        bool OnRoster(string id) => Chip(id).Visibility == Visibility.Visible;
+        static void Click(Button button) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(button).Invoke();
+        bool On(UIElement element) => ReferenceEquals(CommsFocus(), element);
+        Button BarButton(int index) => ((Grid)_commsFilterBar.Child).Children.OfType<Button>().ElementAt(index);
+        // Whole within the drawer, and not under what stands at its right.
+        bool InDrawer(FrameworkElement part)
+        {
+            var at = part.TransformToVisual(_commsDrawer).TransformPoint(default);
+            return part.ActualWidth > 0 && at.X >= 0 && at.Y >= 0 && at.X + part.ActualWidth <= _commsDrawer.ActualWidth + 0.5 && at.Y + part.ActualHeight <= _commsDrawer.ActualHeight + 0.5;
+        }
+        static double LeftOf(FrameworkElement part, UIElement within) => part.TransformToVisual(within).TransformPoint(default).X;
+        bool Pinned() => _commsPinnedBar.Visibility == Visibility.Visible && _commsPinned.Children.Count > 0;
+        List<string> Drawn() { var all = _comms.Of(leadId).ToDictionary(entry => entry.Id, entry => entry.ChildId); return [.. _commsList.Children.OfType<FrameworkElement>().Select(card => card.Tag).OfType<long>().Select(id => all[id])]; }
+        bool AtEnd() => _commsScroll.ScrollableHeight - _commsScroll.VerticalOffset <= 1 && _commsJump.Visibility == Visibility.Collapsed;
+        try
+        {
+            SavedPane Pane(int number) => new(Guid.NewGuid().ToString("N"), "shell", "SicTeams smoke · roster " + number, data, "", null);
+            extra = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "SicTeams roster smoke", [Pane(1)]), select: false);
+            for (var number = 2; number <= 6; number++) AddPane(extra, Pane(number), extra.Panes[^1], PaneSplit.Columns);
+            foreach (var (pane, number) in extra.Panes.Select((pane, index) => (pane, index + 1)))
+            {
+                var id = pane.Descriptor.Id;
+                ids.Add(id);
+                var turns = AddChild(leadId, id, "claude", Profiles.First(profile => profile.Agent == "claude"), "Roster agent " + number, DateTimeOffset.UtcNow).Turns!;
+                _commsAgents[id] = "claude";
+                turns.Begin();
+                turns.Reported(ProgramState.Working);
+                if (number == 6) turns.ErrorFired("server_error", DateTimeOffset.UtcNow);
+                for (var line = 1; line <= 12; line++) _comms.Add(leadId, CommsKind.Message, id, "Roster agent " + number, "Roster line " + line + ".");
+            }
+            var (chosen, failed) = (ids[3], ids[5]);
+            _preferences.TeamCommsOpen = true;
+            (_preferences.TeamCommsDock, _preferences.TeamCommsWidth) = ("right", CommsMinWidth);
+            RenderComms();
+
+            step = "the roster";
+            Must(await EventuallyAsync(() => _commsRosterMore is not null && _commsRosterRoom.Rows > 0 && _commsDrawer.ActualWidth <= CommsMinWidth + 1), "it has no +N");
+            Must(_commsRosterRoom.Rows == 1 || OnRoster(failed) && OnRoster(blockedId), "the failed or the waiting sub-agent is behind +N");
+            Must(_commsRosterChips.Single(item => item.Id == failed) is { Troubled: true, Words: "Roster agent 6 · Failed" }, "the failed one is not said to be");
+            Must(((StackPanel)Chip(failed).Content).Children[^1] is Microsoft.UI.Xaml.Shapes.Ellipse dot && ReferenceEquals(dot.Fill, _theme.PanelDanger), "the failed one has no danger dot");
+            Must(((StackPanel)Chip(leadId).Content).Children[^1] is FontIcon { Glyph: GoGlyph }, "the lead's chip has no arrow");
+            Must(_commsRosterChips.All(item => item.Chip.ContextFlyout is MenuFlyout { Items: [MenuFlyoutItem { Text: "Go to pane" }] }), "a chip's menu does not go to its pane");
+            Must(PaneById(leadId)!.SpineShown.Spine == SpineState.Lead && FollowerWords(_paneTeams[failed]) == "Failed", "the lead's own roster does not say it failed");
+
+            step = "+N";
+            _commsRosterMore!.Focus(FocusState.Keyboard);
+            Must(_commsRosterMore.Flyout is null, "it opens a menu");
+            Click(_commsRosterMore);
+            Must(await EventuallyAsync(() => _commsRosterChips.All(item => item.Chip.Visibility == Visibility.Visible) && _commsRosterMore is { } less && Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(less) == "Show less" && On(less)),
+                "the roster did not open in place with the keyboard on Show less");
+
+            step = "a chip's click";
+            Chip(chosen).Focus(FocusState.Keyboard);
+            var before = Chip(chosen);
+            Click(before);
+            Must(await EventuallyAsync(() => !ReferenceEquals(before, Chip(chosen)) && On(Chip(chosen)) && AtEnd()), "the keyboard or the newest line was lost");
+            Must(ReferenceEquals(Chip(chosen).Background, _theme.AccentSoft) && _commsFilterBar.Visibility == Visibility.Visible && _commsFilterName.Text == "Roster agent 4", "the chip or the bar does not show the filter");
+            Must(Drawn() is { Count: 12 } drawn && drawn.All(id => id == chosen), "lines of others are shown, or its own are not");
+            Must(Pinned() && _comms.Of(leadId).Any(entry => entry.ChildId == blockedId && StillBlocked(entry, true)), "the other's waiting prompt is not pinned");
+            Must(_commsStrips.Children.Contains(_commsFilterBar) && BarButton(1).TransformToVisual(_commsDrawer).TransformPoint(default).X + BarButton(1).ActualWidth <= _commsDrawer.ActualWidth, "the bar's buttons do not fit");
+            _comms.Add(leadId, CommsKind.Message, ids[0], "Roster agent 1", "Another's line.");
+            _comms.Add(leadId, CommsKind.Message, chosen, "Roster agent 4", "Its line.");
+            Must(await EventuallyAsync(() => Drawn().Count == 13 && On(Chip(chosen)) && AtEnd()), "a new line of its own, and of another, was not taken as it should");
+
+            step = "Show less";
+            Click(_commsRosterMore!);
+            Must(await EventuallyAsync(() => _commsRosterChips.Any(item => item.Chip.Visibility == Visibility.Collapsed)) && OnRoster(chosen), "the filtered sub-agent is behind +N");
+
+            step = "a short panel";
+            (_preferences.TeamCommsDock, _preferences.TeamCommsHeight) = ("bottom", CommsMinHeight);
+            RenderComms();
+            Must(await EventuallyAsync(() => _commsShort && _commsHeader.Children.Contains(_commsFilterBar) && _commsWhoRow.Visibility == Visibility.Collapsed && BarButton(1).ActualWidth > 0
+                && Pinned() && _commsScroll.ViewportHeight >= 48), $"the bar is not in the header, or the messages lost their room ({_commsScroll.ViewportHeight:0})");
+
+            step = "a narrow, short panel's header";
+            foreach (var narrow in new[] { 560d, 400, 320, 260 })
+            {
+                _commsDrawer.MaxWidth = narrow;
+                await EventuallyAsync(() => _commsDrawer.ActualWidth <= narrow);
+                _commsScroll.ChangeView(null, 0, null, disableAnimation: true);
+                Must(await EventuallyAsync(() => _commsJump.Visibility == Visibility.Visible && _commsJump.ActualWidth > 0 && InDrawer(BarButton(0)) && InDrawer(BarButton(1)) && InDrawer(_commsJump)
+                    && LeftOf(BarButton(0), _commsHeader) + BarButton(0).ActualWidth <= LeftOf(BarButton(1), _commsHeader) + 0.5 && LeftOf(BarButton(1), _commsHeader) + BarButton(1).ActualWidth <= LeftOf(_commsJump, _commsHeader) + 0.5
+                    && LeftOf(_commsJump, _commsHeader) + _commsJump.ActualWidth <= LeftOf(_commsDetails, _commsHeader) + 0.5),
+                    $"at {narrow} Go to pane, ✕ or Jump to latest is cut (go {LeftOf(BarButton(0), _commsHeader):0}+{BarButton(0).ActualWidth:0}, ✕ {LeftOf(BarButton(1), _commsHeader):0}+{BarButton(1).ActualWidth:0}, "
+                    + $"jump {LeftOf(_commsJump, _commsHeader):0}+{_commsJump.ActualWidth:0} '{_commsJump.Content}', buttons from {LeftOf(_commsDetails, _commsHeader):0})");
+                JumpToLatest();
+            }
+
+            step = "a low panel full of strips";
+            _commsDrawer.ClearValue(FrameworkElement.MaxWidthProperty);
+            var tasksBefore = TasksOf(leadId);
+            KeepTasks(leadId, new([new("t1", "Smoke one"), new("t2", "Smoke two")], 2));
+            _preferences.TeamCommsHeight = 220;
+            RenderComms();
+            // The filter's bar and Jump to latest are in the header, the tasks folded to their counts, and the messages have room, at the end and away from it.
+            bool Roomy() => !_commsShort && Math.Abs(_commsDrawer.ActualHeight - 220) < 1 && _watchRow!.Visibility == Visibility.Visible && Pinned() && _commsRosterBar.Visibility == Visibility.Visible
+                && _commsTasksBar.Visibility == Visibility.Visible && _commsTasksScroll.Visibility == Visibility.Collapsed && _commsHeader.Children.Contains(_commsFilterBar) && InDrawer(BarButton(0)) && InDrawer(BarButton(1))
+                && _commsScroll.ViewportHeight >= 48 && InDrawer(_commsScroll);
+            string Strips() => $"drawer {_commsDrawer.ActualHeight:0}, roster {_commsRosterBar.ActualHeight:0}, status {_watchRow!.ActualHeight:0}, pinned {_commsPinnedBar.ActualHeight:0}, tasks {_commsTasksBar.ActualHeight:0}, messages {_commsScroll.ViewportHeight:0}";
+            Must(await EventuallyAsync(Roomy), "the messages have no room (" + Strips() + ")");
+            _commsScroll.ChangeView(null, 0, null, disableAnimation: true);
+            Must(await EventuallyAsync(() => _commsJump.Visibility == Visibility.Visible && _commsHeader.Children.Contains(_commsJump) && InDrawer(_commsJump) && Roomy()), "Jump to latest takes the messages' room (" + Strips() + ")");
+            JumpToLatest();
+            KeepTasks(leadId, tasksBefore);
+
+            // At the side, held to a height that a window has room for at any display scale: the dock at the bottom is capped by the window's.
+            step = "a low panel";
+            _preferences.TeamCommsDock = "right";
+            // Low with a prompt waiting: no room to open in, so "+N" is a menu.
+            _commsDrawer.MaxHeight = 260;
+            RenderComms();
+            Must(await EventuallyAsync(() => !_commsShort && Math.Abs(_commsDrawer.ActualHeight - 260) < 1 && Pinned() && _commsRosterMore?.Flyout is MenuFlyout), "+N is not a menu beside a prompt (" + Strips() + ")");
+            // Higher: it opens, and scrolls.
+            _commsDrawer.MaxHeight = 350;
+            RenderComms();
+            Must(await EventuallyAsync(() => Math.Abs(_commsDrawer.ActualHeight - 350) < 1 && _commsRosterMore is { Flyout: null }), "+N does not open the roster (" + Strips() + ")");
+            Click(_commsRosterMore!);
+            Must(await EventuallyAsync(() => _commsRosterChips.All(item => item.Chip.Visibility == Visibility.Visible) && _commsRosterScroll.ScrollableHeight > 0 && _commsRosterMore is { } less && InDrawer(less)
+                && Pinned() && _commsPinnedBar.ActualHeight >= 44 && InDrawer(_commsPinnedBar) && _commsScroll.ViewportHeight >= 48 && InDrawer(_commsScroll)),
+                $"the opened roster takes the panel (scrolls {_commsRosterScroll.ScrollableHeight:0}, {Strips()})");
+            Click(_commsRosterMore!);
+            _commsDrawer.ClearValue(FrameworkElement.MaxHeightProperty);
+            _commsDrawer.MaxWidth = 260;
+            _preferences.TeamCommsDock = "bottom";
+
+            step = "a short panel with nobody waiting";
+            _paneTeams[blockedId].Turns!.Reported(ProgramState.Working);
+            _preferences.TeamCommsHeight = CommsMinHeight;
+            RenderComms();
+            Must(await EventuallyAsync(() => _commsShort && !Pinned() && _commsRosterBar.Visibility == Visibility.Visible && _commsRosterMore is { Flyout: MenuFlyout { Items.Count: > 0 } } more && InDrawer(more) && OnRoster(chosen)),
+                "the roster has no menu for the rest, or left out the filtered sub-agent");
+            _paneTeams[blockedId].Turns!.Reported(ProgramState.Blocked, "permission");
+            _commsDrawer.ClearValue(FrameworkElement.MaxWidthProperty);
+            _preferences.TeamCommsDock = "right";
+            RenderComms();
+
+            step = "✕";
+            Must(await EventuallyAsync(() => _commsStrips.Children.Contains(_commsFilterBar) && BarButton(1).Focus(FocusState.Keyboard)), "the bar did not go back under the roster");
+            Click(BarButton(1));
+            Must(await EventuallyAsync(() => _commsFilter is null && _commsFilterBar.Visibility == Visibility.Collapsed && Drawn().Distinct().Count() >= 6 && AtEnd()), "lines are still left out");
+            Must(await EventuallyAsync(() => On(Chip(chosen)) || On(_commsRosterMore!)), "the keyboard did not go on to the roster");
+
+            step = "the pane's close";
+            ToggleCommsFilter(leadId, chosen);
+            Must(_commsFilter == (leadId, chosen) && Drawn().Count == 13, "the filter did not come back");
+            await CloseTabAsync(extra.Item, decided: true);
+            Must(await EventuallyAsync(() => _commsFilter is null && _commsFilterBar.Visibility == Visibility.Collapsed && _commsRosterChips.Count == 2 && Drawn().Distinct().Count() >= 6), "the filter stayed");
+        }
+        finally
+        {
+            if (extra is not null && _open.ContainsKey(extra.Item)) await CloseTabAsync(extra.Item, decided: true);
+            foreach (var id in ids) _paneTeams.Remove(id);
+            _commsDrawer.ClearValue(FrameworkElement.MaxWidthProperty); _commsDrawer.ClearValue(FrameworkElement.MaxHeightProperty);
+            (_preferences.TeamCommsDock, _preferences.TeamCommsWidth, _preferences.TeamCommsHeight) = (dock, width, height);
+            if (selected is not null && _tabs.TabItems.Contains(selected)) _tabs.SelectedItem = selected;
             RenderComms();
         }
     }

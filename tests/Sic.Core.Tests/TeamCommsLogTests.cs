@@ -181,6 +181,145 @@ public sealed class TeamCommsLogTests
     public void Metadata_NamesTheAgentModelAndEffortWithTheirQualifiers(string? verified, string? requested, string? effort, string expected) =>
         Assert.Equal(expected, CommsLayout.Metadata("Codex", verified, requested, effort));
 
+    // One line of a lead and five, each 50 wide with 4 between: 320 holds all six, and 260 four of them with a count of 40.
+    [Theory]
+    // Room for all of them: none is hidden, whatever they need.
+    [InlineData(320, new[] { 5 }, -1, new[] { 0, 1, 2, 3, 4, 5 })]
+    // Nobody needs anyone: the last go, as ever.
+    [InlineData(260, new int[0], -1, new[] { 0, 1, 2, 3 })]
+    // The one that needs someone stays, in its place, and the last of the others go.
+    [InlineData(260, new[] { 5 }, -1, new[] { 0, 1, 2, 5 })]
+    [InlineData(260, new[] { 3, 5 }, -1, new[] { 0, 1, 3, 5 })]
+    // So does the one whose lines are shown, before any other.
+    [InlineData(260, new[] { 3, 5 }, 4, new[] { 0, 3, 4, 5 })]
+    [InlineData(260, new int[0], 5, new[] { 0, 1, 2, 5 })]
+    // More of them than fit: the last of those go too, never the one whose lines are shown.
+    [InlineData(260, new[] { 1, 2, 3, 4, 5 }, -1, new[] { 0, 1, 2, 3 })]
+    [InlineData(260, new[] { 1, 2, 3, 4, 5 }, 5, new[] { 0, 1, 2, 5 })]
+    // Room for one beside the count: the chosen one, else the lead.
+    [InlineData(100, new[] { 1, 2 }, 5, new[] { 5 })]
+    [InlineData(100, new[] { 1, 2 }, -1, new[] { 0 })]
+    [InlineData(20, new[] { 1 }, 3, new[] { 3 })]
+    public void FitRoster_HidesThoseThatNeedNobodyFirst(double available, int[] troubled, int chosen, int[] expected) =>
+        Assert.Equal(expected, CommsLayout.FitRoster([50, 50, 50, 50, 50, 50], [.. Enumerable.Range(0, 6).Select(troubled.Contains)], chosen, 4, available, 40, 1));
+
+    [Theory]
+    [InlineData(new double[] { 70, 158, 158, 158, 158 }, 323, 2)]
+    [InlineData(new double[] { 70, 110, 110, 110, 110, 110 }, 323, 2)]
+    [InlineData(new double[] { 70, 108, 108, 108, 108, 108, 108 }, 223, 3)]
+    [InlineData(new double[] { 300, 50 }, 200, 1)]
+    [InlineData(new double[0], 200, 1)]
+    public void FitRoster_WithNobodyInNeed_KeepsWhatFitRowsKeeps(double[] widths, double available, int rows) =>
+        Assert.Equal(Enumerable.Range(0, CommsLayout.FitRows(widths, 4, available, 58, rows)), CommsLayout.FitRoster(widths, new bool[widths.Length], -1, 4, available, 58, rows));
+
+    [Fact]
+    public void FitRoster_OnSeveralLines_KeepsTheLastInNeed() =>
+        // A side panel at its default width: the lead and one, then one more beside the count, which is the failed one at the end.
+        Assert.Equal([0, 1, 5], CommsLayout.FitRoster([70, 158, 158, 158, 158, 158], [false, false, false, false, false, true], -1, 4, 323, 58, 2));
+
+    [Theory]
+    // Short, whatever the room; then two lines of chips and Show less, exactly, and one short.
+    [InlineData(219, 200, false)]
+    [InlineData(220, 89, true)]
+    [InlineData(220, 88, false)]
+    [InlineData(700, 350, true)]
+    public void RosterOpens_InPlaceWhereThereIsRoom(double panel, double room, bool expected) => Assert.Equal(expected, CommsLayout.RosterOpens(panel, room));
+
+    [Theory]
+    // 85 is the header, Jump to latest and the filter's bar: a low panel leaves too little to open in, and less with a prompt.
+    [InlineData(220, 85, false, 79)]
+    [InlineData(300, 85, false, 150)]
+    [InlineData(300, 85, true, 87)]
+    // A tall one gives it half, whoever waits; one with nothing left gives none.
+    [InlineData(800, 85, true, 400)]
+    [InlineData(150, 120, true, 0)]
+    public void RosterRoom_LeavesTheMessagesAndAPromptTheirs(double panel, double others, bool waiting, double expected)
+    {
+        var room = CommsLayout.RosterRoom(panel, others, waiting);
+        Assert.Equal(expected, room);
+        if (room > 0) Assert.True(panel - others - room >= CommsLayout.LeastFeed + (waiting ? CommsLayout.LeastPrompts : 0));
+    }
+
+    // The strips of a panel with a filter: the header and the edges, one line of roster, the status bar, a prompt at its least and the tasks' line of counts.
+    private const double FilterStrips = 30 + 33 + 25 + CommsLayout.LeastPinned + 25;
+
+    [Fact]
+    public void FilterRoom_AtTheLeastHeight_WithAPromptTwoTasksAndTheStatusBar_LeavesTheMessagesTheirs()
+    {
+        const double panel = 220, bars = 27 + 28;
+        var tasks = CommsLayout.TasksRoom(panel);
+        // Stacked, nothing is left for the messages; with the filter's bar in the header alone, too little.
+        Assert.False(CommsLayout.IsShort(panel));
+        Assert.True(panel - FilterStrips - tasks - bars <= 0);
+        Assert.True(panel - FilterStrips - tasks < CommsLayout.LeastFeed);
+        Assert.Equal((true, true), CommsLayout.FilterRoom(panel, FilterStrips, tasks, bars));
+        Assert.True(panel - FilterStrips >= CommsLayout.LeastFeed);
+        // The prompts are then held to what leaves the messages that.
+        Assert.True(panel - (FilterStrips - CommsLayout.LeastPinned) - CommsLayout.PinnedRoom(panel, FilterStrips - CommsLayout.LeastPinned, false) >= CommsLayout.LeastFeed);
+    }
+
+    [Theory]
+    // The filter's bar goes first; the tasks only where that is not enough; neither where there is room.
+    [InlineData(312, 44, false, false)]
+    [InlineData(311, 44, true, false)]
+    [InlineData(257, 44, true, false)]
+    [InlineData(256, 44, true, true)]
+    // No task listed: none to fold.
+    [InlineData(200, 0, true, false)]
+    public void FilterRoom_GivesWayInTurn(double panel, double tasks, bool lift, bool fold) =>
+        Assert.Equal((lift, fold), CommsLayout.FilterRoom(panel, FilterStrips, tasks, 55));
+
+    [Theory]
+    // A title of 80, Go to pane of 90 or 28, the ✕ and the edges of 42 and a name of 40: with Jump to latest, 160 more.
+    [InlineData(412, 160, true, true, true)]
+    [InlineData(411, 160, false, true, true)]
+    [InlineData(350, 160, false, true, true)]
+    [InlineData(349, 160, false, false, true)]
+    [InlineData(270, 160, false, false, true)]
+    [InlineData(269, 160, false, false, false)]
+    [InlineData(252, 0, true, true, true)]
+    [InlineData(251, 0, false, true, true)]
+    public void FilterHeader_GivesWayInTurn_SoItsButtonsStay(double available, double jump, bool go, bool title, bool jumpWords) =>
+        Assert.Equal((go, title, jumpWords), CommsLayout.FilterHeader(available, 80, 90, 28, 42, jump));
+
+    [Fact]
+    public void JumpShort_KeepsTheCount()
+    {
+        var follow = new CommsFollow();
+        follow.Drawn([1, 2]);
+        Assert.Equal("↓", follow.JumpShort);
+        follow.Moved(500, 500);
+        follow.Moved(0, 500);
+        follow.Drawn([1, 2, 3]);
+        Assert.Equal(("↓ 1", "↓ Jump to latest · 1 new"), (follow.JumpShort, follow.JumpText));
+    }
+
+    [Fact]
+    public void Feed_OfOneSubAgent_KeepsEveryPromptThatWaits()
+    {
+        var log = new TeamCommsLog();
+        var task = log.Add("lead", CommsKind.Task, "a", "Builder", "Build it.");
+        var other = log.Add("lead", CommsKind.Task, "b", "Reviewer", "Review it.");
+        var answered = log.Add("lead", CommsKind.Blocked, "b", "Reviewer", "Reviewer waits on a question.");
+        var mine = log.Add("lead", CommsKind.Blocked, "a", "Builder", "Builder waits on a permission prompt.");
+        var theirs = log.Add("lead", CommsKind.Blocked, "b", "Reviewer", "Reviewer waits on a permission prompt.");
+        var wake = log.Add("lead", CommsKind.Wake, "lead", "", "Wake sent · 1 result");
+        var reply = log.Add("lead", CommsKind.Reply, "a", "Builder", "Built.");
+        bool Waits(CommsEntry entry) => entry == mine || entry == theirs;
+
+        var (waiting, lines) = CommsLayout.Feed(log.Of("lead"), Waits, "a");
+        Assert.Equal([mine, theirs], waiting);
+        Assert.Equal([task, reply], lines);
+
+        (waiting, lines) = CommsLayout.Feed(log.Of("lead"), Waits, null);
+        Assert.Equal([mine, theirs], waiting);
+        Assert.Equal([task, other, answered, wake, reply], lines);
+
+        (waiting, lines) = CommsLayout.Feed(log.Of("lead"), Waits, "c");
+        Assert.Equal([mine, theirs], waiting);
+        Assert.Empty(lines);
+    }
+
     [Fact]
     public void FitRow_KeepsRoomForTheCountOfTheRest()
     {

@@ -14,8 +14,8 @@ namespace Sic.Core.Teams;
 /// </summary>
 public enum SpineState { None, Lead, Follower, Blocked, TakenOver, Orphaned, Exited }
 
-/// <summary>A sub-agent on its lead's Lead · N chip: working, taken over, waiting on the user, exited, or ready, which has no pip, as a ready session has no dot.</summary>
-public enum PipState { Working, TakenOver, Blocked, Exited, Ready }
+/// <summary>A sub-agent on its lead's Lead · N chip: working, taken over, waiting on the user, exited, failed (its last turn ended on an error and none has begun since), or ready, which has no pip, as a ready session has no dot.</summary>
+public enum PipState { Working, TakenOver, Blocked, Exited, Ready, Failed }
 
 /// <summary>What a pane's spine is decided from.</summary>
 /// <param name="DirectOn">A lead's Direct switch is on.</param>
@@ -60,12 +60,36 @@ public static class TeamSpine
         return facts.DirectOn && facts.ActiveFollowers > 0 ? SpineState.Lead : SpineState.None;
     }
 
-    /// <summary>A sub-agent's pip: exited, waiting on the user, taken over, working (starting included), or else ready.</summary>
-    public static PipState Pip(ChildState state, ChildControl control) => state switch
+    /// <summary>
+    /// A sub-agent's pip: exited, waiting on the user, taken over, working (starting included), failed, or else ready. One whose
+    /// turn ended on an error is at rest and takes a send again, so its state is idle; <paramref name="failed"/> tells it from one that is ready.
+    /// </summary>
+    public static PipState Pip(ChildState state, ChildControl control, bool failed = false) => state switch
     {
         ChildState.Exited => PipState.Exited,
         ChildState.Blocked or ChildState.Quota => PipState.Blocked,
-        _ => control == ChildControl.User ? PipState.TakenOver : state == ChildState.Idle ? PipState.Ready : PipState.Working
+        _ => control == ChildControl.User ? PipState.TakenOver : state == ChildState.Idle ? failed ? PipState.Failed : PipState.Ready : PipState.Working
+    };
+
+    /// <summary>The pip of the sub-agent <paramref name="turns"/> are of.</summary>
+    public static PipState Pip(ChildTurns turns) => Pip(turns.State, turns.Control, Failed(turns));
+
+    /// <summary>Whether a sub-agent of its lead's is at rest after a turn that ended on an error; its next turn, or one of its own, ends that. One the user took over is theirs to see to, so it is not said to have failed until Hand back.</summary>
+    public static bool Failed(ChildTurns turns) => turns.Control == ChildControl.Lead && turns.State == ChildState.Idle && turns.Current?.Status == TurnStatus.Error;
+
+    /// <summary>Whether a sub-agent needs someone: it waits on a prompt, stopped at its usage limit, or failed. Team Comms' roster hides these last.</summary>
+    public static bool Troubled(PipState pip) => pip is PipState.Blocked or PipState.Failed;
+
+    /// <summary>A sub-agent's state in words, for its lead's roster and Team Comms' chips, with the user's name for a prompt that waits (<see cref="TeamCommsLog.WaitingLabel"/>).</summary>
+    public static string StateWords(ChildTurns turns, string? userName) => turns.State switch
+    {
+        ChildState.Exited => "Exited",
+        ChildState.Blocked => TeamCommsLog.WaitingLabel(userName),
+        ChildState.Quota => QuotaSignals.HeaderBadge,
+        _ when turns.Control == ChildControl.User => "User control",
+        ChildState.Starting => "Starting",
+        ChildState.Working => "Working",
+        _ => Failed(turns) ? "Failed" : "Ready"
     };
 
     /// <summary>The pips of <paramref name="followers"/>, given in the order they started: the first <paramref name="max"/>, and a count of the rest.</summary>
@@ -87,6 +111,7 @@ public static class TeamSpine
         PipState.Blocked => "Needs you",
         PipState.TakenOver => "You have it",
         PipState.Exited => "Exited",
+        PipState.Failed => "Failed",
         PipState.Ready => "Ready",
         _ => "Working"
     };

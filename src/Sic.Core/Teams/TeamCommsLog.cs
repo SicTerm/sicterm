@@ -375,6 +375,93 @@ public static class CommsLayout
         return widths.Count == 0 ? 0 : Math.Max(1, fit);
     }
 
+    /// <summary>
+    /// Which of the roster's chips show on at most <paramref name="rows"/> lines, in their own order: all of them, or those left once
+    /// enough gave way to a <paramref name="more"/>-wide "+N" after them. The last of the sub-agents that need nobody goes first, then
+    /// the last of the <paramref name="troubled"/>. The lead, the first chip, goes only when it alone is left beside the
+    /// <paramref name="chosen"/> one, which never does (-1 for none).
+    /// </summary>
+    public static IReadOnlyList<int> FitRoster(IReadOnlyList<double> widths, IReadOnlyList<bool> troubled, int chosen, double spacing, double available, double more, int rows)
+    {
+        var shown = Enumerable.Range(0, widths.Count).ToList();
+        if (FitRows(widths, spacing, available, more, rows) == widths.Count) return shown;
+        // Where not even one chip fits beside the count, the one left is cut by the caller.
+        while (shown.Count > 1)
+        {
+            var gone = shown.FindLastIndex(index => index > 0 && index != chosen && !troubled[index]);
+            if (gone < 0) gone = shown.FindLastIndex(index => index > 0 && index != chosen);
+            if (gone < 0) gone = 0;
+            shown.RemoveAt(gone);
+            double[] left = [.. shown.Select(index => widths[index]), more];
+            if (FitRows(left, spacing, available, more, rows) == left.Length) break;
+        }
+        return shown;
+    }
+
+    /// <summary>What the roster opened in place leaves to the pinned prompts: the first of them, with its Go to pane.</summary>
+    public const double LeastPrompts = 72;
+
+    /// <summary>The least height the roster opens in place in: two lines of chips, with Show less under them.</summary>
+    public const double LeastOpenRoster = 89;
+
+    /// <summary>
+    /// The most height the roster takes opened in place, Show less included, in a panel of <paramref name="panel"/> with
+    /// <paramref name="others"/> used by everything else but the prompts and the messages: what leaves the messages
+    /// <see cref="LeastFeed"/> and, with prompts <paramref name="waiting"/>, these <see cref="LeastPrompts"/>, and never more than
+    /// half the panel. Past it the chips scroll.
+    /// </summary>
+    public static double RosterRoom(double panel, double others, bool waiting) => Math.Max(0, Math.Min(panel / 2, panel - others - LeastFeed - (waiting ? LeastPrompts : 0)));
+
+    /// <summary>Whether "+N" opens the roster in place; in a panel too short for that (<see cref="IsShort"/>), or with too little <paramref name="room"/> left, it opens a menu.</summary>
+    public static bool RosterOpens(double panel, double room) => !IsShort(panel) && room >= LeastOpenRoster;
+
+    /// <summary>The least height the pinned prompts take in a panel that is not short (<see cref="PinnedRoom"/>).</summary>
+    public const double LeastPinned = 44;
+
+    /// <summary>
+    /// What gives way, while one sub-agent's lines alone are shown, in a panel of <paramref name="panel"/> that is not short but whose
+    /// strips together would leave the messages less than <see cref="LeastFeed"/>: the filter's bar goes to the header, as in a short
+    /// panel, and Jump to latest with it; where that is not enough, the tasks fold to their line of counts too.
+    /// </summary>
+    /// <param name="others">The header and the strips that stay, the prompts at their least and the tasks' line of counts among them.</param>
+    /// <param name="tasks">The list of tasks under that line, as it is with nothing given way; 0 while it is folded.</param>
+    /// <param name="bars">The filter's bar and Jump to latest, each in a row of its own.</param>
+    public static (bool Lift, bool FoldTasks) FilterRoom(double panel, double others, double tasks, double bars)
+    {
+        var lift = panel - others - tasks - bars < LeastFeed;
+        return (lift, lift && tasks > 0 && panel - others - tasks < LeastFeed);
+    }
+
+    /// <summary>The least width the filter's bar keeps for the sub-agent's name in the header.</summary>
+    public const double LeastFilterName = 40;
+
+    /// <summary>
+    /// What a short panel's header shows in full with the filter's bar in it, so that the bar's Go to pane and ✕ are never cut: with
+    /// too little width (<paramref name="available"/>, the header's without its buttons at the right) Go to pane keeps its icon
+    /// alone, then the panel's title goes, then Jump to latest keeps its arrow and count alone.
+    /// </summary>
+    /// <param name="jump">Jump to latest's width; 0 while it is not shown.</param>
+    public static (bool Go, bool Title, bool Jump) FilterHeader(double available, double title, double go, double goIcon, double clear, double jump)
+    {
+        var rest = available - LeastFilterName - clear;
+        if (title + go + jump <= rest) return (true, true, true);
+        if (title + goIcon + jump <= rest) return (false, true, true);
+        return (false, false, goIcon + jump <= rest);
+    }
+
+    /// <summary>
+    /// A team's lines as Team Comms shows them: the prompts that wait (<paramref name="waits"/>), every sub-agent's whatever the filter,
+    /// which are pinned, and the others, with <paramref name="childId"/> only those about that sub-agent.
+    /// </summary>
+    public static (IReadOnlyList<CommsEntry> Waiting, IReadOnlyList<CommsEntry> Lines) Feed(IEnumerable<CommsEntry> entries, Func<CommsEntry, bool> waits, string? childId)
+    {
+        var (waiting, lines) = (new List<CommsEntry>(), new List<CommsEntry>());
+        foreach (var entry in entries)
+            if (waits(entry)) waiting.Add(entry);
+            else if (childId is null || entry.ChildId == childId) lines.Add(entry);
+        return (waiting, lines);
+    }
+
     /// <summary>The panel height from which the roster may take a second line.</summary>
     public const double TwoRosterRowsFrom = 480;
 
@@ -400,7 +487,7 @@ public static class CommsLayout
     /// The most height the pinned prompts take in a panel of <paramref name="panel"/> with <paramref name="others"/> used by
     /// everything else but the messages: what leaves these <see cref="LeastFeed"/>, never less than the first prompt's Go to pane needs.
     /// </summary>
-    public static double PinnedRoom(double panel, double others, bool isShort) => Math.Clamp(panel - others - LeastFeed, isShort ? 28 : 44, 160);
+    public static double PinnedRoom(double panel, double others, bool isShort) => Math.Clamp(panel - others - LeastFeed, isShort ? 28 : LeastPinned, 160);
 
     /// <summary>The most height the lead's tasks take, under their line of counts, in a panel of <paramref name="panel"/>: two of them at least, and past this they scroll.</summary>
     public static double TasksRoom(double panel) => Math.Clamp(panel - 240, 44, 168);
@@ -441,6 +528,9 @@ public sealed class CommsFollow
 
     /// <summary>Jump to latest's words, with how many lines came in meanwhile.</summary>
     public string JumpText => "↓ Jump to latest" + (Unseen > 0 ? " · " + Unseen + " new" : "");
+
+    /// <summary>The same where there is no room for them: the arrow and the count.</summary>
+    public string JumpShort => "↓" + (Unseen > 0 ? " " + Unseen : "");
 
     public static bool AtEnd(double offset, double scrollable) => scrollable - offset <= Tolerance;
 

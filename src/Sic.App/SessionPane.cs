@@ -1140,10 +1140,10 @@ internal sealed class SessionPane : Grid, IAsyncDisposable
         ((TextBlock)_teamState.Child).Text = state ?? "";
     }
 
-    /// <summary>A sub-agent's pip on its lead's chip, in the marks a session has: the ring while it works, yellow while the user has it, red while it waits, hollow once it exited.</summary>
+    /// <summary>A sub-agent's pip on its lead's chip, in the marks a session has: the ring while it works, yellow while the user has it, red while it waits or once it failed, hollow once it exited.</summary>
     private static StatusMark PipMark(PipState pip) => pip switch
     {
-        PipState.Blocked => StatusMark.NeedsYou,
+        PipState.Blocked or PipState.Failed => StatusMark.NeedsYou,
         PipState.TakenOver => StatusMark.YourTurn,
         PipState.Exited => StatusMark.NotRunning,
         PipState.Working => StatusMark.Working,

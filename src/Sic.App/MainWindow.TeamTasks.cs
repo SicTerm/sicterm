@@ -115,7 +115,7 @@ internal sealed partial class MainWindow
         {
             ChildState.Exited => TaskAgent.Exited,
             ChildState.Quota => TaskAgent.AtLimit,
-            ChildState.Idle when turns.Current?.Status == TurnStatus.Error => TaskAgent.Failed,
+            ChildState.Idle when TeamSpine.Failed(turns) => TaskAgent.Failed,
             _ => TaskAgent.OnIt
         };
     }
@@ -186,6 +186,10 @@ internal sealed partial class MainWindow
     private ScrollViewer _commsTasksScroll = null!;
     /// <summary>The list is folded to its line of counts, and the done ones are shown; both until SicTerm closes.</summary>
     private bool _commsTasksFolded, _commsTasksDone;
+    /// <summary>The list gave way to the messages while one sub-agent's lines alone are shown (<see cref="CommsLayout.FilterRoom"/>): its line of counts stays.</summary>
+    private bool _commsTasksSqueezed;
+    /// <summary>The height the list takes unless it gave way, before its cap; 0 while it is folded or there is none.</summary>
+    private double _commsTasksWanted;
 
     /// <summary>What marks a ready task that nothing has started although a sub-agent slot is free.</summary>
     internal const string ReadySlotFree = "Ready, slot free";
@@ -230,15 +234,19 @@ internal sealed partial class MainWindow
     private void RenderCommsTasks(string? leadId)
     {
         _commsTasks.Children.Clear();
+        _commsTasksWanted = 0;
         var list = leadId is null ? LeadTaskList.Empty : TasksOf(leadId);
         _commsTasksBar.Visibility = list.Tasks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         if (leadId is null || list.Tasks.Count == 0) return;
         var open = list.Open.Select(task => (Task: task, Need: LeadTaskList.NeedOf(task, pane => TaskAgentAt(leadId, pane)))).OrderBy(item => item.Need is null).ThenBy(item => item.Task.State).ToList();
         _commsTasksCounts.Text = list.Counts(open.Count(item => item.Need is not null));
         _commsTasksMark.Visibility = list.Ready.Count > 0 && SlotOf(leadId).Allowed ? Visibility.Visible : Visibility.Collapsed;
-        var shown = !_commsShort && !_commsTasksFolded;
+        // A row is 20 and the gap after it, and the list's edge 5 (TaskRow, _commsTasks); larger text takes more.
+        var rows = open.Count + (list.DoneCount == 0 ? 0 : _commsTasksDone ? list.DoneCount + 1 : 1);
+        if (!_commsShort && !_commsTasksFolded) _commsTasksWanted = rows * 21 * Math.Max(1, TextSizes.Scale) + 5;
+        var shown = !_commsShort && !_commsTasksFolded && !_commsTasksSqueezed;
         _commsTasksScroll.Visibility = shown ? Visibility.Visible : Visibility.Collapsed;
-        _commsTasksFold.Visibility = _commsShort ? Visibility.Collapsed : Visibility.Visible;
+        _commsTasksFold.Visibility = _commsShort || _commsTasksSqueezed ? Visibility.Collapsed : Visibility.Visible;
         _commsTasksFold.Content = Theme.Icon(FoldGlyph(shown), 10, _theme.TextSecondary);
         var fold = shown ? "Hide the tasks" : "Show the tasks";
         ToolTipService.SetToolTip(_commsTasksFold, fold);

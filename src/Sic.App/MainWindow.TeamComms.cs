@@ -29,6 +29,8 @@ internal sealed partial class MainWindow
     private readonly ScrollViewer _commsScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     private readonly HashSet<long> _commsExpanded = [];
     private TextBlock _commsWho = null!;
+    /// <summary>The lead's distribution and name in the header.</summary>
+    private readonly Grid _commsWhoRow = new();
     /// <summary>Holds the lead's distribution before its name; empty for one on Windows.</summary>
     private readonly Border _commsHost = new() { VerticalAlignment = VerticalAlignment.Center };
     private ToggleButton _commsDetails = null!;
@@ -52,16 +54,17 @@ internal sealed partial class MainWindow
     private readonly CommsFollow _commsFollow = new();
     private Button _commsJump = null!;
     private Grid _commsHeader = null!;
+    private TextBlock _commsTitle = null!;
     /// <summary>The panel is docked at an edge and too short to stack its strips (<see cref="CommsLayout.IsShort"/>).</summary>
     private bool _commsShort;
-    /// <summary>What the lines were last drawn for; another team or tab, Protocol details, or the drawer opening starts at the newest line.</summary>
-    private (string? Lead, TabHost? Host, bool Details)? _commsView;
+    /// <summary>What the lines were last drawn for; another team or tab, Protocol details, another filter, or the drawer opening starts at the newest line.</summary>
+    private (string? Lead, TabHost? Host, bool Details, string? Child)? _commsView;
     /// <summary>
     /// Brings the newest line into view until it is there on two looks running, at most <see cref="CommsSettleTries"/> times: a
     /// ScrollViewer not laid out yet ignores ChangeView, and its extent can still grow after the first frame.
     /// </summary>
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _commsSettle;
-    private (string? Lead, TabHost? Host, bool Details)? _commsSettleView;
+    private (string? Lead, TabHost? Host, bool Details, string? Child)? _commsSettleView;
     private int _commsSettleTries, _commsSettledLooks;
     private const int CommsSettleTries = 12;
 
@@ -74,24 +77,20 @@ internal sealed partial class MainWindow
         var drawer = _commsDrawer;
         drawer.Background = _theme.Panel;
         drawer.BorderBrush = _theme.PanelEdge;
-        // The header, the roster strip, the status bar with the pinned prompts, the lines, and Jump to latest in a row of its own,
+        // The header, the roster strip with the filter's bar, the status bar with the pinned prompts, the lines, and Jump to latest in a row of its own,
         // so it never covers a card.
         for (var row = 0; row < 5; row++) drawer.RowDefinitions.Add(new RowDefinition { Height = row == CommsLinesRow ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        drawer.SizeChanged += (_, args) =>
-        {
-            // Against the lines last fitted, not the previous size: the dock may have moved between the side and an edge too.
-            if (CommsLayout.RosterRows(args.NewSize.Height, CommsAtSide) != _commsRosterRows) FitCommsRoster();
-            FitCommsPinned();
-        };
+        drawer.SizeChanged += (_, _) => FitCommsPinned();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(drawer, "Team Comms");
         var header = _commsHeader = new Grid { Height = CommsHeaderHeight, Padding = new Thickness(10, 0, 2, 0), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, 0, 0, 1) };
         for (var column = 0; column < 7; column++) header.ColumnDefinitions.Add(new ColumnDefinition { Width = column == 1 ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });
-        var title = _theme.BodyText("Team Comms", 12, 600);
+        header.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) FitCommsHeader(); };
+        var title = _commsTitle = _theme.BodyText("Team Comms", 12, 600);
         title.VerticalAlignment = VerticalAlignment.Center;
         header.Children.Add(title);
         _commsWho = _theme.Caption("");
         _commsWho.Margin = new Thickness(8, 0, 4, 0);
-        var who = new Grid();
+        var who = _commsWhoRow;
         who.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         who.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         who.Children.Add(_commsHost);
@@ -320,6 +319,7 @@ internal sealed partial class MainWindow
         {
             _commsShort = isShort;
             PlaceCommsJump();
+            PlaceCommsFilter();
             QueueCommsRefresh();
         }
         switch (edge)
@@ -392,8 +392,9 @@ internal sealed partial class MainWindow
         _commsQueued = false;
         LayoutComms();
         var lead = ShownLead();
+        KeepCommsFilter(lead);
         UpdateWatchBar();
-        if (_commsDrawer.Visibility != Visibility.Visible) return;
+        if (_commsDrawer.Visibility != Visibility.Visible) { _commsRosterFocus = null; return; }
         if (lead is not null) _commsUnseen.Remove(lead);
         _commsUnreadDot.Visibility = _commsUnseen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var leadPane = lead is null ? null : PaneById(lead);
@@ -401,11 +402,11 @@ internal sealed partial class MainWindow
         _commsWho.Text = leadAgent is null ? "" : TeamAgentName(leadAgent) + (leadPane is null ? "" : " in “" + leadPane.Label + "”");
         _commsHost.Child = HostBadge(Sic.Core.Hosts.HostLabels.Badge(leadPane?.Descriptor.Host ?? HostOfAgent(leadAgent)));
         if (_commsHost.Child is FrameworkElement named) named.Margin = new Thickness(8, 0, 0, 0);
-        var view = (lead, SelectedHost, _preferences.TeamCommsDetails);
+        var view = (lead, SelectedHost, _preferences.TeamCommsDetails, _commsFilter?.Child);
         if (_commsView != view)
         {
-            // One team's opened prompts are not another's.
-            if (_commsView?.Lead != lead) _commsPinnedAll = false;
+            // One team's opened prompts and roster are not another's.
+            if (_commsView?.Lead != lead) _commsPinnedAll = _commsRosterAll = false;
             _commsView = view;
             _commsFollow.Open();
             toggled = null;
@@ -428,14 +429,19 @@ internal sealed partial class MainWindow
         // What a sub-agent was started with, and the model its replies named: kept with the lines, so a closed pane's cards keep them.
         var tasks = entries.Where(entry => entry.Kind == CommsKind.Task).GroupBy(entry => entry.ChildId).ToDictionary(group => group.Key, group => group.Last());
         var models = entries.Where(entry => entry is { Kind: CommsKind.Reply, Model.Length: > 0 }).GroupBy(entry => entry.ChildId).ToDictionary(group => group.Key, group => group.Last().Model);
-        var waiting = new List<CommsEntry>();
+        // A prompt still waiting is pinned above the lines, out of the scroll, so replies coming in never push it away, and whoever's
+        // lines alone are shown; once answered it is a note in its place among them.
+        var (waiting, lines) = CommsLayout.Feed(entries, entry => !entry.IsMessage && StillBlocked(entry, latestBlocked.GetValueOrDefault(entry.ChildId) == entry.Id), _commsFilter?.Child);
+        if (lines.Count == 0 && entries.Count > 0 && _commsFilter is not null)
+        {
+            var none = _theme.Caption("No messages with " + _commsFilterName.Text + ".");
+            none.TextWrapping = TextWrapping.Wrap; none.TextTrimming = TextTrimming.None; none.Margin = new Thickness(4, 10, 4, 0);
+            _commsList.Children.Add(none);
+        }
         var drawn = new List<long>();
-        foreach (var entry in entries)
+        foreach (var entry in lines)
         {
             var latest = latestControl.GetValueOrDefault(entry.ChildId) == entry.Id || latestBlocked.GetValueOrDefault(entry.ChildId) == entry.Id;
-            // A prompt still waiting is pinned above the lines, out of the scroll, so replies coming in never push it away; once
-            // answered it is a note in its place among them.
-            if (!entry.IsMessage && StillBlocked(entry, latestBlocked.GetValueOrDefault(entry.ChildId) == entry.Id)) { waiting.Add(entry); continue; }
             var card = entry.IsMessage ? MessageCard(entry, leadAgent ?? "", CardMetadata(entry, tasks.GetValueOrDefault(entry.ChildId), models.GetValueOrDefault(entry.ChildId))) : NoteCard(entry, latest);
             card.Tag = entry.Id;
             _commsList.Children.Add(card);
@@ -541,18 +547,18 @@ internal sealed partial class MainWindow
         else CommsScrolled(moving: false);
     }
 
-    /// <summary>Jump to latest in its own row under the lines, or in the header of a panel too short for one: never over a card.</summary>
+    /// <summary>Jump to latest in its own row under the lines, or in the header of a panel without the room for one (<see cref="CommsHeaderHolds"/>): never over a card.</summary>
     private void PlaceCommsJump()
     {
-        var home = _commsShort ? _commsHeader : _commsDrawer;
+        var home = CommsHeaderHolds ? _commsHeader : _commsDrawer;
         if (!home.Children.Contains(_commsJump))
         {
-            (_commsShort ? _commsDrawer : _commsHeader).Children.Remove(_commsJump);
+            (CommsHeaderHolds ? _commsDrawer : _commsHeader).Children.Remove(_commsJump);
             home.Children.Add(_commsJump);
         }
-        Grid.SetRow(_commsJump, _commsShort ? 0 : CommsJumpRow);
-        Grid.SetColumn(_commsJump, _commsShort ? 2 : 0);
-        _commsJump.Margin = _commsShort ? new Thickness(0, 0, 6, 0) : new Thickness(0, 3, 0, 3);
+        Grid.SetRow(_commsJump, CommsHeaderHolds ? 0 : CommsJumpRow);
+        Grid.SetColumn(_commsJump, CommsHeaderHolds ? 2 : 0);
+        _commsJump.Margin = CommsHeaderHolds ? new Thickness(0, 0, 6, 0) : new Thickness(0, 3, 0, 3);
     }
 
     private void ShowCommsJump()
@@ -560,6 +566,7 @@ internal sealed partial class MainWindow
         _commsJump.Content = _commsFollow.JumpText;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_commsJump, _commsFollow.JumpText.TrimStart('↓', ' '));
         _commsJump.Visibility = !_commsFollow.Following && _commsFollow.Away ? Visibility.Visible : Visibility.Collapsed;
+        FitCommsHeader();
         FitCommsPinned();
     }
 

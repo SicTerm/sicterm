@@ -1,4 +1,6 @@
+using Sic.Core.Agents;
 using Sic.Core.Teams;
+using Sic.Core.Terminals;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -82,6 +84,69 @@ public sealed class TeamSpineTests
         var summary = TeamSpine.Summarize([]);
         Assert.Empty(summary.Shown);
         Assert.Equal(0, summary.Total);
+    }
+
+    [Theory]
+    [InlineData(ChildState.Idle, ChildControl.Lead, PipState.Failed)]
+    [InlineData(ChildState.Idle, ChildControl.User, PipState.TakenOver)]
+    [InlineData(ChildState.Starting, ChildControl.Lead, PipState.Working)]
+    [InlineData(ChildState.Working, ChildControl.Lead, PipState.Working)]
+    [InlineData(ChildState.Blocked, ChildControl.Lead, PipState.Blocked)]
+    [InlineData(ChildState.Quota, ChildControl.Lead, PipState.Blocked)]
+    [InlineData(ChildState.Exited, ChildControl.Lead, PipState.Exited)]
+    public void Pip_Failed_IsOfOneAtRestAlone(ChildState state, ChildControl control, PipState expected) => Assert.Equal(expected, TeamSpine.Pip(state, control, failed: true));
+
+    [Theory]
+    [InlineData(PipState.Blocked, true)]
+    [InlineData(PipState.Failed, true)]
+    [InlineData(PipState.Working, false)]
+    [InlineData(PipState.TakenOver, false)]
+    [InlineData(PipState.Exited, false)]
+    [InlineData(PipState.Ready, false)]
+    public void Troubled_IsOneThatNeedsSomeone(PipState pip, bool expected) => Assert.Equal(expected, TeamSpine.Troubled(pip));
+
+    [Fact]
+    public void AFailedTurn_IsFailedInWordsAndPip_UntilTheNextTurn()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var turns = new ChildTurns(TurnSignal.StatusAndTranscript, () => now);
+        turns.Begin();
+        turns.Reported(ProgramState.Working);
+        Assert.Equal(("Working", PipState.Working), Shown());
+        Assert.True(turns.ErrorFired("server_error", now));
+        Assert.Equal(("Failed", PipState.Failed), Shown());
+        Assert.Equal("Failed", TeamSpine.Words(TeamSpine.Pip(turns)));
+        // It takes a send again, so its state itself stays idle.
+        Assert.Equal(ChildState.Idle, turns.State);
+        turns.Begin();
+        Assert.Equal(("Starting", PipState.Working), Shown());
+
+        (string, PipState) Shown() => (TeamSpine.StateWords(turns, "Chris"), TeamSpine.Pip(turns));
+    }
+
+    [Fact]
+    public void AFailedTurn_UnderTheUsersControl_IsTheUsers()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var turns = new ChildTurns(TurnSignal.StatusAndTranscript, () => now);
+        turns.Begin();
+        turns.Reported(ProgramState.Working);
+        Assert.True(turns.ErrorFired("server_error", now));
+        turns.TakeOver();
+        Assert.Equal(("User control", PipState.TakenOver), (TeamSpine.StateWords(turns, null), TeamSpine.Pip(turns)));
+        // The task it is on does not ask for its lead either, until it has it back.
+        Assert.False(TeamSpine.Failed(turns));
+        turns.HandBack();
+        Assert.True(TeamSpine.Failed(turns));
+        Assert.Equal(("Failed", PipState.Failed), (TeamSpine.StateWords(turns, null), TeamSpine.Pip(turns)));
+    }
+
+    [Fact]
+    public void Summarize_Failed_HasAPip()
+    {
+        var summary = TeamSpine.Summarize([PipState.Ready, PipState.Failed]);
+        Assert.Equal([PipState.Failed], summary.Shown);
+        Assert.Equal(1, summary.Ready);
     }
 
     [Fact]
