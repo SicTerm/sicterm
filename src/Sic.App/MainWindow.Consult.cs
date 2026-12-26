@@ -114,6 +114,18 @@ internal sealed partial class MainWindow
     private bool ConsultUsable(AgentDefinition agent) =>
         agent.IsOn && (agent.Host is { } its ? WslAgentSummary.IsDetected(agent, _wslReports.GetValueOrDefault(its)) : _available.GetValueOrDefault(agent.Id));
 
+    /// <summary>What was asked for lately, and what the agents on this PC keep of their models.</summary>
+    private readonly ConsultModels _consultModels = new();
+
+    /// <summary>The parts of the picker the smoke test works as a user does.</summary>
+    /// <param name="Rows">The agents, and <paramref name="Choices"/> the models offered, a button each; <paramref name="List"/> is what they are shown in.</param>
+    /// <param name="Shelf">What the Options button opens, and <paramref name="Packet"/> what the Preview button does.</param>
+    /// <param name="Go">Starts the agent that is selected while the options are open.</param>
+    /// <param name="Pressed">What a key does anywhere in the picker before anything else has it, and <paramref name="ModelPressed"/> what one does in the model's box; whether it did something.</param>
+    private sealed record ConsultPickerParts(StackPanel Page, TextBox Question, StackPanel Rows, TextBlock Summary, Button Options, Button Preview, StackPanel Shelf, StackPanel Packet,
+        ComboBox Effort, TextBox Model, Button Drop, ScrollViewer List, StackPanel Choices, TextBlock Note, TextBlock Trouble, Button Go,
+        Func<Windows.System.VirtualKey, bool> Pressed, Func<Windows.System.VirtualKey, bool> ModelPressed);
+
     /// <summary>The picker at the header's button: a question if there is one, and the other agents of the pane's host, a click on one starting it.</summary>
     private void ShowConsultPicker(SessionPane source, FrameworkElement anchor)
     {
@@ -122,17 +134,25 @@ internal sealed partial class MainWindow
         presenter.Setters.Add(new Setter(Control.PaddingProperty, new Thickness(10)));
         presenter.Setters.Add(new Setter(FrameworkElement.MinWidthProperty, 0d));
         flyout.FlyoutPresenterStyle = presenter;
-        flyout.Content = ConsultPicker(source, flyout.Hide);
+        flyout.Content = ConsultPicker(source, flyout.Hide).Page;
         // The question's box had the keyboard: it goes back where it was, a consulted agent's pane never taking it.
         flyout.Closed += (_, _) => { if (_activePane == source && ReferenceEquals(SelectedHost, HostOf(source))) source.FocusInput(); };
         flyout.ShowAt(anchor);
     }
 
-    /// <summary>The picker's content. It reads the conversation as it opens, and what it shows then is what is sent.</summary>
+    /// <summary>
+    /// The picker's content. It reads the conversation as it opens, and what it shows then is what is sent. With its options shut a click on an agent starts it; while they are
+    /// open it selects the agent they are for, and the button under them starts it.
+    /// </summary>
     /// <param name="agents">The agents offered; null for those that are there.</param>
-    private StackPanel ConsultPicker(SessionPane source, Action close, Func<SessionPane, Task<ConsultSnapshot>>? read = null, IReadOnlyList<AgentDefinition>? agents = null)
+    /// <param name="models">What suggests the models; null for SicTerm's own.</param>
+    /// <param name="launch">Starts the agent on what is shared and typed, with the effort and the model; null for <see cref="ConsultAsync"/>.</param>
+    private ConsultPickerParts ConsultPicker(SessionPane source, Action close, Func<SessionPane, Task<ConsultSnapshot>>? read = null, IReadOnlyList<AgentDefinition>? agents = null,
+        ConsultModels? models = null, Func<AgentDefinition, ConsultSnapshot, string, string?, string?, Task>? launch = null)
     {
         read ??= ConsultSnapshotAsync;
+        models ??= _consultModels;
+        launch ??= (agent, shared, typed, level, named) => ConsultAsync(source, agent, shared, typed, level, named);
         var on = source.Descriptor.RunsOn;
         var page = new StackPanel { Width = 300, Spacing = 8 };
         var heads = new StackPanel { Spacing = 1, Margin = new Thickness(4, 0, 4, 0) };
@@ -146,67 +166,7 @@ internal sealed partial class MainWindow
         var hint = _theme.Caption("There is no conversation to share yet, so a question is needed.").Sized(11);
         hint.TextWrapping = TextWrapping.Wrap; hint.Margin = new Thickness(4, -2, 4, 0); hint.Visibility = Visibility.Collapsed;
         page.Children.Add(hint);
-
-        // The effort is kept for the next time. A model is one agent's alone, so it is asked for anew each time.
-        var efforts = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 28, FontFamily = Theme.Body }.Sized(12);
-        efforts.Items.Add(new ComboBoxItem { Content = "Agent default" });
-        foreach (var level in SpawnEffort.Levels) efforts.Items.Add(new ComboBoxItem { Content = ConsultProfiles.EffortName(level), Tag = level });
-        efforts.SelectedItem = efforts.Items.OfType<ComboBoxItem>().First(item => item.Tag as string == _preferences.ConsultEffort);
-        AutomationProperties.SetName(efforts, "Effort");
-        var model = new TextBox { PlaceholderText = "Agent default", MinHeight = 28, FontFamily = Theme.Body, IsSpellCheckEnabled = false }.Sized(12);
-        AutomationProperties.SetName(model, "Model");
-        string? Level() => (efforts.SelectedItem as ComboBoxItem)?.Tag as string;
-        string? Named() => model.Text.Trim() is { Length: > 0 } typed ? typed : null;
-        var shelf = new StackPanel { Spacing = 6, Margin = new Thickness(4, 0, 4, 0), Visibility = Visibility.Collapsed };
-        var fields = new Grid { ColumnSpacing = 10, RowSpacing = 6 };
-        fields.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        fields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        void Field(int at, string label, Control field)
-        {
-            fields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var words = _theme.Caption(label).Sized(11);
-            Grid.SetRow(words, at); fields.Children.Add(words);
-            Grid.SetRow(field, at); Grid.SetColumn(field, 1); fields.Children.Add(field);
-        }
-        Field(0, "Effort", efforts);
-        Field(1, "Model", model);
-        shelf.Children.Add(fields);
-        var trouble = _theme.Caption("").Sized(11);
-        trouble.TextWrapping = TextWrapping.Wrap; trouble.Visibility = Visibility.Collapsed;
-        AutomationProperties.SetLiveSetting(trouble, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
-        shelf.Children.Add(trouble);
-
-        // Set once the parts it opens and shuts are there.
-        Action openOptions = () => { };
-        ConsultSnapshot? snapshot = null;
         var rows = new StackPanel { Spacing = 2 };
-        var offered = agents ?? ConsultProfiles.Offered(_preferences.Agents, source.Descriptor.AgentId, on, ConsultUsable, _preferences.ConsultLast.GetValueOrDefault(on.ToString()));
-        foreach (var agent in offered)
-        {
-            var row = ConsultAgentRow(agent);
-            row.Click += async (_, _) =>
-            {
-                if (snapshot is not { } shared) return;
-                var (typed, level, named) = (question.Text, Level(), Named());
-                // Said in the picker, which keeps the question and the model as they were typed.
-                try { _ = ConsultProfiles.Chosen(agent, level, named); }
-                catch (ConsultRefusal refusal)
-                {
-                    trouble.Text = refusal.Message; trouble.Visibility = Visibility.Visible;
-                    openOptions();
-                    return;
-                }
-                close();
-                await ConsultAsync(source, agent, shared, typed, level, named);
-            };
-            rows.Children.Add(row);
-        }
-        if (offered.Count == 0)
-        {
-            var none = _theme.Caption("No other agent is set up " + (on.IsLocal ? "on this PC." : "in " + on.Name + "."));
-            none.Margin = new Thickness(4, 0, 4, 0);
-            rows.Children.Add(none);
-        }
         page.Children.Add(rows);
         page.Children.Add(_theme.Divider());
 
@@ -228,6 +188,57 @@ internal sealed partial class MainWindow
         buttons.Children.Add(options); buttons.Children.Add(toggle);
         Grid.SetRow(buttons, 1); foot.Children.Add(buttons);
         page.Children.Add(foot);
+
+        // The effort is kept for the next time. A model is one agent's alone, so it is asked for anew each time.
+        var efforts = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 28, FontFamily = Theme.Body }.Sized(12);
+        efforts.Items.Add(new ComboBoxItem { Content = "Agent default" });
+        foreach (var level in SpawnEffort.Levels) efforts.Items.Add(new ComboBoxItem { Content = ConsultProfiles.EffortName(level), Tag = level });
+        efforts.SelectedItem = efforts.Items.OfType<ComboBoxItem>().First(item => item.Tag as string == _preferences.ConsultEffort);
+        AutomationProperties.SetName(efforts, "Effort");
+        string? Level() => (efforts.SelectedItem as ComboBoxItem)?.Tag as string;
+        var model = new TextBox { PlaceholderText = "Agent default", MinHeight = 28, FontFamily = Theme.Body, IsSpellCheckEnabled = false }.Sized(12);
+        AutomationProperties.SetName(model, "Model");
+        var drop = _theme.IconButton("\uE70D", "Show models", 28, 10);
+        AutomationProperties.SetName(drop, "Show models");
+        var box = new Grid { ColumnSpacing = 2 };
+        box.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        box.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        box.Children.Add(model); Grid.SetColumn(drop, 1); box.Children.Add(drop);
+        var shelf = new StackPanel { Spacing = 6, Margin = new Thickness(4, 0, 4, 0), Visibility = Visibility.Collapsed };
+        var fields = new Grid { ColumnSpacing = 10, RowSpacing = 6 };
+        fields.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        fields.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        void Field(int at, string label, FrameworkElement field)
+        {
+            fields.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var words = _theme.Caption(label).Sized(11);
+            Grid.SetRow(words, at); fields.Children.Add(words);
+            Grid.SetRow(field, at); Grid.SetColumn(field, 1); fields.Children.Add(field);
+        }
+        Field(0, "Effort", efforts);
+        Field(1, "Model", box);
+        shelf.Children.Add(fields);
+        // In the picker itself rather than a popup of its own: one over the flyout can take the focus from it, which shuts it.
+        var choices = new StackPanel { XYFocusKeyboardNavigation = Microsoft.UI.Xaml.Input.XYFocusKeyboardNavigationMode.Enabled, TabFocusNavigation = Microsoft.UI.Xaml.Input.KeyboardNavigationMode.Once };
+        var list = new ScrollViewer
+        {
+            Content = choices, MaxHeight = 150, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(2), Visibility = Visibility.Collapsed
+        };
+        AutomationProperties.SetName(list, "Models");
+        shelf.Children.Add(list);
+        TextBlock Words()
+        {
+            var words = _theme.Caption("").Sized(11);
+            words.TextWrapping = TextWrapping.Wrap; words.Visibility = Visibility.Collapsed;
+            shelf.Children.Add(words);
+            return words;
+        }
+        var (note, trouble) = (Words(), Words());
+        AutomationProperties.SetLiveSetting(trouble, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        var go = _theme.PrimaryButton("Consult").Sized(12);
+        go.HorizontalAlignment = HorizontalAlignment.Stretch; go.MinHeight = 30;
+        shelf.Children.Add(go);
         page.Children.Add(shelf);
 
         var preview = new StackPanel { Spacing = 6, Margin = new Thickness(4, 0, 4, 0), Visibility = Visibility.Collapsed };
@@ -246,27 +257,156 @@ internal sealed partial class MainWindow
         preview.Children.Add(new ScrollViewer { Content = text, MaxHeight = 200, Padding = new Thickness(0, 0, 10, 0), VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         page.Children.Add(preview);
 
+        var offered = agents ?? ConsultProfiles.Offered(_preferences.Agents, source.Descriptor.AgentId, on, ConsultUsable, _preferences.ConsultLast.GetValueOrDefault(on.ToString()));
+        ConsultSnapshot? snapshot = null;
+        ConsultPacket? composed = null;
+        var asked = 0;
+        // The agent the options are for, once they were opened; what was typed for each of the others is kept for it alone.
+        AgentDefinition? selected = null;
+        var drafts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var marks = new List<(AgentDefinition Agent, Button Row, FontIcon Check)>();
+        bool Expanded() => shelf.Visibility == Visibility.Visible;
+        bool Missing() => snapshot is { NeedsQuestion: true } && string.IsNullOrWhiteSpace(question.Text);
+        string? ModelFor(AgentDefinition agent) => ConsultModels.Fixed(agent) is null
+            && (ReferenceEquals(agent, selected) ? model.Text : drafts.GetValueOrDefault(agent.Id, "")).Trim() is { Length: > 0 } typed ? typed : null;
+
+        // ---- the model's list ----
+        IReadOnlyList<ConsultModel> offers = [];
+        CancellationTokenSource? loading = null;
+        // Whether the list is asked for: it is not shown while nothing in it matches, and comes once something does. And what it is narrowed to; null for all of it.
+        var wanted = false;
+        string? narrowed = null;
+        // The text that was put in the box, or accepted in it. The box says that its text changed a moment later, and only what is typed opens the list.
+        string? settled = "";
+        // The text that was refused, for the same reason: the box may say that it was put there after that was said of it.
+        string? refused = null;
+        void Place(string value) { settled = value; model.Text = value; }
+        void ShowChoices(bool open, string? typed = null)
+        {
+            wanted = open;
+            narrowed = string.IsNullOrEmpty(typed) ? null : typed;
+            // Once it is shut, only what is typed from here on opens it again.
+            if (!open) settled = model.Text;
+            choices.Children.Clear();
+            if (open)
+                foreach (var offer in offers.Where(offer => narrowed is null || offer.Id is not null && offer.Matches(narrowed)))
+                {
+                    var choice = ConsultModelRow(offer);
+                    choice.Click += (_, _) => Pick(offer);
+                    choices.Children.Add(choice);
+                }
+            list.Visibility = choices.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        void Pick(ConsultModel offer)
+        {
+            // Before the list goes, and the line that was clicked with it.
+            model.Focus(FocusState.Programmatic);
+            Quiet();
+            Place(offer.Id ?? "");
+            model.SelectionStart = model.Text.Length;
+            ShowChoices(false);
+            ShowOptions();
+        }
+        async Task LoadAsync(AgentDefinition agent)
+        {
+            loading?.Cancel();
+            var mine = loading = new CancellationTokenSource();
+            offers = models.Known(agent);
+            try
+            {
+                var found = await models.SuggestAsync(agent, mine.Token);
+                // Another agent's by now, or nobody's.
+                if (mine != loading || mine.IsCancellationRequested || !ReferenceEquals(agent, selected)) return;
+                if (found.SequenceEqual(offers)) return;
+                offers = found;
+                if (!wanted) return;
+                // The line that has the keyboard goes with the others: the box has it meanwhile, and then the same line again, if it is still there.
+                var held = choices.Children.OfType<Button>().FirstOrDefault(choice => choice.FocusState != FocusState.Unfocused);
+                var (at, how) = (held?.Tag as ConsultModel, held?.FocusState ?? FocusState.Unfocused);
+                if (held is not null) model.Focus(how);
+                ShowChoices(true, narrowed);
+                if (held is null) return;
+                list.UpdateLayout();
+                choices.Children.OfType<Button>().FirstOrDefault(choice => (choice.Tag as ConsultModel)?.Id == at?.Id)?.Focus(how);
+            }
+            catch (OperationCanceledException) { }
+        }
+        page.Unloaded += (_, _) => loading?.Cancel();
+
+        void Quiet() { refused = null; trouble.Visibility = Visibility.Collapsed; }
+        void Select(AgentDefinition agent)
+        {
+            if (ReferenceEquals(agent, selected)) return;
+            if (selected is not null) drafts[selected.Id] = model.Text;
+            selected = agent;
+            Quiet();
+            ShowChoices(false);
+            Place(drafts.GetValueOrDefault(agent.Id, ""));
+            var why = ConsultModels.Fixed(agent);
+            model.IsEnabled = drop.IsEnabled = why is null;
+            note.Text = why ?? ""; note.Visibility = why is null ? Visibility.Collapsed : Visibility.Visible;
+            go.Content = "Consult " + agent.Name;
+            ShowOptions();
+            Show();
+            _ = LoadAsync(agent);
+        }
+
         // One of the two is open at a time.
         void Open(StackPanel? part)
         {
             shelf.Visibility = part == shelf ? Visibility.Visible : Visibility.Collapsed;
             preview.Visibility = part == preview ? Visibility.Visible : Visibility.Collapsed;
             toggle.Content = part == preview ? "Preview ▾" : "Preview ▸";
+            ShowChoices(false);
+            if (part == shelf && selected is null && offered.Count > 0) Select(offered[0]);
             ShowOptions();
             Show();
             if (part == preview) _ = ComposeAsync(TimeSpan.Zero);
         }
-        // What is chosen is on the button while the options are shut.
+        // What is chosen is on the button while the options are shut, a model of any agent among it: a click on that agent starts it with the model.
         void ShowOptions()
         {
-            var (open, level, named) = (shelf.Visibility == Visibility.Visible, Level(), Named());
-            options.Content = "Options" + (!open && ConsultProfiles.Summary(level, named) is { } chosen ? " (" + chosen + ")" : "") + (open ? " ▾" : " ▸");
-            ToolTipService.SetToolTip(options, "Effort: " + (level is null ? "Agent default" : ConsultProfiles.EffortName(level)) + "\nModel: " + (named ?? "Agent default"));
+            var (open, level) = (Expanded(), Level());
+            var chosen = offered.Select(agent => (agent.Name, Model: ModelFor(agent))).Where(item => item.Model is not null).ToList();
+            var words = chosen.Count > 1 ? (level is null ? "" : ConsultProfiles.EffortName(level) + " + ") + chosen.Count + " models" : ConsultProfiles.Summary(level, chosen.FirstOrDefault().Model);
+            options.Content = "Options" + (!open && words is not null ? " (" + words + ")" : "") + (open ? " ▾" : " ▸");
+            ToolTipService.SetToolTip(options, "Effort: " + (level is null ? "Agent default" : ConsultProfiles.EffortName(level))
+                + (chosen.Count == 0 ? "\nModel: Agent default" : string.Concat(chosen.Select(item => "\nModel for " + item.Name + ": " + item.Model))));
+        }
+
+        async Task StartAsync(AgentDefinition agent)
+        {
+            if (snapshot is not { } shared || Missing()) return;
+            var (typed, level, named) = (question.Text, Level(), ModelFor(agent));
+            // Said in the picker, which keeps the question and the model as they were typed.
+            try { _ = ConsultProfiles.Chosen(agent, level, named); }
+            catch (ConsultRefusal refusal)
+            {
+                Select(agent);
+                Open(shelf);
+                (refused, trouble.Text, trouble.Visibility) = (model.Text, refusal.Message, Visibility.Visible);
+                return;
+            }
+            close();
+            await launch(agent, shared, typed, level, named);
+        }
+        foreach (var agent in offered)
+        {
+            var (row, check) = ConsultAgentRow(agent);
+            row.Click += async (_, _) => { if (Expanded()) Select(agent); else await StartAsync(agent); };
+            marks.Add((agent, row, check));
+            rows.Children.Add(row);
+        }
+        if (offered.Count == 0)
+        {
+            var none = _theme.Caption("No other agent is set up " + (on.IsLocal ? "on this PC." : "in " + on.Name + "."));
+            none.Margin = new Thickness(4, 0, 4, 0);
+            rows.Children.Add(none);
+            model.IsEnabled = drop.IsEnabled = false;
+            go.Visibility = Visibility.Collapsed;
         }
 
         // Composing goes through every word for keys, so it is done off this thread: as the conversation is read, and once the typing rests.
-        ConsultPacket? composed = null;
-        var asked = 0;
         async Task ComposeAsync(TimeSpan rest)
         {
             var (turn, shared, typed) = (++asked, snapshot, question.Text);
@@ -280,10 +420,19 @@ internal sealed partial class MainWindow
         }
         void Show()
         {
-            var missing = snapshot is { NeedsQuestion: true } && string.IsNullOrWhiteSpace(question.Text);
+            var (missing, open) = (Missing(), Expanded());
             hint.Text = snapshot?.Uncertain == true ? "Which conversation the pane is in is not known for certain, so none is shared and a question is needed." : "There is no conversation to share yet, so a question is needed.";
             hint.Visibility = missing && offered.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            foreach (var row in rows.Children.OfType<Button>()) row.IsEnabled = snapshot is not null && !missing;
+            go.IsEnabled = snapshot is not null && !missing;
+            foreach (var (agent, row, check) in marks)
+            {
+                // Selecting one starts nothing, so it waits for nothing.
+                row.IsEnabled = open || go.IsEnabled;
+                var chosen = open && ReferenceEquals(agent, selected);
+                row.Background = chosen ? _theme.SelectedRow : _theme.Transparent;
+                check.Visibility = chosen ? Visibility.Visible : Visibility.Collapsed;
+                AutomationProperties.SetItemStatus(row, chosen ? "Selected" : "");
+            }
             toggle.IsEnabled = snapshot is not null;
             if (snapshot is not { } shared) return;
             var packet = missing ? null : composed;
@@ -323,31 +472,86 @@ internal sealed partial class MainWindow
             // With the preview shut too: a longer question leaves the messages less room, which the line below says.
             _ = ComposeAsync(TimeSpan.FromMilliseconds(300));
         };
-        // Enter goes to the agents, whose first is a second press away; it starts none by itself.
+        // Enter goes to the agents, whose first is a second press away, or while one is selected to the button that starts it; it starts none by itself.
         question.KeyDown += (_, args) =>
         {
             if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Down)) return;
-            args.Handled = rows.Children.OfType<Button>().FirstOrDefault(row => row.IsEnabled)?.Focus(FocusState.Keyboard) == true;
+            var next = Expanded() && args.Key == Windows.System.VirtualKey.Enter ? go : rows.Children.OfType<Button>().FirstOrDefault(row => row.IsEnabled);
+            args.Handled = next?.Focus(FocusState.Keyboard) == true;
         };
         efforts.SelectionChanged += (_, _) =>
         {
-            trouble.Visibility = Visibility.Collapsed;
+            Quiet();
             _preferences.ConsultEffort = Level();
             SavePreferences();
             ShowOptions();
         };
-        model.TextChanged += (_, _) => { trouble.Visibility = Visibility.Collapsed; ShowOptions(); };
+        model.TextChanged += (_, _) =>
+        {
+            if (model.Text != refused) Quiet();
+            if (model.Text != settled) { settled = null; ShowChoices(true, model.Text.Trim()); }
+            ShowOptions();
+        };
+        // Enter takes what is typed as it is, and starts nothing. Down goes into the list.
+        bool ModelPressed(Windows.System.VirtualKey key)
+        {
+            if (key == Windows.System.VirtualKey.Enter) { ShowChoices(false); return true; }
+            if (key != Windows.System.VirtualKey.Down) return false;
+            if (list.Visibility != Visibility.Visible) ShowChoices(true);
+            list.UpdateLayout();
+            return choices.Children.OfType<Button>().FirstOrDefault()?.Focus(FocusState.Keyboard) == true;
+        }
+        // Escape shuts the list first, wherever the keyboard is, and the picker the next time. An open list of efforts is shut by it before either.
+        bool Pressed(Windows.System.VirtualKey key)
+        {
+            if (key != Windows.System.VirtualKey.Escape || list.Visibility != Visibility.Visible || efforts.IsDropDownOpen) return false;
+            model.Focus(FocusState.Keyboard);
+            ShowChoices(false);
+            return true;
+        }
+        // Before the box or the flyout has the key, either of which would act on it.
+        model.PreviewKeyDown += (_, args) => { if (ModelPressed(args.Key)) args.Handled = true; };
+        page.PreviewKeyDown += (_, args) => { if (Pressed(args.Key)) args.Handled = true; };
+        // All of them, whatever is typed.
+        drop.Click += (_, _) => ShowChoices(list.Visibility != Visibility.Visible);
+        go.Click += async (_, _) => { if (selected is { } agent) await StartAsync(agent); };
         again.Click += async (_, _) => await ReadAsync();
-        openOptions = () => Open(shelf);
-        options.Click += (_, _) => Open(shelf.Visibility == Visibility.Visible ? null : shelf);
+        options.Click += (_, _) => Open(Expanded() ? null : shelf);
         toggle.Click += (_, _) => Open(preview.Visibility == Visibility.Visible ? null : preview);
         ShowOptions();
         Show();
         _ = ReadAsync();
-        return page;
+        return new(page, question, rows, summary, options, toggle, shelf, preview, efforts, model, drop, list, choices, note, trouble, go, Pressed, ModelPressed);
     }
 
-    private Button ConsultAgentRow(AgentDefinition agent)
+    /// <summary>A model in the picker's list: what its agent calls it, and its id where that is not the same.</summary>
+    private Button ConsultModelRow(ConsultModel offer)
+    {
+        var line = new Grid { ColumnSpacing = 8 };
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MaxWidth = 150 });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var words = _theme.BodyText(offer.Label, 12);
+        line.Children.Add(words);
+        if (offer is { Name: not null, Id: { } id })
+        {
+            var exact = _theme.Tertiary(id).Sized(10.5);
+            exact.HorizontalAlignment = HorizontalAlignment.Right;
+            Grid.SetColumn(exact, 1); line.Children.Add(exact);
+        }
+        // Without a name the id has the whole line.
+        else Grid.SetColumnSpan(words, 2);
+        var button = new Button
+        {
+            Content = line, Tag = offer, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, MinHeight = 24, Padding = new Thickness(6, 2, 6, 3),
+            Background = _theme.Transparent, BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(3)
+        };
+        if (offer.Id is not null) ToolTipService.SetToolTip(button, offer.Id);
+        AutomationProperties.SetName(button, offer.Name is null || offer.Id is null ? offer.Label : offer.Name + ", " + offer.Id);
+        return button;
+    }
+
+    /// <summary>An agent in the picker, and the check that is shown on it while it is the one the options are for.</summary>
+    private (Button Row, FontIcon Check) ConsultAgentRow(AgentDefinition agent)
     {
         var profile = ConsultProfiles.Of(agent.ToolId)!;
         var row = new Grid { ColumnSpacing = 8 };
@@ -359,8 +563,12 @@ internal sealed partial class MainWindow
         row.Children.Add(tile);
         var name = _theme.BodyText(agent.Name, 12, 600);
         Grid.SetColumn(name, 1); row.Children.Add(name);
+        // The two share a column, so a row without the check is as it is with the options shut.
+        var check = new FontIcon { Glyph = "\uE73E", FontFamily = Theme.Icons, FontSize = 11, Foreground = _theme.Accent, Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
         var badge = new Border { Child = _theme.Caption(profile.Badge).Sized(10), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Padding = new Thickness(5, 0, 5, 1), VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(badge, 2); row.Children.Add(badge);
+        var end = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        end.Children.Add(check); end.Children.Add(badge);
+        Grid.SetColumn(end, 2); row.Children.Add(end);
         var button = new Button
         {
             Content = row, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch, MinHeight = 32, Padding = new Thickness(6, 4, 6, 4),
@@ -368,7 +576,7 @@ internal sealed partial class MainWindow
         };
         ToolTipService.SetToolTip(button, profile.Tip);
         AutomationProperties.SetName(button, agent.Name + ", " + profile.Badge);
-        return button;
+        return (button, check);
     }
 
     // ---- what is shared ----
@@ -472,7 +680,11 @@ internal sealed partial class MainWindow
             // The pane's one start from here on: Resume all, or a start by hand, joins it.
             await pane.ResumeOnceAsync(async () =>
             {
-                try { await LaunchConsultAsync(pane, agent, packet, question, nonce, briefs, new("a second opinion for " + source.Label, now)); }
+                try
+                {
+                    await LaunchConsultAsync(pane, agent, packet, question, nonce, briefs, new("a second opinion for " + source.Label, now));
+                    if (pane.IsRunning) _consultModels.Remember(agent, model);
+                }
                 catch (Exception exception) { failed = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception); }
                 return pane.IsRunning;
             });

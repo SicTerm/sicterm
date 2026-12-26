@@ -80,6 +80,9 @@ public static class ConsultProfiles
     /// </summary>
     public static bool LeavesModel(AgentDefinition agent) => HidesLayer(agent) && SpawnEffort.PinOf(agent.ToolId, agent.Arguments) is not null;
 
+    /// <summary>Whether <paramref name="agent"/> can be given a model at all, with one in Settings or without: OpenCode on another host cannot (<see cref="LeavesModel"/>).</summary>
+    public static bool TakesModel(AgentDefinition agent) => !HidesLayer(agent);
+
     private static bool HidesLayer(AgentDefinition agent) => agent.ToolId == "opencode" && agent.Host is not null;
 
     /// <summary><paramref name="agent"/> without a model that would have to go in a layer SicTerm does not see (<see cref="LeavesModel"/>).</summary>

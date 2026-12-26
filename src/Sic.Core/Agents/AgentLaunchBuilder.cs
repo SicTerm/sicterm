@@ -225,11 +225,12 @@ public static class AgentLaunchBuilder
     }
 
     /// <summary>Whether <paramref name="home"/> is %USERPROFILE%\<paramref name="folder"/>: full paths compared without a trailing separator, ignoring case.</summary>
-    private static bool IsDefaultHome(string home, string folder)
+    /// <param name="userHome">The profile; null for the user's.</param>
+    internal static bool IsDefaultHome(string home, string folder, string? userHome = null)
     {
         static string Normal(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         return Path.IsPathFullyQualified(home) && string.Equals(Normal(home),
-            Normal(Path.Combine(LocalHostRuntime.Instance.UserHome, folder)), StringComparison.OrdinalIgnoreCase);
+            Normal(Path.Combine(userHome ?? LocalHostRuntime.Instance.UserHome, folder)), StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsExactSessionId(string agent, string id) => agent switch

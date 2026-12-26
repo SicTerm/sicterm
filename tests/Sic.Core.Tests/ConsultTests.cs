@@ -845,6 +845,513 @@ public sealed class ConsultTests : IDisposable
         Assert.Empty(Ids("codex-wsl", wsl, null));
     }
 
+    // ---- the models suggested for it ----
+
+    /// <summary>An agent of this PC with a home of its own under the test's folder.</summary>
+    private AgentDefinition Homed(string tool, params string[] arguments) => Definition(tool, arguments) with { HistoryDirectory = Path.Combine(_folder, "home-" + tool) };
+
+    private static string Put(string home, string name, string text, DateTime? at = null)
+    {
+        var path = Path.Combine(home, name);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, text);
+        if (at is { } written) File.SetLastWriteTimeUtc(path, written);
+        return path;
+    }
+
+    /// <summary>The files as they are read here: with a profile and an OpenCode state of the test's own.</summary>
+    private ConsultModelFiles ModelFiles => new(Path.Combine(_folder, "state"), Path.Combine(_folder, "profile"));
+    private List<string?> IdsOf(AgentDefinition agent) => [.. ModelFiles.Find(agent).Select(model => model.Id)];
+    private static List<string?> IdsOf(IEnumerable<ConsultModel> models) => [.. models.Select(model => model.Id)];
+
+    private void PutDatabase(string home, params string?[] models)
+    {
+        Directory.CreateDirectory(home);
+        using var connection = new Microsoft.Data.Sqlite.SqliteConnection(new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = Path.Combine(home, "opencode.db"), Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "CREATE TABLE session_v2(id TEXT PRIMARY KEY, model TEXT, time_updated INTEGER)";
+        command.ExecuteNonQuery();
+        // The first is the newest.
+        for (var i = 0; i < models.Length; i++)
+        {
+            using var row = connection.CreateCommand();
+            row.CommandText = "INSERT INTO session_v2 VALUES($id,$model,$at)";
+            row.Parameters.AddWithValue("$id", "ses_" + i);
+            row.Parameters.AddWithValue("$model", (object?)models[i] ?? DBNull.Value);
+            row.Parameters.AddWithValue("$at", 1000 - i);
+            row.ExecuteNonQuery();
+        }
+    }
+
+    private const string CodexCache = """
+        {"fetched_at":"2026-12-26T00:00:00Z","client_version":"1","models":[
+          {"slug":"second","display_name":"Second","visibility":"list","priority":2,"supported_in_api":false},
+          {"slug":"hidden","display_name":"Hidden","visibility":"hide","priority":0,"supported_in_api":true},
+          {"slug":"unranked","display_name":"Unranked","visibility":"list"},
+          {"slug":"tenth","display_name":"Tenth","visibility":"list","priority":10},
+          {"slug":"first","display_name":"First","visibility":"list","priority":1},
+          {"slug":"also-second","visibility":"list","priority":2},
+          {"slug":"first","display_name":"First again","visibility":"list","priority":11},
+          {"slug":"--yolo","display_name":"No id","visibility":"list","priority":1},
+          {"slug":"no-visibility","priority":1}, {"slug":7,"visibility":"list"}, "words", null]}
+        """;
+
+    [Fact]
+    public void Models_OfCodex_AreThoseItLists_ByPriority()
+    {
+        var agent = Homed("codex");
+        Put(agent.HistoryDirectory, "models_cache.json", CodexCache);
+        var found = ModelFiles.Find(agent);
+        Assert.Equal([new("first", "First"), new("second", "Second"), new("also-second"), new("tenth", "Tenth"), new("unranked", "Unranked")], found);
+    }
+
+    [Fact]
+    public void Models_OfGrok_AreThoseForAgents_InTheirNumbersOrder_TurnedOnFirst_WithoutAuto()
+    {
+        var agent = Homed("grok");
+        // Out of order in the file, and by number rather than by name.
+        Put(agent.HistoryDirectory, "agent-host/models_cache.json", """
+            {"grok_version":"2.0.25","models":{
+              "10":{"name":"tenth","defaultOn":true,"supportsAgent":true,"clientDisplayName":"Tenth"},
+              "0002":{"name":"off","supportsAgent":true,"clientDisplayName":"Off"},
+              "9":{"name":"ninth","defaultOn":true,"supportsAgent":true,"clientDisplayName":"Ninth"},
+              "0000":{"name":"default","defaultOn":true,"supportsAgent":true,"clientDisplayName":"Auto","idAliases":["auto"]},
+              "0001":{"name":"no-agent","defaultOn":true,"supportsAgent":false,"clientDisplayName":"No agent"},
+              "0003":{"name":"off-too","defaultOn":false,"supportsAgent":true},
+              "0004":{"name":"silent","defaultOn":true}, "0005":[], "0006":{"defaultOn":true,"supportsAgent":true}}}
+            """);
+        Assert.Equal([new("ninth", "Ninth"), new("tenth", "Tenth"), new("off", "Off"), new("off-too")], ModelFiles.Find(agent));
+        Put(agent.HistoryDirectory, "agent-host/models_cache.json", """{"models":[{"name":"listed","supportsAgent":true}]}""");
+        Assert.Empty(ModelFiles.Find(agent));
+    }
+
+    private static string Catalog(string prefix) => """
+        {"version":2,"catalog":{"surface":"cc","config":{"id":"cc","models":[
+          {"id":"P-older","name":"Older","section":"overflow"},
+          {"id":"P-main","name":"Main","section":"main"},
+          {"id":"P-off","name":"Off","section":"main","disabled":true},
+          {"id":"P-reason","name":"Off for a reason","section":"overflow","disabled":{"reason":"plan"}},
+          {"id":"P-on","name":"On","section":"main","disabled":false,"confidential":false},
+          {"id":"P-gone","name":"Gone","section":"deprecated"},
+          {"id":"P-secret","name":"Secret","section":"main","confidential":true},
+          {"id":"P-early","name":"Early","section":"overflow","confidential":true,"early_access":true},
+          {"id":"P-going","name":"Going","section":"overflow","deprecated":true}]}}}
+        """.Replace("P-", prefix + "-", StringComparison.Ordinal);
+
+    private const string OrgA = "00000000-0000-4000-8000-00000000000a", OrgB = "00000000-0000-4000-8000-00000000000b";
+    /// <summary>Two accounts, and the start of the SHA-256 of each, by which a catalog is named.</summary>
+    private const string One = "11111111-1111-4111-8111-111111111111", OneHash = "bd7662a5eeb4", Two = "22222222-2222-4222-8222-222222222222", TwoHash = "b454f82c5857";
+    /// <summary>Claude Code's state, signed in to <paramref name="organization"/>, as <paramref name="account"/> where one is named.</summary>
+    private static string SignedIn(string organization, string? account = null) =>
+        "{\"oauthAccount\":{\"organizationUuid\":\"" + organization + "\"" + (account is null ? "" : ",\"accountUuid\":\"" + account + "\"") + "}}";
+
+    [Fact]
+    public async Task Models_OfClaude_AreItsCatalogs_MainFirst_WithoutWhatIsOffDeprecatedOrConfidential()
+    {
+        var agent = Homed("claude");
+        Put(agent.HistoryDirectory, ".claude.json", SignedIn(OrgA));
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-0123-cc.json", Catalog("a"));
+        // Beside each catalog; it is none.
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-0123-cc.badges.json", Catalog("badges"));
+        Put(agent.HistoryDirectory, "stats-cache.json", """{"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"used":5}}]}""");
+        Assert.Equal([new("a-main", "Main"), new("a-on", "On"), new("a-older", "Older")], ModelFiles.Find(agent));
+        Assert.Equal([null, "opus", "sonnet", "haiku", "a-main", "a-on", "a-older"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+    }
+
+    [Fact]
+    public async Task Models_OfClaude_AreOfNoOtherAccountsCatalog()
+    {
+        var agent = Homed("claude");
+        var home = agent.HistoryDirectory;
+        void SignIn(string organization) => Put(home, ".claude.json", SignedIn(organization));
+        Put(home, "stats-cache.json", """{"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"used":5}}]}""");
+        Put(home, "cache/model-catalog/" + OrgA + "-0123-cc.json", Catalog("a"));
+        // The only one there is may be another's: it is taken for nobody's while it is not known who is signed in, and not for one it is not named after.
+        Assert.Equal(["used"], IdsOf(agent));
+        foreach (var state in new[] { "", "{", "[]", "{}", "{\"oauthAccount\":null}", "{\"oauthAccount\":{}}", "{\"oauthAccount\":{\"organizationUuid\":7}}", SignedIn(""), SignedIn(OrgA[..8]), SignedIn("*"), SignedIn(OrgB),
+            SignedIn(OrgA).PadRight(ConsultModelFiles.MostFile + 1) })
+        {
+            Put(home, ".claude.json", state);
+            Assert.Equal(["used"], IdsOf(agent));
+        }
+        SignIn(OrgA);
+        Assert.Equal(["a-main", "a-on", "a-older"], IdsOf(agent));
+        using (new FileStream(Path.Combine(home, ".claude.json"), FileMode.Open, FileAccess.Read, FileShare.None)) Assert.Equal(["used"], IdsOf(agent));
+        // Of two, the account's.
+        Put(home, "cache/model-catalog/" + OrgB + "-4567-cc.json", Catalog("b"));
+        Assert.Equal(["a-main", "a-on", "a-older"], IdsOf(agent));
+        SignIn(OrgB);
+        Assert.Equal(["b-main", "b-on", "b-older"], IdsOf(agent));
+        // Two of one organization may be two accounts'.
+        Put(home, "cache/model-catalog/" + OrgB + "-89ab-cc.json", Catalog("c"));
+        Assert.Equal(["used"], IdsOf(agent));
+        Assert.Equal([null, "opus", "sonnet", "haiku", "used"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+    }
+
+    [Fact]
+    public async Task Models_OfClaude_FollowTheAccount_ThatIsSignedInToTheSameHome()
+    {
+        var agent = Homed("claude");
+        void SignIn(string organization) => Put(agent.HistoryDirectory, ".claude.json", SignedIn(organization));
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-0123-cc.json", Catalog("a"));
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgB + "-4567-cc.json", Catalog("b"));
+        // The clock stands still, so nothing found is ever too old.
+        Action? during = null;
+        var models = new ConsultModels(new ConsultModelFiles(Path.Combine(_folder, "state"), Path.Combine(_folder, "profile")) { CatalogRead = () => during?.Invoke() }.Find, new ManualTime());
+        async Task<List<string?>> FoundAsync() => [.. IdsOf(await models.SuggestAsync(agent)).Skip(4)];
+        List<string?> a = ["a-main", "a-on", "a-older"], b = ["b-main", "b-on", "b-older"];
+        SignIn(OrgA);
+        Assert.Equal(a, await FoundAsync());
+        SignIn(OrgB);
+        // Nor at once, before the account was looked at.
+        Assert.Equal([null, "opus", "sonnet", "haiku"], IdsOf(models.Known(agent)));
+        Assert.Equal(b, await FoundAsync());
+        File.Delete(Path.Combine(agent.HistoryDirectory, ".claude.json"));
+        Assert.Empty(await FoundAsync());
+        SignIn(OrgA);
+        // One that changes while the files are read: what was found is shown for neither.
+        during = () => SignIn(OrgB);
+        Assert.Empty(await FoundAsync());
+        during = null;
+        Assert.Equal(b, await FoundAsync());
+        SignIn(OrgA);
+        Assert.Equal(a, await FoundAsync());
+    }
+
+    [Fact]
+    public async Task Models_OfClaude_FollowTheAccount_WithinOneOrganization()
+    {
+        var agent = Homed("claude");
+        var home = agent.HistoryDirectory;
+        void SignIn(string? account) => Put(home, ".claude.json", SignedIn(OrgA, account));
+        string PutCatalog(string hash, string prefix) => Put(home, "cache/model-catalog/" + OrgA + "-" + hash + "-cc.json", Catalog(prefix));
+        Put(home, "stats-cache.json", """{"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"used":5}}]}""");
+        var models = new ConsultModels(ModelFiles.Find, new ManualTime());
+        async Task<List<string?>> FoundAsync() => [.. IdsOf(await models.SuggestAsync(agent)).Skip(4)];
+        List<string?> one = ["one-main", "one-on", "one-older"], two = ["two-main", "two-on", "two-older"];
+        var first = PutCatalog(OneHash, "one");
+        SignIn(One);
+        Assert.Equal(one, await FoundAsync());
+        // Another account of the organization, whose own catalog is not there yet: the one that is there is not taken for it.
+        SignIn(Two);
+        Assert.Equal(["used"], await FoundAsync());
+        SignIn(One);
+        Assert.Equal(one, await FoundAsync());
+        // A second one of the organization comes. Which is whose is then left open, and neither is taken.
+        var second = PutCatalog(TwoHash, "two");
+        Assert.Equal(["used"], await FoundAsync());
+        SignIn(Two);
+        Assert.Equal(["used"], await FoundAsync());
+        File.Delete(first);
+        Assert.Equal(two, await FoundAsync());
+        // A state that names no account has the organization alone to go by.
+        SignIn(null);
+        Assert.Equal(two, await FoundAsync());
+        PutCatalog("0123456789ab", "other");
+        Assert.Equal(["used"], await FoundAsync());
+    }
+
+    [Fact]
+    public void Models_OfClaude_ASecondCatalogThatComesWhileOneIsRead_LeavesNeither()
+    {
+        var agent = Homed("claude");
+        Put(agent.HistoryDirectory, ".claude.json", SignedIn(OrgA, One));
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-" + OneHash + "-cc.json", Catalog("one"));
+        var files = new ConsultModelFiles(userHome: Path.Combine(_folder, "profile")) { CatalogRead = () => Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-" + TwoHash + "-cc.json", Catalog("two")) };
+        Assert.Empty(files.Find(agent));
+    }
+
+    [Theory]
+    [InlineData("""{"id":"secret","name":"Secret","section":"main","confidential":true}""")]
+    [InlineData("""{"id":"secret","section":"main","disabled":true}""")]
+    [InlineData("""{"id":"secret","section":"deprecated"}""")]
+    [InlineData("")]
+    public async Task Models_OfClaude_WithheldByTheCatalog_DoNotComeBackOutOfItsSessions(string only)
+    {
+        var agent = Homed("claude");
+        var home = agent.HistoryDirectory;
+        Put(home, ".claude.json", SignedIn(OrgA, One));
+        Put(home, "stats-cache.json", """{"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"secret":5}}]}""");
+        Put(home, "projects/p/a.jsonl", """{"type":"assistant","message":{"model":"secret"}}""" + "\n");
+        var catalog = "cache/model-catalog/" + OrgA + "-" + OneHash + "-cc.json";
+        Put(home, catalog, """{"catalog":{"config":{"models":[""" + only + "]}}}");
+        Assert.Empty(IdsOf(agent));
+        Assert.Equal([null, "opus", "sonnet", "haiku"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+        // One that is no catalog says nothing of any model.
+        foreach (var text in new[] { "", "{", "[]", "{\"catalog\":{\"config\":{}}}", "{\"catalog\":{\"config\":{\"models\":{}}}}" })
+        {
+            Put(home, catalog, text);
+            Assert.Equal(["secret"], IdsOf(agent));
+        }
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("\\")]
+    [InlineData("\\..\\.CLAUDE\\")]
+    [InlineData("/./")]
+    public void Models_OfClaudesDefaultHome_GoByTheStateBesideIt(string ending)
+    {
+        var profile = Path.Combine(_folder, "profile");
+        var agent = Definition("claude") with { HistoryDirectory = Path.Combine(profile, ".claude") + ending };
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-0123-cc.json", Catalog("a"));
+        Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgB + "-4567-cc.json", Catalog("b"));
+        Put(agent.HistoryDirectory, ".claude.json", SignedIn(OrgA));
+        Put(profile, ".claude.json", SignedIn(OrgB));
+        Assert.Equal(["b-main", "b-on", "b-older"], IdsOf(agent));
+    }
+
+    [Fact]
+    public void Models_OfClaudesSessions_AreNewestFirst()
+    {
+        var agent = Homed("claude");
+        var home = agent.HistoryDirectory;
+        Put(home, "stats-cache.json", """
+            {"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"old":1}},{"date":"2026-12-20","tokensByModel":{"stats":9,"shared":1}},
+             {"date":"someday","tokensByModel":{"undated":1}},{"date":"2026-12-21","tokensByModel":[]}, 5]}
+            """);
+        static string Reply(string model) => "{\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"model\":\"" + model + "\"}}\n";
+        Put(home, "projects/one/a.jsonl", Reply("before") + Reply("last") + Reply("<synthetic>") + "{\"type\":\"user\",\"message\":{\"content\":\"\\\"model\\\"\",\"model\":\"typed\"}}\n{\"type\":\"assi", new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc));
+        Put(home, "projects/two/b.jsonl", Reply("shared"), new(2026, 12, 24, 0, 0, 0, DateTimeKind.Utc));
+        // A sub-agent's lies deeper, and is not looked at.
+        Put(home, "projects/two/b/subagents/c.jsonl", Reply("sub"), new(2026, 12, 26, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(["last", "shared", "stats", "old"], IdsOf(agent));
+    }
+
+    [Fact]
+    public void Models_OfTranscripts_AreOfTheNewestEight_AndOfTheEndOfEach()
+    {
+        var (claude, agy) = (Homed("claude"), Homed("agy"));
+        for (var i = 1; i <= 10; i++)
+        {
+            var at = new DateTime(2026, 12, i, 0, 0, 0, DateTimeKind.Utc);
+            Put(claude.HistoryDirectory, "projects/p/" + i + ".jsonl", "{\"type\":\"assistant\",\"message\":{\"model\":\"m" + i + "\"}}\n", at);
+            Put(agy.HistoryDirectory, "brain/" + i + "/.system_generated/logs/transcript.jsonl", "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"m" + i + "\"}\n", at);
+        }
+        List<string?> newest = ["m10", "m9", "m8", "m7", "m6", "m5", "m4", "m3"];
+        Assert.Equal(newest, IdsOf(claude));
+        Assert.Equal(newest, IdsOf(agy));
+        // Named only before the end that is read.
+        var rest = "{\"type\":\"user\",\"text\":\"" + new string('x', ConsultModelFiles.TranscriptTailBytes) + "\"}\n";
+        Put(claude.HistoryDirectory, "projects/p/10.jsonl", "{\"type\":\"assistant\",\"message\":{\"model\":\"m10\"}}\n" + rest, new(2026, 12, 11, 0, 0, 0, DateTimeKind.Utc));
+        Assert.DoesNotContain("m10", IdsOf(claude));
+    }
+
+    [Fact]
+    public void Models_OfAntigravity_AreTheIdsOfItsReplies_AndNoNames()
+    {
+        var agent = Homed("agy");
+        string Log(string id, string text, int day) => Put(agent.HistoryDirectory, "brain/" + id + "/.system_generated/logs/transcript.jsonl", text, new(2026, 12, day, 0, 0, 0, DateTimeKind.Utc));
+        Log("a", "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"old-one\"}\n{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-new-high\",\"input_tokens\":5}\n{\"type\":\"USER_INPUT\",\"model\":\"typed\"}\n", 5);
+        Log("b", "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"Gemini New (High)\"}\n", 6);
+        Log("c", "{\"type\":\"PLANNER_RESPONSE\",\"input_tokens\":5}\nnot json \"PLANNER_RESPONSE\"\n", 7);
+        Log("d", "{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-new-high\"}\n", 4);
+        Directory.CreateDirectory(Path.Combine(agent.HistoryDirectory, "brain", "empty"));
+        Assert.Equal(["gemini-new-high"], IdsOf(agent));
+    }
+
+    [Fact]
+    public void Models_OfOpenCode_AreFavoritesThenRecentThenItsSessions_WithoutVariants()
+    {
+        var agent = Homed("opencode");
+        Put(Path.Combine(_folder, "state"), "model.json", """
+            {"recent":[{"providerID":"openai","modelID":"recent"},{"providerID":"openai","modelID":"loved"},{"providerID":"openai","modelID":"recent#high"},{"modelID":"alone"},{"providerID":"","modelID":"none"},7],
+             "favorite":[{"providerID":"openai","modelID":"loved"},{"providerID":"router","modelID":"maker/model"}],"variant":{"openai/recent":"high"}}
+            """);
+        PutDatabase(agent.HistoryDirectory, """{"id":"newest","providerID":"openai","variant":"high"}""", """{"modelID":"by-model-id","providerID":"openai"}""", null, "not json", """{"id":"recent","providerID":"openai"}""",
+            """{"id":"varied#max","providerID":"openai"}""", """{"id":"no-provider"}""");
+        Assert.Equal(["openai/loved", "router/maker/model", "openai/recent", "openai/newest", "openai/by-model-id"], IdsOf(agent));
+        // Without its state the sessions are there still, and the other way round.
+        File.Delete(Path.Combine(_folder, "state", "model.json"));
+        Assert.Equal(["openai/newest", "openai/by-model-id", "openai/recent"], IdsOf(agent));
+        Put(Path.Combine(_folder, "state"), "model.json", """{"recent":[{"providerID":"openai","modelID":"recent"}]}""");
+        File.WriteAllText(Path.Combine(agent.HistoryDirectory, "opencode.db"), "no database, but long enough to be looked at as one, which it is not");
+        Assert.Equal(["openai/recent"], IdsOf(agent));
+    }
+
+    [Fact]
+    public void Models_OfOpenCodesSessions_AreOfTheNewestThirtyTwo()
+    {
+        var agent = Homed("opencode");
+        PutDatabase(agent.HistoryDirectory, [.. Enumerable.Range(0, 40).Select(i => "{\"id\":\"m" + i + "\",\"providerID\":\"p\"}")]);
+        Assert.Equal(Enumerable.Range(0, ConsultModelFiles.MostRows).Select(i => (string?)("p/m" + i)), IdsOf(agent));
+    }
+
+    public static TheoryData<string, string> EveryModelFile() => new()
+    {
+        { "codex", "models_cache.json" }, { "grok", "agent-host/models_cache.json" }, { "claude", "cache/model-catalog/x-cc.json" }, { "claude", "stats-cache.json" }, { "claude", ".claude.json" }, { "opencode", "opencode.db" }
+    };
+
+    [Theory]
+    [MemberData(nameof(EveryModelFile))]
+    public async Task Models_WithFilesThatCannotBeRead_AreThoseThatNeedNone(string tool, string name)
+    {
+        var agent = Homed(tool, "--model", tool == "opencode" ? "own/pinned" : "pinned");
+        List<string?> without = [null, tool == "opencode" ? "own/typed" : "typed", tool == "opencode" ? "own/pinned" : "pinned", .. tool == "claude" ? ["opus", "sonnet", "haiku"] : Array.Empty<string>()];
+        async Task CheckAsync()
+        {
+            var models = new ConsultModels(ModelFiles.Find);
+            models.Remember(agent, tool == "opencode" ? "own/typed" : "typed");
+            Assert.Equal(without, IdsOf(await models.SuggestAsync(agent)));
+        }
+        await CheckAsync();
+        foreach (var text in new[] { "", "{", "[]", "null", "5", "{\"models\":5}", "{\"models\":{\"0\":5},\"catalog\":[],\"dailyModelTokens\":{},\"oauthAccount\":\"x\"}", "{\"models\":[[]],\"catalog\":{\"config\":{\"models\":[5]}}}" })
+        {
+            Put(agent.HistoryDirectory, name, text);
+            await CheckAsync();
+        }
+        // Held by a program that shares it with nobody.
+        using (new FileStream(Path.Combine(agent.HistoryDirectory, name), FileMode.Open, FileAccess.Read, FileShare.None)) await CheckAsync();
+    }
+
+    [Fact]
+    public void Models_OfAFileThatIsTooLarge_AreNone()
+    {
+        var agent = Homed("codex");
+        Put(agent.HistoryDirectory, "models_cache.json", CodexCache.PadRight(ConsultModelFiles.MostFile));
+        Assert.NotEmpty(ModelFiles.Find(agent));
+        Put(agent.HistoryDirectory, "models_cache.json", CodexCache.PadRight(ConsultModelFiles.MostFile + 1));
+        Assert.Empty(ModelFiles.Find(agent));
+    }
+
+    [Fact]
+    public async Task Models_AreInOrder_OnceEach_NamedWhereTheAgentNamesThem_AndNotWithoutEnd()
+    {
+        ConsultModel[] found = [new("listed", "Listed"), new("typed", "Typed"), new("Listed"), new("bad id"), new("--yolo"), new("a/../b"), new((string?)null), .. Enumerable.Range(0, 100).Select(i => new ConsultModel("m" + i))];
+        var models = new ConsultModels((_, _) => found);
+        var agent = Definition("codex", "-m", "pinned");
+        models.Remember(agent, "typed");
+        // Not in any list yet, the day it came out.
+        models.Remember(agent, "gpt-99.1-day-one");
+        var offered = await models.SuggestAsync(agent);
+        Assert.Equal([ConsultModel.AgentDefault, new("gpt-99.1-day-one"), new("typed", "Typed"), new("pinned"), new("listed", "Listed"), new("Listed"), new("m0")], offered.Take(7));
+        Assert.Equal(ConsultModels.Most + 1, offered.Count);
+        Assert.Null(offered[0].Id);
+        // A pin that cannot be given is not suggested, nor one OpenCode cannot look up.
+        models = new ConsultModels((_, _) => [new("model"), new("provider/model")]);
+        Assert.Equal([null, "provider/model"], IdsOf(await models.SuggestAsync(Definition("opencode", "--model", "provider/own#high"))));
+    }
+
+    [Fact]
+    public void Models_Match_ByNameAndById()
+    {
+        var model = new ConsultModel("gpt-6.3-astra", "GPT-6.3-Astra");
+        Assert.True(model.Matches("ASTRA") && new ConsultModel("claude-x", "Opus 9").Matches("opus 9") && new ConsultModel("claude-x", "Opus 9").Matches("claude"));
+        Assert.False(model.Matches("opus"));
+    }
+
+    [Fact]
+    public void Remembered_AreTheLastFive_OfTheHostTheToolAndTheHome()
+    {
+        var models = new ConsultModels((_, _) => []);
+        var agent = Homed("codex");
+        foreach (var model in new[] { "one", "two", "three", "four", "five", "six", "three", "bad id", null }) models.Remember(agent, model);
+        Assert.Equal([null, "three", "six", "five", "four", "two"], IdsOf(models.Known(agent)));
+        // The same home under another agent's name, or written another way.
+        Assert.Equal(6, models.Known(agent with { Id = "mine", Tool = "codex", HistoryDirectory = agent.HistoryDirectory.ToUpperInvariant() + "\\" }).Count);
+        foreach (var other in new[] { Homed("grok"), agent with { HistoryDirectory = agent.HistoryDirectory + "2" }, Far("codex"), Homed("grok") with { HistoryDirectory = agent.HistoryDirectory } })
+            Assert.Equal([null], IdsOf(models.Known(other)));
+        models.Remember(Far("codex"), "there");
+        Assert.Equal([null, "there"], IdsOf(models.Known(Far("codex"))));
+        Assert.Equal([null], IdsOf(models.Known(Far("codex") with { Host = HostTarget.Parse("wsl:Debian") })));
+        Assert.DoesNotContain("there", IdsOf(models.Known(agent)));
+        // OpenCode's are provider/model.
+        models.Remember(Homed("opencode"), "model");
+        Assert.Equal([null], IdsOf(models.Known(Homed("opencode"))));
+    }
+
+    [Theory]
+    [InlineData("claude", "opus,sonnet,haiku")]
+    [InlineData("codex", "")]
+    [InlineData("agy", "")]
+    [InlineData("grok", "")]
+    public async Task Models_InADistribution_AreNotLookedFor(string tool, string always)
+    {
+        var looked = 0;
+        var models = new ConsultModels((_, _) => { looked++; return [new("this-pcs")]; });
+        var agent = Far(tool, "--model", "pinned");
+        models.Remember(agent, "typed");
+        Assert.Equal([null, "typed", "pinned", .. always.Split(',', StringSplitOptions.RemoveEmptyEntries)], IdsOf(await models.SuggestAsync(agent)));
+        Assert.Null(ConsultModels.Fixed(agent));
+        Assert.Equal(0, looked);
+        // Nor by the reader itself, or for an agent of this PC with its home in one.
+        Assert.Empty(ModelFiles.Find(agent));
+        Assert.Empty(ModelFiles.Find(Definition(tool) with { HistoryDirectory = @"\\wsl.localhost\Ubuntu\home\me\.codex" }));
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("--model", "provider/own")]
+    public async Task Models_OfOpenCodeInADistribution_AreFixed_WithAModelInSettingsOrWithout(params string[] own)
+    {
+        var agent = Far("opencode", own);
+        var models = new ConsultModels((_, _) => [new("provider/found")]);
+        models.Remember(agent, "provider/typed");
+        Assert.Equal([ConsultModel.AgentDefault], await models.SuggestAsync(agent));
+        Assert.Equal("OpenCode's own configuration in Ubuntu sets the model.", ConsultModels.Fixed(agent));
+        Assert.False(ConsultProfiles.TakesModel(agent));
+        Assert.Throws<ConsultRefusal>(() => ConsultProfiles.Chosen(agent, null, "provider/typed"));
+        Assert.Null(ConsultModels.Fixed(Definition("opencode", own)));
+        Assert.Contains("provider/found", IdsOf(await models.SuggestAsync(Definition("opencode", own))));
+    }
+
+    [Fact]
+    public async Task Models_AreLookedForAgainAfterFiveMinutes_AndAtOnceWhereNoneWereFound()
+    {
+        var (time, looked, found) = (new ManualTime(), 0, new List<ConsultModel>());
+        var models = new ConsultModels((_, _) => { looked++; return [.. found]; }, time);
+        var agent = Homed("codex");
+        Assert.Equal([null], IdsOf(await models.SuggestAsync(agent)));
+        found.Add(new("one"));
+        Assert.Equal([null, "one"], IdsOf(await models.SuggestAsync(agent)));
+        found.Add(new("two"));
+        time.Advance(ConsultModels.Fresh - TimeSpan.FromSeconds(1));
+        // What was remembered since is there at once.
+        models.Remember(agent, "typed");
+        Assert.Equal([null, "typed", "one"], IdsOf(await models.SuggestAsync(agent)));
+        Assert.Equal(2, looked);
+        time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Equal([null, "typed"], IdsOf(models.Known(agent)));
+        Assert.Equal([null, "typed", "one", "two"], IdsOf(await models.SuggestAsync(agent)));
+        Assert.Equal(3, looked);
+    }
+
+    [Fact]
+    public async Task Models_ThatComeTooLate_AreLeftOut_AndNotKept()
+    {
+        var time = new ManualTime();
+        using var gate = new ManualResetEventSlim();
+        using var begun = new ManualResetEventSlim();
+        var models = new ConsultModels((agent, _) => { if (agent.ToolId == "codex") { begun.Set(); gate.Wait(TimeSpan.FromSeconds(30)); } return [new("found")]; }, time);
+        // Held by its file past the deadline.
+        var late = models.SuggestAsync(Homed("codex", "--model", "pinned"));
+        Assert.True(begun.Wait(TimeSpan.FromSeconds(30)));
+        Assert.False(late.IsCompleted);
+        time.Advance(ConsultModels.Deadline);
+        Assert.Equal([null, "pinned"], IdsOf(await late.WaitAsync(TimeSpan.FromSeconds(30))));
+        // Not wanted any more, while another agent's are: that one has its own.
+        begun.Reset();
+        using var left = new CancellationTokenSource();
+        var stale = models.SuggestAsync(Homed("codex"), left.Token);
+        Assert.True(begun.Wait(TimeSpan.FromSeconds(30)));
+        left.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stale.WaitAsync(TimeSpan.FromSeconds(30)));
+        Assert.Equal([null, "found"], IdsOf(await models.SuggestAsync(Homed("grok"))));
+        gate.Set();
+        Assert.Equal([null], IdsOf(models.Known(Homed("codex"))));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => models.SuggestAsync(Homed("grok"), new CancellationToken(canceled: true)));
+        // A reader that fails is one that finds nothing.
+        Assert.Equal([null], IdsOf(await new ConsultModels((_, _) => throw new InvalidOperationException()).SuggestAsync(Homed("codex"))));
+    }
+
+    [Fact]
+    public void Models_AreNotLookedForOnceCancelled()
+    {
+        foreach (var tool in new[] { "claude", "codex", "agy", "grok", "opencode" })
+            Assert.ThrowsAny<OperationCanceledException>(() => ModelFiles.Find(Homed(tool), new CancellationToken(canceled: true)));
+    }
+
     // ---- the answer ----
 
     private static MarkedTurn Reply(string text, bool closed) => new(text, Closed: closed);
