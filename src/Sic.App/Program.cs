@@ -108,7 +108,7 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
     /// into a message, which the launch log would keep. Only with <c>--data-dir</c>; never with a smoke run, <c>--quit</c> or
     /// <c>--open</c>; a name of exactly <c>sic-rig-</c> and 32 lower-case hex digits, which the driver makes at random; and the
     /// scratch layout <see cref="Sic.Rig.RigRules.CheckRigLaunch"/> asks for: never SicTerm's own or legacy data folder, a data
-    /// folder named data, TEMP and TMP both its sibling temp, so the worktrees and task files SicTerm keeps under %TEMP% stay in the
+    /// folder named data, TEMP and TMP both its sibling temp, so the task files SicTerm keeps under %TEMP% stay in the
     /// run's scratch too, and no junction or link at or above any of them.
     /// </summary>
     internal static string CheckRigPipe(string name, string dataDirectory, bool explicitDirectory, bool smokeTest, bool quit, bool open)

@@ -218,6 +218,8 @@ internal sealed partial class MainWindow : Window
         _theme = new Theme(theme) { AgentIcons = new AgentIconCache(Path.Combine(options.DataDirectory, "agent-icons")), Frosted = ChromeStyle.SeeThrough(_preferences.Chrome), BarOpacity = _preferences.BarOpacity, TerminalOpacity = _preferences.TerminalOpacity, ToolOf = ToolOfAgent, Sizes = InterfaceSizes.For(_preferences.InterfaceDensity) };
         if (_theme.Frosted) _theme.Apply(_theme.Definition);
         SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
+        // Before any folder is shown: what is in it is a separate copy of a repository.
+        Sic.Core.Teams.SeparateCopies.UseRoot(Sic.Core.Teams.TeamWorktrees.DurableRoot(options.DataDirectory));
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
         // A complete scan keeps a pinned conversation gone from its agent, marked, and drops any other (MainWindow.RemovedSessions.cs).
         NoteRemovalState();

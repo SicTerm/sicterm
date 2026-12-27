@@ -12,14 +12,26 @@ namespace Sic.Core.Teams;
 /// <param name="WorkingDirectory">The folder the sub-agent starts in (same relative subfolder inside the worktree, if any).</param>
 /// <param name="Branch">The branch created for the worktree (<c>sicterm/…</c>).</param>
 /// <param name="BaseCommit">The commit hash the worktree was branched from.</param>
-public sealed record TeamWorktree(string RepoRoot, string WorktreePath, string WorkingDirectory, string Branch, string BaseCommit);
+public sealed record TeamWorktree(string RepoRoot, string WorktreePath, string WorkingDirectory, string Branch, string BaseCommit)
+{
+    /// <summary>The name of the record saved of it (<see cref="WorktreeRecord.Id"/>); null for one that has none, as on another host. It is this PC's own and goes to no bridge.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? RecordId { get; init; }
+}
+
+/// <summary>A worktree the moment git made it, with what only its making can tell of it.</summary>
+/// <param name="CommonDir">The folder of git's that all the repository's checkouts share, as it was checked.</param>
+/// <param name="GitDir">The folder git keeps for this worktree alone, in <paramref name="CommonDir"/>'s <c>worktrees</c>; null when it could not be told.</param>
+/// <param name="SourceBranch">The branch the source checkout was on; null when it was on none, or git did not say.</param>
+public sealed record MadeWorktree(TeamWorktree Worktree, string CommonDir, string? GitDir, string? SourceBranch);
 
 /// <summary>What happened when SicTerm tried to clean up a closed sub-agent's worktree.</summary>
 public sealed record WorktreeCleanupResult(bool Removed, string Reason);
 
 /// <summary>
-/// Safe git worktree lifecycle for opt-in <c>spawn(worktree: true)</c>. Worktrees live under <c>%TEMP%\SicTerm\worktrees</c> so
-/// they never dirty the parent repository's status and remain readable by every agent's sandbox. Every git invocation uses
+/// Safe git worktree lifecycle for opt-in <c>spawn(worktree: true)</c>. This PC's worktrees are made in a folder of their own
+/// (<see cref="DurableRoot(string)"/>), which outlives a cleanup of %TEMP% and an uninstall, and never dirty the parent repository's status.
+/// Those of earlier versions are still under <c>%TEMP%\SicTerm\worktrees</c> (<see cref="Root"/>) and stay there. Every git invocation uses
 /// <see cref="ProcessStartInfo.ArgumentList"/> with <c>--</c> separators (never a shell), and cleanup never removes a worktree
 /// that has uncommitted changes, commits ahead of its base commit, or ignored files that would be a loss (<see cref="WorktreeIgnored"/>).
 /// </summary>
@@ -66,13 +78,56 @@ public static class TeamWorktrees
         /// </summary>
         internal string? CommonDir { get; init; }
 
+        /// <summary>Whether a new worktree's name is shortened to the room its root leaves (<see cref="MostWorktreePath"/>).</summary>
+        internal bool Shortens { get; init; }
+        /// <summary>Whether git is kept from writing anything by the way, as the index it brings up to date for a status (<c>GIT_OPTIONAL_LOCKS</c>).</summary>
+        internal bool ReadsOnly { get; init; }
+        /// <summary>Settings git is given besides SicTerm's own, each as <c>name=value</c>; they win over those of any file.</summary>
+        internal IReadOnlyList<string> Settings { get; init; } = [];
+        /// <summary>Variables git is given besides its own, as a test's settings in place of the user's.</summary>
+        internal IReadOnlyDictionary<string, string>? Variables { get; init; }
+        /// <summary>How long one git may take.</summary>
+        internal TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(15);
+        /// <summary>Ends a git that runs, and starts none after.</summary>
+        internal CancellationToken Stop { get; init; }
+
         /// <summary>Whether a folder on the way to <paramref name="path"/> is a link, or it is one itself, where this place is to have none.</summary>
         internal bool Linked(string path) => LinkFreeFrom is { } top && FolderLinks.Below(top, path);
 
-        /// <summary>This PC's: under %TEMP%, so that every agent's sandbox can read them.</summary>
+        /// <summary>This PC's, where new worktrees are made (<see cref="DurableRoot(string)"/>). Nothing falls back from it to %TEMP%. No folder up to the top of its drive may be a link.</summary>
+        public static Place Durable(string dataDirectory) =>
+            new(DurableRoot(dataDirectory), dataDirectory) { LinkFreeFrom = Path.GetPathRoot(Path.GetFullPath(dataDirectory)), Shortens = true };
+
+        /// <summary>Where this PC's worktrees were made before: under %TEMP%. For the ones still there; no new one is made in it.</summary>
         public static Place Local(string tempDirectory, string dataDirectory) =>
-            new(TeamWorktrees.Root(tempDirectory), dataDirectory) { LinkFreeFrom = Path.GetFullPath(tempDirectory) };
+            new(TeamWorktrees.Root(tempDirectory), dataDirectory) { LinkFreeFrom = Path.GetPathRoot(Path.GetFullPath(tempDirectory)) };
+
+        /// <summary>The place a worktree of this PC's is in, by its path: the durable one, or else the one under %TEMP%, which refuses a path that is not its own either.</summary>
+        public static Place Of(string worktreePath, string tempDirectory, string dataDirectory) =>
+            IsUnderRoot(worktreePath, DurableRoot(dataDirectory)) ? Durable(dataDirectory) : Local(tempDirectory, dataDirectory);
     }
+
+    /// <summary>The user's own data folder, and the folder beside it that holds the worktrees made with it, both in %LOCALAPPDATA%.</summary>
+    private const string OwnDataFolder = "SuperIntelligentChat", OwnWorktreesFolder = "SicTermWorktrees";
+
+    /// <summary>
+    /// The folder this PC's worktrees are made in. The user's own data folder is closed to the account Codex runs its sandbox as, which has to
+    /// read a worktree, so theirs are beside it, in <c>%LOCALAPPDATA%\SicTermWorktrees</c>; with any other data folder, as a test's, they are in
+    /// it. Never the folder SicTerm is installed in (<c>%LOCALAPPDATA%\SicTerm</c>), which an uninstall deletes.
+    /// </summary>
+    public static string DurableRoot(string dataDirectory) => DurableRoot(dataDirectory, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+
+    internal static string DurableRoot(string dataDirectory, string localAppData) => localAppData.Length > 0 && SamePath(dataDirectory, Path.Combine(localAppData, OwnDataFolder))
+        ? Path.Combine(Path.GetFullPath(localAppData), OwnWorktreesFolder) : Path.Combine(Path.GetFullPath(dataDirectory), FolderName);
+
+    /// <summary>The longest path a worktree is given where its name can be shortened to it, so that the repository's own files have room below Windows' 260 characters.</summary>
+    internal const int MostWorktreePath = 120;
+    /// <summary>The longest path a worktree is made at, its name as short as it gets.</summary>
+    internal const int LongestWorktreePath = 200;
+    /// <summary>The longest folder Windows makes, or starts a program in, without long paths turned on.</summary>
+    internal const int LongestFolder = 247;
+    /// <summary>What is left at least of the repository's name and of the role in a shortened name; a topic shorter than it is left out.</summary>
+    private const int LeastPart = 4;
 
     /// <summary>The folder under <paramref name="tempDirectory"/> where SicTerm places sub-agent worktrees.</summary>
     public static string Root(string tempDirectory) => Path.Combine(Path.GetFullPath(tempDirectory), "SicTerm", FolderName);
@@ -138,12 +193,32 @@ public static class TeamWorktrees
     /// <summary>Builds the destination directory under <see cref="Root"/> and verifies it stays strictly inside that root.</summary>
     public static string WorktreeDirectory(string tempDirectory, string repoName, string? role, string nonce, string? summary = null) => DirectoryIn(Root(tempDirectory), repoName, role, nonce, summary);
 
-    private static string DirectoryIn(string root, string repoName, string? role, string nonce, string? summary = null)
+    private static string DirectoryIn(string root, string repoName, string? role, string nonce, string? summary = null, int most = int.MaxValue)
     {
-        var leaf = Slug(repoName, "repo", 20) + "-" + Named(role, summary, 20) + "-" + Slug(nonce, "wt", 12);
+        var leaf = Leaf(repoName, role, nonce, summary, most);
         var full = Path.GetFullPath(Path.Combine(root, leaf));
         if (!IsUnderRoot(full, root)) throw new InvalidOperationException("Resolved worktree path escaped its root.");
         return full;
+    }
+
+    /// <summary>
+    /// A worktree folder's name: the repository, the role, the topic and the nonce. Over <paramref name="most"/> characters the longest of the
+    /// first three gives way, the topic first and to nothing at last; the nonce, which keeps names apart, is always whole.
+    /// </summary>
+    internal static string Leaf(string repoName, string? role, string nonce, string? summary, int most)
+    {
+        string[] parts = [Slug(repoName, "repo", 20), Slug(role, "task", 20), TopicSlug(summary)];
+        string Name() => string.Join('-', parts.Where(part => part.Length > 0).Append(Slug(nonce, "wt", 12)));
+        while (Name().Length > most)
+        {
+            var longest = -1;
+            for (var index = 0; index < parts.Length; index++)
+                if (parts[index].Length > (index == 2 ? 0 : LeastPart) && (longest < 0 || parts[index].Length >= parts[longest].Length)) longest = index;
+            if (longest < 0) break;
+            var shorter = parts[longest][..^1].TrimEnd('-');
+            parts[longest] = longest == 2 && shorter.Length < LeastPart ? "" : shorter;
+        }
+        return Name();
     }
 
     /// <summary>Whether <paramref name="candidate"/> is a strict child path inside <paramref name="root"/>, both as <paramref name="host"/> writes them (null for this PC's Windows).</summary>
@@ -222,15 +297,20 @@ public static class TeamWorktrees
         }
     }
 
-    /// <summary>Creates a new isolated git worktree branched from HEAD of <paramref name="folder"/>'s repository.</summary>
+    /// <summary>Creates a new isolated git worktree branched from HEAD of <paramref name="folder"/>'s repository, where earlier versions made them (<see cref="Root"/>): a test's own way to one there.</summary>
     /// <param name="summary">The task's short summary: its topic slug goes into the branch and the folder's name (<see cref="TopicSlug"/>).</param>
     /// <param name="allowed">Whether a folder is one a sub-agent may work in (<see cref="Place.Allowed"/>).</param>
-    public static TeamWorktree Create(string folder, string role, string tempDirectory, string dataDirectory, string? nonce = null, string? summary = null, Func<string, bool>? allowed = null) =>
+    internal static TeamWorktree Create(string folder, string role, string tempDirectory, string dataDirectory, string? nonce = null, string? summary = null, Func<string, bool>? allowed = null) =>
         Create(folder, role, Place.Local(tempDirectory, dataDirectory) with { Allowed = allowed }, nonce, summary);
 
-    /// <inheritdoc cref="Create(string, string, string, string, string?, string?, Func{string, bool}?)"/>
+    /// <summary>Creates a new isolated git worktree in <paramref name="place"/>, branched from HEAD of <paramref name="folder"/>'s repository.</summary>
+    /// <param name="summary">The task's short summary: its topic slug goes into the branch and the folder's name (<see cref="TopicSlug"/>).</param>
     /// <param name="kept">Told of a worktree that was made and stays although this is refused, with why: nobody else knows of it.</param>
-    public static TeamWorktree Create(string folder, string role, Place place, string? nonce = null, string? summary = null, Action<TeamWorktree, string>? kept = null)
+    /// <param name="record">
+    /// Saves what is known of the worktree as soon as git has made it, and gives the record's id. Where it cannot be saved the worktree stays,
+    /// <paramref name="kept"/> is told, and this is refused.
+    /// </param>
+    public static TeamWorktree Create(string folder, string role, Place place, string? nonce = null, string? summary = null, Action<TeamWorktree, string>? kept = null, Func<MadeWorktree, string>? record = null)
     {
         if (!Directory.Exists(folder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + folder);
         try { Directory.CreateDirectory(HooksDirectory(place.DataDirectory)); }
@@ -270,7 +350,14 @@ public static class TeamWorktrees
         var branch = BranchName(role, tag, summary);
         if (!IsSafeBranchName(branch)) throw new TeamRefusal(TeamRefusal.BadRequest, "Could not build a valid worktree branch name.");
         var repoName = Path.GetFileName(repoRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        var worktreePath = DirectoryIn(place.Root, repoName, role, tag, summary);
+        // The folder the sub-agent starts in has to fit as well, below the worktree's own.
+        var below = relative.Length > 0 ? relative.Length + 1 : 0;
+        var worktreePath = DirectoryIn(place.Root, repoName, role, tag, summary, place.Shortens ? Math.Min(MostWorktreePath, LongestFolder - below) - place.Root.Length - 1 : int.MaxValue);
+        if (place.Shortens && worktreePath.Length > LongestWorktreePath)
+            throw new TeamRefusal(TeamRefusal.Unavailable, "The path of SicTerm's worktrees folder is too long to make a worktree in: " + place.Root);
+        if (place.Shortens && worktreePath.Length + below > LongestFolder)
+            throw new TeamRefusal(TeamRefusal.Unavailable, "The folder's path would be too long in a worktree: " + folder);
+        var sourceBranch = record is null ? default : RunGit(pinned, repoRoot, "symbolic-ref", "--short", "-q", "HEAD");
         // A link anywhere on the way would have git check the files out elsewhere, and so would one where the new folder is to be: looked for
         // before the folders are made, so none is made through one, and again once they are there.
         if (place.Linked(worktreePath)) throw new TeamRefusal(TeamRefusal.Unavailable, "A folder on the way to SicTerm's worktrees is a link, so no worktree is made there: " + place.Root);
@@ -288,13 +375,31 @@ public static class TeamWorktrees
         }
         var found = relative.Length > 0 && Directory.Exists(Path.Combine(worktreePath, relative));
         var made = new TeamWorktree(repoRoot, worktreePath, found ? Path.Combine(worktreePath, relative) : worktreePath, branch, baseCommit);
+        if (record is not null)
+        {
+            try { made = made with { RecordId = record(new(made, commonDir, OwnGitDir(pinned, worktreePath, commonDir), sourceBranch.ExitCode == 0 && PathOf(sourceBranch.Stdout) is { Length: > 0 } on ? on : null)) }; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or NotSupportedException or System.Text.Json.JsonException or TeamRefusal)
+            {
+                kept?.Invoke(made, KeptPrefix + "its record could not be saved.");
+                throw new TeamRefusal(TeamRefusal.Unavailable, "The record of the new worktree could not be saved, so no sub-agent started. The worktree is at " + worktreePath + ".");
+            }
+        }
         if (found || relative.Length == 0 || !place.NeedsFolder) return made;
         if (TryRemoveIfClean(made, place) is { Removed: false } left) kept?.Invoke(made, left.Reason);
         throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder is not in the repository's last commit, so a worktree does not have it: " + folder);
     }
 
+    /// <summary>The folder git keeps for a linked worktree alone, which names the worktree again; null when it cannot be told.</summary>
+    private static string? OwnGitDir(Place place, string worktreePath, string commonDir)
+    {
+        var own = RunGit(place, worktreePath, "rev-parse", "--absolute-git-dir");
+        if (own.ExitCode != 0 || string.IsNullOrWhiteSpace(own.Stdout)) return null;
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(PathOf(own.Stdout)));
+        return Path.GetDirectoryName(path) is { } parent && SamePath(parent, Path.Combine(commonDir, "worktrees")) && BackPointer(path) is { } back && SamePath(back, Path.Combine(worktreePath, ".git")) ? path : null;
+    }
+
     /// <summary>The folder git keeps for the checkout <paramref name="folder"/> is in, and the one all the repository's checkouts share; null when git does not say.</summary>
-    private static (string GitDir, string CommonDir)? GitFolders(Place place, string folder)
+    internal static (string GitDir, string CommonDir)? GitFolders(Place place, string folder)
     {
         var common = RunGit(place, folder, "rev-parse", "--path-format=absolute", "--git-common-dir");
         var own = RunGit(place, folder, "rev-parse", "--absolute-git-dir");
@@ -308,7 +413,7 @@ public static class TeamWorktrees
     /// It is the only one git reads there: a repository whose checkouts have settings of their own is refused. No file in a worktree's own
     /// folder of git's is ever held, since git could not remove that folder with the worktree then.
     /// </summary>
-    private sealed class HeldSettings(FileStream? file) : IDisposable
+    internal sealed class HeldSettings(FileStream? file) : IDisposable
     {
         /// <summary>Holds it; null when it cannot be, as while another program writes it, or is a link, whose own place could be given to another file.</summary>
         public static HeldSettings? Hold(string commonDir)
@@ -326,11 +431,11 @@ public static class TeamWorktrees
     }
 
     /// <summary>Whether two paths name the same folder by their full names.</summary>
-    private static bool SamePath(string one, string other) =>
+    internal static bool SamePath(string one, string other) =>
         string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(one)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(other)), LocalPaths.Comparison);
 
     /// <summary>Whether a file or folder is a link (a junction or a symbolic link), or cannot be told not to be one.</summary>
-    private static bool IsLink(FileSystemInfo info)
+    internal static bool IsLink(FileSystemInfo info)
     {
         try { return info.Attributes.HasFlag(FileAttributes.ReparsePoint) || info.LinkTarget is not null; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
@@ -367,7 +472,7 @@ public static class TeamWorktrees
     }
 
     /// <summary>The checkout's <c>.git</c> file a linked worktree's folder of git's names, as a full path; null when it cannot be read.</summary>
-    private static string? BackPointer(string gitDir)
+    internal static string? BackPointer(string gitDir)
     {
         try
         {
@@ -457,12 +562,13 @@ public static class TeamWorktrees
     }
 
     /// <summary>
-    /// Removes <paramref name="worktree"/> and its branch only when it is a real directory inside <see cref="Root"/> (no symlink
+    /// Removes <paramref name="worktree"/> and its branch only when it is a real directory inside the root it was made in (<see cref="Place.Of"/>; no symlink
     /// escape), has a clean working tree, is still on <see cref="TeamWorktree.Branch"/>, <c>HEAD</c> still equals
-    /// <see cref="TeamWorktree.BaseCommit"/>, and no ignored file in it would be a loss (<see cref="WorktreeIgnored"/>). Never uses
-    /// <c>--force</c> or <c>-D</c>.
+    /// <see cref="TeamWorktree.BaseCommit"/>, and no ignored file in it would be a loss (<see cref="WorktreeIgnored"/>). One made with a record
+    /// has to be that very worktree still, by the mark git's own folder for it holds (<see cref="WorktreeRecords.MarkIn"/>): another made since at the same
+    /// path is not this one's to remove. Never uses <c>--force</c> or <c>-D</c>.
     /// </summary>
-    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, string tempDirectory, string dataDirectory) => TryRemoveIfClean(worktree, Place.Local(tempDirectory, dataDirectory));
+    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, string tempDirectory, string dataDirectory) => TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, tempDirectory, dataDirectory));
 
     /// <inheritdoc cref="TryRemoveIfClean(TeamWorktree, string, string)"/>
     public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, Place place)
@@ -488,6 +594,9 @@ public static class TeamWorktrees
             || !string.Equals(commonDir, Path.GetFullPath(PathOf(repoCommon.Stdout)), LocalPaths.Comparison))
             return new(false, "Kept worktree: git repository does not match the worktree's parent repository.");
         place = place with { CommonDir = commonDir };
+        const string another = "Kept worktree: it is not the one SicTerm made there, or its mark is gone.";
+        bool IsTheOneMade() => worktree.RecordId is not { } id || OwnGitDir(place, worktree.WorktreePath, commonDir) is { } own && WorktreeRecords.MarkIn(own) == id;
+        if (!IsTheOneMade()) return new(false, another);
         // Git's status may run a filter's driver to compare a file, so the settings are read first here too, and held while it runs.
         using var held = HeldSettings.Hold(commonDir);
         if (Unsettled(held) is { } unsafeSettings) return new(false, unsafeSettings);
@@ -501,7 +610,7 @@ public static class TeamWorktrees
         // Before git looks at the files: in a submodule's folder that is a repository, that one's settings would count, and its filters run.
         string? Submodules() => WorktreeIgnored.SubmoduleHoldsFiles(tracked.Where(item => item.IsSubmodule).Select(item => item.Path), worktree.WorktreePath) ? "Kept worktree: a submodule's folder in it is not empty." : null;
         if (Submodules() is { } filled) return new(false, filled);
-        var (status, unlisted) = StatusOf(worktree, place);
+        var (status, unlisted) = StatusOf(worktree.WorktreePath, place);
         if (status is null) return new(false, unlisted!);
         const string ignoredMark = "!! ";
         var entries = status.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToLookup(entry => entry.StartsWith(ignoredMark, StringComparison.Ordinal));
@@ -518,10 +627,11 @@ public static class TeamWorktrees
         using var heldAgain = HeldSettings.Hold(commonDir);
         if (Unsettled(heldAgain) is { } unsafeNow) return new(false, unsafeNow);
         if (Submodules() is { } filledSince) return new(false, filledSince);
-        var (again, unlistedNow) = StatusOf(worktree, place);
+        var (again, unlistedNow) = StatusOf(worktree.WorktreePath, place);
         if (again != status) return new(false, unlistedNow ?? "Kept worktree: its files changed while they were checked.");
         // An ignored folder is one entry however its files change, so they are gone through again too, and compared again with the main checkout's.
         if (Unseen() is { } since) return new(false, since);
+        if (!IsTheOneMade()) return new(false, another);
         var remove = RunGit(place, worktree.RepoRoot, "worktree", "remove", "--", worktree.WorktreePath);
         if (remove.ExitCode != 0) return new(false, "Kept worktree: git worktree remove did not succeed.");
         // Git writes the settings anew as it removes a branch, and looks at no file for it.
@@ -543,11 +653,11 @@ public static class TeamWorktrees
     private static readonly AsyncLocal<Action?> s_checked = new();
 
     /// <summary>What git lists of the worktree's changed, untracked and ignored files; without it, why the worktree is kept.</summary>
-    private static (string? Listed, string? Problem) StatusOf(TeamWorktree worktree, Place place)
+    internal static (string? Listed, string? Problem) StatusOf(string worktreePath, Place place)
     {
         // All named outright: a setting of the user's may leave untracked files out. An ignored folder is one entry, whatever is in it. No
         // submodule is entered: its own settings would count there, and one whose folder holds anything keeps the worktree by itself.
-        var status = RunGit(place, worktree.WorktreePath, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all");
+        var status = RunGit(place, worktreePath, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all");
         if (status.ExitCode != 0) return (null, "Kept worktree: git status failed.");
         // Git goes on past a folder it may not open, and ends well: what is in it is in no list.
         return status.Stderr.Contains("could not open directory", StringComparison.Ordinal) ? (null, "Kept worktree: git could not open a folder in it.") : (status.Stdout, null);
@@ -563,7 +673,7 @@ public static class TeamWorktrees
 
     private const string HooksUnavailable = "SicTerm needs a real, empty git-hooks folder in its data directory to manage worktrees.";
 
-    private static string HooksDirectory(string dataDirectory) => Path.Combine(Path.GetFullPath(dataDirectory), HooksFolder);
+    internal static string HooksDirectory(string dataDirectory) => Path.Combine(Path.GetFullPath(dataDirectory), HooksFolder);
 
     private static string CheckedHooksDirectory(string dataDirectory)
     {
@@ -584,8 +694,12 @@ public static class TeamWorktrees
         "hook.reference-transaction.enabled=false", "hook.pre-auto-gc.enabled=false"
     ];
 
-    private static (int ExitCode, string Stdout, string Stderr) RunGit(Place place, string workingDirectory, params string[] arguments)
+    /// <summary>What a git that took too long is said to have done.</summary>
+    internal const string TimedOut = "git timed out.";
+
+    internal static (int ExitCode, string Stdout, string Stderr) RunGit(Place place, string workingDirectory, params string[] arguments)
     {
+        place.Stop.ThrowIfCancellationRequested();
         try
         {
             var start = new ProcessStartInfo(place.Git)
@@ -603,7 +717,7 @@ public static class TeamWorktrees
             // Git also supports hooks registered in config, independent of hooksPath. Disable the events these calls can fire.
             start.ArgumentList.Add("-c");
             start.ArgumentList.Add("core.hooksPath=" + CheckedHooksDirectory(place.DataDirectory));
-            foreach (var setting in WorktreeSettings)
+            foreach (var setting in WorktreeSettings.Concat(place.Settings))
             {
                 start.ArgumentList.Add("-c");
                 start.ArgumentList.Add(setting);
@@ -614,20 +728,31 @@ public static class TeamWorktrees
             start.Environment.Remove("LANGUAGE");
             // An object that is not here is not fetched for a checkout or a look at the files: a remote's settings could have that run a program.
             start.Environment["GIT_NO_LAZY_FETCH"] = "1";
+            if (place.ReadsOnly)
+            {
+                start.Environment["GIT_OPTIONAL_LOCKS"] = "0";
+                // With it a path that asks for the files of a filter would be a file's name, and find none.
+                start.Environment.Remove("GIT_LITERAL_PATHSPECS");
+            }
             foreach (var name in RepositoryVariables) start.Environment.Remove(name);
             // The git it starts by itself for a new worktree's files has it from this one.
             if (place.CommonDir is { } common) start.Environment["GIT_COMMON_DIR"] = common;
             if (place.WithoutInheritedSettings)
                 foreach (var name in start.Environment.Keys.Where(name => name.StartsWith("GIT_CONFIG", StringComparison.Ordinal)).ToArray()) start.Environment.Remove(name);
+            foreach (var (name, value) in place.Variables ?? new Dictionary<string, string>()) start.Environment[name] = value;
             using var process = Process.Start(start);
             if (process is null) return (-1, "", "git could not be started.");
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
-            if (!process.WaitForExit(15_000))
+            void End() { try { process.Kill(entireProcessTree: true); } catch { } }
+            using var stopping = place.Stop.Register(End);
+            if (!process.WaitForExit((int)place.Patience.TotalMilliseconds))
             {
-                try { process.Kill(entireProcessTree: true); } catch { }
-                return (-1, "", "git timed out.");
+                End();
+                place.Stop.ThrowIfCancellationRequested();
+                return (-1, "", TimedOut);
             }
+            place.Stop.ThrowIfCancellationRequested();
             return (process.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)

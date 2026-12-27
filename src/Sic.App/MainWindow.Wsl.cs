@@ -46,6 +46,7 @@ internal sealed partial class MainWindow
     private void StartWsl()
     {
         _preferences.WslHosts = SavedWslHost.Normalize(_preferences.WslHosts);
+        FollowWslDrives();
         _wslInstaller = new(_wsl);
         var sid = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName;
         _bridges = new(_options.DataDirectory, sid, TeamVersion, new TeamBridge(this), ConnectWslAsync, _wsl.Policy, WslRunningAsync, log: Diagnostics.Log);
@@ -74,6 +75,9 @@ internal sealed partial class MainWindow
     // The list is replaced, never changed, so that a bridge being made reads a whole one off the window's thread.
     private SavedWslHost? WslHostOf(HostTarget? host) => host is null ? null : _preferences.WslHosts?.FirstOrDefault(saved => saved.Host == host);
 
+    /// <summary>A separate copy on a Windows drive is known by the path it has in each distribution too.</summary>
+    private void FollowWslDrives() => Sic.Core.Teams.SeparateCopies.UseDrives((_preferences.WslHosts ?? []).Select(saved => (saved.Host, saved.Installation.User)));
+
     /// <summary>The hosts New session offers: Windows and the distributions that are on; none to choose from while no distribution is.</summary>
     private IReadOnlyList<HostTarget> HostChoices => HostPicker.Choices(_preferences.WslHosts);
 
@@ -89,6 +93,7 @@ internal sealed partial class MainWindow
         List<SavedWslHost> kept = [.. (_preferences.WslHosts ?? []).Where(other => other.Host != host)];
         if (saved is not null) kept.Add(saved);
         _preferences.WslHosts = kept.Count > 0 ? kept : null;
+        FollowWslDrives();
         SavePreferences();
         FollowRecentWork();
     }
@@ -337,7 +342,7 @@ internal sealed partial class MainWindow
         {
             _wslSeen = read;
             var kept = SavedWslHost.Reconcile(_preferences.WslHosts, read);
-            if (kept?.Count != _preferences.WslHosts?.Count) { _preferences.WslHosts = kept; SavePreferences(); FollowRecentWork(); }
+            if (kept?.Count != _preferences.WslHosts?.Count) { _preferences.WslHosts = kept; FollowWslDrives(); SavePreferences(); FollowRecentWork(); }
         }
         ShowWslRows();
         ShowGuideWsl();

@@ -1189,6 +1189,101 @@ public sealed class TeamWorktreesTests : IDisposable
         return output;
     }
 
+    [Fact]
+    public void DurableWorktrees_AreInTheDataFolder_AndEachIsRemovedFromTheRootItIsIn()
+    {
+        var repo = Committed(Path.Combine(_temp, "two-roots"));
+        var place = TeamWorktrees.Place.Durable(DataDirectory);
+        Assert.Equal((Path.Combine(DataDirectory, "worktrees"), Path.GetPathRoot(DataDirectory)), (place.Root, place.LinkFreeFrom));
+        var durable = TeamWorktrees.Create(repo, "Builder", place, nonce: "aa11bb", summary: "Audit leader screens");
+        var legacy = TeamWorktrees.Create(repo, "Builder", _temp, DataDirectory, nonce: "cc22dd");
+        Assert.True(TeamWorktrees.IsUnderRoot(durable.WorktreePath, TeamWorktrees.DurableRoot(DataDirectory)));
+        Assert.True(TeamWorktrees.IsUnderRoot(legacy.WorktreePath, TeamWorktrees.Root(_temp)));
+        Assert.EndsWith("-aa11bb", durable.WorktreePath);
+        // The place of the one does not hold the other.
+        Assert.False(TeamWorktrees.TryRemoveIfClean(durable, TeamWorktrees.Place.Local(_temp, DataDirectory)).Removed);
+        Assert.False(TeamWorktrees.TryRemoveIfClean(legacy, place).Removed);
+        // Work in either keeps it.
+        foreach (var tree in new[] { durable, legacy })
+        {
+            var file = Path.Combine(tree.WorktreePath, "work.txt");
+            File.WriteAllText(file, "x");
+            Assert.False(TeamWorktrees.TryRemoveIfClean(tree, _temp, DataDirectory).Removed);
+            File.Delete(file);
+            var removed = TeamWorktrees.TryRemoveIfClean(tree, _temp, DataDirectory);
+            Assert.True(removed.Removed, removed.Reason);
+            Assert.False(Directory.Exists(tree.WorktreePath));
+        }
+        Assert.Equal("refs/heads/main", Heads(repo));
+    }
+
+    [Fact]
+    public void TheUsersOwnWorktrees_AreBesideTheDataFolder_AndATestsAreInIts()
+    {
+        // The data folder is closed to the account Codex runs its sandbox as, and an uninstall deletes SicTerm's own folder there.
+        var local = Path.Combine(_temp, "Local");
+        var own = Path.Combine(local, "SicTermWorktrees");
+        foreach (var data in new[] { "SuperIntelligentChat", "superintelligentchat", "SuperIntelligentChat" + Path.DirectorySeparatorChar }) Assert.Equal(own, TeamWorktrees.DurableRoot(Path.Combine(local, data), local), ignoreCase: true);
+        foreach (var data in new[] { DataDirectory, Path.Combine(local, "SuperIntelligentChat", "copy"), Path.Combine(local, "SuperIntelligentChat2"), local })
+            Assert.Equal(Path.Combine(data, "worktrees"), TeamWorktrees.DurableRoot(data, local));
+        Assert.Equal(Path.Combine(DataDirectory, "worktrees"), TeamWorktrees.DurableRoot(DataDirectory, ""));
+        Assert.False(TeamWorktrees.IsUnderRoot(own, Path.Combine(local, "SicTerm")));
+        Assert.False(TeamWorktrees.IsUnderRoot(own, Path.Combine(local, "SuperIntelligentChat")));
+    }
+
+    [Fact]
+    public void ALinkedDataFolderOfWorktrees_IsRefused_AndNothingFallsBackToTemp()
+    {
+        var repo = Committed(Path.Combine(_temp, "no-fallback"));
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_temp, "elsewhere")).FullName;
+        Directory.CreateDirectory(DataDirectory);
+        var root = TeamWorktrees.DurableRoot(DataDirectory);
+        Link(root, elsewhere);
+        try
+        {
+            Assert.Contains("link", Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(repo, "Builder", TeamWorktrees.Place.Durable(DataDirectory))).Message);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(elsewhere));
+            Assert.False(Directory.Exists(TeamWorktrees.Root(_temp)));
+            Assert.Equal("refs/heads/main", Heads(repo));
+        }
+        finally { Directory.Delete(root); }
+    }
+
+    [Theory]
+    [InlineData(int.MaxValue, "super-intelligent-ch-worktrees-builder-op-implement-readable-ab12cd")]
+    [InlineData(50, "super-intellig-worktrees-buil-implement-rea-ab12cd")]
+    [InlineData(20, "supe-work-ab12cd")]
+    [InlineData(-5, "supe-work-ab12cd")]
+    public void AWorktreesName_GivesWayToItsRoom_AndKeepsItsNonce(int most, string name)
+    {
+        var leaf = TeamWorktrees.Leaf("Super Intelligent Chat", "Worktrees Builder Opus", "ab12cd", "Implement readable names", most);
+        Assert.Equal(name, leaf);
+    }
+
+    [Fact]
+    public void ALongDataFolder_ShortensTheName_AndATooLongOneIsRefused()
+    {
+        var repo = Committed(Path.Combine(_temp, "r"));
+        string Data(int root) => Path.Combine(_temp, new string('d', root - _temp.Length - 2 - TeamWorktrees.FolderName.Length));
+        var tight = TeamWorktrees.Place.Durable(Data(TeamWorktrees.MostWorktreePath - 30));
+        var made = TeamWorktrees.Create(repo, "Worktrees Builder", tight, nonce: "ab12cd", summary: "Implement readable names");
+        Assert.True(made.WorktreePath.Length <= TeamWorktrees.MostWorktreePath, made.WorktreePath);
+        Assert.EndsWith("-ab12cd", made.WorktreePath);
+        // The branch is no path, and keeps its words.
+        Assert.Equal("sicterm/worktrees-builder-implement-readable-ab12cd", made.Branch);
+        Assert.True(TeamWorktrees.TryRemoveIfClean(made, tight).Removed);
+
+        var long_ = TeamWorktrees.Place.Durable(Data(TeamWorktrees.LongestWorktreePath - 5));
+        Assert.Contains("too long", Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(repo, "Builder", long_)).Message);
+        Assert.False(Directory.Exists(long_.Root));
+
+        // A folder deep in the repository has to fit in the worktree too.
+        var place = TeamWorktrees.Place.Durable(DataDirectory);
+        var deep = Directory.CreateDirectory(Path.Combine(repo, new string('x', TeamWorktrees.LongestFolder - place.Root.Length - 10))).FullName;
+        Assert.Contains("too long in a worktree", Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(deep, "Builder", place)).Message);
+        Assert.Equal("refs/heads/main", Heads(repo));
+    }
+
     private static int Git(string workingDirectory, params string[] arguments)
     {
         var start = new ProcessStartInfo("git")

@@ -141,8 +141,12 @@ public sealed record SavedQuota(QuotaSource Source, [property: JsonIgnore(Condit
 /// <summary>Where the worktree made for a sub-agent is: enough to show it, and not to remove it.</summary>
 /// <param name="Repository">The name of the repository's folder, for the window's words (<see cref="SeparateCopies"/>): a copy on another host is not read for it.</param>
 /// <param name="SourceRoot">The repository's top folder as its host writes it, for the workspace the sub-agent is shown in (<see cref="SeparateCopies.ShownFolder"/>) and nothing else; null in a record from before it was saved.</param>
+/// <param name="BaseCommit">The commit it was made from; null in a record from before it was saved. Nothing is removed by it.</param>
+/// <param name="RecordId">The worktree's own record (<see cref="WorktreeRecord.Id"/>), which outlives the pane's; null where it has none.</param>
 public sealed record SavedWorktree(string Path, string Branch, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(SavedWorktree.LabelConverter))] string? Repository = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(SavedWorktree.LabelConverter))] string? SourceRoot = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(SavedWorktree.LabelConverter))] string? SourceRoot = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(SavedWorktree.LabelConverter))] string? BaseCommit = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(SavedWorktree.LabelConverter))] string? RecordId = null)
 {
     /// <summary>A label nothing goes by: one that is no text is none, and the record it is in is read as ever.</summary>
     internal sealed class LabelConverter : JsonConverter<string>
@@ -158,7 +162,7 @@ public sealed record SavedWorktree(string Path, string Branch, [property: JsonIg
         public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) => writer.WriteStringValue(value);
     }
 
-    public static SavedWorktree? Of(TeamWorktree? made) => made is null ? null : new(made.WorktreePath, made.Branch, SeparateCopies.RepositoryOf(made), made.RepoRoot);
+    public static SavedWorktree? Of(TeamWorktree? made) => made is null ? null : new(made.WorktreePath, made.Branch, SeparateCopies.RepositoryOf(made), made.RepoRoot, made.BaseCommit, made.RecordId);
 }
 
 /// <summary>When a session that began again ran, its first request not in it (<see cref="ChildLink.BeganAgain"/>).</summary>

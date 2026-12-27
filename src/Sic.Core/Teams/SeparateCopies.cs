@@ -18,6 +18,35 @@ public static class SeparateCopies
     /// <summary>The top folder of the repository each copy was made of, both as keys: what whoever made the copy said of it, or its saved record.</summary>
     private static readonly ConcurrentDictionary<string, string> Sources = new(FolderKeyComparer.Instance);
 
+    /// <summary>The folders SicTerm makes worktrees in besides the ones known by their names, each as a full path without a separator at its end (<see cref="UseRoot"/>).</summary>
+    private static readonly ConcurrentDictionary<string, byte> Roots = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Takes the folder this SicTerm makes its worktrees in (<see cref="TeamWorktrees.DurableRoot(string)"/>): what is in that very folder is a separate copy from
+    /// then on. Its name says nothing by itself, so a folder named worktrees anywhere else is none.
+    /// </summary>
+    public static void UseRoot(string root) => Roots.TryAdd(HostPath.NormalizeLocal(Path.GetFullPath(root)), 0);
+
+    /// <summary>What is known of each distribution, for where it has this PC's drives. Replaced, never changed.</summary>
+    private static volatile IReadOnlyDictionary<HostTarget, WslCapabilities> s_drives = new Dictionary<HostTarget, WslCapabilities>();
+
+    /// <summary>Takes where the distributions have this PC's drives, in place of what was taken before: a copy on one is the same copy by the path it has there.</summary>
+    public static void UseDrives(IEnumerable<(HostTarget Host, WslCapabilities Known)> distributions) =>
+        s_drives = distributions.Where(one => one.Known.Drives is not null).DistinctBy(one => one.Host).ToDictionary(one => one.Host, one => one.Known);
+
+    /// <summary>
+    /// The folder on this PC's own drives that a distribution's path is, and what is known of the distribution; null for any other path. A path
+    /// that comes without its host is one only while every distribution that has it on a drive has the same folder there.
+    /// </summary>
+    private static (string Windows, WslCapabilities There)? OnDrive(HostTarget? host, string path)
+    {
+        var drives = s_drives;
+        if (drives.Count == 0 || !path.StartsWith('/')) return null;
+        if (host is not null) return drives.TryGetValue(host, out var there) && there.ToWindows(path) is { } folder ? (folder, there) : null;
+        var found = drives.Values.Select(known => (Windows: known.ToWindows(path), There: known)).Where(one => one.Windows is not null).DistinctBy(one => one.Windows).Take(2).ToList();
+        return found is [var only] ? (only.Windows!, only.There) : null;
+    }
+
     /// <summary>How many copies made of one another are followed to the repository, so that records naming each other end somewhere.</summary>
     private const int MostCopies = 8;
 
@@ -39,14 +68,22 @@ public static class SeparateCopies
     }
 
     /// <summary>The key of a copy's top folder; null for a folder in none, and for a path of another host's given as this PC's.</summary>
-    private static string? KeyOfCopy(HostTarget? host, string? directory) =>
-        HostPath.TryCreate(host, CopyRoot(directory), out var top) && (!top.Host.IsLocal || Path.IsPathFullyQualified(top.Path)) ? top.Key : null;
+    private static string? KeyOfCopy(HostTarget? host, string? directory) => directory is not null && OnDrive(host, directory) is var (windows, _) ? KeyOfCopy(null, windows) :
+        HostPath.TryCreate(host, CopyRoot(directory, host), out var top) && (!top.Host.IsLocal || Path.IsPathFullyQualified(top.Path)) ? top.Key : null;
 
     private static void KeepSource(HostTarget? host, string? copy, string? source)
     {
         if (!HostPath.TryCreate(host, copy, out var top) || !HostPath.TryCreate(host, source, out var repository) || top.Host.IsLocal && !Path.IsPathFullyQualified(repository.Path)) return;
         // Only a copy's own top folder stands for another, so no record moves the sessions of any other folder.
-        if (CopyRoot(top.Path) == top.Path && !top.Holds(repository)) Sources[top.Key] = repository.Key;
+        if (CopyRoot(top.Path, top.Host) == top.Path && !top.Holds(repository)) Sources[top.Key] = repository.Key;
+    }
+
+    /// <summary>The repository a copy was made of, as the copy's own host writes it; null when it is not known, or that host does not have it.</summary>
+    private static HostPath? SourceOf(HostPath top)
+    {
+        if (Sources.TryGetValue(top.Key, out var source)) return HostPath.TryParse(source, out var repository) ? repository : null;
+        // Made on this PC, and worked in from a distribution: the repository is on a drive there too.
+        return OnDrive(top.Host, top.Path) is var (windows, there) && Sources.TryGetValue(HostPath.NormalizeLocal(windows), out var own) && HostPath.TryCreate(top.Host, there.FromWindows(own), out var mounted) ? mounted : null;
     }
 
     /// <summary>
@@ -63,14 +100,14 @@ public static class SeparateCopies
         // Asked for every pane and conversation: any folder outside a copy is done at the first look.
         for (var copies = 0; copies < MostCopies; copies++)
         {
-            if (CopyRoot(shown) is null || !HostPath.TryParse(shown, out var path) || CopyRoot(path.Path) is not { } root || !HostPath.TryCreate(path.Host, root, out var top)) return shown;
+            if (CopyRoot(shown) is null || !HostPath.TryParse(shown, out var path) || CopyRoot(path.Path, path.Host) is not { } root || !HostPath.TryCreate(path.Host, root, out var top)) return shown;
             if (listed?.Any(chosen => CopyRoot(chosen) is not null && FolderMarks.IsUnder(chosen, shown)) == true) return shown;
             var under = top.Under(path);
             // A step up in a Windows path may lead out of the copy.
             if (under.Split('\\', '/').Contains("..")) return shown;
-            if (!Sources.TryGetValue(top.Key, out var source) || !HostPath.TryParse(source, out var repository)) return shown;
+            if (SourceOf(top) is not { } repository) return shown;
             var separator = path.Host.IsLocal ? '\\' : '/';
-            shown = under.Length == 0 ? source : HostPath.Create(path.Host, repository.Path.TrimEnd(separator) + separator + under).Key;
+            shown = under.Length == 0 ? repository.Key : HostPath.Create(path.Host, repository.Path.TrimEnd(separator) + separator + under).Key;
         }
         return folder;
     }
@@ -82,12 +119,13 @@ public static class SeparateCopies
     /// <param name="directory">The folder's key (<see cref="HostPath.KeyOf"/>), or the folder as its host writes it: a distribution's is then named only while every copy known at that path has one name.</param>
     public static string? Label(string? directory)
     {
-        if (!HostPath.TrySplit(directory, out var host, out var own) || CopyRoot(own) is not { } root) return null;
+        if (!HostPath.TrySplit(directory, out var host, out var own) || CopyRoot(own, host) is not { } root) return null;
         return Repository(host, root) is { } repository ? "Separate copy of " + repository : "Separate copy";
     }
 
     private static string? Repository(HostTarget? host, string root)
     {
+        if (OnDrive(host, root) is var (windows, _)) return Repository(null, windows);
         if (host is null && root.StartsWith('/'))
         {
             var named = Repositories.Where(copy => HostPath.TryParseHostKey(copy.Key, out var there) && there.Path == root).Select(copy => copy.Value).Distinct().Take(2).ToList();
@@ -98,10 +136,28 @@ public static class SeparateCopies
         return host is null ? Repositories.GetOrAdd(key, _ => Repository(root)) : Repositories.GetValueOrDefault(key);
     }
 
-    /// <summary>The copy's own top folder, for a folder that is it or is in it: the one under SicTerm's worktrees folder; null for any other.</summary>
-    public static string? CopyRoot(string? directory)
+    /// <summary>The copy's own top folder, for a folder that is it or is in it: the one under a worktrees folder of SicTerm's; null for any other.</summary>
+    /// <param name="directory">The folder's key, or the folder as its host writes it.</param>
+    public static string? CopyRoot(string? directory) => CopyRoot(directory, null);
+
+    /// <param name="host">The host of a <paramref name="directory"/> that is no key, where it is known.</param>
+    private static string? CopyRoot(string? directory, HostTarget? host)
     {
         if (string.IsNullOrWhiteSpace(directory)) return null;
+        if (s_drives.Count > 0 && directory.Contains('/'))
+        {
+            var key = HostPath.TryParseHostKey(directory, out var elsewhere) ? elsewhere : null;
+            if (OnDrive(key?.Host ?? (host is { IsLocal: false } ? host : null), key?.Path ?? directory) is var (windows, there))
+                return there.FromWindows(CopyRoot(windows)) is not { } top ? null : key is null ? top : HostPath.Create(key.Host, top).Key;
+        }
+        // The folder this SicTerm was told of first: it may lie in a copy itself, as that of a build tried out in one does.
+        foreach (var root in Roots.Keys)
+        {
+            if (directory.Length <= root.Length + 1 || directory[root.Length] is not ('\\' or '/') || !directory.Replace('/', '\\').StartsWith(root, StringComparison.OrdinalIgnoreCase)) continue;
+            var end = directory.IndexOfAny(['\\', '/'], root.Length + 1);
+            var name = end < 0 ? directory[(root.Length + 1)..] : directory[(root.Length + 1)..end];
+            if (name is not ("" or "." or "..")) return end < 0 ? directory : directory[..end];
+        }
         var parts = directory.Split('\\', '/');
         for (var index = 0; index + 2 < parts.Length; index++)
             if (parts[index].Equals("SicTerm", StringComparison.OrdinalIgnoreCase) && parts[index + 1].Equals(TeamWorktrees.FolderName, StringComparison.OrdinalIgnoreCase) && parts[index + 2].Length > 0)
@@ -148,7 +204,7 @@ public static class SeparateCopies
     }
 
     /// <summary>The start of the <c>.git</c> file in <paramref name="root"/>, no more than <see cref="MostGitFileBytes"/>; null when it is not a plain file, is longer, or cannot be read.</summary>
-    private static string? ReadGitFile(string root)
+    internal static string? ReadGitFile(string root)
     {
         try
         {

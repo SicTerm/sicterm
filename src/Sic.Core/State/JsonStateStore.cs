@@ -46,11 +46,17 @@ public sealed class JsonStateStore<T>(string path) where T : class
 
     public void Save(T value) => Write(Serialize(value));
 
+    /// <summary>Writes a file that is not there yet, whole or not at all.</summary>
+    /// <exception cref="IOException">One is there, also one another writer has put there in the same moment: it stays as it is.</exception>
+    public void SaveNew(T value) => Write(Serialize(value), overwrite: false);
+
     /// <summary>The file's text for <paramref name="value"/>, taken on the thread that owns the value so <see cref="Write"/> can run on another.</summary>
     public byte[] Serialize(T value) => System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value, Options);
 
     /// <summary>Writes the serialized text to the file atomically: a temporary file beside it, flushed to disk, then moved into place.</summary>
-    public void Write(byte[] serialized)
+    public void Write(byte[] serialized) => Write(serialized, overwrite: true);
+
+    private void Write(byte[] serialized, bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         var temporary = FilePath + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -61,7 +67,7 @@ public sealed class JsonStateStore<T>(string path) where T : class
                 stream.Write(serialized);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, FilePath, overwrite: true);
+            File.Move(temporary, FilePath, overwrite);
         }
         finally
         {

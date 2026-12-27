@@ -1,0 +1,515 @@
+using System.Text.Json;
+using Sic.Core.Bridges;
+using Sic.Core.Hosts;
+using Sic.Core.Sessions;
+using Sic.Core.State;
+
+namespace Sic.Core.Teams;
+
+/// <summary>
+/// What was so of a worktree when SicTerm made it, saved outside its checkout and never written again. It is only told from: nothing is
+/// removed because of it, and what it does not say is unknown.
+/// </summary>
+/// <param name="Id">The record's own name, and its file's.</param>
+/// <param name="Host">The host the worktree is on (<see cref="HostTarget"/>).</param>
+/// <param name="Path">The worktree's top folder, as a full path.</param>
+/// <param name="Subfolder">The folder the sub-agent began in, from the worktree's top; empty for the top itself.</param>
+/// <param name="Source">The top folder of the checkout it was made from.</param>
+/// <param name="CommonDir">The folder of git's that all the repository's checkouts share, as it was checked.</param>
+/// <param name="GitDir">The folder git keeps for the worktree alone. SicTerm puts the record's <paramref name="Id"/> in a file there (<see cref="WorktreeRecords.MarkName"/>), which goes with the
+/// worktree: another made at the same path, of the same repository, has a folder of the same name and not the file.</param>
+/// <param name="BaseCommit">The full hash of the commit it was made from.</param>
+/// <param name="Branch">The branch made for it.</param>
+/// <param name="SourceBranch">The branch the source checkout was on; null when it was on none, or git did not say.</param>
+public sealed record WorktreeRecord(int Version, string Id, string Host, string Path, string Subfolder, string Source, string CommonDir, string GitDir, string BaseCommit, string Branch, string? SourceBranch,
+    string Role, DateTimeOffset CreatedAt, string? LeadId = null, string? ChildId = null)
+{
+    public const int CurrentVersion = 1;
+
+    /// <summary>The record of a worktree of this PC's that git has just made.</summary>
+    /// <exception cref="IOException">Its folder of git's could not be told.</exception>
+    public static WorktreeRecord Of(MadeWorktree made, string role, DateTimeOffset now, string? leadId = null, string? childId = null)
+    {
+        var tree = made.Worktree;
+        return new(CurrentVersion, Guid.NewGuid().ToString("N"), HostTarget.Local.ToString(), Full(tree.WorktreePath), TeamWorktrees.RelativeSubfolder(tree.WorktreePath, tree.WorkingDirectory),
+            Full(tree.RepoRoot), Full(made.CommonDir), Full(made.GitDir ?? throw new IOException("The new worktree's own git folder could not be told.")), tree.BaseCommit, tree.Branch, made.SourceBranch, role, now.ToUniversalTime(), leadId, childId);
+    }
+
+    /// <summary>Whether everything it has to say is there and could be so. A file may have been written by anyone, or by a later version.</summary>
+    internal bool IsSound(string id) => Version == CurrentVersion && Id == id && Guid.TryParseExact(id, "N", out _) && Host == HostTarget.Local.ToString()
+        && IsFull(Path) && IsFull(Source) && IsFull(CommonDir) && IsFull(GitDir)
+        && System.IO.Path.GetDirectoryName(GitDir) is { } parent && TeamWorktrees.SamePath(parent, System.IO.Path.Combine(CommonDir, "worktrees")) && Subfolder is not null && Role is not null && TeamWorktrees.IsSafeBranchName(Branch)
+        && (BridgeProtocol.IsHex(BaseCommit, 40) || BridgeProtocol.IsHex(BaseCommit, 64)) && CreatedAt != default;
+
+    /// <summary>A full path of this PC's, on no network, in the one way it is written here.</summary>
+    private static bool IsFull(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || WindowsFolders.IsNetwork(path) || !System.IO.Path.IsPathFullyQualified(path)) return false;
+        try { return string.Equals(Full(path), path, LocalPaths.Comparison); }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or IOException) { return false; }
+    }
+
+    internal static string Full(string path) => System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+}
+
+/// <summary>The records of this PC's worktrees, a file each in SicTerm's data folder.</summary>
+public sealed class WorktreeRecords(string dataDirectory)
+{
+    public const string FolderName = "worktree-records";
+    /// <summary>The file with the record's id in the folder git keeps for the worktree. Git takes it away with that folder.</summary>
+    internal const string MarkName = "sicterm-record";
+    /// <summary>The most of a record's file that is read, and the most files that are.</summary>
+    internal const int MostBytes = 64 * 1024, MostRecords = 5000;
+
+    private readonly string _data = Path.GetFullPath(dataDirectory);
+    internal string Folder => Path.Combine(_data, FolderName);
+    /// <summary>The most files that are read.</summary>
+    internal int Most { get; init; } = MostRecords;
+
+    /// <summary>
+    /// Whether the folder of records is on a network, or it or any folder above it up to the top of its drive is a link: nothing is read, written or
+    /// removed there then, nor is it looked at further.
+    /// </summary>
+    private bool IsElsewhere => WindowsFolders.IsNetwork(_data) || FolderLinks.OnTheWayTo(Folder);
+    private const string Elsewhere = "The folder of worktree records is on a network or behind a link.";
+
+    /// <summary>Marks a worktree git has just made as this record's, and saves the record.</summary>
+    /// <returns>Its id.</returns>
+    /// <inheritdoc cref="Save" path="/exception"/>
+    public string Keep(MadeWorktree made, string role, DateTimeOffset now, string? leadId = null, string? childId = null)
+    {
+        if (IsElsewhere) throw new IOException(Elsewhere);
+        var record = WorktreeRecord.Of(made, role, now, leadId, childId);
+        using (var mark = new FileStream(Path.Combine(record.GitDir, MarkName), FileMode.CreateNew, FileAccess.Write, FileShare.None)) mark.Write(System.Text.Encoding.ASCII.GetBytes(record.Id));
+        return Save(record);
+    }
+
+    /// <summary>The id of the record a worktree was marked with, from its folder of git's; null for none.</summary>
+    internal static string? MarkIn(string gitDir)
+    {
+        try
+        {
+            var file = new FileInfo(Path.Combine(gitDir, MarkName));
+            return !file.Exists || TeamWorktrees.IsLink(file) || file.Length != 32 ? null : File.ReadAllText(file.FullName);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>Writes a new record, whole or not at all. One that is there is never written over.</summary>
+    /// <returns>Its id.</returns>
+    /// <exception cref="IOException">It is not on disk.</exception>
+    /// <exception cref="UnauthorizedAccessException">It is not on disk.</exception>
+    public string Save(WorktreeRecord record)
+    {
+        if (IsElsewhere) throw new IOException(Elsewhere);
+        if (!record.IsSound(record.Id)) throw new IOException("Not a worktree's record.");
+        new JsonStateStore<WorktreeRecord>(Path.Combine(Folder, record.Id + ".json")).SaveNew(record);
+        return record.Id;
+    }
+
+    /// <summary>The records that can be gone by, how many files hold none, whether there are more files than are read, and why none was looked for; null when they were.</summary>
+    public (IReadOnlyList<WorktreeRecord> Records, int Unreadable, bool More, string? Refused) Read(CancellationToken stop = default)
+    {
+        var records = new List<WorktreeRecord>();
+        var (unreadable, seen) = (0, 0);
+        try
+        {
+            if (IsElsewhere) return ([], 0, false, Elsewhere);
+            if (!Directory.Exists(Folder)) return ([], 0, false, null);
+            foreach (var file in new DirectoryInfo(Folder).EnumerateFiles("*.json"))
+            {
+                if (++seen > Most) break;
+                stop.ThrowIfCancellationRequested();
+                if (ReadOne(file) is { } record) records.Add(record); else unreadable++;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { unreadable++; }
+        return (records, unreadable, seen > Most, null);
+    }
+
+    private static WorktreeRecord? ReadOne(FileInfo file)
+    {
+        try
+        {
+            if (TeamWorktrees.IsLink(file) || file.Length > MostBytes) return null;
+            var record = new JsonStateStore<WorktreeRecord>(file.FullName).Load(() => throw new FileNotFoundException());
+            return record.IsSound(Path.GetFileNameWithoutExtension(file.Name)) ? record : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException or InvalidOperationException) { return null; }
+    }
+
+    /// <summary>
+    /// Drops the record of a worktree SicTerm has just removed, by its id: one of another worktree that was or is at the same path stays. So does
+    /// this one while the folder is still there, or when it cannot be dropped.
+    /// </summary>
+    public void Forget(TeamWorktree worktree)
+    {
+        if (!Guid.TryParseExact(worktree.RecordId, "N", out _)) return;
+        try
+        {
+            if (IsElsewhere || Directory.Exists(worktree.WorktreePath)) return;
+            var file = new FileInfo(Path.Combine(Folder, worktree.RecordId + ".json"));
+            if (file.Exists && ReadOne(file) is { } record && TeamWorktrees.SamePath(record.Path, worktree.WorktreePath)) file.Delete();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+    }
+}
+
+/// <summary>Where a worktree of the list is: in a root of SicTerm's and what it says it is, gone, or not shown to be a worktree of SicTerm's, in which case no git is run in it.</summary>
+public enum WorktreeLocation { Durable, LegacyTemp, Missing, Unverified }
+
+/// <summary>One worktree of the list.</summary>
+/// <param name="Repository">The name of the repository it was made of; null when it is not known.</param>
+/// <param name="Record">What was saved of it; null when nothing was, or what was does not fit it: its base is unknown then.</param>
+/// <param name="Note">Why it is not verified, or why its record is not gone by; null when there is nothing to say.</param>
+/// <param name="FolderMade">When its folder was made, for one without a record.</param>
+public sealed record WorktreeEntry(string Path, WorktreeLocation Location, string? Repository, WorktreeRecord? Record, string? Note = null, DateTimeOffset? FolderMade = null)
+{
+    /// <summary>Whether git may be asked about it.</summary>
+    public bool IsVerified => Location is WorktreeLocation.Durable or WorktreeLocation.LegacyTemp;
+}
+
+/// <param name="Notes">What the list leaves out, and why.</param>
+public sealed record WorktreeListing(IReadOnlyList<WorktreeEntry> Entries, IReadOnlyList<string> Notes);
+
+/// <summary>What git said of one worktree. Each part is null where it did not say.</summary>
+/// <param name="Problem">Why git was not asked, or gave no answer; null when it did.</param>
+/// <param name="Branch">The branch it is on; null with <paramref name="Detached"/>, or when that is unknown.</param>
+/// <param name="Changes">Its changed files; null when unknown.</param>
+/// <param name="Commits">How many commits it has that its base has not; null when unknown, as without a record.</param>
+/// <param name="Diverged">Whether its base is no longer behind it, as after a reset or a rebase.</param>
+/// <param name="SubmoduleFiles">Whether a submodule's folder holds files, or is a link; what is in one is in no count.</param>
+/// <param name="NotCompared">Why the changed files alone are unknown; null when they are known, or <paramref name="Problem"/> says it.</param>
+public sealed record WorktreeStatus(string? Problem = null, string? Branch = null, bool Detached = false, WorktreeChanges? Changes = null, int? Commits = null, bool Diverged = false, bool SubmoduleFiles = false, string? NotCompared = null);
+
+/// <param name="Tracked">Files git keeps that were changed, added, deleted or renamed, staged or not.</param>
+/// <param name="Untracked">Files git does not know.</param>
+/// <param name="Ignored">Entries git ignores; a whole folder is one.</param>
+public sealed record WorktreeChanges(int Tracked, int Untracked, int Ignored)
+{
+    /// <summary>Counts what <c>git status --porcelain -z</c> printed: each entry is two letters, a space and a path, and ends in a NUL; a rename's or copy's is followed by the path it had.</summary>
+    /// <returns>Null for a text that is not that.</returns>
+    public static WorktreeChanges? Parse(string porcelain)
+    {
+        var (tracked, untracked, ignored) = (0, 0, 0);
+        if (porcelain.Length > 0 && porcelain[^1] != '\0') return null;
+        var fields = porcelain.Split('\0');
+        // The last is what follows the last NUL: nothing.
+        for (var index = 0; index < fields.Length - 1; index++)
+        {
+            if (fields[index] is not [var staged, var work, ' ', _, ..]) return null;
+            if ((staged, work) == ('?', '?')) untracked++;
+            else if ((staged, work) == ('!', '!')) ignored++;
+            else
+            {
+                tracked++;
+                if ((staged is 'R' or 'C' || work is 'R' or 'C') && ++index >= fields.Length - 1) return null;
+            }
+        }
+        return new(tracked, untracked, ignored);
+    }
+}
+
+/// <summary>
+/// The worktrees SicTerm has made on this PC, for looking at only: what is in its two roots, set beside what was saved of each
+/// (<see cref="WorktreeRecords"/>), and what git says of it. Nothing here removes, moves or writes anything in a worktree or its repository.
+/// A folder is shown to be a worktree by its files before git is run in it, since git does what it finds there.
+/// </summary>
+public static class WorktreeInventory
+{
+    /// <summary>The most folders of one root that are listed.</summary>
+    public const int MostListed = 500;
+    /// <summary>How long one git may take here.</summary>
+    internal static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+    /// <summary>How long the whole look at one worktree may take, and how long of that the repository's settings are held at one time (<see cref="Compare"/>).</summary>
+    internal static readonly TimeSpan Whole = TimeSpan.FromSeconds(15), MostHeld = TimeSpan.FromSeconds(5);
+    /// <summary>How often the settings are let go for another program that writes them before the files are given up on.</summary>
+    private const int MostTries = 5;
+    /// <summary>The age at which a lock on the settings is taken for one a git that ended early left behind; git holds one for a moment.</summary>
+    private static readonly TimeSpan LockAge = TimeSpan.FromSeconds(2);
+
+    private const string IsLinked = "The folder is a link, or a folder on the way to it is.", Mismatch = "The saved record does not match the worktree.",
+        Late = "Git did not answer in time.", Replaced = "The worktree was replaced since it was listed.", SettingsUnread = "The repository's git settings could not be read.";
+
+    private static (TeamWorktrees.Place Place, WorktreeLocation Location)[] Places(string dataDirectory, string tempDirectory) =>
+        [(TeamWorktrees.Place.Durable(dataDirectory), WorktreeLocation.Durable), (TeamWorktrees.Place.Local(tempDirectory, dataDirectory), WorktreeLocation.LegacyTemp)];
+
+    /// <summary>Every folder in the two roots, and every record whose worktree is gone, the newest first. No git is run.</summary>
+    public static WorktreeListing List(string dataDirectory, string tempDirectory, CancellationToken stop = default) => List(dataDirectory, tempDirectory, WorktreeRecords.MostRecords, stop);
+
+    internal static WorktreeListing List(string dataDirectory, string tempDirectory, int mostRecords, CancellationToken stop = default)
+    {
+        var (records, unreadable, more, refused) = new WorktreeRecords(dataDirectory) { Most = mostRecords }.Read(stop);
+        var saved = records.ToLookup(record => record.Path, LocalPaths.Comparer);
+        var entries = new List<WorktreeEntry>();
+        var notes = new List<string>();
+        var listed = new HashSet<string>(LocalPaths.Comparer);
+        foreach (var (place, location) in Places(dataDirectory, tempDirectory))
+        {
+            try
+            {
+                if (WindowsFolders.IsNetwork(place.Root) || place.Linked(place.Root)) { notes.Add("Not looked in, being a link or on a network: " + place.Root); continue; }
+                if (!Directory.Exists(place.Root)) continue;
+                var folders = Directory.EnumerateDirectories(place.Root).Take(MostListed + 1).ToList();
+                if (folders.Count > MostListed) notes.Add("Only the first " + MostListed + " folders are listed of " + place.Root);
+                foreach (var folder in folders.Take(MostListed))
+                {
+                    stop.ThrowIfCancellationRequested();
+                    var path = WorktreeRecord.Full(folder);
+                    listed.Add(path);
+                    entries.Add(Entry(path, location, [.. saved[path]], dataDirectory, tempDirectory));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { notes.Add("Not read: " + place.Root); }
+        }
+        foreach (var record in records.Where(record => !listed.Contains(record.Path)).DistinctBy(record => record.Path, LocalPaths.Comparer))
+        {
+            stop.ThrowIfCancellationRequested();
+            var name = Path.GetFileName(record.Source);
+            // A path outside the roots is anyone's to write in a file, and is not looked at.
+            entries.Add(PlaceOf(record.Path, dataDirectory, tempDirectory) is not { } own ? new(record.Path, WorktreeLocation.Unverified, name, record, "The record names a folder outside SicTerm's worktrees folders.")
+                : own.Place.Linked(record.Path) ? new(record.Path, WorktreeLocation.Unverified, name, record, IsLinked)
+                : Directory.Exists(record.Path) ? new(record.Path, WorktreeLocation.Unverified, name, record, "The folder was not listed.")
+                : new(record.Path, WorktreeLocation.Missing, name, record));
+        }
+        if (refused is not null) notes.Add(refused);
+        if (more) notes.Add("Only " + mostRecords + " worktree records were read; a worktree shown without its record may have one that was not.");
+        if (unreadable > 0) notes.Add(unreadable == 1 ? "1 worktree record could not be read." : unreadable + " worktree records could not be read.");
+        return new([.. entries.OrderByDescending(entry => entry.Record?.CreatedAt ?? entry.FolderMade ?? default).ThenBy(entry => entry.Path, LocalPaths.Comparer)], notes);
+    }
+
+    private static WorktreeEntry Entry(string path, WorktreeLocation location, IReadOnlyList<WorktreeRecord> saved, string dataDirectory, string tempDirectory)
+    {
+        var (found, problem) = Verify(path, dataDirectory, tempDirectory);
+        // Only said, never gone by: a folder's own time is no proof of when the worktree was made.
+        DateTimeOffset? made = null;
+        try { made = Directory.GetCreationTimeUtc(path); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        if (found is null) return new(path, WorktreeLocation.Unverified, null, null, problem, made);
+        // One of an earlier worktree at the same path is not this one's, whatever else is the same.
+        var record = saved.FirstOrDefault(found.IsOf);
+        return new(path, location, found.Repository, record, saved.Count > 0 && record is null ? Mismatch : null, made);
+    }
+
+    /// <summary>The place whose root <paramref name="path"/> lies in, right in it; null for any other path.</summary>
+    private static (TeamWorktrees.Place Place, WorktreeLocation Location)? PlaceOf(string path, string dataDirectory, string tempDirectory)
+    {
+        foreach (var own in Places(dataDirectory, tempDirectory))
+            if (Path.GetDirectoryName(path) is { } parent && TeamWorktrees.SamePath(parent, own.Place.Root)) return own;
+        return null;
+    }
+
+    /// <param name="Mark">The id of the record the worktree was made with (<see cref="WorktreeRecords.MarkIn"/>); null for one without.</param>
+    private sealed record Verified(TeamWorktrees.Place Place, string GitDir, string CommonDir, string? Repository, string? Mark)
+    {
+        /// <summary>Whether a record is of this very worktree. The branch it is on, or none, is no part of that.</summary>
+        public bool IsOf(WorktreeRecord record) => Mark == record.Id && TeamWorktrees.SamePath(record.GitDir, GitDir) && TeamWorktrees.SamePath(record.CommonDir, CommonDir);
+    }
+
+    /// <summary>Why a folder may not be opened: it is no plain folder right in one of SicTerm's worktrees folders; null when it is.</summary>
+    private static string? FolderProblem(string path, string dataDirectory, string tempDirectory)
+    {
+        if (WindowsFolders.IsNetwork(path) || !Path.IsPathFullyQualified(path) || PlaceOf(path, dataDirectory, tempDirectory) is not { } own) return "The folder is not in one of SicTerm's worktrees folders.";
+        if (own.Place.Linked(path)) return IsLinked;
+        return !Directory.Exists(path) ? "The folder is no longer there." : TeamWorktrees.IsSafeExistingDirectoryUnderRoot(path, own.Place.Root) ? null : IsLinked;
+    }
+
+    /// <summary>
+    /// Shows by its files alone, with no git run, that a folder is a linked worktree: its <c>.git</c> file names a folder of git's on this PC,
+    /// in a repository's <c>worktrees</c>, which names that very file again and belongs to that repository.
+    /// </summary>
+    private static (Verified? Found, string? Problem) Verify(string path, string dataDirectory, string tempDirectory)
+    {
+        if (FolderProblem(path, dataDirectory, tempDirectory) is { } unfit) return (null, unfit);
+        const string gitDirPrefix = "gitdir:", notOne = "The folder is not a git worktree.", elsewhere = "Its repository is on a network, behind a link, or gone.", unproven = "Its repository does not name this folder as its worktree.";
+        try
+        {
+            var dotGit = Path.Combine(path, ".git");
+            if (SeparateCopies.ReadGitFile(path) is not { } text || !text.StartsWith(gitDirPrefix, StringComparison.Ordinal)) return (null, notOne);
+            var named = text.Split('\n')[0][gitDirPrefix.Length..].Trim();
+            // Git may keep it relative to the folder it is in (worktree.useRelativePaths).
+            if (named.Length == 0 || SeparateCopies.LocalRoot(Path.IsPathRooted(named) ? named : Path.Combine(path, named)) is not { } gitDir) return (null, elsewhere);
+            gitDir = WorktreeRecord.Full(gitDir);
+            if (Path.GetDirectoryName(gitDir) is not { } parent || !string.Equals(Path.GetFileName(parent), "worktrees", LocalPaths.Comparison) || Path.GetDirectoryName(parent) is not { } commonDir) return (null, unproven);
+            if (TeamWorktrees.BackPointer(gitDir) is not { } back || !TeamWorktrees.SamePath(back, dotGit)) return (null, unproven);
+            // Git goes by this file for the repository's own folder, so it has to lead where the names do.
+            var common = new FileInfo(Path.Combine(gitDir, "commondir"));
+            if (!common.Exists || TeamWorktrees.IsLink(common) || common.Length > SeparateCopies.MostGitFileBytes) return (null, unproven);
+            var shared = File.ReadAllText(common.FullName).Split('\n')[0].Trim();
+            if (shared.Length == 0 || !TeamWorktrees.SamePath(Path.IsPathRooted(shared) ? shared : Path.Combine(gitDir, shared), commonDir)) return (null, unproven);
+            return (new(PlaceOf(path, dataDirectory, tempDirectory)!.Value.Place, gitDir, commonDir, SeparateCopies.RepositoryIn(gitDirPrefix + " " + gitDir), WorktreeRecords.MarkIn(gitDir)), null);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return (null, notOne); }
+    }
+
+    /// <summary>
+    /// Why an entry's folder may not be opened now, looked at anew; null when it may. File Explorer may open any plain folder in the roots; a shell,
+    /// whose prompt may run git by itself, only a worktree that is shown to be one.
+    /// </summary>
+    public static string? OpenProblem(string path, string dataDirectory, string tempDirectory, bool forShell) =>
+        forShell ? Verify(path, dataDirectory, tempDirectory).Problem : FolderProblem(path, dataDirectory, tempDirectory);
+
+    /// <summary>Asks git about one worktree of the list, for <see cref="Patience"/> each time, <see cref="Whole"/> in all, and no longer than <paramref name="stop"/> lets it.</summary>
+    /// <exception cref="OperationCanceledException"><paramref name="stop"/> ended it.</exception>
+    public static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, string tempDirectory, CancellationToken stop = default) => Probe(entry, dataDirectory, tempDirectory, place => place, stop);
+
+    internal static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, string tempDirectory, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? whole = null)
+    {
+        if (!entry.IsVerified) return new(entry.Note ?? "The folder is no longer there.");
+        // The list may be older than what is there now.
+        var (found, problem) = Verify(entry.Path, dataDirectory, tempDirectory);
+        if (found is null) return new(problem);
+        if (entry.Record is { } record && !found.IsOf(record)) return new(Replaced);
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
+        limit.CancelAfter(whole ?? Whole);
+        try
+        {
+            Directory.CreateDirectory(TeamWorktrees.HooksDirectory(dataDirectory));
+            var status = Ask(entry, found, with(found.Place with { ReadsOnly = true, Patience = Patience, Stop = limit.Token }));
+            // What git said is of the worktree that was looked at first only if that one is still there.
+            var (still, _) = Verify(entry.Path, dataDirectory, tempDirectory);
+            return still is not null && still.Mark == found.Mark && TeamWorktrees.SamePath(still.GitDir, found.GitDir) ? status : new(Replaced);
+        }
+        catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return new(Late); }
+        catch (TeamRefusal refusal) { return new(refusal.Message); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return new("The worktree could not be read."); }
+    }
+
+    private static WorktreeStatus Ask(WorktreeEntry entry, Verified found, TeamWorktrees.Place place)
+    {
+        var path = entry.Path;
+        // Git's own word on the repository, against what its files say.
+        var first = TeamWorktrees.RunGit(place, path, "rev-parse", "--absolute-git-dir");
+        if (first.ExitCode != 0) return new(first.ExitCode != -1 ? "Git does not take the folder for a worktree." : first.Stderr == TeamWorktrees.TimedOut ? Late : "Git could not be started.");
+        if (TeamWorktrees.GitFolders(place, path) is not var (gitDir, commonDir) || !TeamWorktrees.SamePath(gitDir, found.GitDir) || !TeamWorktrees.SamePath(commonDir, found.CommonDir))
+            return new("Git takes the folder for another repository's.");
+        place = place with { CommonDir = commonDir };
+        // Each as "mode object stage<tab>path"; a submodule's mode is 160000. Status looks into none.
+        var kept = TeamWorktrees.RunGit(place, path, "ls-files", "--stage", "-z");
+        var submodules = kept.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Where(item => item.StartsWith("160000 ", StringComparison.Ordinal)).Select(item => item[(item.IndexOf('\t') + 1)..]);
+        var filled = kept.ExitCode == 0 && WorktreeIgnored.SubmoduleHoldsFiles(submodules, path);
+        var (changes, notCompared, problem) = Compare(path, commonDir, place);
+        if (problem is not null) return new(problem);
+        // None of these looks at a file of the worktree or runs anything a setting names, so the settings are nobody's to wait for.
+        var on = TeamWorktrees.RunGit(place, path, "symbolic-ref", "--short", "-q", "HEAD");
+        // 1 is git's answer for a HEAD that is on no branch; anything else is none.
+        var (branch, detached) = (on.ExitCode == 0 ? TeamWorktrees.PathOf(on.Stdout) : null, on.ExitCode == 1);
+        var (commits, diverged) = CommitsSince(entry.Record?.BaseCommit, path, place);
+        return new(null, branch, detached, kept.ExitCode == 0 ? changes : null, commits, diverged, filled, notCompared);
+    }
+
+    /// <summary>
+    /// The worktree's changed files. Git compares a file with a filter by running the filter's driver, and drivers may come from the user's own
+    /// settings or the system's, as Git LFS's do: every one is switched off for this git, and where a file has one of them its comparison would
+    /// say nothing, so the changes are unknown. Those files are nobody's to hold, so they are gone through anew at each try, right before the files
+    /// are compared, and once more after: an answer they changed under is none. The repository's own settings may have no driver at all. They are held as they were read while
+    /// git runs, since one written in between would count, and are let go at once when another program is about to write them: git makes a
+    /// <c>config.lock</c> beside the file first, and tries for a moment to put it in place.
+    /// </summary>
+    /// <returns>The changes; else why they alone are unknown, or why nothing is asked of the worktree.</returns>
+    private static (WorktreeChanges? Changes, string? NotCompared, string? Problem) Compare(string path, string commonDir, TeamWorktrees.Place place)
+    {
+        var lockFile = Path.Combine(commonDir, "config.lock");
+        var read = false;
+        for (var tries = 0; tries < MostTries; tries++)
+        {
+            // One that stays was left behind: no git writes the settings while it is there.
+            while (File.Exists(lockFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(lockFile) < LockAge) Pause();
+            var watches = !File.Exists(lockFile);
+            using var turn = CancellationTokenSource.CreateLinkedTokenSource(place.Stop);
+            var wanted = false;
+            IReadOnlyList<string> drivers;
+            WorktreeChanges? changes;
+            using (var held = TeamWorktrees.HeldSettings.Hold(commonDir))
+            {
+                // Being written in this very moment, or not to be read at all.
+                if (held is null) { Pause(); continue; }
+                read = true;
+                turn.CancelAfter(MostHeld);
+                using var watch = new Timer(_ =>
+                {
+                    if (!watches || !File.Exists(lockFile)) return;
+                    Volatile.Write(ref wanted, true);
+                    try { turn.Cancel(); } catch (ObjectDisposedException) { }
+                }, null, 0, 5);
+                try
+                {
+                    var brief = place with { Stop = turn.Token };
+                    var settings = TeamWorktrees.RunGit(brief, path, "config", "--local", "--no-includes", "--list", "-z");
+                    if (settings.ExitCode != 0) return (null, null, SettingsUnread);
+                    if (TeamWorktrees.UnsafeSettingIn(settings.Stdout) is { } setting) return (null, null, "Not checked: the repository's git settings have " + setting + ", which may run a command.");
+                    (drivers, var filtered) = Filters(path, brief);
+                    if (filtered is not null) return (null, filtered, null);
+                    var quiet = brief with { Settings = [.. drivers.SelectMany(name => new[] { "filter." + name + ".clean=", "filter." + name + ".process=", "filter." + name + ".required=false" })] };
+                    if (TeamWorktrees.StatusOf(path, quiet).Listed is not { } listed) return (null, "Git did not list the changed files.", null);
+                    changes = WorktreeChanges.Parse(listed);
+                }
+                catch (OperationCanceledException) when (!place.Stop.IsCancellationRequested) { if (!Volatile.Read(ref wanted)) return (null, "Git did not compare the files in time.", null); continue; }
+            }
+            var (since, filteredSince) = Filters(path, place);
+            if (filteredSince is null && since.SequenceEqual(drivers)) return (changes, null, null);
+        }
+        return read ? (null, "Not compared: git's settings were being written.", null) : (null, null, SettingsUnread);
+
+        void Pause() { if (place.Stop.WaitHandle.WaitOne(20)) place.Stop.ThrowIfCancellationRequested(); }
+    }
+
+    /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one.</summary>
+    private static (IReadOnlyList<string> Drivers, string? Filtered) Filters(string path, TeamWorktrees.Place place)
+    {
+        const string first = "filter.", unread = "Not compared: the filters in git's settings could not be read.";
+        var keys = TeamWorktrees.RunGit(place, path, "config", "-z", "--name-only", "--get-regexp", @"^filter\.");
+        // 1 is git's answer when there is none.
+        if (keys.ExitCode == 1) return ([], null);
+        if (keys.ExitCode != 0) return ([], unread);
+        var drivers = keys.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Where(key => key.EndsWith(".clean", StringComparison.Ordinal) || key.EndsWith(".process", StringComparison.Ordinal)).Select(key => key.LastIndexOf('.') is var end && end > first.Length ? key[first.Length..end] : "").Distinct().ToList();
+        // Any other name could neither be switched off nor asked for: a setting given to git ends at its first equals sign.
+        if (drivers.Any(name => name.Length == 0 || !name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_'))) return ([], "Not compared: git's settings have a filter that cannot be switched off.");
+        foreach (var name in drivers)
+        {
+            var files = TeamWorktrees.RunGit(place, path, "ls-files", "-z", "--", ":(attr:filter=" + name + ")");
+            if (files.ExitCode != 0) return (drivers, unread);
+            if (files.Stdout.Length > 0) return (drivers, "Not compared: files have the git filter " + name + ", which is not run here.");
+        }
+        return (drivers, null);
+    }
+
+    /// <summary>The commits HEAD has and the base has not, and whether the base is no longer behind HEAD; unknown without a base this repository has.</summary>
+    private static (int? Count, bool Diverged) CommitsSince(string? baseCommit, string path, TeamWorktrees.Place place)
+    {
+        if (baseCommit is null || TeamWorktrees.RunGit(place, path, "cat-file", "-e", baseCommit + "^{commit}").ExitCode != 0) return (null, false);
+        var behind = TeamWorktrees.RunGit(place, path, "merge-base", "--is-ancestor", baseCommit, "HEAD").ExitCode;
+        if (behind is not (0 or 1)) return (null, false);
+        var count = TeamWorktrees.RunGit(place, path, "rev-list", "--count", baseCommit + "..HEAD", "--");
+        return (count.ExitCode == 0 && int.TryParse(count.Stdout.Trim(), out var commits) ? commits : null, behind == 1);
+    }
+
+    // ---- the words ----
+
+    public static string LocationWords(WorktreeLocation location) => location switch
+    {
+        WorktreeLocation.Durable => "Durable", WorktreeLocation.LegacyTemp => "Legacy TEMP", WorktreeLocation.Missing => "Missing", _ => "Unverified"
+    };
+
+    /// <summary>The changed files of both kinds, each by its own count.</summary>
+    public static string ChangesWords(WorktreeStatus status)
+    {
+        if (status.Problem is not null || status.Changes is not { } changes) return "Changes unknown";
+        var words = changes is { Tracked: 0, Untracked: 0 } ? "No changes" : Count(changes.Tracked, "tracked file") + " changed · " + Count(changes.Untracked, "untracked file");
+        if (changes.Ignored > 0) words += " · " + (changes.Ignored == 1 ? "1 ignored entry" : changes.Ignored + " ignored entries");
+        return status.SubmoduleFiles ? words + " · submodule files not checked" : words;
+    }
+
+    /// <summary>The commits since the worktree was made, and what about its branch is no longer as it was.</summary>
+    public static string CommitsWords(WorktreeEntry entry, WorktreeStatus status)
+    {
+        if (status.Problem is not null) return "Commits unknown";
+        List<string> words = [status.Commits is { } count ? count == 0 ? "No new commits" : Count(count, "new commit") : entry.Record is null ? "Commits unknown (no saved base)" : "Commits unknown"];
+        if (status.Diverged) words.Add("diverged from its base");
+        if (status.Detached) words.Add("detached HEAD");
+        else if (status.Branch is { } on && entry.Record is { } record && on != record.Branch) words.Add("branch changed from " + record.Branch);
+        return string.Join(" · ", words);
+    }
+
+    private static string Count(int count, string one) => count + " " + one + (count == 1 ? "" : "s");
+}

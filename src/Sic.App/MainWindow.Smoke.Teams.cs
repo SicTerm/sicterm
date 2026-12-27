@@ -709,10 +709,15 @@ internal sealed partial class MainWindow
                 && handedBack && replyIgnored && pasteTookOver && readNoted;
             // Worktrees in the scratch repository made above: closing a sub-agent whose worktree is clean removes it and its branch;
             // a dirty one is kept.
-            var cleanTree = await Task.Run(() => TeamWorktrees.Create(repo, "Clean worker", Path.GetTempPath(), _options.DataDirectory, summary: "smoke clean"));
+            // Made as a spawn makes them: in the data folder, each with its record.
+            Task<TeamWorktree> MakeTree(string role, string summary) => Task.Run(() => MakeWorktree(repo, role, summary, leadId!, Guid.NewGuid().ToString("N"), _ => false));
+            List<WorktreeEntry> Inventory() => [.. WorktreeInventory.List(_options.DataDirectory, Path.GetTempPath()).Entries];
+            var cleanTree = await MakeTree("Clean worker", "smoke clean");
             worktrees.Add(cleanTree);
-            var dirtyTree = await Task.Run(() => TeamWorktrees.Create(repo, "Dirty worker", Path.GetTempPath(), _options.DataDirectory, summary: "smoke dirty"));
+            var dirtyTree = await MakeTree("Dirty worker", "smoke dirty");
             worktrees.Add(dirtyTree);
+            var treesListed = await Task.Run(() => new[] { cleanTree, dirtyTree }.All(tree => TeamWorktrees.IsUnderRoot(tree.WorktreePath, TeamWorktrees.DurableRoot(_options.DataDirectory))
+                && Inventory().Any(entry => entry.Path == tree.WorktreePath && entry.Location == WorktreeLocation.Durable && entry.Record?.BaseCommit == tree.BaseCommit)));
             worktreeHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "SicTeams smoke · worktrees", [Fixture("clean worktree")]), select: false);
             var cleanPane = worktreeHost.Panes[0];
             var dirtyPane = AddPane(worktreeHost, Fixture("dirty worktree"), cleanPane, PaneSplit.Columns);
@@ -721,7 +726,12 @@ internal sealed partial class MainWindow
             await File.WriteAllTextAsync(Path.Combine(dirtyTree.WorktreePath, "work.txt"), "Not committed.\n");
             var cleanClosed = Json((await RunSicAsync(leadEnvironment, null, "close", PaneName(cleanPane))).Output);
             var dirtyClosed = Json((await RunSicAsync(leadEnvironment, null, "close", PaneName(dirtyPane))).Output);
-            var worktreesTornDown = repoMade && Bool(cleanClosed, "closed") == true && Bool(cleanClosed, "worktree_removed") == true && !Directory.Exists(cleanTree.WorktreePath)
+            var treesLeft = await Task.Run(Inventory);
+            var dirtyEntry = treesLeft.FirstOrDefault(entry => entry.Path == dirtyTree.WorktreePath);
+            var dirtyStatus = dirtyEntry is null ? null : await Task.Run(() => WorktreeInventory.Probe(dirtyEntry, _options.DataDirectory, Path.GetTempPath()));
+            // The removed one's record went with it; the kept one is listed with its file.
+            var treesTold = treesListed && treesLeft.All(entry => entry.Path != cleanTree.WorktreePath) && dirtyStatus is { Changes: { Tracked: 0, Untracked: 1 }, Commits: 0 };
+            var worktreesTornDown = repoMade && treesTold && Bool(cleanClosed, "closed") == true && Bool(cleanClosed, "worktree_removed") == true && !Directory.Exists(cleanTree.WorktreePath)
                 && Bool(dirtyClosed, "closed") == true && Bool(dirtyClosed, "worktree_removed") == false && File.Exists(Path.Combine(dirtyTree.WorktreePath, "work.txt"))
                 && _comms.Of(leadId).All(entry => entry.Kind != CommsKind.Worktree || entry.Detail != cleanTree.WorktreePath) && _comms.Of(leadId).Any(entry => entry.Kind == CommsKind.Worktree && entry.Detail == dirtyTree.WorktreePath);
             // Rebuild the lead launch for a new session in the same fixture pane.
@@ -743,7 +753,7 @@ internal sealed partial class MainWindow
             var teamLifecycleAndWorktree = lifecycle && worktreesTornDown && orphaned && commsForgotten;
             if (!teamLifecycleAndWorktree)
                 throw new InvalidOperationException($"A sub-agent's life did not run as expected: round trip={roundTrip} ('{firstAnswer?.ToJsonString()}') asked={asked} assisted={assisted} taken over={takenOver} "
-                    + $"send='{takenSend}' wait='{takenWait?.ToJsonString()}' handed back={handedBack} reply ignored={replyIgnored} bracketed={bracketed} paste takeover={pasteTookOver} read noted={readNoted} worktrees={worktreesTornDown} (repo={repoMade} clean='{cleanClosed?.ToJsonString()}' dirty='{dirtyClosed?.ToJsonString()}') "
+                    + $"send='{takenSend}' wait='{takenWait?.ToJsonString()}' handed back={handedBack} reply ignored={replyIgnored} bracketed={bracketed} paste takeover={pasteTookOver} read noted={readNoted} worktrees={worktreesTornDown} (repo={repoMade} listed={treesListed} told={treesTold} status={dirtyStatus} clean='{cleanClosed?.ToJsonString()}' dirty='{dirtyClosed?.ToJsonString()}') "
                     + $"orphaned={orphaned} ({orphanDetail}) forgotten={commsForgotten}.");
 
             // ---- teamAgyFollowerIsolation ----

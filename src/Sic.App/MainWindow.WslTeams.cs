@@ -80,7 +80,13 @@ internal sealed partial class MainWindow
     private Task<WorktreeCleanupResult> DropWorktreeAsync(HostTarget host, TeamWorktree worktree, string childId) =>
         TeamWorktrees.IsOpenIn(worktree, host, AllPanes.Select(pane => pane.Descriptor).Where(pane => pane.Id != childId), there => WslHostOf(there)?.Installation.User)
         ? Task.FromResult(new WorktreeCleanupResult(false, "Kept worktree: another pane is open in it.")) : host.IsLocal
-        ? Task.Run(() => TeamWorktrees.TryRemoveIfClean(worktree, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory))
+        ? Task.Run(() =>
+        {
+            // In the root it was made in: one of an earlier version is still under %TEMP%.
+            var cleanup = TeamWorktrees.TryRemoveIfClean(worktree, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory);
+            if (cleanup.Removed) new WorktreeRecords(_options.DataDirectory).Forget(worktree);
+            return cleanup;
+        })
         : TeamHostOf(host).DropWorktreeAsync(worktree);
 
     // ---- its transcript and its hooks ----

@@ -73,7 +73,7 @@ public sealed class ShownFolderTests
         var copy = LinuxCopy("shown-builder-3");
         var written = JsonSerializer.Serialize(SavedWorktree.Of(new TeamWorktree("/home/me/garden", copy, copy, "sicterm/builder-ab12", "0")));
         var read = JsonSerializer.Deserialize<SavedWorktree>(written)!;
-        Assert.Equal(new(copy, "sicterm/builder-ab12", "garden", "/home/me/garden"), read);
+        Assert.Equal(new(copy, "sicterm/builder-ab12", "garden", "/home/me/garden", "0"), read);
 
         var before = JsonSerializer.Deserialize<SavedWorktree>(JsonSerializer.Serialize(new { Path = copy, Branch = "sicterm/builder-ab12", Repository = "garden" }))!;
         Assert.Null(before.SourceRoot);

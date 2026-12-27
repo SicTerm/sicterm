@@ -290,6 +290,20 @@ public sealed class WslDistributionTests
     public void AWindowsFolder_IsNamedAsTheDistributionHasIt(string? drives, string folder, string? there) => Assert.Equal(there, new WslCapabilities(1000, "/home/me", null, drives).FromWindows(folder));
 
     [Theory]
+    [InlineData("/mnt", "/mnt/c/Work/My App", @"C:\Work\My App")]
+    [InlineData("/mnt", "/mnt/d/", @"D:\")]
+    [InlineData("/", "/c/Work", @"C:\Work")]
+    [InlineData("/win/drives", "/win/drives/c/a/../b", @"C:\b")]
+    [InlineData("/mnt", "/mnt/wsl/x", null)]
+    [InlineData("/mnt", "/mnt", null)]
+    [InlineData("/mnt", "/mnt2/c/x", null)]
+    [InlineData("/mnt", "/home/me", null)]
+    [InlineData("/mnt", "/mnt/c/a\\b", null)]
+    [InlineData("/mnt", "mnt/c", null)]
+    [InlineData(null, "/mnt/c/x", null)]
+    public void AFolderOfADistribution_IsNamedAsWindowsHasIt(string? drives, string folder, string? there) => Assert.Equal(there, new WslCapabilities(1000, "/home/me", null, drives).ToWindows(folder));
+
+    [Theory]
     [InlineData("-1", "/home/me")]
     [InlineData("me", "/home/me")]
     [InlineData("4294967296", "/home/me")]

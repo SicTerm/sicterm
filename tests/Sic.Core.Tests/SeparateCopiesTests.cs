@@ -83,6 +83,62 @@ public sealed class SeparateCopiesTests
     [InlineData(null, null)]
     public void OnlyAFolderInACopyIsOne(string? directory, string? root) => Assert.Equal(root, SeparateCopies.CopyRoot(directory));
 
+    [Fact]
+    public void OnlyTheVeryFolderSicTermWasToldOf_HoldsCopies()
+    {
+        // Under a copy of the kind known by its name: the nearer one counts.
+        const string data = @"C:\Temp\SicTerm\worktrees\dev-build-ab12\out\data", root = data + @"\worktrees";
+        Assert.Equal(@"C:\Temp\SicTerm\worktrees\dev-build-ab12", SeparateCopies.CopyRoot(root + @"\site-tester-cd34\src"));
+        SeparateCopies.UseRoot(root + @"\");
+        Assert.Equal(root + @"\site-tester-cd34", SeparateCopies.CopyRoot(root + @"\site-tester-cd34\src\deep"));
+        Assert.Equal(root + @"\site-tester-cd34", SeparateCopies.CopyRoot(root + @"\site-tester-cd34"));
+        Assert.Equal(root.ToUpperInvariant() + @"\A-B", SeparateCopies.CopyRoot(root.ToUpperInvariant() + @"\A-B\"));
+        Assert.Equal(root.Replace('\\', '/') + "/a-b", SeparateCopies.CopyRoot(root.Replace('\\', '/') + "/a-b/src"));
+
+        SeparateCopies.UseRoot(@"C:\Data\Mine\worktrees");
+        foreach (var other in new[] { @"C:\Data\Mine\worktrees", @"C:\Data\Mine\worktrees\", @"C:\Data\Mine\worktrees\..\x", @"C:\Data\Mine\worktrees2\a-b", @"C:\Data\Other\worktrees\a-b", @"D:\Data\Mine\worktrees\a-b", @"C:\Repos\site\.git\worktrees\a-b" })
+            Assert.Null(SeparateCopies.CopyRoot(other));
+
+        // A session in one is shown with the repository's own.
+        const string copy = @"C:\Data\Mine\worktrees\site-tester-ef56";
+        SeparateCopies.Remember(new TeamWorktree(@"C:\Repos\site", copy, copy, "sicterm/tester", "0"));
+        Assert.Equal("Separate copy of site", SeparateCopies.Label(copy + @"\src"));
+        Assert.Equal(@"C:\Repos\site\src", SeparateCopies.ShownFolder(copy + @"\src"));
+    }
+
+    [Fact]
+    public void ACopyOnAWindowsDrive_IsTheSameCopyInADistribution()
+    {
+        const string root = @"C:\Users\Me\AppData\Local\MountedWorktrees", copy = root + @"\garden-tester-gh78";
+        var (usual, custom, without) = (HostTarget.Wsl("MountUsual"), HostTarget.Wsl("MountCustom"), HostTarget.Wsl("MountNone"));
+        const string there = "/mnt/c/Users/Me/AppData/Local/MountedWorktrees/garden-tester-gh78", far = "/win/c/Users/Me/AppData/Local/MountedWorktrees/garden-tester-gh78";
+        SeparateCopies.UseRoot(root);
+        SeparateCopies.Remember(new TeamWorktree(@"C:\Repos\garden", copy, copy, "sicterm/tester", "0"));
+        try
+        {
+            Assert.Null(SeparateCopies.Label(HostPath.KeyOf(usual, there)));
+            SeparateCopies.UseDrives([(usual, new(1000, "/home/me", Drives: "/mnt")), (custom, new(1000, "/home/me", Drives: "/win")), (without, new(1000, "/home/me"))]);
+            foreach (var (host, path, repository) in new[] { (usual, there, "/mnt/c/Repos/garden"), (custom, far, "/win/c/Repos/garden") })
+            {
+                var key = HostPath.KeyOf(host, path + "/src/deep");
+                Assert.Equal(HostPath.KeyOf(host, path), SeparateCopies.CopyRoot(key));
+                // By its key, by its path alone, and in another case, as on the drive.
+                foreach (var folder in new[] { key, path + "/src", HostPath.KeyOf(host, path.Replace("Users/Me", "users/me", StringComparison.Ordinal)) }) Assert.Equal("Separate copy of garden", SeparateCopies.Label(folder));
+                // Shown where a session in the repository itself, in that distribution, is.
+                Assert.Equal(HostPath.KeyOf(host, repository + "/src/deep"), SeparateCopies.ShownFolder(key));
+                Assert.Equal(HostPath.KeyOf(host, repository), Sic.Core.State.Workspaces.ShownRootFor([@"C:\Repos\garden", HostPath.KeyOf(host, repository)], key));
+            }
+            // One has its drives elsewhere, or none; and the folder of worktrees is no copy itself.
+            foreach (var folder in new[] { HostPath.KeyOf(usual, far), HostPath.KeyOf(custom, there), HostPath.KeyOf(without, there), HostPath.KeyOf(usual, "/mnt/c/Users/Me/AppData/Local/MountedWorktrees"), HostPath.KeyOf(usual, "/mnt/c/Repos/garden"), HostPath.KeyOf(usual, "/home/me") })
+                Assert.Equal((null, null, folder), (SeparateCopies.CopyRoot(folder), SeparateCopies.Label(folder), SeparateCopies.ShownFolder(folder)));
+            // One the distribution made is remembered there by either name.
+            SeparateCopies.Remember(new TeamWorktree("/mnt/c/Repos/pond", there[..^4] + "ij90", there[..^4] + "ij90", "sicterm/tester", "0"), usual);
+            Assert.Equal("Separate copy of pond", SeparateCopies.Label(copy[..^4] + "ij90"));
+            Assert.Equal(HostPath.KeyOf(usual, "/mnt/c/Repos/pond"), SeparateCopies.ShownFolder(HostPath.KeyOf(usual, there[..^4] + "ij90")));
+        }
+        finally { SeparateCopies.UseDrives([]); }
+    }
+
     [Theory]
     [InlineData("gitdir: C:/Repos/sicterm/.git/worktrees/x", "sicterm")]
     [InlineData("gitdir: /home/me/site/.git/worktrees/x\n", "site")]

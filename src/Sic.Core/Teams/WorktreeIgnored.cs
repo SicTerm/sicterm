@@ -46,12 +46,12 @@ internal static class WorktreeIgnored
 
     /// <summary>
     /// Whether one of the submodules' folders, from the worktree's top, holds anything or cannot be read. Git makes an empty folder for a submodule
-    /// that was not fetched, and says nothing of what is put there.
+    /// that was not fetched, and says nothing of what is put there. One that is a link, or behind one, is not looked in and counts as holding something.
     /// </summary>
     public static bool SubmoduleHoldsFiles(IEnumerable<string> submodules, string worktree)
     {
         foreach (var path in submodules)
-            try { if (Directory.EnumerateFileSystemEntries(Path.Combine(worktree, path)).Any()) return true; }
+            try { if (Path.Combine(worktree, path) is var folder && (FolderLinks.Below(worktree, folder) || Directory.EnumerateFileSystemEntries(folder).Any())) return true; }
             catch (DirectoryNotFoundException) { }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or ArgumentException) { return true; }
         return false;

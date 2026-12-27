@@ -221,6 +221,15 @@ public sealed record WslCapabilities(uint Uid, string Home, string? RuntimeFolde
         var onDrive = HostPath.NormalizePosix("/" + folder[3..].Replace('\\', '/'));
         return onDrive is null ? null : HostPath.NormalizePosix((Drives == "/" ? "" : Drives) + "/" + char.ToLowerInvariant(folder[0]) + onDrive);
     }
+
+    /// <summary>The folder on one of this PC's drives that a folder of the distribution is (<see cref="FromWindows"/>); null for any other, and for a name no Windows folder has.</summary>
+    public string? ToWindows(string? folder)
+    {
+        if (Drives is null || HostPath.NormalizePosix(folder) is not { } full) return null;
+        var top = Drives == "/" ? "/" : Drives + "/";
+        if (!full.StartsWith(top, StringComparison.Ordinal) || full[top.Length..] is not [>= 'a' and <= 'z' and var letter, .. var rest] || rest is not ("" or ['/', ..]) || rest.IndexOfAny(['\\', ':']) >= 0) return null;
+        return char.ToUpperInvariant(letter) + ":" + (rest.Length == 0 ? "\\" : rest.Replace('/', '\\'));
+    }
 }
 
 /// <summary>

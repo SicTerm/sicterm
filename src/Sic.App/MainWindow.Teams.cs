@@ -1074,8 +1074,8 @@ internal sealed partial class MainWindow
             {
                 // A linked worktree is made of its main checkout's repository, which has to be a folder the sub-agent may work in as well.
                 var roots = AllowedFolders();
-                worktree = await Task.Run(() => TeamWorktrees.Create(folder, role, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory, summary: summary,
-                    allowed: main => TeamPolicy.CheckFolder(main, roots).Allowed));
+                worktree = await Task.Run(() => MakeWorktree(folder, role, summary, paneId, childId, main => TeamPolicy.CheckFolder(main, roots).Allowed,
+                    (tree, reason) => DispatcherQueue.TryEnqueue(() => NoteWorktreeKept(paneId, childId, role, target, tree, reason))));
             }
             if (worktree is not null) { targetFolder = worktree.WorkingDirectory; SeparateCopies.Remember(worktree, target); }
             // Where the folder leads, links followed, is kept with the pane: a resume starts nothing once it leads elsewhere.
@@ -2651,6 +2651,14 @@ internal sealed partial class MainWindow
             RefreshTeamMarks();
         };
     }
+
+    /// <summary>
+    /// Makes a worktree on this PC, where they are kept (<see cref="TeamWorktrees.Place.Durable"/>), and saves its record before anything is started in it.
+    /// Not on the window's thread.
+    /// </summary>
+    private TeamWorktree MakeWorktree(string folder, string role, string? summary, string leadId, string childId, Func<string, bool> allowed, Action<TeamWorktree, string>? kept = null) =>
+        TeamWorktrees.Create(folder, role, TeamWorktrees.Place.Durable(_options.DataDirectory) with { Allowed = allowed }, summary: summary, kept: kept,
+            record: made => new WorktreeRecords(_options.DataDirectory).Keep(made, role, DateTimeOffset.UtcNow, leadId, childId));
 
     /// <summary>A start that failed before its sub-agent ran: its worktree goes, and Team Comms says so when it does not.</summary>
     private async Task DropUnusedWorktreeAsync(string leadId, string childId, string role, HostTarget host, TeamWorktree worktree)

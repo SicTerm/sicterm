@@ -38,7 +38,7 @@ public sealed class SavedTeamTests : IDisposable
         {
             Child = new("codex", Session, @"C:\h\codex"),
             BriefFolder = "agent-" + new string('0', 32),
-            Worktree = new(@"C:\work\tree", "sicterm/builder-m4n5pq", "repo", @"C:\work\repo"),
+            Worktree = new(@"C:\work\tree", "sicterm/builder-m4n5pq", "repo", @"C:\work\repo", new string('c', 40), new string('d', 32)),
             Control = ChildControl.User,
             LastTurn = 6,
             Turns =
@@ -381,12 +381,28 @@ public sealed class SavedTeamTests : IDisposable
     [Fact]
     public void OfAWorktree_OnlyWhereItIs_IsSaved()
     {
-        var kept = SavedWorktree.Of(new(@"C:\work\repo", @"C:\work\tree", @"C:\work\tree\src", "sicterm/builder-m4n5pq", new string('c', 40)))!;
-        Assert.Equal(new(@"C:\work\tree", "sicterm/builder-m4n5pq", "repo", @"C:\work\repo"), kept);
+        var kept = SavedWorktree.Of(new(@"C:\work\repo", @"C:\work\tree", @"C:\work\tree\src", "sicterm/builder-m4n5pq", new string('c', 40)) { RecordId = new string('d', 32) })!;
+        Assert.Equal(new(@"C:\work\tree", "sicterm/builder-m4n5pq", "repo", @"C:\work\repo", new string('c', 40), new string('d', 32)), kept);
         // The repository by its name, for the window's words, and by its folder, for the workspace the sub-agent is shown in.
-        Assert.Equal(["Path", "Branch", "Repository", "SourceRoot"], JsonNode.Parse(JsonSerializer.Serialize(kept))!.AsObject().Select(pair => pair.Key));
+        Assert.Equal(["Path", "Branch", "Repository", "SourceRoot", "BaseCommit", "RecordId"], JsonNode.Parse(JsonSerializer.Serialize(kept))!.AsObject().Select(pair => pair.Key));
         Assert.Null(SavedWorktree.Of(null));
     }
+
+    [Fact]
+    public void AWorktreeSavedBeforeItsBaseWas_IsReadAsEver_AndADamagedBaseIsNone()
+    {
+        const string old = """{"Path":"C:\\work\\tree","Branch":"sicterm/builder-m4n5pq","Repository":"repo","SourceRoot":"C:\\work\\repo"}""";
+        var read = JsonSerializer.Deserialize<SavedWorktree>(old)!;
+        Assert.Equal(new(@"C:\work\tree", "sicterm/builder-m4n5pq", "repo", @"C:\work\repo"), read);
+        Assert.Equal((null, null), (read.BaseCommit, read.RecordId));
+        // What is not known is not written, so an earlier version finds the file it knows.
+        Assert.Equal(old, JsonSerializer.Serialize(read));
+        Assert.Equal(read, JsonSerializer.Deserialize<SavedWorktree>(old.TrimEnd('}') + ",\"BaseCommit\":7,\"RecordId\":[1]}"));
+    }
+
+    [Fact]
+    public void TheRecordsName_GoesToNoBridge() =>
+        Assert.DoesNotContain("RecordId", JsonSerializer.Serialize(new TeamWorktree(@"C:\r", @"C:\t", @"C:\t", "sicterm/a-b", "c") { RecordId = "d" }));
 
     [Theory]
     [InlineData("claude", "Read-only", "--permission-mode plan --disallowedTools Edit,Write", true)]
@@ -420,7 +436,7 @@ public sealed class SavedTeamTests : IDisposable
         // The record names nothing that is a token, a text of a conversation or the briefs' full path.
         var names = Names(JsonNode.Parse(JsonSerializer.Serialize(Saved(Full())))!["Team"]!).Distinct().ToList();
         Assert.Empty(names.Except(["Version", "PaneId", "LeadPaneId", "Lead", "Child", "Tool", "SessionId", "HistoryDirectory", "WorkingDirectory", "ResolvedDirectory", "Role", "Start", "ProfileId", "ProfileName", "PermissionMode",
-            "Agent", "Profile", "Salt", "Name", "Values", "Nonce", "StartedAt", "BriefFolder", "Worktree", "Path", "Branch", "Repository", "SourceRoot", "Control", "LastTurn", "Turns", "Number", "Status",
+            "Agent", "Profile", "Salt", "Name", "Values", "Nonce", "StartedAt", "BriefFolder", "Worktree", "Path", "Branch", "Repository", "SourceRoot", "BaseCommit", "RecordId", "Control", "LastTurn", "Turns", "Number", "Status",
             "Marker", "Baseline", "Stamp", "Collected", "EndedAt", "ReplyEnd", "At", "Takeover", "Quota", "Source", "Pool", "ResetsAt", "Error", "Interrupted"]));
         Assert.DoesNotContain(@"\", (string?)JsonNode.Parse(JsonSerializer.Serialize(Saved(Full())))!["Team"]!["BriefFolder"]);
     }
