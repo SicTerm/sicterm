@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using VirtualKey = Windows.System.VirtualKey;
 
 namespace Sic.App;
@@ -197,12 +198,34 @@ internal sealed partial class MainWindow
         dialog.Opened += (_, _) => search.Focus(FocusState.Programmatic);
         Fill();
         _paneSwitcher = new(dialog, search, list, empty);
-        // Refused when another dialog was asked for in the same moment and has not opened yet.
-        try { await dialog.ShowAsync(); }
-        catch (Exception exception) when (exception is not OutOfMemoryException) { chosen = null; Diagnostics.Log("pane switcher: " + exception.Message); }
-        finally { _paneSwitcher = null; }
-        // This dialog's own close is counted, and has given the keyboard back, before the pane takes it.
-        for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
+        // Whether the user has given the keyboard to something since the dialog let it go. Not where WinUI puts it as the dialog closes or the
+        // notice it was opened from goes: back where it was or, that gone, on some button. A text box is never such a place.
+        var moved = false;
+        void Moving(object? sender, GettingFocusEventArgs args)
+        {
+            static bool Within(DependencyObject part, DependencyObject holder)
+            {
+                for (var at = part; at is not null; at = VisualTreeHelper.GetParent(at)) if (ReferenceEquals(at, holder)) return true;
+                return false;
+            }
+            if (args.Cancel || args.NewFocusedElement is not { } to || Within(to, dialog)) return;
+            var old = args.OldFocusedElement;
+            var left = old is null or FrameworkElement { IsLoaded: false } || Within(old, dialog) || notice is not null && NoticeHolding(old) == notice;
+            var asked = MouseHeld || Tabbed(args);
+            if (ReferenceEquals(to, from) || left && !asked && to is not TextBox) moved = false;
+            else if (asked || TakesKeyboard(left ? null : old, to)) moved = true;
+        }
+        FocusManager.GettingFocus += Moving;
+        try
+        {
+            // Refused when another dialog was asked for in the same moment and has not opened yet.
+            try { await dialog.ShowAsync(); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { chosen = null; Diagnostics.Log("pane switcher: " + exception.Message); }
+            finally { _paneSwitcher = null; }
+            // This dialog's own close is counted, and has given the keyboard back, before the pane takes it.
+            for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
+        }
+        finally { FocusManager.GettingFocus -= Moving; }
         if (_dialogsOpen > 0 || _closing) return;
         if (chosen is not null)
         {
@@ -214,7 +237,7 @@ internal sealed partial class MainWindow
             }
             NotifyBriefly("The pane has closed", "");
         }
-        if (from is not null && BackOn(from, fromState, notice)) return;
+        if (moved || from is not null && BackOn(from, fromState, notice)) return;
         // The pane active now: the one it was opened from may have closed meanwhile. From a notice no longer in view the keyboard goes there
         // from wherever the dialog let it fall, the window's own notice included, which is in no pane.
         if (_activePane is { } active && (notice is not null || fromPane && !KeyboardHeldOutsidePanes())) active.FocusInput();
@@ -228,7 +251,7 @@ internal sealed partial class MainWindow
     private bool BackOn(Control control, FocusState state, ScrollViewer? notice)
     {
         if (!control.IsLoaded || PaneHolding(control) is { } pane && pane != _activePane) return false;
-        if (notice is not null && (!NoticeScroll.InView(notice) || control == notice && !NoticeScroll.Scrolls(notice))) return false;
+        if (notice is not null && !(control == notice ? NoticeScroll.Scrolls(notice) : NoticeScroll.InView(notice))) return false;
         if (ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), control)) return true;
         return !KeyboardHeldOutsidePanes() && control.Focus(state == FocusState.Unfocused ? FocusState.Programmatic : state);
     }

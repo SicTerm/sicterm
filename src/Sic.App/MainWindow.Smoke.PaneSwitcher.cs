@@ -215,12 +215,15 @@ internal sealed partial class MainWindow
             // The notice closes, is left no room or is hidden while the list is up: the terminal has the keyboard, not a notice out of view.
             var noticeRows = first.NoticeRows;
             var words = string.Join(" ", Enumerable.Repeat("The connection was lost.", 150));
-            foreach (var (how, scroller, show, go, undo) in new (string, ScrollViewer, Action, Action, Action)[]
+            void ShowTall() => Notify(InfoBarSeverity.Informational, "Switch smoke", string.Join("\n", Enumerable.Range(1, 60).Select(number => "Line " + number)));
+            // Without an undo it is gone for good.
+            foreach (var (how, scroller, show, go, undo) in new (string, ScrollViewer, Action, Action, Action?)[]
             {
-                ("closed", noticeRows, () => first.ShowHostNotice(words, null), () => first.ShowHostNotice(null, null), () => { }),
+                ("closed", noticeRows, () => first.ShowHostNotice(words, null), () => first.ShowHostNotice(null, null), null),
                 ("left no room", noticeRows, () => first.ShowHostNotice(words, null), () => noticeRows.MaxHeight = 0, () => noticeRows.MaxHeight = NoticeLayout.MostOverPane(first.TerminalArea.ActualHeight)),
                 ("hidden", noticeRows, () => first.ShowHostNotice(words, null), () => noticeRows.Visibility = Visibility.Collapsed, () => noticeRows.Visibility = Visibility.Visible),
-                ("closed, the window's own", _noticeScroll, () => Notify(InfoBarSeverity.Informational, "Switch smoke", string.Join("\n", Enumerable.Range(1, 60).Select(number => "Line " + number))), () => _notice.IsOpen = false, () => { })
+                ("closed, the window's own", _noticeScroll, ShowTall, () => _notice.IsOpen = false, null),
+                ("hidden with what it is in", _noticeScroll, ShowTall, () => _noticeHost.Visibility = Visibility.Collapsed, () => _noticeHost.Visibility = Visibility.Visible)
             })
             {
                 show();
@@ -234,12 +237,45 @@ internal sealed partial class MainWindow
                     Must(await EventuallyAsync(() => _activePane == first && first.HoldsKeys()), "Esc did not give the terminal the keyboard of a notice " + how);
                 }
                 else misses.Add("the list did not open from a notice to be " + how);
-                undo();
+                if (undo is not null)
+                {
+                    undo();
+                    Must(await EventuallyAsync(() => scroller.IsTabStop), "a notice " + how + " and shown again is no stop for the Tab key");
+                }
                 first.ShowHostNotice(null, null);
                 _notice.IsOpen = false;
                 GoToPane(first);
                 Must(await SwitchedToAsync(first) && await EventuallyAsync(first.HoldsKeys), "the terminal does not have the keyboard after a notice " + how);
             }
+
+            // The notice gone, and the keyboard given to the search box as the list closes, and to a button from there: it stays.
+            var (panelWas, panelWasOpen) = (_preferences.ActivePanel, _panelOpen);
+            OpenPanel("sessions", persist: false, animate: false);
+            await Task.Delay(300);
+            foreach (var further in new[] { false, true })
+            {
+                var railButton = _railItems["folders"].Button;
+                bool Stays() => further ? ReferenceEquals(SwitcherFocus(), railButton) : SwitcherFocus() is TextBox at && Ancestor<AutoSuggestBox>(at) == _search;
+                var place = further ? "a button" : "the search box";
+                GoToPane(first);
+                Must(await SwitchedToAsync(first), "the first pane was not gone to before " + place);
+                ShowTall();
+                Must(await EventuallyAsync(() => _noticeScroll.IsTabStop) && _noticeScroll.Focus(FocusState.Keyboard) && await EventuallyAsync(() => ReferenceEquals(SwitcherFocus(), _noticeScroll)), "a notice did not take the keyboard before " + place);
+                if (await OpenSwitcherAsync() is { } over)
+                {
+                    _notice.IsOpen = false;
+                    var given = false;
+                    over.Dialog.Closed += (_, _) => { FocusSearch(); if (further) railButton.Focus(FocusState.Keyboard); given = Stays(); };
+                    await HoldAsync(over, VirtualKey.Escape, "opened from a notice before " + place);
+                    await ShutAsync();
+                    Must(given, "the keyboard was not given to " + place + " as the list closed");
+                    await Task.Delay(300);
+                    Must(Stays(), "the closed list took the keyboard from " + place);
+                }
+                else misses.Add("the list did not open from a notice before " + place);
+                _notice.IsOpen = false;
+            }
+            if (panelWasOpen) OpenPanel(panelWas, persist: false, animate: false); else await SetPanelOpen(false, persist: false, animate: false);
 
             if (await WrongDelayedJumpAsync(first, right) is { } delayed) misses.Add(delayed);
 
@@ -298,11 +334,12 @@ internal sealed partial class MainWindow
     {
         var misses = new List<string>();
         void Must(bool holds, string miss) { if (!holds) misses.Add(miss + " (on " + (SwitcherFocus()?.GetType().Name ?? "nothing") + ")"); }
-        // Moves the keyboard as the pane loads, before the pane's own queued turn to take it.
-        void AsItLoads(SessionPane pane, Action move)
+        // Moves the keyboard as the pane, or a part of it, loads, before the pane's own queued turn to take it.
+        void AsItLoads(SessionPane pane, Action move, FrameworkElement? part = null)
         {
-            void Moves(object sender, RoutedEventArgs args) { pane.Loaded -= Moves; if (pane.FocusWanted) move(); else misses.Add("the pane was not waiting for the keyboard as it loaded"); }
-            pane.Loaded += Moves;
+            var loads = part ?? pane;
+            void Moves(object sender, RoutedEventArgs args) { loads.Loaded -= Moves; if (pane.FocusWanted) move(); else misses.Add("the pane was not waiting for the keyboard as it loaded"); }
+            loads.Loaded += Moves;
         }
         async Task StaysAsync(SessionPane pane, object? on, string what)
         {
@@ -343,7 +380,7 @@ internal sealed partial class MainWindow
             Must(await EventuallyAsync(() => first.NoticeRows.IsTabStop), "the notice has nothing to scroll");
             GoToPane(away);
             Must(await SwitchedToAsync(away), "the late pane was not gone to from a notice");
-            AsItLoads(first, () => first.NoticeRows.Focus(FocusState.Keyboard));
+            AsItLoads(first, () => first.NoticeRows.Focus(FocusState.Keyboard), first.NoticeRows);
             GoToPane(first);
             await StaysAsync(first, first.NoticeRows, "from a notice");
         }

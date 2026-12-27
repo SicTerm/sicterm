@@ -34,13 +34,28 @@ internal static class NoticeScroll
         content.SizeChanged += (_, _) => Fit();
         view.SizeChanged += (_, _) => Fit();
         view.LostFocus += (_, _) => Fit();
-        view.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Fit());
+        // Nothing in the notice changes size or is told when something it is in is hidden or shown, so each of those is followed while it is in the window.
+        var followed = new List<(DependencyObject Part, long Token)>();
+        void Unfollow()
+        {
+            foreach (var (part, token) in followed) part.UnregisterPropertyChangedCallback(UIElement.VisibilityProperty, token);
+            followed.Clear();
+        }
+        view.Loaded += (_, _) =>
+        {
+            Unfollow();
+            for (DependencyObject? at = view; at is not null; at = VisualTreeHelper.GetParent(at))
+                if (at is UIElement) followed.Add((at, at.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Fit())));
+            Fit();
+        };
+        // Moved within the window, it may hear of having left after it has loaded again.
+        view.Unloaded += (_, _) => { if (!view.IsLoaded) Unfollow(); };
         return view;
     }
 
-    /// <summary>Whether the notice shows and has a part out of view to scroll to (<see cref="NoticeLayout.Scrolls"/>).</summary>
+    /// <summary>Whether the notice is in view and has a part out of it to scroll to (<see cref="NoticeLayout.Scrolls"/>).</summary>
     internal static bool Scrolls(ScrollViewer view) =>
-        view is { Visibility: Visibility.Visible, Content: FrameworkElement content } && NoticeLayout.Scrolls(content.ActualHeight, view.ActualHeight);
+        view.Content is FrameworkElement content && NoticeLayout.Scrolls(content.ActualHeight, view.ActualHeight) && InView(view);
 
     /// <summary>Whether the notice is in the window with room to be seen in, and neither it nor anything it is in is hidden.</summary>
     internal static bool InView(ScrollViewer view)

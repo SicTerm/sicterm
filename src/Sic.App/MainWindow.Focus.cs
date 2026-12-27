@@ -157,7 +157,7 @@ internal sealed partial class MainWindow
     /// <summary>Whether a mouse button is down with the cursor on <paramref name="pane"/>, and not on a notice over its terminal. A touch is not told so: the pane takes the keyboard as its press arrives (SessionPane).</summary>
     private static bool PressedOn(SessionPane pane)
     {
-        if (!KeyHeld(Windows.System.VirtualKey.LeftButton) && !KeyHeld(Windows.System.VirtualKey.RightButton) && !KeyHeld(Windows.System.VirtualKey.MiddleButton)) return false;
+        if (!MouseHeld) return false;
         if (pane.XamlRoot is not { } root || !GetCursorPos(out var screen)) return false;
         try
         {
@@ -402,6 +402,8 @@ internal sealed partial class MainWindow
                 EnterTab(host.Item);
         });
     }
+
+    private static bool MouseHeld => KeyHeld(Windows.System.VirtualKey.LeftButton) || KeyHeld(Windows.System.VirtualKey.RightButton) || KeyHeld(Windows.System.VirtualKey.MiddleButton);
 
     private static bool AltHeld => KeyHeld(Windows.System.VirtualKey.Menu);
 
