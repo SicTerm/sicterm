@@ -68,7 +68,7 @@ internal sealed class ProcessJob : IDisposable
             ConPtyNative.Check(ConPtyNative.CreateProcessW(null, new StringBuilder(WindowsCommandLine.Build(start.FileName, start.ArgumentList)), IntPtr.Zero, IntPtr.Zero, true,
                 ConPtyNative.ExtendedStartupInfoPresent | ConPtyNative.CreateSuspended | ConPtyNative.CreateUnicodeEnvironment | ConPtyNative.CreateNoWindow, environment,
                 start.WorkingDirectory is { Length: > 0 } folder ? folder : null, ref startup, out made), "CreateProcessW");
-            // Its own are the only ones left, so that what it says ends with it.
+            // Its own are the only ones left, so that what it says ends with it. As soon as may be: another program started now would have them too.
             output.DisposeLocalCopyOfClientHandle();
             errors.DisposeLocalCopyOfClientHandle();
             ConPtyNative.Check(ConPtyNative.AssignProcessToJobObject(job, made.ProcessHandle), "AssignProcessToJobObject");
@@ -89,6 +89,9 @@ internal sealed class ProcessJob : IDisposable
         }
         finally
         {
+            // Not closed with the pipes once they were asked for; nothing more happens to those that were closed above.
+            output?.DisposeLocalCopyOfClientHandle();
+            errors?.DisposeLocalCopyOfClientHandle();
             if (attributesInitialized) ConPtyNative.DeleteProcThreadAttributeList(attributes);
             Marshal.FreeHGlobal(attributes);
             Marshal.FreeHGlobal(inherited);

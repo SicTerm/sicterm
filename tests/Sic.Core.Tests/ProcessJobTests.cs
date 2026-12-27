@@ -65,6 +65,22 @@ public sealed class ProcessJobTests
         Assert.Throws<Win32Exception>(() => ProcessJob.Start(new ProcessStartInfo("no-such-program-" + Guid.NewGuid().ToString("N"))));
     }
 
+    /// <summary>What was made for a program that then could not be started is closed at once, and not when it is collected: two ends of pipes would be left of each.</summary>
+    [Fact]
+    public void OneThatCannotBeStarted_LeavesNothingOpen()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const int times = 400;
+        var missing = new ProcessStartInfo("no-such-program-" + Guid.NewGuid().ToString("N"));
+        using var self = Process.GetCurrentProcess();
+        int Open() { self.Refresh(); return self.HandleCount; }
+        Assert.Throws<Win32Exception>(() => ProcessJob.Start(missing));
+        var before = Open();
+        for (var time = 0; time < times; time++) Assert.Throws<Win32Exception>(() => ProcessJob.Start(missing));
+        // Other tests open some of their own meanwhile.
+        Assert.InRange(Open() - before, int.MinValue, times / 2);
+    }
+
     /// <summary>Through a variable, since cmd reads its command line in a way of its own.</summary>
     private static ProcessStartInfo Command(string line)
     {
