@@ -1,7 +1,7 @@
 import xterm from '@xterm/xterm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectInput, hasOwnScreen, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input.ts';
+import { connectInput, hasOwnScreen, insertWhenParsed, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input.ts';
 
 test('Synthetic key codes distinguish the number row, keypad and arrows', () => {
   assert.equal(verificationKeyCode('1', 'Numpad1'), 97);
@@ -187,6 +187,146 @@ test('A tab in text put in a prompt is a space where the program would take it f
   // No line break of any kind is left there, wherever it stands.
   for (const text of ['a\r', 'a\r\r', 'a\n\n', 'a\r\n\t', '\r\ra', '\r\r']) assert.doesNotMatch(unsentText(text, false), /[\r\n]/);
   assert.equal(unsentText('a\tb', true), 'a\tb');
+});
+
+test('Text to be kept as it is goes in whole as a bracketed paste, or not at all', async () => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true });
+  const messages = [];
+  terminal._core.textarea = {};
+  const paste = connectInput(terminal, message => messages.push(message));
+  const insert = (text, options = {}) => new Promise(done => insertWhenParsed(terminal, paste, { text, onOwnScreen: false, onlyPaste: false, probe: false, ...options },
+    outcome => done([outcome, messages.splice(0).map(message => message.data)])));
+  const code = '  if a:\r\treturn b\r\r    done';
+  try {
+    // No bracketed pastes: a line break or a tab refuses it all, and one line goes in as it is.
+    for (const text of [code, 'a\rb', 'a\nb', 'a\r', 'a\tb']) assert.deepEqual(await insert(text), ['no-paste', []]);
+    assert.deepEqual(await insert('  one line  '), ['inserted', ['  one line  ']]);
+    assert.deepEqual(await insert('one line', { onlyPaste: true }), ['no-paste', []]);
+    terminal.write('\x1b[?2004h');
+    for (const text of [code, 'one line', 'a\tb']) assert.deepEqual(await insert(text), ['inserted', ['\x1b[200~' + text + '\x1b[201~']]);
+    // A probe puts nothing in.
+    assert.deepEqual(await insert(code, { probe: true, onlyPaste: true }), ['ready', []]);
+    // On a screen of its own only where that is asked for.
+    assert.deepEqual(await insert(code, { onOwnScreen: true }), ['no-screen', []]);
+    terminal.write('\x1b[?1049h');
+    assert.deepEqual(await insert(code, { onOwnScreen: true }), ['inserted', ['\x1b[200~' + code + '\x1b[201~']]);
+    terminal.write('\x1b[?2004l');
+    assert.deepEqual([await insert(code), await insert('one line', { onOwnScreen: true })], [['no-paste', []], ['no-screen', []]]);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test('Text is judged by all the output given before it, however much waits to be parsed', async () => {
+  const terminal = new xterm.Terminal({ allowProposedApi: true });
+  const pasted = [];
+  const insert = onOwnScreen => new Promise(done => insertWhenParsed(terminal, text => pasted.push(text), { text: 'a\rb', onOwnScreen, onlyPaste: false, probe: false }, done));
+  // As a tab started in the background is given its output: many pieces at once, none parsed yet.
+  const replay = last => { for (let i = 0; i < 200; i++) terminal.write(('line ' + i + ' ').repeat(400) + '\r\n'); terminal.write(last); };
+  try {
+    await new Promise(done => terminal.write('\x1b[?2004h\x1b[?1049h', done));
+    replay('\x1b[?2004l');
+    // What the terminal says of itself is still of before the replay; the insert goes by what is after it.
+    assert.equal(terminal.modes.bracketedPasteMode, true);
+    assert.equal(await insert(false), 'no-paste');
+    replay('\x1b[?2004h\x1b[?1049l');
+    assert.equal(terminal.buffer.active.type, 'alternate');
+    assert.equal(await insert(true), 'no-screen');
+    assert.deepEqual(pasted, []);
+    replay('\x1b[?1049h');
+    assert.equal(await insert(true), 'inserted');
+    assert.deepEqual(pasted, ['a\rb']);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+test('Text kept as it is is told of as one paste of the user\'s, with no Enter, under the id of its insert alone', async () => {
+  const terminal = new xterm.Terminal();
+  const messages = [];
+  terminal._core.textarea = {};
+  try {
+    const paste = connectInput(terminal, message => messages.push(message));
+    terminal.write('\x1b[?2004h');
+    const outcome = await new Promise(done => insertWhenParsed(terminal, text => paste(text, false, 'seven'), { text: 'a\rb', onOwnScreen: false, onlyPaste: false, probe: false }, done));
+    assert.equal(outcome, 'inserted');
+    paste('pasted');
+    terminal.input('k');
+    assert.deepEqual(messages.map(m => [m.fromUser, m.enter, m.source, m.insert]), [[true, false, 'paste', 'seven'], [true, false, 'paste', undefined], [true, false, undefined, undefined]]);
+  } finally {
+    terminal.dispose();
+  }
+});
+
+// xterm makes its selection only on a page, so the parts of it the tracking goes by stand in here, as SelectionService has them.
+function selecting() {
+  let selected = '';
+  const heard = [];
+  return {
+    onSelectionChange: listener => { heard.push(listener); },
+    hasSelection: () => selected !== '',
+    getSelection: () => selected,
+    clearSelection() { selected = ''; heard.forEach(listener => listener()); },
+    select(text) { if (text === selected) return; selected = text; heard.forEach(listener => listener()); }
+  };
+}
+
+test('A match find has selected is no pick of the user\'s, nor once the query is erased or the text has moved', () => {
+  const terminal = selecting();
+  const find = trackFindSelection(terminal);
+  terminal.select('match');
+  find.found();
+  // Neither a new width nor old lines leaving the scrollback tells of a change: it is find's as long as it stands.
+  assert.deepEqual([find.holds(), find.picked()], [true, '']);
+  // The query erased, with find left open.
+  find.release();
+  assert.deepEqual([find.holds(), terminal.hasSelection(), find.picked()], [false, false, '']);
+  // A search that found nothing holds nothing.
+  find.found();
+  assert.equal(find.holds(), false);
+});
+
+test('A copy key takes the user\'s selection and never find\'s match, which stays', () => {
+  const terminal = selecting();
+  const find = trackFindSelection(terminal);
+  assert.equal(find.copy(), '');
+  terminal.select('match');
+  find.found();
+  assert.deepEqual([find.copy(), terminal.getSelection(), find.holds()], ['', 'match', true]);
+  terminal.select('mine');
+  assert.deepEqual([find.copy(), terminal.getSelection()], ['mine', '']);
+});
+
+test('A selection the user makes while find is open is theirs, one of just the match too', () => {
+  const terminal = selecting();
+  const find = trackFindSelection(terminal);
+  terminal.select('match');
+  find.found();
+  terminal.select('mine');
+  assert.equal(find.holds(), false);
+  find.release();
+  assert.equal(terminal.getSelection(), 'mine');
+  // The press takes find's away, so the same word selected by a double-click is a change.
+  terminal.select('match');
+  find.found();
+  find.release();
+  terminal.select('match');
+  assert.deepEqual([find.holds(), terminal.getSelection()], [false, 'match']);
+});
+
+test('A long selection is kept as the right-click found it, for one fetch and until the next right-click', () => {
+  const snapshots = keepSnapshots(4);
+  assert.deepEqual(snapshots.of(''), { hasSelection: false });
+  assert.deepEqual(snapshots.of('four'), { hasSelection: true, selection: 'four' });
+  const first = snapshots.of('longer');
+  assert.deepEqual(first, { hasSelection: true, snapshot: 3 });
+  assert.deepEqual([snapshots.take(first.snapshot), snapshots.take(first.snapshot)], ['longer', null]);
+  const second = snapshots.of('second');
+  const third = snapshots.of('another');
+  assert.deepEqual([snapshots.take(second.snapshot), snapshots.take(third.snapshot)], [null, 'another']);
+  const fourth = snapshots.of('fourth');
+  snapshots.of('');
+  assert.equal(snapshots.take(fourth.snapshot), null);
 });
 
 test('A screen of the program\'s own is one that takes pastes, and is no proof of a prompt', async () => {

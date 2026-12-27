@@ -84,8 +84,84 @@ export function hasOwnScreen(terminal: { modes: { bracketedPasteMode: boolean };
   return terminal.modes.bracketedPasteMode && terminal.buffer.active.type === 'alternate';
 }
 
+/**
+ * What came of text to be put in a prompt as it is: handed to the program's input, or not, with the program showing no screen of its own or
+ * taking no bracketed pastes. 'ready' is the answer to a probe: the text would go in.
+ */
+export type ExactInsert = 'inserted' | 'ready' | 'no-screen' | 'no-paste';
+/** Text the host wants in the prompt as it is; as a probe it is only judged. */
+export type InsertRequest = { text: string; onOwnScreen: boolean; onlyPaste: boolean; probe: boolean };
+
+/**
+ * Puts text in a program's prompt as it is, or not at all: where unsentText would make one line of it, this refuses. Without bracketed
+ * pastes a line break is an Enter, and a tab a key of the program's own, so only text with neither goes in there. Never presses Enter.
+ * With onOwnScreen the program must show its own screen, and with onlyPaste take bracketed pastes whatever the text.
+ *
+ * Judged only once xterm has parsed all it was given before: a write is only queued, so the modes read at once are those of before it, and
+ * a terminal that has just been given all the output kept for it would be judged by none of it. The text goes in in the same step.
+ */
+export function insertWhenParsed(terminal: Pick<Terminal, 'write' | 'modes' | 'buffer'>, paste: (text: string) => void, { text, onOwnScreen, onlyPaste, probe }: InsertRequest, done: (outcome: ExactInsert) => void): void {
+  terminal.write('', () => {
+    if (onOwnScreen && !hasOwnScreen(terminal)) { done('no-screen'); return; }
+    if (!terminal.modes.bracketedPasteMode && (onlyPaste || /[\t\r\n]/.test(text))) { done('no-paste'); return; }
+    if (!probe) paste(text);
+    done(probe ? 'ready' : 'inserted');
+  });
+}
+
+/**
+ * Whose selection the terminal shows: find's, on its match, or the user's. Told by who made it and not by where it is, since xterm moves a
+ * selection with its text as old lines leave a full scrollback, and says nothing of it.
+ */
+export function trackFindSelection(terminal: Pick<Terminal, 'onSelectionChange' | 'hasSelection' | 'getSelection' | 'clearSelection'>) {
+  let finds = false;
+  terminal.onSelectionChange(() => { finds = false; });
+  const holds = () => finds && terminal.hasSelection();
+  /** The user's own selection; empty while find holds one on its match. */
+  const picked = () => holds() ? '' : terminal.getSelection();
+  return {
+    holds,
+    picked,
+    /** What a copy key takes: the user's selection, which goes with it. Find's match is not copied, and stays. */
+    copy(): string {
+      const text = picked();
+      if (text !== '') terminal.clearSelection();
+      return text;
+    },
+    /** A search has just run: what is selected now is its match. */
+    found() { finds = terminal.hasSelection(); },
+    /** Find lets go: its match is selected no more, and a selection of the user's stays. */
+    release() { if (holds()) terminal.clearSelection(); finds = false; }
+  };
+}
+
+/**
+ * The selection as a right-click finds it, for the host: with the request, or, when it is longer than limit, kept here under a number
+ * until the host has fetched it or the next right-click comes. The host never reads the selection of a later moment in its place.
+ */
+export function keepSnapshots(limit: number) {
+  let number = 0;
+  let kept: string | undefined;
+  return {
+    of(selection: string): { hasSelection: boolean; selection?: string; snapshot?: number } {
+      number++;
+      kept = undefined;
+      if (selection === '') return { hasSelection: false };
+      if (selection.length <= limit) return { hasSelection: true, selection };
+      kept = selection;
+      return { hasSelection: true, snapshot: number };
+    },
+    /** The one kept under this number, which is then let go; null when it has been, or a later right-click took its place. */
+    take(snapshot: number): string | null {
+      const text = snapshot === number ? kept : undefined;
+      if (text !== undefined) kept = undefined;
+      return text ?? null;
+    }
+  };
+}
+
 // Returns the way every paste and drop goes in, so the host is told that it was one.
-export function connectInput(terminal: Terminal, post: (message: unknown) => void, pointer?: ReturnType<typeof trackPointer>): (text: string, dropped?: boolean) => void {
+export function connectInput(terminal: Terminal, post: (message: unknown) => void, pointer?: ReturnType<typeof trackPointer>): (text: string, dropped?: boolean, insert?: string) => void {
   // xterm 6.0.0 internals fire onUserInput synchronously just before onData for keys, composition, pastes and SGR mouse reports.
   // Its public onData loses that distinction (a modified F3 can look exactly like a cursor position reply).
   type InputSource = { _core: { coreService: { onUserInput(listener: () => void): void } } };
@@ -93,6 +169,8 @@ export function connectInput(terminal: Terminal, post: (message: unknown) => voi
   let fromUser = false;
   let enter = false;
   let source: 'paste' | 'drop' | undefined;
+  // The host's own insert (InsertExactAsync) goes by the id it gave, so what comes of its write is told of that insert.
+  let insertId: string | undefined;
   terminal.onKey(({ key, domEvent: event }) => {
     enter = key === '\r' && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey;
   });
@@ -104,7 +182,7 @@ export function connectInput(terminal: Terminal, post: (message: unknown) => voi
     const button = event?.type === 'mousedown' || event?.type === 'mouseup' || (event?.type === 'mousemove' && (event as MouseEvent).buttons !== 0);
     // No key sends a focus report's bytes, so it is never the user's, even when the source hook is missing.
     const focusReport = data === '\x1b[I' || data === '\x1b[O';
-    const message = { type: 'input', data, fromUser: !focusReport && (!sourceKnown || fromUser), enter: enter && data === '\r', wheel: event?.type === 'wheel', button, source, key: event?.type === 'keydown' || event?.type === 'keypress' };
+    const message = { type: 'input', data, fromUser: !focusReport && (!sourceKnown || fromUser), enter: enter && data === '\r', wheel: event?.type === 'wheel', button, source, key: event?.type === 'keydown' || event?.type === 'keypress', ...(insertId === undefined ? {} : { insert: insertId }) };
     const answer = COLOR_ANSWER.test(data) && !(sourceKnown && fromUser);
     fromUser = enter = false;
     if (!answer) post(message);
@@ -116,9 +194,10 @@ export function connectInput(terminal: Terminal, post: (message: unknown) => voi
   } catch {
     post({ type: 'renderer-warning', message: 'SicTerm cannot distinguish terminal replies from user input. All input but focus reports counts as user input.' });
   }
-  return (text, dropped = false) => {
+  return (text, dropped = false, insert) => {
     source = dropped ? 'drop' : 'paste';
+    insertId = insert;
     // xterm hands the text to onData before this returns.
-    try { terminal.paste(text); } finally { source = undefined; }
+    try { terminal.paste(text); } finally { source = insertId = undefined; }
   };
 }

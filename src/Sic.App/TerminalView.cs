@@ -13,8 +13,35 @@ using Windows.ApplicationModel.DataTransfer;
 
 namespace Sic.App;
 
-/// <summary>A right-click: whether there is a terminal selection, whether the program has mouse reporting on, and whether it copied (OSC 52) since the last click.</summary>
-internal sealed record TerminalContextMenuRequest(double X, double Y, bool HasSelection, bool MouseReporting = false, bool ProgramCopied = false);
+/// <summary>
+/// A right-click: whether the user has a terminal selection (find's own is none), whether the program has mouse reporting on, whether it copied
+/// (OSC 52) since the last click, and the selection as the click found it, or, when it is too long to come with the request, the number the page keeps it
+/// under (<see cref="TerminalView.TakeSnapshotAsync"/>).
+/// </summary>
+internal sealed record TerminalContextMenuRequest(double X, double Y, bool HasSelection, bool MouseReporting = false, bool ProgramCopied = false, string? Selection = null, int? Snapshot = null);
+
+/// <summary>What came of text to be put in a prompt as it is (<see cref="TerminalView.InsertExactAsync"/>).</summary>
+internal enum ExactInsert
+{
+    /// <summary>All of it was written to the program.</summary>
+    Inserted,
+    /// <summary>A probe: it would go in.</summary>
+    Ready,
+    /// <summary>The program shows no screen of its own.</summary>
+    NoScreen,
+    /// <summary>The program takes no bracketed pastes.</summary>
+    NoPaste,
+    /// <summary>How the program takes pastes, or its screen, may have changed since the page looked, so nothing was written.</summary>
+    Changed,
+    /// <summary>The program's newest report of itself is that it waits for the user, which the window may not have heard yet, so nothing was written.</summary>
+    Waits,
+    /// <summary>The caller no longer allowed it as it was to be written.</summary>
+    Refused,
+    /// <summary>Nothing was written: the program has stopped, or the page did not answer in time.</summary>
+    NotWritten,
+    /// <summary>The write broke off: how much the program has is not known.</summary>
+    Unconfirmed
+}
 
 /// <summary>One xterm.js renderer in a WebView2 bound to one ConPTY session. The host draws every piece of chrome; the page draws only cells.</summary>
 internal sealed class TerminalView : Grid, IAsyncDisposable
@@ -61,6 +88,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal event Action<string>? StatusReported;
     /// <summary>Terminal input before the write. A completed mouse click reports no additional bytes.</summary>
     internal event Action<TerminalInput>? Input;
+    /// <summary>The pane's count of its input, which text put in from another pane goes into as it is written, whatever holds up the window's thread (<see cref="WriteInsertAsync"/>).</summary>
+    internal InputOwnership? InputCount { get; set; }
     internal Func<bool>? ConsumeFocusingClick { get; set; }
     /// <summary>The user pressed the mouse in the terminal of a running program.</summary>
     internal event Action? Pressed;
@@ -394,6 +423,20 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 case "program-click" when IsRunning && !_focusOnlyPress:
                     Input?.Invoke(TerminalInput.ProgramClick);
                     break;
+                // Text put in by the host itself, as the program is to have it: whoever asked for it writes it, or drops it when it comes too late.
+                case "input" when message.TryGetProperty("insert", out var insertId):
+                    if (_inserts.GetValueOrDefault(insertId.GetString() ?? "") is { } made) made.Data += message.GetProperty("data").GetString();
+                    else Diagnostics.Log("terminal: an insert that came too late was dropped");
+                    break;
+                case "insert-result":
+                    // The text itself has come before this.
+                    if (_inserts.GetValueOrDefault(message.GetProperty("id").GetString() ?? "") is { } judged)
+                        judged.Done.TrySetResult(message.GetProperty("outcome").GetString() switch
+                        {
+                            "ready" => ExactInsert.Ready, "no-screen" => ExactInsert.NoScreen, "no-paste" => ExactInsert.NoPaste,
+                            "inserted" when judged.Data is not null => ExactInsert.Inserted, _ => ExactInsert.NotWritten
+                        });
+                    break;
                 case "input" when IsRunning:
                     var clicked = message.TryGetProperty("button", out var button) && button.ValueKind == JsonValueKind.True;
                     var input = new TerminalInput(message.GetProperty("data").GetString() ?? "",
@@ -432,7 +475,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     ContextMenuRequested?.Invoke(new TerminalContextMenuRequest(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble(),
                         message.TryGetProperty("hasSelection", out var selected) && selected.ValueKind == JsonValueKind.True,
                         message.TryGetProperty("mouseReporting", out var reporting) && reporting.ValueKind == JsonValueKind.True,
-                        message.TryGetProperty("programCopied", out var programCopied) && programCopied.ValueKind == JsonValueKind.True));
+                        message.TryGetProperty("programCopied", out var programCopied) && programCopied.ValueKind == JsonValueKind.True,
+                        message.TryGetProperty("selection", out var selection) ? selection.GetString() : null,
+                        message.TryGetProperty("snapshot", out var snapshot) ? snapshot.GetInt32() : null));
                     break;
                 case "program-copy":
                     if (message.GetProperty("text").GetString() is { Length: > 0 } copied)
@@ -684,8 +729,10 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         var text = new ArrayBufferWriter<byte>(16384);
         // The bell, titles and OSC 7501 (see Bell above), read without changing the stream; the page no longer reports them.
         var scanner = new TerminalOscScanner();
+        var pasteModes = new PasteModeScanner();
         var found = new List<TerminalOscEvent>();
         var droppedLogged = false;
+        _pasteModeChangesGiven = 0;
         try
         {
             var output = session.Output;
@@ -694,6 +741,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 while (text.WrittenCount < OutputBatchLimit && output.TryRead(out var chunk))
                 {
                     scanner.Scan(chunk, found);
+                    pasteModes.Scan(chunk);
                     text.Write(chunk);
                 }
                 var message = text.WrittenCount > 0 ? OutputMessage(text.WrittenMemory) : null;
@@ -709,11 +757,13 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 if (message is null && events.Length == 0 && answers.Count == 0) continue;
                 // A shown page is kept at most OutputCredits messages ahead of xterm's parsing; a hidden one is never waited for.
                 if (message is not null) await TakeOutputCreditsAsync(1).ConfigureAwait(false);
+                var pasteModeChanges = pasteModes.Changes;
                 // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
                 // October 7, 2026, as a null reference from here); output with nowhere to go is dropped rather than failing the pane,
                 // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
                 await DispatchAsync(() =>
                 {
+                    _pasteModeChangesGiven = pasteModeChanges;
                     if (message is null) { }
                     else if (_headless is { } held)
                     {
@@ -748,6 +798,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             await DispatchAsync(() => Failed?.Invoke(exception)).ConfigureAwait(false);
         }
     }
+
+    // OutputWatch.PasteModeChanges of the output the page has been given. On the window's thread.
+    private long _pasteModeChangesGiven;
 
     private const string OutputPrefix = "{\"type\":\"output\",\"data\":\"", OutputSuffix = "\"}";
 
@@ -822,6 +875,18 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             catch (Exception exception) { completed.TrySetException(exception); }
         })) completed.TrySetException(new ObjectDisposedException(nameof(TerminalView)));
         return completed.Task;
+    }
+
+    /// <summary>Asks something on the window's thread that may itself have to wait there.</summary>
+    private Task<T?> DispatchAsync<T>(Func<Task<T?>> ask)
+    {
+        var answered = new TaskCompletionSource<T?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(async () =>
+        {
+            try { answered.TrySetResult(await ask()); }
+            catch (Exception exception) { answered.TrySetException(exception); }
+        })) answered.TrySetResult(default);
+        return answered.Task;
     }
 
     private static string Css(string hex) => "#" + hex.ToLowerInvariant();
@@ -919,10 +984,13 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task RenderAsync(string text) => await ScriptAsync("window.sic.render(" + JsonSerializer.Serialize(text) + ")");
     /// <summary>
     /// Verification: selects the last screen line containing <paramref name="text"/> and releases the mouse over the terminal,
-    /// the way a drag ends. Returns the text the page sent to be copied, empty when it sent nothing.
+    /// the way a drag ends. Returns the text the page sent to be copied, empty when it sent nothing. The selection goes again unless
+    /// <paramref name="keep"/> is set.
     /// </summary>
-    internal async Task<string> SelectAndReleaseAsync(string text) =>
-        JsonSerializer.Deserialize<string>(await ScriptAsync("window.sic.selectAndRelease(" + JsonSerializer.Serialize(text) + ")")) ?? "";
+    internal async Task<string> SelectAndReleaseAsync(string text, bool keep = false) =>
+        JsonSerializer.Deserialize<string>(await ScriptAsync("window.sic.selectAndRelease(" + JsonSerializer.Serialize(text) + (keep ? ", true)" : ")"))) ?? "";
+    /// <summary>Verification: the terminal without a selection.</summary>
+    internal async Task ClearSelectionAsync() => await ScriptAsync("window.sic.clearSelection()");
     /// <summary>Verification: whether the program has copied (OSC 52) since the last press of the left button, which is what lets the menu's Copy take it.</summary>
     internal async Task<bool> ProgramCopiedAsync() => JsonSerializer.Deserialize<bool>(await ScriptAsync("window.sic.programCopied()"));
     /// <summary>Verification: a press of the left button sent to the page's window, where its own listeners hear it and xterm's do not.</summary>
@@ -1010,6 +1078,108 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task<bool> InsertAsync(string text, bool onOwnScreen = false) => await ScriptAsync("window.sic.insert(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (onOwnScreen ? ", true)" : ")")) == "true";
 
     /// <summary>
+    /// Puts text in the program's prompt for the user to send, its lines and tabs as they are, or not at all: with a line break or a tab in it a program
+    /// that takes no bracketed pastes is given nothing, where <see cref="InsertAsync"/> makes one line of it. The page judges that once it has drawn all
+    /// the output it was sent before, and only once <paramref name="allowed"/> has answered. Never tried again. Once this has said that nothing was
+    /// written, nothing is.
+    /// </summary>
+    /// <param name="allowed">Asked on the window's thread once no other write can come before this one (<see cref="ConPtySession.WriteInputClaimedAsync"/>). It may take its time.</param>
+    /// <param name="still">Asked there once the page has judged, for what may have changed since <paramref name="allowed"/>.</param>
+    /// <param name="patience">How long the page may take. Text it hands back after that is dropped.</param>
+    /// <param name="onOwnScreen">Only while the program shows a screen of its own that takes pastes.</param>
+    /// <param name="onlyPaste">Only as a bracketed paste, one line too.</param>
+    internal async Task<ExactInsert> InsertExactAsync(string text, Func<Task<bool>> allowed, Func<bool> still, TimeSpan patience, bool onOwnScreen = false, bool onlyPaste = false)
+    {
+        if (!TakesInsert || _session is not { } session) return ExactInsert.NotWritten;
+        var claim = new WriteClaim();
+        var write = WriteInsertAsync(session, claim, allowed, still, () => JudgeAsync(text, patience, onOwnScreen, onlyPaste, probe: false));
+        // It waits for the writes before it, for what allowed looks at and for the page; given up in time, it is never written.
+        if (await Task.WhenAny(write, Task.Delay(InsertWriteBudget + patience)) == write) return await write;
+        if (claim.GiveUp()) return ExactInsert.NotWritten;
+        return await Task.WhenAny(write, Task.Delay(InsertWriteBudget)) == write ? await write : ExactInsert.Unconfirmed;
+    }
+
+    /// <summary>Whether <see cref="InsertExactAsync"/> would put the text in, as far as the page can tell: <see cref="ExactInsert.Ready"/> when it would. Nothing goes in.</summary>
+    internal async Task<ExactInsert> ProbeInsertAsync(string text, TimeSpan patience, bool onOwnScreen = false, bool onlyPaste = false) =>
+        (await JudgeAsync(text, patience, onOwnScreen, onlyPaste, probe: true)).Outcome;
+
+    private bool TakesInsert => Ready.IsCompletedSuccessfully && _disposal is null && IsRunning && _webView.CoreWebView2 is not null;
+
+    /// <summary>How long an insert may wait to be written, besides the page's part, and then how long its write may take.</summary>
+    private static readonly TimeSpan InsertWriteBudget = TimeSpan.FromSeconds(5);
+
+    // The inserts the page is judging, by their id. On the window's thread alone.
+    private readonly Dictionary<string, PendingInsert> _inserts = [];
+
+    private sealed class PendingInsert
+    {
+        internal TaskCompletionSource<ExactInsert> Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        /// <summary>The text as the page hands it back.</summary>
+        internal string? Data { get; set; }
+    }
+
+    /// <summary>
+    /// Has the page judge an insert by all the output it has been given, and make it the paste the program takes now. With the answer comes the count of
+    /// mode changes in that output (<see cref="OutputWatch.PasteModeChanges"/>): once more have been read, the answer is of a program that may have moved on.
+    /// </summary>
+    private async Task<(ExactInsert Outcome, string? Data, long PasteModeChanges)> JudgeAsync(string text, TimeSpan patience, bool onOwnScreen, bool onlyPaste, bool probe)
+    {
+        if (!TakesInsert) return (ExactInsert.NotWritten, null, 0);
+        var id = Guid.NewGuid().ToString("N");
+        var insert = _inserts[id] = new();
+        var given = _pasteModeChangesGiven;
+        try
+        {
+            // The way the output goes, and so behind it: a script could overtake what was posted before.
+            _webView.CoreWebView2.PostWebMessageAsJson(JsonSerializer.Serialize(new { type = "insert", id, text = ClipboardText.ForPaste(text), onOwnScreen, onlyPaste, probe }));
+            var outcome = await Task.WhenAny(insert.Done.Task, Task.Delay(patience)) == insert.Done.Task ? await insert.Done.Task : ExactInsert.NotWritten;
+            return (outcome, outcome == ExactInsert.Inserted ? insert.Data : null, given);
+        }
+        finally { _inserts.Remove(id); }
+    }
+
+    /// <summary>
+    /// Writes an insert. All that speaks against it is asked with the session's input gate held, the slow part first and the page after it, so the paste is
+    /// never one made for a program as it was before the wait. What has been read of the program since stops it too, ahead of the page and of the window's
+    /// thread, which may both be behind: a change of its modes, or its report that it waits for the user.
+    /// It is in the pane's count of input before the gate opens for the next write: the Enter of a message that waits there finds the prompt touched,
+    /// however busy the window's thread is. The rest of what input brings follows on that thread. One that is refused or given up is no input at all.
+    /// </summary>
+    private async Task<ExactInsert> WriteInsertAsync(ConPtySession session, WriteClaim claim, Func<Task<bool>> allowed, Func<bool> still, Func<Task<(ExactInsert Outcome, string? Data, long PasteModeChanges)>> judge)
+    {
+        var why = ExactInsert.NotWritten;
+        var given = 0L;
+        TerminalInput input = default;
+        var count = InputCount;
+        var outcome = await session.WriteInputClaimedAsync(claim,
+            () => DispatchAsync(async () =>
+            {
+                if (await allowed()) return true;
+                why = ExactInsert.Refused;
+                return false;
+            }),
+            () => DispatchAsync<string>(async () =>
+            {
+                (why, var data, given) = await judge();
+                if (data is null) return null;
+                if (!still()) { why = ExactInsert.Refused; return null; }
+                why = ExactInsert.Changed;
+                input = new(data, FromUser: true, Source: InputSource.Insert);
+                return data;
+            }),
+            () =>
+            {
+                if (!session.Watch.Waits) return session.Watch.StillTakes(given);
+                why = ExactInsert.Waits;
+                return false;
+            },
+            () => count?.Record(input));
+        if (outcome == GuardedWrite.RejectedBeforeWrite) return why;
+        Input?.Invoke(input with { Counted = count is not null });
+        return outcome == GuardedWrite.Written ? ExactInsert.Inserted : ExactInsert.Unconfirmed;
+    }
+
+    /// <summary>
     /// Types text as a paste. Every paste reaches the page through here, so the filter is applied here whoever calls: control
     /// characters out but the tab, each line break one Enter (<see cref="ClipboardText.ForPaste"/>), as Windows Terminal pastes.
     /// </summary>
@@ -1026,7 +1196,15 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         return (result.GetProperty("accepted").GetBoolean(), result.GetProperty("outlined").GetBoolean(),
             result.GetProperty("outline").GetString() ?? "", result.GetProperty("cleared").GetBoolean());
     }
-    internal async Task<string> GetSelectionAsync() => JsonSerializer.Deserialize<string>(await ScriptAsync("window.sic.selection()")) ?? "";
+    /// <summary>The user's own selection, never the one find holds on its match, and whether the program has copied (OSC 52) since the last press of the left button.</summary>
+    internal async Task<(string Selection, bool ProgramCopied)> ReadPickedAsync()
+    {
+        using var json = JsonDocument.Parse(await ScriptAsync("window.sic.picked()"));
+        return (json.RootElement.GetProperty("selection").GetString() ?? "", json.RootElement.GetProperty("programCopied").GetBoolean());
+    }
+    /// <summary>The selection a right-click found that was too long to come with its request (<see cref="TerminalContextMenuRequest.Snapshot"/>), which the page then lets go.</summary>
+    internal async Task<string> TakeSnapshotAsync(int snapshot) => JsonSerializer.Deserialize<string?>(await ScriptAsync("window.sic.menuSelection(" + snapshot + ")"))
+        ?? throw new InvalidOperationException("The selection is no longer there.");
     internal async Task ClearAsync() => await ScriptAsync("window.sic.clear()");
     internal async Task<bool> FindAsync(string text, bool backward = false, bool incremental = false) =>
         (await ScriptAsync("window.sic.find(" + JsonSerializer.Serialize(text) + "," + JsonSerializer.Serialize(new { backward, incremental }) + ")")) == "true";

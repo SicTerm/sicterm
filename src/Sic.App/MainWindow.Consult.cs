@@ -589,7 +589,7 @@ internal sealed partial class MainWindow
     {
         var saved = source.Descriptor;
         var found = new ConsultSnapshot(AgentName(saved.AgentId), saved.WorkingDirectory, [], Session: saved.SessionId, Consult: saved.Consult);
-        if (source.Terminal is { Ready.IsCompletedSuccessfully: true } terminal && await terminal.GetSelectionAsync() is { } selected && !string.IsNullOrWhiteSpace(selected)) return found with { Selection = selected };
+        if (await source.PickedTextAsync() is { } selected && !string.IsNullOrWhiteSpace(selected)) return found with { Selection = selected };
         if (saved.SessionId is not { } session || _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId) is not { } agent) return found;
         if (!source.Proof.Names(session)) return found with { Uncertain = true };
         agent = agent with { HistoryDirectory = saved.HistoryDirectory };

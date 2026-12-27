@@ -1,7 +1,7 @@
 namespace Sic.Core.Terminals;
 
-/// <summary>How the user's input came; a click's is its completion, or the arrow keys an Alt+click sends.</summary>
-public enum InputSource { Typing, Paste, Drop, Click }
+/// <summary>How the user's input came; a click's is its completion, or the arrow keys an Alt+click sends, and an insert's is text they had put in from another pane.</summary>
+public enum InputSource { Typing, Paste, Drop, Click, Insert }
 
 /// <summary>Terminal data with its origin, or the completion of a click whose mouse reports have already been sent.</summary>
 public readonly record struct TerminalInput(string Data, bool FromUser, bool Wheel = false, bool Enter = false, InputSource Source = InputSource.Typing)
@@ -9,6 +9,9 @@ public readonly record struct TerminalInput(string Data, bool FromUser, bool Whe
     // The click decision comes at release, even for a program that asks for presses alone. No extra write or count.
     public static TerminalInput ProgramClick => new("", FromUser: true, Source: InputSource.Click) { CompletedClick = true };
     private bool CompletedClick { get; init; }
+
+    /// <summary>It is in the pane's count already (<see cref="InputOwnership"/>), which took it as it was written.</summary>
+    public bool Counted { get; init; }
 
     // Presence and pinning keep their original typing rule.
     public bool CountsForPresence => Data.Length > 0 && Data[0] != '\u001b';
@@ -69,7 +72,7 @@ public readonly record struct TerminalInput(string Data, bool FromUser, bool Whe
 
 /// <summary>
 /// One pane's input that can touch its draft (<see cref="TerminalInput.TouchesDraft"/>), across process restarts. Mouse reports are
-/// not counted. Safe to read from any thread.
+/// not counted. Safe from any thread.
 /// </summary>
 public sealed class InputOwnership
 {
@@ -83,7 +86,7 @@ public sealed class InputOwnership
     /// <param name="at">When it was sent; null for now.</param>
     public bool Record(TerminalInput input, DateTimeOffset? at = null)
     {
-        if (!input.TouchesDraft) return false;
+        if (!input.TouchesDraft || input.Counted) return false;
         if (input.Data == "\u001b") Volatile.Write(ref _escapeAt, (at ?? DateTimeOffset.UtcNow).UtcTicks);
         Interlocked.Increment(ref _count);
         return true;

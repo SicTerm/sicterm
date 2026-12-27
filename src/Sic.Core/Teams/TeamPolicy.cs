@@ -142,6 +142,7 @@ public static class TeamPolicy
         InputSource.Paste => "by a paste",
         InputSource.Drop => "by a drop",
         InputSource.Click => "by a click during a send",
+        InputSource.Insert => "by text put in from another pane",
         _ => "with Take over in the header or a menu"
     };
 

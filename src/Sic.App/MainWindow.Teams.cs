@@ -2493,6 +2493,8 @@ internal sealed partial class MainWindow
         {
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
             if (input == InputSource.Click) child.ClickedAt = Environment.TickCount64;
+            // Text from another pane goes only into a sub-agent the user has (MainWindow.SendSelection.cs). One handed back in the instant since it was written stays with its lead.
+            if (input == InputSource.Insert && child.LeadId is { } leader && PaneById(leader) is not null) return;
             if (!TeamPolicy.InputCounts(input, child.SendStep, turns.State)) return;
             // A key that would take the sub-agent over is first checked against a question of its own its transcript shows open
             // (Codex's request_user_input asks without reporting blocked): answering it helps the lead's turn. Only the transcript

@@ -3,8 +3,9 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { connectInput, hasOwnScreen, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input';
+import { connectInput, hasOwnScreen, insertWhenParsed, type InsertRequest, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input';
 import { decodeBase64 } from './base64';
+import { followOutput } from './follow';
 
 type Bridge = {
   postMessage(message: unknown): void;
@@ -41,6 +42,8 @@ declare global {
       paste(text: string, dropped?: boolean): void;
       insert(text: string, onOwnScreen?: boolean): boolean;
       selection(): string;
+      picked(): { selection: string; programCopied: boolean };
+      menuSelection(snapshot: number): string | null;
       columnOf(text: string): number;
       rowOf(text: string): number;
       windowsPty(): { backend?: string; buildNumber?: number };
@@ -48,7 +51,8 @@ declare global {
       clear(): void;
       screenText(): string;
       dimensions(): { columns: number; rows: number };
-      viewport(): { top: number; base: number; rows: number; selectionRow: number };
+      viewport(): { top: number; base: number; rows: number; selectionRow: number; following: boolean; scrollbarSynced: boolean };
+      viewportReachable(): boolean;
       focus(): void;
       find(query: string, options?: FindOptions): boolean;
       clearFind(): void;
@@ -67,7 +71,7 @@ declare global {
       options(): Options;
       cursor(): CursorCheck;
       render(data: string): void;
-      selectAndRelease(text: string): string;
+      selectAndRelease(text: string, keep?: boolean): string;
       programCopied(): boolean;
       forgetGesture(): void;
       pasteEvent(text: string): boolean;
@@ -350,7 +354,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
   if (ctrl && !shift && !alt) {
     if (/^[1-9]$/.test(key)) return 'tab-' + key;
     // Not the selection find holds on its match: with a find open Ctrl+C would copy the word looked for and never interrupt.
-    if (upper === 'C' && terminal.hasSelection() && !findHolds()) return 'copy';
+    if (upper === 'C' && terminal.hasSelection() && !findSelection.holds()) return 'copy';
     // Ctrl+V pastes as Ctrl+Shift+V does, as in Windows Terminal. The host sends ^V on to the program when the clipboard has
     // no text or files (an image only), so an agent that reads the clipboard itself on Ctrl+V still gets the key.
     if (upper === 'V') return 'paste-or-key';
@@ -382,8 +386,7 @@ terminal.attachCustomKeyEventHandler(event => {
   if (!event.isTrusted) shortcutsTaken.add(event);
   event.preventDefault();
   if (name === 'copy') {
-    post({ type: 'shortcut', name, text: terminal.getSelection() });
-    terminal.clearSelection();
+    post({ type: 'shortcut', name, text: findSelection.copy() });
   } else {
     post({ type: 'shortcut', name });
   }
@@ -427,7 +430,10 @@ let programCopied = false;
 terminal.parser.registerOscHandler(52, data => {
   const separator = data.indexOf(';');
   const payload = data.slice(separator + 1);
-  if (separator < 0 || payload === '' || payload === '?') return true;
+  if (separator < 0 || payload === '?') return true;
+  // Whatever comes of this one, an earlier copy is not the program's last any more.
+  programCopied = false;
+  if (payload === '') return true;
   if (payload.length > PROGRAM_COPY_LIMIT * 2) { post({ type: 'program-copy-refused', length: Math.floor(payload.length * 3 / 4) }); return true; }
   let text: string;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(payload)); }
@@ -457,13 +463,17 @@ window.addEventListener('paste', event => {
   post({ type: 'shortcut', name: 'paste' });
 }, true);
 
+// The selection as the right-click found it goes with the request, since a program at work may draw over it while the menu is open.
+// A longer one is kept as it was for the host to fetch (window.sic.menuSelection): escaped, it could pass what the host takes in one message.
+const snapshots = keepSnapshots(128 * 1024);
+
 // The host draws the context menu in XAML; coordinates are CSS pixels, which match the control's DIPs.
 document.addEventListener('contextmenu', event => {
   event.preventDefault();
   // With mouse reporting on (Claude Code, OpenCode, Codex), a plain drag goes to the program, which selects in its own way:
   // Copy takes the text the program copied for that selection, or a terminal selection made with Shift+drag, and the menu
   // says so when there is neither.
-  post({ type: 'contextmenu', x: event.clientX, y: event.clientY, hasSelection: terminal.hasSelection(),
+  post({ type: 'contextmenu', x: event.clientX, y: event.clientY, ...snapshots.of(findSelection.picked()),
     mouseReporting: terminal.modes.mouseTrackingMode !== 'none', programCopied });
 });
 // Right-click opens that menu and nothing else. A program that turns on mouse reporting would also get the right button from
@@ -478,7 +488,7 @@ for (const type of ['mousedown', 'mouseup'] as const) {
 // it. The last text sent is kept for the verification hook.
 let lastCopied = '';
 document.addEventListener('mouseup', event => {
-  if (event.button !== 0 || !copyOnSelect || !terminal.hasSelection() || findHolds()) return;
+  if (event.button !== 0 || !copyOnSelect || !terminal.hasSelection() || findSelection.holds()) return;
   const text = terminal.getSelection();
   if (!text) return;
   lastCopied = text;
@@ -559,7 +569,14 @@ const onAlternate = (): boolean => terminal.buffer.active.type === 'alternate';
 // selection has gone, just before the next one. Not between searches: a selection that came back by itself kept Ctrl+C
 // copying where it should interrupt, could not be put away with a click, and stayed on text that no longer matched.
 let findPlace: { column: number; row: number; length: number } | undefined;
+/** Whether the selection is the one find holds on its match, which is no selection of the user's to copy. */
+const findSelection = trackFindSelection(terminal);
+// A press begins a selection of the user's own, find's going as any does: one of just the match (a double-click on it) is no change that xterm tells of.
+window.addEventListener('mousedown', event => {
+  if (event.button === 0 && event.target instanceof Node && terminal.element?.contains(event.target)) findSelection.release();
+}, true);
 const noteFindPlace = (): void => {
+  findSelection.found();
   const selected = activeFind === undefined ? undefined : terminal.getSelectionPosition();
   findPlace = selected && { column: selected.start.x, row: selected.start.y, length: (selected.end.y - selected.start.y) * terminal.cols + selected.end.x - selected.start.x };
 };
@@ -581,14 +598,14 @@ for (const name of ['findNext', 'findPrevious'] as const) {
     return found;
   };
 }
-// A new size moves the text: the place is no longer where it was.
+// A new size moves the text: the place is no longer where it was. The selection is still find's, and no pick of the user's, until the
+// search the addon makes 200 ms later goes on from it.
 terminal.onResize(() => { findPlace = undefined; });
-/** Whether the selection is the one find holds on its match, which is no selection of the user's to copy. */
-const findHolds = (): boolean => {
-  const selected = activeFind === undefined || !findPlace ? undefined : terminal.getSelectionPosition();
-  return !!selected && !!findPlace && selected.start.x === findPlace.column && selected.start.y === findPlace.row
-    && (selected.end.y - selected.start.y) * terminal.cols + selected.end.x - selected.start.x === findPlace.length;
-};
+
+// A pane following its agent's output stays at the bottom through a resize and the redraw after it, and one scrolled up to read
+// keeps its place (follow.ts).
+const follow = followOutput(terminal);
+if (!follow.viewportReachable()) post({ type: 'renderer-warning', message: 'SicTerm cannot reach xterm\'s scrollbar. A pane may stop following its output after a resize.' });
 const findOptions = (incremental: boolean): ISearchOptions => ({ caseSensitive: false, regex: false, incremental, decorations: decorations() });
 // Cleared, the remembered term goes with the marks, so the search keeps the match under the selection where it still stands (as
 // the addon's own refresh does) and marks every match afresh. No scrollback, so nothing scrolls.
@@ -705,6 +722,10 @@ bridge?.addEventListener('message', event => {
     // (TerminalView's output credits), so a flood cannot queue seconds of writes ahead of a Ctrl+C.
     terminal.write(decodeBase64(message.data), () => post({ type: 'output-ack' }));
     noteActivity();
+  } else if (message.type === 'insert') {
+    // It comes the way the output does, so it is after all of that the host had sent (TerminalView.InsertExactAsync).
+    const { id, ...request } = event.data as InsertRequest & { id: string };
+    insertWhenParsed(terminal, text => pasteText(text, false, id), request, outcome => post({ type: 'insert-result', id, outcome }));
   } else if (message.type === 'measure') {
     // A view made ahead of need has joined a pane: the host asks for the grid there before its program starts.
     fit.fit();
@@ -739,8 +760,13 @@ window.sic = {
     return true;
   },
   selection: () => terminal.getSelection(),
+  // What the user has picked (SessionPane.PickedTextAsync): their selection, and whether the program has copied since the last press.
+  picked: () => ({ selection: findSelection.picked(), programCopied }),
+  // The selection the last right-click found, when it was too long to go with its request; null once it is fetched or another came.
+  menuSelection: snapshot => snapshots.take(snapshot),
   clearSelection: () => terminal.clearSelection(),
-  clear: () => terminal.clear(),
+  // Cleared, nothing is left to read: the view follows the output again.
+  clear: () => { terminal.clear(); follow.followAgain(); },
   // Logical lines: a row the terminal wrapped onto the next is joined back, so text that wraps at a narrow pane's edge still
   // reads as written. At 150% scaling a pane of a six-way split wrapped a 37-character reply, and the smoke never found it.
   screenText: () => {
@@ -755,9 +781,11 @@ window.sic = {
     return lines.join('\n');
   },
   dimensions: () => ({ columns: terminal.cols, rows: terminal.rows }),
-  // Verification hook: the top row in view, the bottom of the scrollback's top, the rows shown and the row the selection (a find's
-  // match) starts on, -1 with none.
-  viewport: () => ({ top: terminal.buffer.active.viewportY, base: terminal.buffer.active.baseY, rows: terminal.rows, selectionRow: terminal.getSelectionPosition()?.start.y ?? -1 }),
+  // Verification hook: the top row in view, the bottom of the scrollback's top, the rows shown, the row the selection (a find's
+  // match) starts on, -1 with none, whether the view follows the output, and whether xterm's scrollbar shows the row in view.
+  viewport: () => ({ top: terminal.buffer.active.viewportY, base: terminal.buffer.active.baseY, rows: terminal.rows, selectionRow: terminal.getSelectionPosition()?.start.y ?? -1, following: follow.following(), scrollbarSynced: follow.scrollbarSynced() }),
+  // Verification hook: whether the xterm internals follow.ts lays the scrollbar out through are there.
+  viewportReachable: () => follow.viewportReachable(),
   // Verification hook: the column the text starts at on the last buffer line that holds it, -1 when none does. A wide
   // character's second cell holds no text, so the columns come from the cells, not from the line's string.
   columnOf: text => {
@@ -791,7 +819,7 @@ window.sic = {
   find: (text, options) => {
     const resumed = findPaused;
     findPaused = false;
-    if (!text) { activeFind = undefined; findPlace = undefined; search.clearDecorations(); paintFind(); return false; }
+    if (!text) { findSelection.release(); activeFind = undefined; findPlace = undefined; search.clearDecorations(); paintFind(); return false; }
     const incremental = options?.incremental === true;
     // A step on the alternate screen starts from the matches as drawn now (remark), the one selected included. After a pause the
     // marks are already gone, and the step marks them afresh and goes from the top of the screen (Shift+F3 from the bottom).
@@ -854,7 +882,7 @@ window.sic = {
   },
   // Verification hook: selects the last buffer line containing the text, then releases the mouse over the terminal the way a
   // drag ends, through the page's own mouseup listener. Returns what that listener sent to be copied.
-  selectAndRelease: text => {
+  selectAndRelease: (text, keep) => {
     const buffer = terminal.buffer.active;
     for (let row = buffer.length - 1; row >= 0; row--) {
       const line = buffer.getLine(row)?.translateToString(true) ?? '';
@@ -863,7 +891,7 @@ window.sic = {
       terminal.select(column, row, text.length);
       lastCopied = '';
       (document.querySelector('.xterm-screen') ?? document.body).dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
-      terminal.clearSelection();
+      if (!keep) terminal.clearSelection();
       return lastCopied;
     }
     return '';

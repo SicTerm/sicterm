@@ -110,7 +110,32 @@ public sealed class ConPtySession : IAsyncDisposable
     /// window's thread held up by that would be the one the keys and reports it looks for are waiting on. Never retried: the outcome says whether
     /// nothing was written, the bytes went, or a failure mid-write leaves it unknown.
     /// </summary>
-    public async Task<GuardedWrite> WriteInputGuardedAsync(string input, Func<bool> guard, CancellationToken cancellationToken = default)
+    public Task<GuardedWrite> WriteInputGuardedAsync(string input, Func<bool> guard, CancellationToken cancellationToken = default) =>
+        GuardedAsync(async () => await Task.Run(guard, CancellationToken.None).ConfigureAwait(false) ? input : null, null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="WriteInputGuardedAsync"/> for text that is made ready only once this write owns the input gate, and that may be given up until its bytes
+    /// are committed: the gate is let go at once then, whatever it waits for, and nothing is written.
+    /// </summary>
+    /// <param name="allowed">Whether it may go at all. It may take its time, and ask the window's thread.</param>
+    /// <param name="prepare">The text as the program is to have it now, asked for only once <paramref name="allowed"/> has answered, so it is of nothing older; null when it cannot go in.</param>
+    /// <param name="stands">Whether what <paramref name="prepare"/> went by is so still, right before the bytes. On no thread in particular, and it must not wait.</param>
+    /// <param name="written">
+    /// Run once the bytes have gone and before the gate opens, so a write that waits behind this one (an Enter for a prompt that has changed) finds counted
+    /// what this counts. On no thread in particular; it must not wait, for the window's thread least of all. Not run for a write that was refused, and run
+    /// for one that broke off, since some of its bytes may be there.
+    /// </param>
+    public Task<GuardedWrite> WriteInputClaimedAsync(WriteClaim claim, Func<Task<bool>> allowed, Func<Task<string?>> prepare, Func<bool> stands, Action written) =>
+        GuardedAsync(async () =>
+        {
+            if (claim.GivenUp.IsCompleted) return null;
+            var ready = Task.Run(async () => await allowed().ConfigureAwait(false) ? await prepare().ConfigureAwait(false) : null, CancellationToken.None);
+            if (await Task.WhenAny(ready, claim.GivenUp).ConfigureAwait(false) != ready) return null;
+            return await ready.ConfigureAwait(false) is { } text && stands() && claim.Take() ? text : null;
+        }, written, CancellationToken.None);
+
+    /// <param name="ready">With the gate held: what to write; null for nothing.</param>
+    private async Task<GuardedWrite> GuardedAsync(Func<Task<string?>> ready, Action? written, CancellationToken cancellationToken)
     {
         try { await _inputGate.WaitAsync(cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException) { return GuardedWrite.RejectedBeforeWrite; }
@@ -118,34 +143,40 @@ public sealed class ConPtySession : IAsyncDisposable
         try
         {
             if (Volatile.Read(ref _disposed) != 0 || _inputClosed || Completion.IsCompleted || cancellationToken.IsCancellationRequested) return GuardedWrite.RejectedBeforeWrite;
-            bool allowed;
-            try { allowed = await Task.Run(guard, CancellationToken.None).ConfigureAwait(false); }
-            catch (Exception exception) when (exception is not OutOfMemoryException) { allowed = false; }
-            if (!allowed) return GuardedWrite.RejectedBeforeWrite;
-            var bytes = Encoding.UTF8.GetBytes(input);
-            try
-            {
-                // Not cancellable from here: bytes half written and then dropped would be worse than the whole write.
-                await _input.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
-            {
-                return GuardedWrite.Uncertain;
-            }
-            try
-            {
-                await _input.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                return GuardedWrite.Written;
-            }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
-            {
-                // Every byte was handed over; only its flush failed: the program may have them.
-                return GuardedWrite.FlushFailed;
-            }
+            string? input;
+            try { input = await ready().ConfigureAwait(false); }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { input = null; }
+            if (input is null) return GuardedWrite.RejectedBeforeWrite;
+            var outcome = await CommitAsync(Encoding.UTF8.GetBytes(input)).ConfigureAwait(false);
+            written?.Invoke();
+            return outcome;
         }
         finally
         {
             _inputGate.Release();
+        }
+    }
+
+    private async Task<GuardedWrite> CommitAsync(byte[] bytes)
+    {
+        try
+        {
+            // Not cancellable from here: bytes half written and then dropped would be worse than the whole write.
+            await _input.WriteAsync(bytes, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
+        {
+            return GuardedWrite.Uncertain;
+        }
+        try
+        {
+            await _input.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            return GuardedWrite.Written;
+        }
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException or NotSupportedException or InvalidOperationException)
+        {
+            // Every byte was handed over; only its flush failed: the program may have them.
+            return GuardedWrite.FlushFailed;
         }
     }
 

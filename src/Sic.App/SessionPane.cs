@@ -249,8 +249,6 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal TextBox? Editor { get; private set; }
     /// <summary>The text this pane last put on the clipboard, for verification.</summary>
     internal string? LastCopied { get; private set; }
-    /// <summary>The text the program in this pane last put on the clipboard (OSC 52), for the menu's Copy after a selection it made itself.</summary>
-    private string? _programCopy;
     /// <summary>
     /// The program put this text on the clipboard, this long after the user's last key, click or drag in the pane (null when
     /// there was none); the window decides what to say (<see cref="ClipboardText.NoticeForProgramCopy"/>), since anything a pane prints can copy.
@@ -1876,6 +1874,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 BackgroundOpacity = OnCard ? Sic.Core.Appearance.TerminalOpacity.Max : Sic.Core.Appearance.TerminalOpacity.Effective(_preferences.Chrome, _preferences.TerminalOpacity)
             };
             view.ConsumeFocusingClick = ConsumeFocusingClick;
+            view.InputCount = UserInput;
             view.Pressed += () => { if (!ReferenceEquals(Terminal, view)) return; Chosen = true; TakeKeyboardAfterPress(); };
             view.Loaded += FocusWhenLoaded;
             ExitedOnRequest = EndedByHost = false;
@@ -1883,6 +1882,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             Presence = new PresenceTracker(tool, Presence.IsSelected);
             // And its terminal title: the old process's says nothing of what the new one does.
             LiveTitle.Reset();
+            // Nor what the old one copied.
+            _programCopy = null;
             _turnsHeard = 0;
             void Feed(Action<PresenceTracker, DateTimeOffset> feed) { feed(Presence, DateTimeOffset.UtcNow); PresenceChanged?.Invoke(this); }
             var submissions = Submissions = new UserSubmissions(tool, AgySubmissionSource);
@@ -1928,6 +1929,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.ProgramCopied += (text, sinceGesture) =>
             {
                 if (!ReferenceEquals(Terminal, view)) return;
+                // Whatever comes of this one, an earlier copy is no longer what the user picked.
+                _programCopy = null;
                 // One that followed no key or click waits on its notice's Copy, unless Settings → Terminal lets programs copy unasked.
                 var held = !_preferences.ProgramCopyUnasked && ClipboardText.Unasked(sinceGesture);
                 if (!held)
@@ -1935,10 +1938,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                     try { CopyToClipboard(text); }
                     catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); return; }
                 }
-                _programCopy = text;
+                // The menus offer it as picked text only when the user asked for it, whatever Settings lets onto the clipboard.
+                _programCopy = PickedText.OfProgram(text, sinceGesture, UserInput.Count);
                 ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
-            view.ProgramCopyRefused += length => { if (ReferenceEquals(Terminal, view)) ProgramCopyRefused?.Invoke(this, length); };
+            view.ProgramCopyRefused += length => { if (!ReferenceEquals(Terminal, view)) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
             // A drop is pasted as the clipboard is, so a PowerShell pane asks before several lines run here too.
             view.Dropped += async dropped =>
             {
@@ -2250,15 +2254,23 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (Terminal is null) return null;
         var terminal = Terminal;
         var menu = new MenuFlyout();
-        // A terminal selection first; else, after a drag the program took and copied itself (Claude Code, Codex), that copy.
-        var programCopy = !request.HasSelection && request.ProgramCopied ? _programCopy : null;
-        var canCopy = request.HasSelection || programCopy is not null;
+        // A terminal selection first; else, after a drag the program took and copied itself (Claude Code, Codex), that copy. Read as
+        // the menu opens, before a program at work draws over it (SessionPane.SendSelection.cs).
+        var canCopy = HasPicked(request);
+        var picked = canCopy ? PickedTextAsync(terminal, request) : Task.FromResult("");
+        // A failure to read it is told of where the text is wanted; with neither item chosen it is nobody's.
+        _ = picked.ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
+        // Another pane chosen for the text: the keyboard goes there, once this menu has closed.
+        var closed = false;
+        SendPlace? sendTo = null;
+        void SendOnceClosed() { if (closed && sendTo is { } target) SendSelectionRequested?.Invoke(this, target, picked); }
         AddItem(menu, canCopy || !request.MouseReporting ? "Copy" : "Copy (Shift+drag to select)", "", canCopy, async () =>
         {
-            var text = programCopy ?? await terminal.GetSelectionAsync();
+            var text = await picked;
             if (text.Length > 0) CopyToClipboard(text);
             await ReturnKeyboardAsync(terminal);
         });
+        menu.Items.Add(SendSelectionItem(canCopy, target => { sendTo = target; SendOnceClosed(); }));
         AddItem(menu, "Paste", "", true, () => PasteFromClipboardAsync(asPath: false));
         AddItem(menu, "Paste as path", "", true, () => PasteFromClipboardAsync(asPath: true));
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -2268,11 +2280,14 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         menu.Items.Add(new MenuFlyoutSeparator());
         AddPaneItems(menu);
         // The terminal the menu was opened over, still this pane's and running, takes the keyboard back, unless the rename editor
-        // or the find bar (Find… on this menu) has it. An event handler, so nothing it throws may reach the dispatcher.
+        // or the find bar (Find… on this menu) has it, or the picked text goes to another pane, which has it then. An event
+        // handler, so nothing it throws may reach the dispatcher.
         menu.Closed += async (_, _) =>
         {
             try
             {
+                closed = true;
+                if (sendTo is not null) { SendOnceClosed(); return; }
                 if (ReferenceEquals(Terminal, terminal) && terminal.IsRunning && Editor is null && !_find.IsOpen) await ReturnKeyboardAsync(terminal);
             }
             catch (Exception exception) { Diagnostics.Log("pane menu closed: " + exception.Message); }

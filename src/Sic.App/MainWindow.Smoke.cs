@@ -747,6 +747,11 @@ internal sealed partial class MainWindow
             var f3Scrolls = fillViews.Skip(1).All(view => view.SelectionRow >= view.Top && view.SelectionRow < view.Top + view.Rows)
                 && fillViews.Skip(1).Select(view => view.SelectionRow).Distinct().Count() == 11 && fillViews.Any(view => view.Top < view.Base) && bottomAgain.Top == bottomAgain.Base;
             if (!f3Scrolls) throw new InvalidOperationException($"F3 did not bring each match into view: {string.Join(" ", fillViews.Select(view => $"[top={view.Top} base={view.Base} rows={view.Rows} match={view.SelectionRow}]"))} after={bottomAgain}.");
+            // The page lays xterm's scrollbar out itself, through xterm internals reached by name (follow.ts), so a pane resized out of
+            // sight keeps following its output: a new xterm that renames them fails here, and the scrollbar shows the row in view.
+            var followReachable = await terminal.EvaluateForCheckAsync("window.sic.viewportReachable()") == "true";
+            var scrollbarSynced = await terminal.EvaluateForCheckAsync("window.sic.viewport().scrollbarSynced") == "true";
+            if (!followReachable || !scrollbarSynced) throw new InvalidOperationException($"The terminal page cannot lay xterm's scrollbar out: reachable={followReachable} synced={scrollbarSynced}.");
             // Find on the alternate screen, where a full-screen program redraws without pause (Claude Code, December 2, 2026): the
             // find bar says only the screen shown is searched; the matches are marked again while the program keeps drawing (five
             // apples in place of three, the spinner still turning), where the addon waited for a pause that never came; F3 then
@@ -3959,6 +3964,7 @@ internal sealed partial class MainWindow
             ShowSettingsTab(SettingsTabs.Appearance);
             await CheckInterfaceAsync();
             await CheckCalmLooksAsync(data);
+            await CheckSendSelectionAsync(data);
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not

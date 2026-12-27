@@ -12,6 +12,7 @@ namespace Sic.Core.Terminals;
 public sealed class OutputWatch(TerminalPalette palette)
 {
     private readonly TerminalOscScanner _scanner = new();
+    private readonly PasteModeScanner _pasteModes = new();
     private readonly List<TerminalOscEvent> _found = [];
     private readonly TerminalColors _colors = new(() => palette);
     private volatile DrawnText? _drawn;
@@ -26,6 +27,20 @@ public sealed class OutputWatch(TerminalPalette palette)
     /// <summary>Whether there may be output that nothing has read, since what was read before it has no room yet.</summary>
     public bool Held { get => _held; internal set => _held = value; }
 
+    private long _pasteModeChanges;
+
+    /// <summary>
+    /// <see cref="PasteModeScanner.Changes"/> of all output read, from any thread. It is up before anyone is handed the output that raised it, so
+    /// whoever has counted as many in what it was given has been given every change.
+    /// </summary>
+    public long PasteModeChanges => Volatile.Read(ref _pasteModeChanges);
+
+    /// <summary>
+    /// Whether a paste made for the program as it was after <paramref name="changes"/> of those is still made for it as it is, by all output read and with
+    /// none waiting to be. From any thread.
+    /// </summary>
+    public bool StillTakes(long changes) => !Held && PasteModeChanges == changes;
+
     /// <summary>Given the answer to each question the output asks of the terminal: whether it reads OSC 7501, and its text and background color. It must not wait.</summary>
     internal Action<string>? Answer { get; set; }
 
@@ -33,6 +48,8 @@ public sealed class OutputWatch(TerminalPalette palette)
     public void Add(ReadOnlySpan<byte> output)
     {
         _scanner.Scan(output, _found);
+        _pasteModes.Scan(output);
+        Volatile.Write(ref _pasteModeChanges, _pasteModes.Changes);
         foreach (var item in _found)
             switch (item.Kind)
             {
