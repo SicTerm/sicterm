@@ -1,14 +1,14 @@
-using System.ComponentModel;
 using System.Diagnostics;
+using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
-using Sic.Core.Limits;
 
 namespace Sic.Core.Terminals;
 
 /// <summary>
-/// A program that runs and everything it starts, in a job of Windows', so that all of it can be ended and is known to have: a process whose own
-/// parent is gone is found by no walk down from the program. What is left of it ends with this.
+/// A program that runs without a window and everything it starts, in a job of Windows', so that all of it can be ended and is known to have. It is put
+/// there before it runs, so nothing it starts is ever outside, whatever becomes of the process that started it. What is left of it ends with this.
 /// </summary>
 internal sealed class ProcessJob : IDisposable
 {
@@ -18,69 +18,97 @@ internal sealed class ProcessJob : IDisposable
     private const uint KillOnJobClose = 0x00002000;
 
     private readonly SafeFileHandle _job;
-    /// <summary>Whether all that was found of it is in the job.</summary>
-    private bool _whole = true;
 
-    private ProcessJob(SafeFileHandle job) => _job = job;
+    private ProcessJob(SafeFileHandle job, Process program, StreamReader output, StreamReader errors) => (_job, Program, Output, Errors) = (job, program, output, errors);
 
-    /// <summary>Puts a program that was just started in a job of its own; null where there are none, or when it cannot be, as for one that has ended already.</summary>
-    public static ProcessJob? Of(Process process)
-    {
-        if (!OperatingSystem.IsWindows()) return null;
-        var job = ConPtyNative.CreateJobObjectW(IntPtr.Zero, null);
-        var limits = new ConPtyNative.JobExtendedLimitInformation { BasicLimits = new ConPtyNative.JobBasicLimitInformation { LimitFlags = KillOnJobClose } };
-        if (job.IsInvalid || !ConPtyNative.SetInformationJobObject(job, ExtendedLimit, ref limits, (uint)Marshal.SizeOf<ConPtyNative.JobExtendedLimitInformation>())
-            || !ConPtyNative.AssignProcessToJobObject(job, process.SafeHandle))
-        {
-            job.Dispose();
-            return null;
-        }
-        var made = new ProcessJob(job);
-        made.AddStartedBefore(process);
-        return made;
-    }
+    public Process Program { get; }
+    public StreamReader Output { get; }
+    public StreamReader Errors { get; }
 
     /// <summary>
-    /// Adds what the program started before it was in the job itself; what one that is in it starts is in it from its beginning. Looked for until there is
-    /// none, since one that is added may have started another meanwhile.
+    /// Starts a program as <see cref="Process.Start(ProcessStartInfo)"/> does with its output redirected and nothing to read, but in a job. Of what is
+    /// asked for only the file, the arguments, the folder, the variables and the encodings are taken.
     /// </summary>
-    private void AddStartedBefore(Process program)
+    /// <exception cref="System.ComponentModel.Win32Exception">It could not be started, or not in a job: then it has not run.</exception>
+    public static ProcessJob Start(ProcessStartInfo start)
     {
+        AnonymousPipeServerStream? output = null, errors = null;
+        SafeFileHandle? job = null;
+        Process? program = null;
+        IntPtr attributes = IntPtr.Zero, inherited = IntPtr.Zero, environment = IntPtr.Zero;
+        var attributesInitialized = false;
+        var made = new ConPtyNative.ProcessInformation();
         try
         {
-            var known = new HashSet<int> { program.Id };
-            for (var more = true; more;)
+            job = ConPtyNative.CreateJobObjectW(IntPtr.Zero, null);
+            ConPtyNative.Check(!job.IsInvalid, "CreateJobObjectW");
+            var limits = new ConPtyNative.JobExtendedLimitInformation { BasicLimits = new ConPtyNative.JobBasicLimitInformation { LimitFlags = KillOnJobClose } };
+            ConPtyNative.Check(ConPtyNative.SetInformationJobObject(job, ExtendedLimit, ref limits, (uint)Marshal.SizeOf<ConPtyNative.JobExtendedLimitInformation>()), "SetInformationJobObject");
+
+            output = new(PipeDirection.In, HandleInheritability.Inheritable);
+            errors = new(PipeDirection.In, HandleInheritability.Inheritable);
+            // These two alone, of all that may be inherited as another program is started beside this one.
+            IntPtr[] handles = [output.ClientSafePipeHandle.DangerousGetHandle(), errors.ClientSafePipeHandle.DangerousGetHandle()];
+            inherited = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
+            Marshal.Copy(handles, 0, inherited, handles.Length);
+            nuint size = 0;
+            _ = ConPtyNative.InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            attributes = Marshal.AllocHGlobal(checked((nint)size));
+            ConPtyNative.Check(ConPtyNative.InitializeProcThreadAttributeList(attributes, 1, 0, ref size), "InitializeProcThreadAttributeList");
+            attributesInitialized = true;
+            ConPtyNative.Check(ConPtyNative.UpdateProcThreadAttribute(attributes, 0, ConPtyNative.HandleListAttribute, inherited, (nuint)(IntPtr.Size * handles.Length), IntPtr.Zero, IntPtr.Zero), "UpdateProcThreadAttribute");
+
+            var startup = new ConPtyNative.StartupInfoEx
             {
-                more = false;
-                foreach (var (id, (parent, _)) in PaneOrigin.Snapshot())
-                    if (known.Contains(parent) && !known.Contains(id) && IsOf(id, program.StartTime, out var added)) { known.Add(id); more |= added; }
-            }
+                StartupInfo = new ConPtyNative.StartupInfo { Size = Marshal.SizeOf<ConPtyNative.StartupInfoEx>(), Flags = ConPtyNative.UseStandardHandles, StandardOutput = handles[0], StandardError = handles[1] },
+                AttributeList = attributes
+            };
+            environment = Marshal.StringToHGlobalUni(string.Join('\0', start.Environment.Where(entry => entry.Value is not null).OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase).Select(entry => entry.Key + "=" + entry.Value)) + '\0');
+            // No program is named beside the command line, so that Windows looks for it as it does for Process.Start.
+            ConPtyNative.Check(ConPtyNative.CreateProcessW(null, new StringBuilder(WindowsCommandLine.Build(start.FileName, start.ArgumentList)), IntPtr.Zero, IntPtr.Zero, true,
+                ConPtyNative.ExtendedStartupInfoPresent | ConPtyNative.CreateSuspended | ConPtyNative.CreateUnicodeEnvironment | ConPtyNative.CreateNoWindow, environment,
+                start.WorkingDirectory is { Length: > 0 } folder ? folder : null, ref startup, out made), "CreateProcessW");
+            // Its own are the only ones left, so that what it says ends with it.
+            output.DisposeLocalCopyOfClientHandle();
+            errors.DisposeLocalCopyOfClientHandle();
+            ConPtyNative.Check(ConPtyNative.AssignProcessToJobObject(job, made.ProcessHandle), "AssignProcessToJobObject");
+            program = Process.GetProcessById(made.ProcessId);
+            _ = program.SafeHandle; // This very process, before it can end.
+            var started = new ProcessJob(job, program, new StreamReader(output, start.StandardOutputEncoding ?? Encoding.UTF8), new StreamReader(errors, start.StandardErrorEncoding ?? Encoding.UTF8));
+            ConPtyNative.Check(ConPtyNative.ResumeThread(made.ThreadHandle) != uint.MaxValue, "ResumeThread");
+            return started;
         }
-        catch (Exception exception) when (exception is Win32Exception or InvalidOperationException) { _whole = false; }
-    }
-
-    /// <summary>Whether a process is of the program, and not an older one whose parent had the number that one of the program's has now; and whether it had to be added.</summary>
-    private bool IsOf(int id, DateTime since, out bool added)
-    {
-        added = false;
-        try
+        catch
         {
-            using var process = Process.GetProcessById(id);
-            if (process.StartTime < since) return false;
-            if (ConPtyNative.IsProcessInJob(process.SafeHandle, _job, out var isIn) && isIn) return true;
-            added = ConPtyNative.AssignProcessToJobObject(_job, process.SafeHandle);
-            if (!added && !process.HasExited) _whole = false;
-            return true;
+            if (made.ProcessHandle != IntPtr.Zero) _ = ConPtyNative.TerminateProcess(made.ProcessHandle, 1);
+            program?.Dispose();
+            job?.Dispose();
+            output?.Dispose();
+            errors?.Dispose();
+            throw;
         }
-        // Gone meanwhile.
-        catch (Exception exception) when (exception is ArgumentException or InvalidOperationException) { return true; }
-        catch (Win32Exception) { _whole = false; return true; }
+        finally
+        {
+            if (attributesInitialized) ConPtyNative.DeleteProcThreadAttributeList(attributes);
+            Marshal.FreeHGlobal(attributes);
+            Marshal.FreeHGlobal(inherited);
+            Marshal.FreeHGlobal(environment);
+            if (made.ThreadHandle != IntPtr.Zero) _ = ConPtyNative.CloseHandle(made.ThreadHandle);
+            if (made.ProcessHandle != IntPtr.Zero) _ = ConPtyNative.CloseHandle(made.ProcessHandle);
+        }
     }
 
-    /// <summary>Ends all of it and waits until it is gone; false when that is not certain.</summary>
-    public bool End() => ConPtyNative.TerminateJobObject(_job, 1) && SpinWait.SpinUntil(IsEmpty, MostEnding) && _whole;
+    /// <summary>Ends all of it and waits until it is gone; false when that took longer than <see cref="MostEnding"/>.</summary>
+    public bool End() => ConPtyNative.TerminateJobObject(_job, 1) && SpinWait.SpinUntil(() => Running == 0, MostEnding);
 
-    private bool IsEmpty() => ConPtyNative.QueryInformationJobObject(_job, BasicAccounting, out var counts, (uint)Marshal.SizeOf<ConPtyNative.JobBasicAccountingInformation>(), IntPtr.Zero) && counts.ActiveProcesses == 0;
+    /// <summary>How many processes there are of it; -1 when Windows does not say.</summary>
+    internal int Running => ConPtyNative.QueryInformationJobObject(_job, BasicAccounting, out var counts, (uint)Marshal.SizeOf<ConPtyNative.JobBasicAccountingInformation>(), IntPtr.Zero) ? (int)counts.ActiveProcesses : -1;
 
-    public void Dispose() => _job.Dispose();
+    public void Dispose()
+    {
+        _job.Dispose();
+        Output.Dispose();
+        Errors.Dispose();
+        Program.Dispose();
+    }
 }

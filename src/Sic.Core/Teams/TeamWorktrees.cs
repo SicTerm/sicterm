@@ -777,16 +777,18 @@ public static class TeamWorktrees
             if (place.WithoutInheritedSettings)
                 foreach (var name in start.Environment.Keys.Where(name => name.StartsWith("GIT_CONFIG", StringComparison.Ordinal)).ToArray()) start.Environment.Remove(name);
             foreach (var (name, value) in place.Variables ?? new Dictionary<string, string>()) start.Environment[name] = value;
-            using var process = Process.Start(start);
+            using var job = place.ReadsOnly && OperatingSystem.IsWindows() ? ProcessJob.Start(start) : null;
+            using var process = job is null ? Process.Start(start) : job.Program;
             if (process is null) return (-1, "", "git could not be started.");
-            using var job = place.ReadsOnly ? ProcessJob.Of(process) : null;
+            using var output = job?.Output ?? process.StandardOutput;
+            using var errors = job?.Errors ?? process.StandardError;
             using var reading = new CancellationTokenSource();
-            var stdoutTask = process.StandardOutput.ReadToEndAsync(reading.Token);
-            var stderrTask = process.StandardError.ReadToEndAsync(reading.Token);
+            var stdoutTask = output.ReadToEndAsync(reading.Token);
+            var stderrTask = errors.ReadToEndAsync(reading.Token);
             // All of it, and gone when this returns.
             void End()
             {
-                if (job?.End() == true) return;
+                if (job is not null) { job.End(); return; }
                 try { process.Kill(entireProcessTree: true); process.WaitForExit(ProcessJob.MostEnding); } catch { }
             }
             // Its output is nobody's any more, and a process that still has it open is not waited for.
@@ -794,8 +796,6 @@ public static class TeamWorktrees
             {
                 End();
                 reading.Cancel();
-                process.StandardOutput.Dispose();
-                process.StandardError.Dispose();
                 _ = Task.WhenAll(stdoutTask, stderrTask).ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
             using var stopping = place.Stop.Register(End);

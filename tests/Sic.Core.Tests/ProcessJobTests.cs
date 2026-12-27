@@ -1,5 +1,5 @@
+using System.ComponentModel;
 using System.Diagnostics;
-using Sic.Core.Limits;
 using Sic.Core.Terminals;
 using Xunit;
 
@@ -7,43 +7,70 @@ namespace Sic.Core.Tests;
 
 public sealed class ProcessJobTests
 {
-    /// <summary>A program that had started another before it was put in the job: both are ended, and gone when that returns.</summary>
-    [Fact]
-    public void WhatWasStartedBeforeTheJob_IsEndedWithIt()
+    /// <summary>
+    /// The program has another process start a third and end at once, so that nothing leads from the program to the third. That one has the errors open, which
+    /// tells whether it is there: they end when all of it is ended, and only then. The program itself has ended as well, or has not.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatWasStartedByOneThatIsGone_IsEndedToo(bool programStays)
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var program = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c \"cmd /d /c \"ping -n 30 127.0.0.1 >nul\" & rem\"") { UseShellExecute = false, CreateNoWindow = true })!;
-        try
+        for (var time = 0; time < 5; time++)
         {
-            var below = new List<int>();
-            Assert.True(SpinWait.SpinUntil(() => (below = Below(program.Id)).Count(id => PaneOrigin.Snapshot().TryGetValue(id, out var entry) && entry.Image.Equals("PING.EXE", StringComparison.OrdinalIgnoreCase)) == 1, TimeSpan.FromSeconds(10)));
-            var others = below.Select(id => Process.GetProcessById(id)).ToList();
-            // Each is known by its handle from here on, whatever has its number later.
-            Assert.All(others, other => Assert.False(other.SafeHandle.IsInvalid));
-            using var job = ProcessJob.Of(program);
-            Assert.NotNull(job);
+            using var job = ProcessJob.Start(Command("cmd /d /c start /b ping -n 30 127.0.0.1 >nul" + (programStays ? "& ping -n 30 127.0.0.1 >nul 2>&1" : "")));
+            var errors = job.Errors.ReadToEndAsync();
+            if (!programStays) Assert.True(job.Program.WaitForExit(10_000));
+            await Task.Delay(300);
+            Assert.False(errors.IsCompleted);
+            Assert.True(job.Running > 0);
             Assert.True(job.End());
-            Assert.True(program.HasExited);
-            Assert.All(others, other => Assert.True(other.HasExited));
-            others.ForEach(other => other.Dispose());
+            Assert.Equal(0, job.Running);
+            Assert.True(job.Program.HasExited);
+            await errors.WaitAsync(TimeSpan.FromSeconds(5));
         }
-        finally { if (!program.HasExited) program.Kill(entireProcessTree: true); }
     }
 
     [Fact]
-    public void AProgramThatHasEnded_IsInNoJob()
+    public async Task WhatIsLeftOfIt_EndsWithIt()
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var program = Process.Start(new ProcessStartInfo("cmd.exe", "/d /c exit") { UseShellExecute = false, CreateNoWindow = true })!;
-        program.WaitForExit();
-        Assert.Null(ProcessJob.Of(program));
+        var job = ProcessJob.Start(Command("ping -n 30 127.0.0.1 >nul"));
+        using var program = Process.GetProcessById(job.Program.Id);
+        Assert.False(program.HasExited);
+        job.Dispose();
+        await program.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
     }
 
-    private static List<int> Below(int program)
+    [Fact]
+    public async Task ItIsStartedAsItWasAsked()
     {
-        var processes = PaneOrigin.Snapshot();
-        var found = new List<int> { program };
-        for (var at = 0; at < found.Count; at++) found.AddRange(processes.Where(entry => entry.Value.Parent == found[at] && !found.Contains(entry.Key)).Select(entry => entry.Key).ToList());
-        return found[1..];
+        if (!OperatingSystem.IsWindows()) return;
+        var folder = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+        var command = Command("set SIC_JOB_TEST& cd& echo wrong 1>&2& exit 3");
+        command.WorkingDirectory = folder;
+        command.Environment["SIC_JOB_TEST"] = "a b=c";
+        using (var job = ProcessJob.Start(command))
+        {
+            var (output, errors) = (job.Output.ReadToEndAsync(), job.Errors.ReadToEndAsync());
+            Assert.True(job.Program.WaitForExit(10_000));
+            Assert.Equal((3, "SIC_JOB_TEST=a b=c\r\n" + folder + "\r\n", "wrong"), (job.Program.ExitCode, await output, (await errors).Trim()));
+        }
+        // Found on PATH, and its arguments as they were given.
+        const string value = "a \"b\" c\\ é ^%PATH%";
+        var git = new ProcessStartInfo("git") { WorkingDirectory = folder };
+        foreach (var argument in new[] { "-c", "sic.test=" + value, "config", "--get", "sic.test" }) git.ArgumentList.Add(argument);
+        using (var job = ProcessJob.Start(git)) Assert.Equal(value + "\n", await job.Output.ReadToEndAsync());
+        Assert.Throws<Win32Exception>(() => ProcessJob.Start(new ProcessStartInfo("no-such-program-" + Guid.NewGuid().ToString("N"))));
+    }
+
+    /// <summary>Through a variable, since cmd reads its command line in a way of its own.</summary>
+    private static ProcessStartInfo Command(string line)
+    {
+        var start = new ProcessStartInfo("cmd.exe") { WorkingDirectory = Path.GetTempPath() };
+        foreach (var argument in new[] { "/d", "/c", "%SIC_JOB_LINE%" }) start.ArgumentList.Add(argument);
+        start.Environment["SIC_JOB_LINE"] = line;
+        return start;
     }
 }

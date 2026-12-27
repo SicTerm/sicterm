@@ -11,7 +11,9 @@ internal static class ConPtyNative
     internal const uint CreateSuspended = 0x00000004;
     internal const uint UseStandardHandles = 0x00000100;
     internal const uint CreateUnicodeEnvironment = 0x00000400;
+    internal const uint CreateNoWindow = 0x08000000;
     internal const nuint PseudoConsoleAttribute = 0x00020016;
+    internal const nuint HandleListAttribute = 0x00020002;
 
     [StructLayout(LayoutKind.Sequential)]
     internal readonly struct Coord(short x, short y)
@@ -84,13 +86,6 @@ internal static class ConPtyNative
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeProcessHandle process);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool IsProcessInJob(SafeProcessHandle process, SafeFileHandle job, [MarshalAs(UnmanagedType.Bool)] out bool isIn);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
@@ -178,9 +173,9 @@ internal static class ConPtyNative
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
-    internal static extern bool CreateProcessW(string application, StringBuilder commandLine, IntPtr processAttributes,
+    internal static extern bool CreateProcessW(string? application, StringBuilder commandLine, IntPtr processAttributes,
         IntPtr threadAttributes, [MarshalAs(UnmanagedType.Bool)] bool inheritHandles, uint flags, IntPtr environment,
-        string workingDirectory, ref StartupInfoEx startupInfo, out ProcessInformation processInformation);
+        string? workingDirectory, ref StartupInfoEx startupInfo, out ProcessInformation processInformation);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     internal static extern uint ResumeThread(IntPtr thread);
