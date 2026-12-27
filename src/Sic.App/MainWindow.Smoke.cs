@@ -2860,7 +2860,8 @@ internal sealed partial class MainWindow
             // a brief notice says so.
             _tabs.SelectedItem = shellHost.Item;
             await WaitForAsync(() => Task.FromResult(SelectedHost == shellHost && _activePane is { IsRunning: true, Terminal.HasFocus: true }));
-            var wantedFrom = _activePane!.Terminal!;
+            var wantedFromPane = _activePane!;
+            var wantedFrom = wantedFromPane.Terminal!;
             await agentTerminal.SendFromRendererAsync("STATUS:state=blocked\r");
             await WaitForAsync(() => Task.FromResult(agentPane.PresenceState == PaneState.Blocked));
             var wantedTaken = await wantedFrom.PressKeyAsync("J", ctrl: true, shift: true);
@@ -2877,6 +2878,9 @@ internal sealed partial class MainWindow
             }
             if (!wantedReached || !nothingWanted)
                 throw new InvalidOperationException($"Ctrl+Shift+J did not take the keyboard to the pane that wanted it, or with nothing wanted moved it or said nothing: taken={wantedTaken} reached={wantedReached} (on {_activePane?.NameText}) nothing-wanted={nothingWanted}.");
+
+            // Ctrl+Shift+B and Ctrl+Shift+P (MainWindow.PaneSwitcher.cs): to and fro between panes, and picked from the list.
+            if (await WrongPaneSwitchAsync(wantedFromPane, agentPane, data) is { } switchMiss) throw new InvalidOperationException("Ctrl+Shift+B or Ctrl+Shift+P went wrong: " + switchMiss + ".");
 
             // The ready chime, turned on through the Settings code path. With the window counted as inactive, a turn typed into the
             // selected Claude Code pane that works on past the minimum after the keystroke rings it once and asks for attention,

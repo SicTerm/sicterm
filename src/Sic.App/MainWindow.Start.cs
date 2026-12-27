@@ -103,7 +103,7 @@ internal sealed partial class MainWindow
         var connected = false;
         try
         {
-            if (pane.IsRunning) { if (StartTakesKeyboard(pane, request)) await pane.ReturnKeyboardAsync(pane.Terminal!); return true; }
+            if (pane.IsRunning) { if (StartTakesKeyboard(pane, request)) await ReturnKeyboardToAsync(pane, request.Together); return true; }
             // A pane or tab on its way out takes no new agent: its teardown would stop the agent without asking it to exit.
             if (Leaving(pane)) { UpdateStatus("That pane is closing"); return false; }
             if (LiveOrStarting(except: pane) >= ResumeAll.LiveLimit) throw new InvalidOperationException($"Stop a terminal before starting another. The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");

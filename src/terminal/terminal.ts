@@ -333,6 +333,8 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'Z': return 'zoom';
       case 'M': return 'tab-menu';
       case 'J': return 'next-wanted';
+      case 'B': return 'previous-pane';
+      case 'P': return 'pane-list';
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';

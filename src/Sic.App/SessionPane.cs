@@ -262,7 +262,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal void CopyHeldProgramText(string text) => CopyToClipboard(text);
     /// <summary>The program asked to put this many characters on the clipboard, too many for SIC to take; nothing was copied.</summary>
     internal event Action<SessionPane, int>? ProgramCopyRefused;
-    internal event Action<SessionPane>? Selected;
+    /// <summary>The keyboard or a press came to the pane. False when a start moved the keyboard here, which is no move of the user's (<see cref="FocusedByStart"/>).</summary>
+    internal event Action<SessionPane, bool>? Selected;
     /// <summary>The pane's process or its team changed what it shows; its agent's part comes by <see cref="PresenceChanged"/>.</summary>
     internal event Action? StatusChanged;
     internal event Action<SessionPane>? PresenceChanged;
@@ -754,7 +755,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // GotFocus is raised asynchronously, after the focus may have moved on: Alt+Arrow pressed twice in quick succession moves
         // it twice before the first pane hears of it, and a pane selected then would take the focused pane back a step. A pane
         // is selected only while it still holds the focus.
-        GotFocus += (_, _) => { if (HoldsFocus()) Selected?.Invoke(this); };
+        GotFocus += (_, _) => { if (HoldsFocus()) Selected?.Invoke(this, !FocusedByStart); };
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };
         // A press anywhere in the pane chooses it, one that its terminal or a button takes for itself included. The terminal's own claim
         // to the focus came before this, and was turned away when the pane is a sub-agent.
@@ -763,7 +764,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             Chosen = true;
             if (args.OriginalSource is DependencyObject pressed && SendsKeysFrom(pressed)) TakeKeyboardAfterPress();
         }), handledEventsToo: true);
-        PointerPressed += (_, _) => Selected?.Invoke(this);
+        PointerPressed += (_, _) => Selected?.Invoke(this, true);
         Loaded += FocusWhenLoaded;
         RefreshFolderMark();
         // The placeholder page is the window's to show (ShowPreview), with the saved conversation when the pane has one: built
@@ -1544,7 +1545,22 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whether the user gave this pane the keyboard: a press in it, a key or a command that names it, or a resume of it alone. It stands
     /// until another pane of the tab is the active one (MainWindow.SetActivePane) or the pane is started by anything else. Only a sub-agent needs it.
     /// </summary>
-    internal bool Chosen { get; set; }
+    internal bool Chosen { get => Choice.Chosen; set => Choice.Chosen = value; }
+
+    /// <summary>The choice itself, with how it stood when the user last left the pane: going back to a sub-agent gives it the keyboard only then (MainWindow.PaneSwitcher.cs).</summary>
+    internal Sic.Core.Teams.KeyboardChoice Choice { get; } = new();
+
+    /// <summary>
+    /// This open pane, for as long as it is open and in whatever tab. The saved id is not it: a pinned tab opened again after its panes were moved
+    /// into another has panes with the ids of those.
+    /// </summary>
+    internal string LiveId { get; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>Whether a start is under way, from the request on (<see cref="ResumeOnceAsync"/>).</summary>
+    internal bool Starting => _starting || Resuming;
+
+    /// <summary>Set by the window as the keyboard comes to the pane: a start gave it or let it fall here, and the user did not (MainWindow.MarkStartFocus).</summary>
+    internal bool FocusedByStart { get; set; }
 
     /// <summary>Which pane has the keyboard when it is meant for this one, and whether that pane only holds it (MainWindow.KeyboardFor).</summary>
     internal Func<SessionPane, (SessionPane Pane, bool Hold)>? KeyboardFor { get; set; }
@@ -1843,7 +1859,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             throw new PaneStartedException(CurrentStart ?? new StartRequest("an earlier start", DateTimeOffset.UtcNow), IsRunning, Terminal?.ProcessId, Terminal?.ProcessStartedAt);
         _starting = true;
         CurrentStart = origin;
-        if (!takeKeyboard) Chosen = false;
+        Choice.Start(asked: takeKeyboard);
         // Beside a sub-agent: what has the keyboard here, the placeholder's button or the terminal that exited, is about to go, and the
         // keyboard would fall to the next control. It waits on the pane itself, and goes to the terminal once that runs, unless it has
         // gone elsewhere meanwhile. The header's name box and the find bar stay, and keep it.

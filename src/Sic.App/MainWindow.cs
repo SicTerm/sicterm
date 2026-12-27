@@ -1135,6 +1135,9 @@ internal sealed partial class MainWindow : Window
         Add(VirtualKey.M, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "tab-menu");
         // The next session that wants the user, Blocked ones first (MainWindow.Shortcuts.cs, GoToNextWanted).
         Add(VirtualKey.J, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "next-wanted");
+        // The pane used before this one, and the list of open panes (MainWindow.PaneSwitcher.cs).
+        Add(VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-pane");
+        Add(VirtualKey.P, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "pane-list");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control, "next-tab");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-tab");
         // VK_OEM_PLUS and VK_OEM_MINUS: Windows Terminal's own pair for a split into columns and into rows.

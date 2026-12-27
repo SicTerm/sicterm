@@ -285,7 +285,13 @@ internal sealed partial class MainWindow
             started => ResumePaneAsync(started, new(started.Descriptor.AgentId == "shell" ? "the pane's Start terminal button" : "the pane's Resume conversation button", DateTimeOffset.UtcNow)),
             LinkPaneAsync, RenamePaneAsync, static _ => null, ConfirmPasteAsync, candidate => PinnableKey(candidate) is not null) { HeaderAtBottom = TabsBottom, RingWidth = _preferences.PaneBorderWidth, RingColor = PaneBorderColor };
         // A click in a pane lets go of a folder chosen in the Folders panel: the next New session starts in this pane's folder.
-        pane.Selected += selected => { ForgetSelectedFolder(); SetActivePane(selected); };
+        pane.Selected += (selected, byUser) =>
+        {
+            ForgetSelectedFolder();
+            // A move of the user's still under way ends where they were, not where the start takes the keyboard.
+            if (!byUser) SettlePaneMove();
+            SetActivePane(selected, moved: byUser);
+        };
         pane.PinRequested += async source => await TogglePinPaneAsync(source);
         pane.PinAndCloseRequested += async source => { if (HostOf(source) is { } owner) await PinAndClosePaneAsync(owner, source); };
         pane.TurnOnAgentRequested += id => SetAgentEnabled(id, true);
@@ -305,7 +311,7 @@ internal sealed partial class MainWindow
         pane.MoveRequested += BeginPaneDrag;
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
         pane.KeyboardFor = KeyboardFor;
-        pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false);
+        pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);
         pane.BesideSubAgent = asked => HostOf(asked) is { } owner && HasSubAgent(owner);
         pane.IsSubAgent = asked => LeadIdOf(asked) is not null;
         // Where an Enter's prompt will stand (UserSubmissions.EnteredFrom).

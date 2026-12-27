@@ -187,6 +187,7 @@ internal sealed partial class MainWindow
         Diagnostics.Log("pane drag: released " + (moved ? "and moved" : "with nothing moved") + (target.Refusal is { Length: > 0 } why ? " (" + why + ")" : ""));
         if (!moved && _sprung && home is not null && _open.ContainsKey(home.Item)) ShowHost(home);
         _sprung = false;
+        SettlePaneMove();
         return moved;
     }
 
@@ -197,6 +198,7 @@ internal sealed partial class MainWindow
         Diagnostics.Log("pane drag: ended by " + why);
         if (_sprung && home is not null && _open.ContainsKey(home.Item)) ShowHost(home);
         _sprung = false;
+        SettlePaneMove();
     }
 
     /// <summary>The drag's state and marks cleared, and the pointer given back.</summary>

@@ -1144,6 +1144,7 @@ internal sealed partial class MainWindow
             ("F2", "Rename the pane, or the tab when it has one pane"),
             ("Alt+Shift+Plus", "Split right: new session beside the pane"), ("Alt+Shift+Minus", "Split down: new session below (up to " + PaneLayout.MaxPanes + " panes per tab)"),
             ("Alt+Arrow", "Move to the pane on that side"),
+            ("Ctrl+Shift+B", "Back to the previous pane, in any workspace"), ("Ctrl+Shift+P", "Search open panes to switch to"),
             ("Ctrl+F4 or Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
             ("Ctrl+Shift+E", "Open the current folder in File Explorer")

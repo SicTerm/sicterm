@@ -313,6 +313,7 @@ internal sealed partial class MainWindow
         // Back to the tab that was dragged.
         if (!moved && _sprung && dragged is not null && _open.ContainsKey(dragged.Item)) ShowHost(dragged);
         _sprung = false;
+        SettlePaneMove();
     }
 
     /// <summary>Verification: begins a tab drag as the strip would, without the pointer, so the hover and the drop can be driven.</summary>

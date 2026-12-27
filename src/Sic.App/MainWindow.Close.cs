@@ -85,6 +85,7 @@ internal sealed partial class MainWindow
             PassKeyboardOn(host, pane, decided);
             await pane.DisposeAsync();
             host.Panes.Remove(pane);
+            _paneHistory.Remove(pane.LiveId);
             // The pane's room goes to the other side of its split; a drag under way on another divider is kept.
             SetTree(host, PaneLayout.Remove(host.Content.Tree, pane.Descriptor.Id)!);
             // The keyboard goes to the pane of this tab focused before it (LastActive), never to the tab strip, where it falls
@@ -93,7 +94,7 @@ internal sealed partial class MainWindow
             {
                 _activePane = null;
                 var next = KeyboardPaneOf(host);
-                SetActivePane(next);
+                SetActivePane(next, moved: false);
                 if (SelectedHost == host) next.FocusInput();
             }
             RefreshTabStatus(host); SaveLayout(); UpdateStatus(); RefreshConversationRows();
@@ -130,6 +131,7 @@ internal sealed partial class MainWindow
             await Task.WhenAll(host.Panes.ToArray().Select(pane => pane.DisposeAsync().AsTask()));
             if (host.Panes.Contains(_activePane!)) _activePane = null;
             _open.Remove(tab);
+            foreach (var gone in host.Panes) _paneHistory.Remove(gone.LiveId);
             if (byLead && ReferenceEquals(_tabs.SelectedItem, tab))
             {
                 _tabClosedByLead = true;
