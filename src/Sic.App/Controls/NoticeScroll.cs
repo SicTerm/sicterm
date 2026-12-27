@@ -2,6 +2,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Sic.Core.State;
 
 namespace Sic.App.Controls;
@@ -10,7 +11,7 @@ namespace Sic.App.Controls;
 internal static class NoticeScroll
 {
     /// <summary>
-    /// A scroller around <paramref name="content"/> that the Tab key stops at only while something is out of view, since a notice may have
+    /// A scroller around <paramref name="content"/> that the Tab key stops at only while it scrolls (<see cref="Scrolls"/>), since a notice may have
     /// no button in use to scroll from: the arrow and Page keys then scroll it. It takes the keyboard by itself never, nor from a press.
     /// </summary>
     /// <param name="keyboardBack">Gives the keyboard to a terminal, when the notice that had it goes or fits again.</param>
@@ -25,7 +26,7 @@ internal static class NoticeScroll
         bool Focused() => view.XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), view);
         void Fit()
         {
-            if (NoticeLayout.Overflows(content.ActualHeight, view.ActualHeight)) view.IsTabStop = true;
+            if (Scrolls(view)) view.IsTabStop = true;
             // Left a stop until the keyboard has gone, so that it does not fall to the next control.
             else if (Focused()) keyboardBack();
             else view.IsTabStop = false;
@@ -33,6 +34,19 @@ internal static class NoticeScroll
         content.SizeChanged += (_, _) => Fit();
         view.SizeChanged += (_, _) => Fit();
         view.LostFocus += (_, _) => Fit();
+        view.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => Fit());
         return view;
+    }
+
+    /// <summary>Whether the notice shows and has a part out of view to scroll to (<see cref="NoticeLayout.Scrolls"/>).</summary>
+    internal static bool Scrolls(ScrollViewer view) =>
+        view is { Visibility: Visibility.Visible, Content: FrameworkElement content } && NoticeLayout.Scrolls(content.ActualHeight, view.ActualHeight);
+
+    /// <summary>Whether the notice is in the window with room to be seen in, and neither it nor anything it is in is hidden.</summary>
+    internal static bool InView(ScrollViewer view)
+    {
+        if (!view.IsLoaded || !NoticeLayout.HasRoom(view.ActualHeight)) return false;
+        for (DependencyObject? at = view; at is not null; at = VisualTreeHelper.GetParent(at)) if (at is UIElement { Visibility: Visibility.Collapsed }) return false;
+        return true;
     }
 }

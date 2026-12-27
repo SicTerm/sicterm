@@ -43,6 +43,9 @@ public static class NoticeLayout
     public static double MostOverPane(double terminalHeight) =>
         terminalHeight > 0 ? Math.Min(terminalHeight, Math.Max(PaneLine, terminalHeight * MostPaneShare)) : 0;
 
-    /// <summary>Whether a notice <paramref name="content"/> high has a part out of view in <paramref name="room"/>, by more than layout rounding.</summary>
-    public static bool Overflows(double content, double room) => content - room > 0.5;
+    /// <summary>Whether a notice given <paramref name="room"/> can be seen in it at all: by more than layout rounding.</summary>
+    public static bool HasRoom(double room) => room > 0.5;
+
+    /// <summary>Whether a notice <paramref name="content"/> high scrolls in <paramref name="room"/>: a part of it is out of view, by more than layout rounding, and a part in view.</summary>
+    public static bool Scrolls(double content, double room) => HasRoom(room) && content - room > 0.5;
 }

@@ -99,8 +99,10 @@ public sealed class NoticeLayoutTests
     [InlineData(60.4, 60, false)]
     [InlineData(60, 60, false)]
     [InlineData(0, 0, false)]
-    [InlineData(20, 0, true)]
-    public void OnlyAPartOutOfViewOverflows(double content, double room, bool overflows) => Assert.Equal(overflows, NoticeLayout.Overflows(content, room));
+    [InlineData(20, 0, false)]
+    [InlineData(20, 0.4, false)]
+    [InlineData(20, 1, true)]
+    public void ScrollsOnlyWithAPartOutOfViewAndAPartInView(double content, double room, bool scrolls) => Assert.Equal(scrolls, NoticeLayout.Scrolls(content, room));
 
     [Theory]
     [InlineData(600, 300)]

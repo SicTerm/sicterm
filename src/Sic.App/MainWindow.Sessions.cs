@@ -310,7 +310,7 @@ internal sealed partial class MainWindow
         pane.ZoomRequested += source => { if (HostOf(source) is { } owner) SetZoomOn(owner.Saved.Zoomed != source.Descriptor.Id, owner, source); };
         pane.MoveRequested += BeginPaneDrag;
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
-        pane.KeyboardNow = () => _root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) : null;
+        pane.KeyboardTakes = () => _keyboardTakes;
         pane.KeyboardFor = KeyboardFor;
         pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);
         pane.BesideSubAgent = asked => HostOf(asked) is { } owner && HasSubAgent(owner);

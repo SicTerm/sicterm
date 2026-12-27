@@ -1510,7 +1510,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whoever asks, the pane that has the keyboard is the one <see cref="KeyboardFor"/> names at that moment: for a sub-agent the user did
     /// not choose, another pane, or this one holding it.
     /// </summary>
-    /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what takes the keyboard after this.</param>
+    /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what is given the keyboard after this.</param>
     internal void FocusInput(bool named = false)
     {
         var (to, hold) = KeyboardFor?.Invoke(this) ?? (this, false);
@@ -1521,10 +1521,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             to.FocusInput(named);
             return;
         }
-        _focusWanted = !IsLoaded || Terminal is { IsLoaded: false };
-        if (!_focusWanted) _heldAsNamed = null;
-        else if (named) _heldAsNamed = KeyboardNow?.Invoke();
-        if (_focusWanted)
+        _keyboardWait.Ask(waits: !IsLoaded || Terminal is { IsLoaded: false }, named, KeyboardTakes?.Invoke() ?? 0);
+        if (FocusWanted)
         {
             // Beside a sub-agent it waits here, not on whatever loses it meanwhile, from where it would fall to the next control.
             if (IsLoaded && BesideSubAgent?.Invoke(this) == true) HoldKeyboard();
@@ -1631,14 +1629,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the keyboard waits on the pane itself (<see cref="HoldKeyboard"/>), not in anything inside it.</summary>
     internal bool KeyboardWaits => XamlRoot is { } root && ReferenceEquals(FocusManager.GetFocusedElement(root), this);
 
-    private bool _focusWanted;
+    private readonly KeyboardWait _keyboardWait = new();
 
-    // What had the keyboard as the user named this pane, while the focus waits: the control they were at, or the one WinUI let it fall to as
-    // the tab shown before left the window (the rail's first button, for a pane with a button in use). It has not taken it since.
-    private object? _heldAsNamed;
-
-    /// <summary>What has the window's keyboard, for a pane that is in no window yet.</summary>
-    internal Func<object?>? KeyboardNow { get; set; }
+    /// <summary>How many times something in the window has been given the keyboard (MainWindow.TakesKeyboard).</summary>
+    internal Func<long>? KeyboardTakes { get; set; }
 
     /// <summary>Verification: the pane's body, for a control that comes and goes in it.</summary>
     internal Panel BodyForCheck => _frame;
@@ -1647,10 +1641,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private bool _keepsForStart;
 
     /// <summary>Whether a focus waits for the pane, or its terminal, to load (<see cref="FocusInput"/>).</summary>
-    internal bool FocusWanted => _focusWanted;
+    internal bool FocusWanted => _keyboardWait.Wanted;
 
     /// <summary>Drops a focus still waiting for the pane to load (<see cref="FocusInput"/>): another pane has been chosen.</summary>
-    internal void CancelFocus() { _focusWanted = false; _heldAsNamed = null; }
+    internal void CancelFocus() => _keyboardWait.Cancel();
 
     /// <summary>
     /// A focus waiting for the pane, or its terminal, to load is given once whichever loads last has; queued, so every element
@@ -1658,12 +1652,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// </summary>
     private void FocusWhenLoaded(object sender, RoutedEventArgs args)
     {
-        if (!_focusWanted) return;
+        if (!FocusWanted) return;
         DispatcherQueue.TryEnqueue(() =>
         {
-            if (!_focusWanted) return;
+            if (!FocusWanted) return;
             // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it.
-            if (KeyboardHeldElsewhere?.Invoke() == true && !(_heldAsNamed is { } held && ReferenceEquals(held, KeyboardNow?.Invoke()))) { CancelFocus(); return; }
+            if (_keyboardWait.GivesWay(KeyboardTakes?.Invoke() ?? 0, KeyboardHeldElsewhere?.Invoke() == true)) { CancelFocus(); return; }
             FocusInput();
         });
     }

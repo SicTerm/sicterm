@@ -110,7 +110,8 @@ internal sealed partial class MainWindow
         // their own way; so is a scroller, where the keyboard falls when nothing has it, but for a notice's, which is scrolled from there.
         var from = FocusManager.GetFocusedElement(_root.XamlRoot) as Control;
         var fromState = from?.FocusState ?? FocusState.Unfocused;
-        if (from is ScrollViewer && from != _noticeScroll && !AllPanes.Any(pane => pane.NoticeRows == from)) from = null;
+        var notice = from is null ? null : NoticeHolding(from);
+        if (from is ScrollViewer && from != notice) from = null;
 
         // As they are now: a pane may close while the list is up.
         var looks = AllPanes.ToDictionary(pane => pane.LiveId, pane => (pane.Descriptor.AgentId, pane.Session.Mark), StringComparer.Ordinal);
@@ -213,18 +214,21 @@ internal sealed partial class MainWindow
             }
             NotifyBriefly("The pane has closed", "");
         }
-        if (from is not null && BackOn(from, fromState)) return;
-        // The pane active now: the one it was opened from may have closed meanwhile.
-        if (fromPane && _activePane is { } active && !KeyboardHeldOutsidePanes()) active.FocusInput();
+        if (from is not null && BackOn(from, fromState, notice)) return;
+        // The pane active now: the one it was opened from may have closed meanwhile. From a notice no longer in view the keyboard goes there
+        // from wherever the dialog let it fall, the window's own notice included, which is in no pane.
+        if (_activePane is { } active && (notice is not null || fromPane && !KeyboardHeldOutsidePanes())) active.FocusInput();
     }
 
     /// <summary>
     /// Whether the keyboard is back on the control it was on before a dialog. The dialog gives it back itself; where it did not, it is given
-    /// here. False for a control that has gone, or whose pane is no longer the active one.
+    /// here. False for a control that has gone, whose pane is no longer the active one, or whose <paramref name="notice"/> closed, was hidden or
+    /// has no room left; and for a notice's scroller with nothing to scroll any more.
     /// </summary>
-    private bool BackOn(Control control, FocusState state)
+    private bool BackOn(Control control, FocusState state, ScrollViewer? notice)
     {
         if (!control.IsLoaded || PaneHolding(control) is { } pane && pane != _activePane) return false;
+        if (notice is not null && (!NoticeScroll.InView(notice) || control == notice && !NoticeScroll.Scrolls(notice))) return false;
         if (ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), control)) return true;
         return !KeyboardHeldOutsidePanes() && control.Focus(state == FocusState.Unfocused ? FocusState.Programmatic : state);
     }

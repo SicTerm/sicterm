@@ -254,10 +254,38 @@ internal sealed partial class MainWindow
     {
         KeepFromSubAgents(args);
         MarkStartFocus(args);
+        if (!args.Cancel && TakesKeyboard(args.OldFocusedElement, args.NewFocusedElement)) _keyboardTakes++;
         if (_focusMovesOpen) return;
         _focusMovesOpen = true;
         _focusMovesBeganOnStrip = OnStrip(args.OldFocusedElement);
         if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _focusMovesOpen = false)) _focusMovesOpen = false;
+    }
+
+    // How many moves of the focus gave the keyboard to something that keeps it from a pane named before (SessionPane.FocusInput), counted
+    // as each is made: FocusManager.GotFocus comes later, and would count a move made before the pane was named.
+    private long _keyboardTakes;
+
+    /// <summary>
+    /// Whether a move of the focus gives the keyboard to something on purpose: a control outside the panes, a name box on the tab strip, or a
+    /// pane's find bar, header or notice. Not a move WinUI makes by itself, from what is disabled or leaves the window with its tab, nor
+    /// one to where the keyboard falls (<see cref="KeyboardHeldOutsidePanes"/>). A terminal or placeholder makes its pane the active one, which
+    /// is enough (<see cref="SetActivePane"/>), and a pane that holds the keyboard itself waits for it still.
+    /// </summary>
+    private bool TakesKeyboard(DependencyObject? from, DependencyObject? to)
+    {
+        if (to is null || ReferenceEquals(from, to)) return false;
+        if (from is Control { IsEnabled: false } or FrameworkElement { IsLoaded: false } || from is not null && PaneHolding(from) is { } left && HostOf(left) != SelectedHost) return false;
+        if (to is ScrollViewer) return ReferenceEquals(NoticeHolding(to), to);
+        if (PaneHolding(to) is { } pane) return !ReferenceEquals(pane, to) && !pane.SendsKeysFrom(to);
+        return to is TextBox || !OnStrip(to);
+    }
+
+    /// <summary>The scroller of the notice that <paramref name="part"/> is in, or is: the window's or a pane's own; null when it is in none.</summary>
+    private ScrollViewer? NoticeHolding(DependencyObject part)
+    {
+        for (var at = part; at is not null; at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
+            if (at is ScrollViewer view && (view == _noticeScroll || AllPanes.Any(pane => pane.NoticeRows == view))) return view;
+        return null;
     }
 
     /// <summary>The keyboard focus moved: the border is drawn again once the move has settled, so a focus passing through the strip does not flicker it.</summary>
