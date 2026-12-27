@@ -381,8 +381,9 @@ public static class WorktreeInventory
         // Git's own word on the repository, against what its files say.
         var first = TeamWorktrees.RunGit(place, path, "rev-parse", "--absolute-git-dir");
         if (first.ExitCode != 0) return new(first.ExitCode != -1 ? "Git does not take the folder for a worktree." : first.Stderr == TeamWorktrees.TimedOut ? Late : "Git could not be started.");
-        if (TeamWorktrees.GitFolders(place, path) is not var (gitDir, commonDir) || !TeamWorktrees.SamePath(gitDir, found.GitDir) || !TeamWorktrees.SamePath(commonDir, found.CommonDir))
-            return new("Git takes the folder for another repository's.");
+        // No answer is not another repository's.
+        if (TeamWorktrees.GitFolders(place, path) is not var (gitDir, commonDir)) return new("Git did not say which repository the folder is of.");
+        if (!TeamWorktrees.SamePath(gitDir, found.GitDir) || !TeamWorktrees.SamePath(commonDir, found.CommonDir)) return new("Git takes the folder for another repository's.");
         place = place with { CommonDir = commonDir };
         // Each as "mode object stage<tab>path"; a submodule's mode is 160000. Status looks into none.
         var kept = TeamWorktrees.RunGit(place, path, "ls-files", "--stage", "-z");
@@ -403,8 +404,7 @@ public static class WorktreeInventory
     /// settings or the system's, as Git LFS's do: every one is switched off for this git, and where a file has one of them its comparison would
     /// say nothing, so the changes are unknown. Those files are nobody's to hold, so they are gone through anew at each try, right before the files
     /// are compared, and once more after: an answer they changed under is none. The repository's own settings may have no driver at all. They are held as they were read while
-    /// git runs, since one written in between would count, and are let go at once when another program is about to write them: git makes a
-    /// <c>config.lock</c> beside the file first, and tries for a moment to put it in place.
+    /// git runs, since one written in between would count, and are let go at once when another program is about to write them (<see cref="SettingsWatch"/>).
     /// </summary>
     /// <returns>The changes; else why they alone are unknown, or why nothing is asked of the worktree.</returns>
     private static (WorktreeChanges? Changes, string? NotCompared, string? Problem) Compare(string path, string commonDir, TeamWorktrees.Place place)
@@ -414,10 +414,9 @@ public static class WorktreeInventory
         for (var tries = 0; tries < MostTries; tries++)
         {
             // One that stays was left behind: no git writes the settings while it is there.
-            while (File.Exists(lockFile) && DateTime.UtcNow - File.GetLastWriteTimeUtc(lockFile) < LockAge) Pause();
-            var watches = !File.Exists(lockFile);
+            DateTime left;
+            while (DateTime.UtcNow - (left = SettingsWatch.Written(lockFile)) < LockAge) Pause();
             using var turn = CancellationTokenSource.CreateLinkedTokenSource(place.Stop);
-            var wanted = false;
             IReadOnlyList<string> drivers;
             WorktreeChanges? changes;
             using (var held = TeamWorktrees.HeldSettings.Hold(commonDir))
@@ -426,25 +425,24 @@ public static class WorktreeInventory
                 if (held is null) { Pause(); continue; }
                 read = true;
                 turn.CancelAfter(MostHeld);
-                using var watch = new Timer(_ =>
-                {
-                    if (!watches || !File.Exists(lockFile)) return;
-                    Volatile.Write(ref wanted, true);
-                    try { turn.Cancel(); } catch (ObjectDisposedException) { }
-                }, null, 0, 5);
+                using var watch = new SettingsWatch(held, lockFile, left, turn);
                 try
                 {
                     var brief = place with { Stop = turn.Token };
                     var settings = TeamWorktrees.RunGit(brief, path, "config", "--local", "--no-includes", "--list", "-z");
+                    // What was read as they were let go is of no settings in particular.
+                    if (watch.Wanted) continue;
                     if (settings.ExitCode != 0) return (null, null, SettingsUnread);
                     if (TeamWorktrees.UnsafeSettingIn(settings.Stdout) is { } setting) return (null, null, "Not checked: the repository's git settings have " + setting + ", which may run a command.");
                     (drivers, var filtered) = Filters(path, brief);
+                    if (watch.Wanted) continue;
                     if (filtered is not null) return (null, filtered, null);
                     var quiet = brief with { Settings = [.. drivers.SelectMany(name => new[] { "filter." + name + ".clean=", "filter." + name + ".process=", "filter." + name + ".required=false" })] };
+                    if (!watch.BeginStatus()) continue;
                     if (TeamWorktrees.StatusOf(path, quiet).Listed is not { } listed) return (null, "Git did not list the changed files.", null);
                     changes = WorktreeChanges.Parse(listed);
                 }
-                catch (OperationCanceledException) when (!place.Stop.IsCancellationRequested) { if (!Volatile.Read(ref wanted)) return (null, "Git did not compare the files in time.", null); continue; }
+                catch (OperationCanceledException) when (!place.Stop.IsCancellationRequested) { if (!watch.Wanted) return (null, "Git did not compare the files in time.", null); continue; }
             }
             var (since, filteredSince) = Filters(path, place);
             if (filteredSince is null && since.SequenceEqual(drivers)) return (changes, null, null);
@@ -452,6 +450,65 @@ public static class WorktreeInventory
         return read ? (null, "Not compared: git's settings were being written.", null) : (null, null, SettingsUnread);
 
         void Pause() { if (place.Stop.WaitHandle.WaitOne(20)) place.Stop.ThrowIfCancellationRequested(); }
+    }
+
+    /// <summary>
+    /// Looks out for another program that is about to write the settings that are held, and has them let go: git makes a <c>config.lock</c> beside the
+    /// file first, then tries for about a tenth of a second to put it in place, and fails with it after that. A thread of its own looks, since a
+    /// timer's turn comes too late for that while others wait for their gits on the shared ones. Only <c>git status</c> could run what a setting
+    /// written now names: until it begins the settings are let go right here, and once it has begun, when it was stopped.
+    /// </summary>
+    private sealed class SettingsWatch : IDisposable
+    {
+        /// <summary>What a file that is not there is said to be written at.</summary>
+        private static readonly DateTime Missing = DateTime.FromFileTimeUtc(0);
+        private readonly Lock _gate = new();
+        private readonly ManualResetEventSlim _done = new();
+        private readonly Thread _thread;
+        private bool _wanted, _status;
+
+        /// <param name="left">When a lock that was left behind was written, which nobody waits by; that of any other time is a new one.</param>
+        public SettingsWatch(TeamWorktrees.HeldSettings held, string lockFile, DateTime left, CancellationTokenSource turn)
+        {
+            _thread = new Thread(() =>
+            {
+                do
+                {
+                    var written = Written(lockFile);
+                    if (written == Missing || written == left) continue;
+                    lock (_gate)
+                    {
+                        _wanted = true;
+                        if (!_status) held.Dispose();
+                    }
+                    // Ends the git that runs, here, before this returns.
+                    turn.Cancel();
+                    return;
+                }
+                while (!_done.Wait(5));
+            }) { IsBackground = true, Priority = ThreadPriority.AboveNormal, Name = "Settings watch" };
+            _thread.Start();
+        }
+
+        /// <summary>When the lock was written; now for one that will not say, which is taken for one at work.</summary>
+        public static DateTime Written(string lockFile)
+        {
+            try { return File.GetLastWriteTimeUtc(lockFile); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return DateTime.UtcNow; }
+        }
+
+        /// <summary>Whether another program wants to write the settings.</summary>
+        public bool Wanted { get { lock (_gate) return _wanted; } }
+
+        /// <summary>From here on the settings stay held until this is disposed of; false when they were let go already, and no status may run by them.</summary>
+        public bool BeginStatus() { lock (_gate) return _status = !_wanted; }
+
+        public void Dispose()
+        {
+            _done.Set();
+            _thread.Join();
+            _done.Dispose();
+        }
     }
 
     /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one.</summary>

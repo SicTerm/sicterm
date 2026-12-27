@@ -611,6 +611,49 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.Equal((null, new(0, 0, 0)), (Ask(tree).NotCompared, Ask(tree).Changes));
     }
 
+    /// <summary>A lock that is there already when the look begins is no reason to miss the next one.</summary>
+    [Fact]
+    public async Task ASettingWrittenAfterALockWasLeftBehind_IsWritten()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var repo = Repo();
+        var entry = EntryOf(Make(repo));
+        var (git, began) = Slow();
+        var lockFile = Path.Combine(repo, ".git", "config.lock");
+        File.WriteAllText(lockFile, "");
+        File.SetLastWriteTimeUtc(lockFile, DateTime.UtcNow.AddMinutes(-5));
+        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
+        await Until(() => File.Exists(began));
+        File.Delete(lockFile);
+        Ok(repo, "config", "test.value", "written");
+        var status = await probe;
+        Assert.Equal((null, new(0, 0, 0), null), (status.Problem, status.Changes, status.NotCompared));
+    }
+
+    /// <summary>A git that starts as another puts new settings in place may not open them: it is asked again, and the worktree is not said to be another's.</summary>
+    [Theory]
+    [InlineData("--absolute-git-dir")]
+    [InlineData("--git-common-dir")]
+    [InlineData("symbolic-ref")]
+    public async Task SettingsThatCannotBeOpenedForAMoment_AreAskedForAgain(string during)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var repo = Repo();
+        var tree = Make(repo);
+        var entry = EntryOf(tree);
+        var (git, begin, begun, failed) = (Path.Combine(_temp, "git-once.cmd"), Path.Combine(_temp, "begin"), Path.Combine(_temp, "begun"), Path.Combine(_temp, "failed"));
+        // Waits, at the first of these it is asked, until the settings are held; and says that it failed for it.
+        File.WriteAllText(git, "@echo off\r\nif exist \"" + begun + "\" goto run\r\necho %* | findstr /c:\"" + during + "\" >nul\r\nif errorlevel 1 goto run\r\necho x>\"" + begun + "\"\r\n:wait\r\nif not exist \"" + begin + "\" goto wait\r\ngit %*\r\nif errorlevel 1 echo x>\"" + failed + "\"\r\nexit /b 128\r\n:run\r\ngit %*\r\n");
+        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
+        await Until(() => File.Exists(begun));
+        using (new FileStream(Path.Combine(repo, ".git", "config"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            File.WriteAllText(begin, "");
+            await Until(() => File.Exists(failed));
+        }
+        var status = await probe;
+        Assert.Equal((null, tree.Branch, new(0, 0, 0), null), (status.Problem, status.Branch, status.Changes, status.NotCompared));
+    }
     [Fact]
     public void TheWholeLook_EndsInItsTime_AndTheSettingsAreLetGo()
     {

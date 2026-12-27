@@ -697,7 +697,25 @@ public static class TeamWorktrees
     /// <summary>What a git that took too long is said to have done.</summary>
     internal const string TimedOut = "git timed out.";
 
+    /// <summary>How often a git that only reads is asked again when it could not open its settings, and how long is waited before each.</summary>
+    private const int MostAsked = 10, AskedAgainAfter = 20;
+
+    /// <summary>
+    /// Runs git. On Windows one that starts in the very moment another puts new settings in place may not open that file, and says so: one that only
+    /// reads (<see cref="Place.ReadsOnly"/>) is asked again. Whatever else it said without its settings is no answer.
+    /// </summary>
     internal static (int ExitCode, string Stdout, string Stderr) RunGit(Place place, string workingDirectory, params string[] arguments)
+    {
+        for (var asked = 1; ; asked++)
+        {
+            var answer = RunGitOnce(place, workingDirectory, arguments);
+            if (!place.ReadsOnly || !answer.Stderr.Contains("config': Permission denied", StringComparison.Ordinal)) return answer;
+            if (asked == MostAsked) return (answer.ExitCode is 0 or 1 ? 128 : answer.ExitCode, "", answer.Stderr);
+            if (place.Stop.WaitHandle.WaitOne(AskedAgainAfter)) place.Stop.ThrowIfCancellationRequested();
+        }
+    }
+
+    private static (int ExitCode, string Stdout, string Stderr) RunGitOnce(Place place, string workingDirectory, string[] arguments)
     {
         place.Stop.ThrowIfCancellationRequested();
         try
