@@ -99,9 +99,13 @@ internal sealed partial class MainWindow : Window
     private Storyboard? _panelMotion;
     private readonly ContentControl _panelContent = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly Dictionary<string, (string Title, UIElement Content)> _panels = [];
-    private readonly InfoBar _notice = new() { IsClosable = true, Margin = new Thickness(8, 0, 8, 6) };
-    // The notice slides within this host, which clips it, so a brief notice comes up from under the status bar and goes back down.
-    private readonly Grid _noticeHost = new();
+    private readonly InfoBar _notice = new() { IsClosable = true };
+    // The notice over the terminals (MainWindow.Notices.cs): the solid card it is on, and the host the card slides in, which clips it,
+    // so a brief notice comes up from the terminals' foot and goes back down. The host paints nothing and takes no press beside the card.
+    private readonly Border _noticeCard = new() { Margin = new Thickness(8, 0, 8, 6), CornerRadius = new CornerRadius(4) };
+    private readonly Grid _noticeHost = new() { VerticalAlignment = VerticalAlignment.Bottom };
+    /// <summary>The band under the terminals, or under the strip with the bars at the bottom, always as high.</summary>
+    private readonly Border _workFoot = new() { Height = 6 };
     private readonly TranslateTransform _noticeSlide = new();
     private Storyboard? _noticeMotion;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _noticeTimer;
@@ -532,7 +536,7 @@ internal sealed partial class MainWindow : Window
     /// its terminal (<see cref="SessionPane.HeaderAtBottom"/>), and Enter, Esc and Up on the strip go into a tab, Up taking
     /// Down's place (Alt+Arrow never reaches the strip). There is no title bar: Windows draws no buttons, SIC's own sit at
     /// the strip's end (<see cref="ApplyCaptionButtons"/>), and the window drags from the strip and the rail, so the panes reach
-    /// the window's top edge. The notices stay above the status bar, so one showing lifts the strip with it.
+    /// the window's top edge. A notice lies over the terminals, above the pane headers and the strip, and moves neither.
     /// docs/decisions/tab-bar-side.md has the reasoning.
     /// </summary>
     private void ApplyTabBarSide()
@@ -543,10 +547,10 @@ internal sealed partial class MainWindow : Window
         PlaceWork();
         foreach (var host in _open.Values) MirrorTab(host);
         _stripBackdrop.VerticalAlignment = bottom ? VerticalAlignment.Bottom : VerticalAlignment.Top;
-        // The notice's row keeps the 6 px under a closed notice, which at the bottom lies between the strip and the status bar:
-        // in the rail's color the two read as one band rather than two split by a line of the window's base. Frosted or clear,
-        // it is the rail's part-clear color on either edge, as the gaps between the panes are.
-        _noticeHost.Background = bottom || _theme.Frosted ? _theme.Rail : null;
+        // The 6 px band under the work area lies between the strip and the status bar with the bars at the bottom: in the rail's
+        // color the two read as one band rather than two split by a line of the window's base. Frosted or clear, it is the rail's
+        // part-clear color on either edge, as the gaps between the panes are.
+        _workFoot.Background = bottom || _theme.Frosted ? _theme.Rail : null;
         _welcome.Margin = new Thickness(0, bottom ? 0 : StripHeight, 0, bottom ? BottomStripHeight : 0);
         _welcomeHost.Margin = _welcome.Margin;
         _workBacking.Margin = _welcome.Margin;
@@ -995,13 +999,10 @@ internal sealed partial class MainWindow : Window
         work.Children.Add(BuildStripOverlay());
         WatchPaneDrags();
         WatchFolderDrags();
-        _notice.RenderTransform = _noticeSlide;
-        _notice.Closed += (_, _) => RestNotice();
-        _noticeHost.Children.Add(_notice);
-        _noticeHost.SizeChanged += (_, changed) => (_noticeHost.Clip ??= new RectangleGeometry()).Rect = new Windows.Foundation.Rect(0, 0, changed.NewSize.Width, changed.NewSize.Height);
-        Grid.SetRow(_noticeHost, 1); work.Children.Add(_noticeHost);
+        Grid.SetRow(_workFoot, 1); work.Children.Add(_workFoot);
+        BuildNoticeHost();
+        work.Children.Add(_noticeHost);
         // A sidebar lying over the terminals keeps clear of the strip where it is now (MainWindow.FullScreen.cs).
-        _noticeHost.SizeChanged += (_, _) => ClearStrip();
         _stripBackdrop.SizeChanged += (_, _) => ClearStrip();
         return work;
     }
@@ -1347,8 +1348,8 @@ internal sealed partial class MainWindow : Window
         _workBacking.Background = _theme.Frosted ? _theme.Rail : null;
         _welcome.Background = _theme.Frosted ? _theme.Base : null;
         _welcomeHost.Background = _theme.Frosted ? _theme.Base : null;
-        // The 6 px the notice's row keeps under the terminals is that sheet's color too, not a slit onto the desktop.
-        if (!TabsBottom) _noticeHost.Background = _theme.Frosted ? _theme.Rail : null;
+        // The 6 px band under the terminals is that sheet's color too, not a slit onto the desktop.
+        if (!TabsBottom) _workFoot.Background = _theme.Frosted ? _theme.Rail : null;
         _backdrop.Tint = _theme.Base.Color;
         foreach (var text in _displayText) text.FontFamily = _theme.Display;
         // The mark has a set for light surfaces and one for dark, and lays its faint tail over the surface: the rail, the
@@ -1414,17 +1415,18 @@ internal sealed partial class MainWindow : Window
         _notice.Severity = severity; _notice.Title = title; _notice.Message = message; _notice.ActionButton = action; _notice.Content = content;
         LastNotice = (severity, title, message, brief);
         _notice.IsOpen = true;
+        PlaceNotice();
         _ = SlideNoticeAsync(generation, brief, resting);
     }
 
     /// <summary>
-    /// The slide, in the notice's own height so its top edge rises from the status bar. Held notices slide up and stay; a
+    /// The slide, in the notice's own height so its top edge rises from the terminals' foot. Held notices slide up and stay; a
     /// brief one slides down again after its hold. Any newer notice, or a close, ends this one's motion where it is.
     /// </summary>
     private async Task SlideNoticeAsync(int generation, bool brief, double? resting)
     {
         _notice.UpdateLayout();
-        var height = _notice.ActualHeight + _notice.Margin.Bottom;
+        var height = _noticeCard.ActualHeight + _noticeCard.Margin.Bottom;
         var from = resting ?? height;
         if (from > 0) await RunNoticeMotionAsync(generation, from, to: 0, NoticeInDuration, EasingMode.EaseOut);
         else _noticeSlide.Y = 0;

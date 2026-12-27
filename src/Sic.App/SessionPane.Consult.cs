@@ -130,7 +130,10 @@ internal sealed partial class SessionPane
     internal async Task<bool> InsertTextAsync(string text, bool takeKeyboard, bool onOwnScreen = false)
     {
         if (Terminal is not { } terminal || !await terminal.InsertAsync(text, onOwnScreen)) return false;
-        if (takeKeyboard && ReferenceEquals(Terminal, terminal)) await ReturnKeyboardAsync(terminal);
+        if (!takeKeyboard || !ReferenceEquals(Terminal, terminal)) return true;
+        // Text put in its prompt at the user's word chooses the pane; the press on the row's button does not (TakePress).
+        Chosen = true;
+        await ReturnKeyboardAsync(terminal);
         return true;
     }
 
@@ -143,7 +146,7 @@ internal sealed partial class SessionPane
         return button.Sized(11);
     }
 
-    /// <summary>One line over the terminal, which gives it the room: words that are cut short before a button is.</summary>
+    /// <summary>One line over the terminal: words that are cut short before a button is.</summary>
     private Border NoticeRow(Microsoft.UI.Xaml.Media.Brush edge, string? glyph, TextBlock words, params Button[] buttons)
     {
         var row = new Grid { ColumnSpacing = 8 };

@@ -74,9 +74,16 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     // (SetActive). The border is drawn on top, in the terminal page's margin around the cells, so its width (Settings → Active
     // pane border) resizes nothing, and an inactive pane shows no frame of the pane's own color round a terminal of another.
     private readonly Grid _frame = new();
+    /// <summary>The terminal or the placeholder, less the header and the find bar: what a notice may cover.</summary>
+    internal FrameworkElement TerminalArea => _frame;
+    /// <summary>What the pane's own rows take over the terminal, for verification.</summary>
+    internal ScrollViewer NoticeRows => _noticeScroll;
     /// <summary>The row over the terminal for results the lead does not take up (<see cref="ShowTeam"/>), its words and its button; null until one shows.</summary>
     private (Border Row, TextBlock Text, Button Button)? _held;
+    // The pane's own rows (results held, a consulted agent, an answer, its host), over the top of the terminal: they take no room from
+    // it, so one that comes or goes resizes nothing. Rows that would cover more of it than NoticeLayout allows scroll.
     private readonly StackPanel _notices = new();
+    private readonly ScrollViewer _noticeScroll;
     private readonly ContentControl _hostNotice = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false, Visibility = Visibility.Collapsed };
     private readonly ContentControl _viewport = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly Border _ringLine = new() { BorderThickness = new Thickness(1), IsHitTestVisible = false };
@@ -744,13 +751,20 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         SetRow(_find, 1); Children.Add(_find);
 
         _ringLine.BorderBrush = _ring;
-        // A notice of the pane's host has a row of its own over the terminal, which gives it the room; nothing is covered.
-        _frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _frame.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        // The rows are drawn over the terminal and under the active pane's border, by the order of the children, which a WebView2 keeps
+        // to (PaneCanvas.KeepZoomedLast); the Tab key still reaches them first. A row's fill is part clear in a dark theme, so the
+        // terminal's own color is laid under it. With no row there is nothing to press.
+        _notices.Background = _theme.Terminal;
         _notices.Children.Add(_hostNotice);
-        _frame.Children.Add(_notices);
-        SetRow(_viewport, 1); _frame.Children.Add(_viewport);
-        SetRowSpan(_ringLine, 2); _frame.Children.Add(_ringLine);
+        _noticeScroll = NoticeScroll.Around(_notices, FocusInput);
+        _noticeScroll.VerticalAlignment = VerticalAlignment.Top;
+        _noticeScroll.TabIndex = 0;
+        _frame.Children.Add(_viewport);
+        _frame.Children.Add(_noticeScroll);
+        _frame.Children.Add(_ringLine);
+        _frame.SizeChanged += (_, changed) => _noticeScroll.MaxHeight = NoticeLayout.MostOverPane(changed.NewSize.Height);
+        // The page of a pane that is not running starts under the rows; a terminal never moves for them.
+        _noticeScroll.SizeChanged += (_, changed) => { if (_viewport.Content is ScrollViewer page) page.Padding = new Thickness(0, changed.NewSize.Height, 0, 0); };
         SetRow(_frame, 2); Children.Add(_frame);
         // GotFocus is raised asynchronously, after the focus may have moved on: Alt+Arrow pressed twice in quick succession moves
         // it twice before the first pane hears of it, and a pane selected then would take the focused pane back a step. A pane
@@ -759,12 +773,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };
         // A press anywhere in the pane chooses it, one that its terminal or a button takes for itself included. The terminal's own claim
         // to the focus came before this, and was turned away when the pane is a sub-agent.
-        AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) =>
-        {
-            Chosen = true;
-            if (args.OriginalSource is DependencyObject pressed && SendsKeysFrom(pressed)) TakeKeyboardAfterPress();
-        }), handledEventsToo: true);
-        PointerPressed += (_, _) => Selected?.Invoke(this, true);
+        AddHandler(PointerPressedEvent, new PointerEventHandler((_, args) => TakePress(args.OriginalSource as DependencyObject, args.Handled)), handledEventsToo: true);
         Loaded += FocusWhenLoaded;
         RefreshFolderMark();
         // The placeholder page is the window's to show (ShowPreview), with the saved conversation when the pane has one: built
@@ -854,7 +863,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>Clicks that row's button, for verification; nothing where it has none.</summary>
     internal void ClickHeld() { if (_held is { Button.Visibility: Visibility.Visible } held) new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(held.Button).Invoke(); }
 
-    /// <summary>Shows <paramref name="notice"/> in a row of its own over the terminal, or takes the row away; its words change in place, each minute.</summary>
+    /// <summary>Shows <paramref name="notice"/> in a row over the terminal, which keeps its size, or takes the row away; its words change in place, each minute.</summary>
     private void ShowHeld(HeldNotice? notice)
     {
         if (notice is null) { if (_held is { } gone) gone.Row.Visibility = Visibility.Collapsed; return; }
@@ -1535,6 +1544,19 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         return Task.CompletedTask;
     }
 
+    /// <summary>
+    /// A press in the pane, on <paramref name="on"/>, that a control took for itself when <paramref name="handled"/>. One on a sub-agent's
+    /// notice (its words, a button, its scroll bar) is no choice of the sub-agent: the keyboard and the tab's active pane stay as they are,
+    /// or what is typed on would take it over from its lead.
+    /// </summary>
+    internal void TakePress(DependencyObject? on, bool handled)
+    {
+        if (on is not null && OnNotice(on) && IsSubAgent?.Invoke(this) == true) return;
+        Chosen = true;
+        if (on is not null && SendsKeysFrom(on)) TakeKeyboardAfterPress();
+        if (!handled) Selected?.Invoke(this, true);
+    }
+
     /// <summary>The user pressed the pointer in the terminal or the placeholder of a sub-agent, which now may have the keyboard; any other pane has it already.</summary>
     private void TakeKeyboardAfterPress()
     {
@@ -1580,16 +1602,21 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         return Terminal is { } terminal ? terminal.IsLoaded ? terminal.FocusTarget : null : FocusManager.FindFirstFocusableElement(_viewport) as Control;
     }
 
-    /// <summary>Whether <paramref name="part"/> is in the terminal or the placeholder, where a key reaches the pane's program or starts it; not the header, its name box or the find bar.</summary>
-    internal bool SendsKeysFrom(DependencyObject part)
+    /// <summary>Whether <paramref name="part"/> is in the terminal or the placeholder, where a key reaches the pane's program or starts it; not the header, its name box, the find bar or a notice over the terminal.</summary>
+    internal bool SendsKeysFrom(DependencyObject part) => Under(part, _frame) && !OnNotice(part);
+
+    /// <summary>Whether <paramref name="part"/> is in the pane's own rows over its terminal, their scroll bar included.</summary>
+    private bool OnNotice(DependencyObject part) => Under(part, _noticeScroll);
+
+    private bool Under(DependencyObject part, UIElement holder)
     {
         for (var element = part; element is not null && !ReferenceEquals(element, this); element = VisualTreeHelper.GetParent(element))
-            if (ReferenceEquals(element, _frame)) return true;
+            if (ReferenceEquals(element, holder)) return true;
         return false;
     }
 
     /// <summary>Whether the keyboard is in the terminal or the placeholder (<see cref="SendsKeysFrom"/>).</summary>
-    internal bool HoldsKeys() => FocusWithin(_frame);
+    internal bool HoldsKeys() => XamlRoot is { } root && FocusManager.GetFocusedElement(root) is DependencyObject focused && SendsKeysFrom(focused);
 
     /// <summary>Keeps the keyboard on the pane itself. It can be tabbed to only while it has it.</summary>
     private void HoldKeyboard()
@@ -1771,7 +1798,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             page.Children.Add(transcript);
             if (loading) _ = FillTranscriptAsync(conversation!, transcript, loadBody!);
         }
-        _viewport.Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill };
+        _viewport.Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill, Padding = new Thickness(0, _noticeScroll.ActualHeight, 0, 0) };
     }
 
     /// <summary>A notice on the placeholder page: an icon in the given ink, the text beside it, and a control after the text when one is given, all inside a bordered band.</summary>

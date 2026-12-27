@@ -211,9 +211,9 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Lying over the terminals, the rail, its backing and the panel start below the tab strip (above it with the tabs at the
-    /// bottom, and the notice's row under those), so they never cover the workspace indicator or the tabs, which stay at the
+    /// bottom, and the band under those), so they never cover the workspace indicator or the tabs, which stay at the
     /// terminals' edge (November 11, 2026, at Chris's request); in their column they span the window's height. Called again
-    /// when the strip or the notice's row changes height: a notice lifts a strip at the bottom.
+    /// when the strip changes height. A notice moves neither the strip nor these.
     /// </summary>
     private void ClearStrip()
     {
@@ -221,7 +221,7 @@ internal sealed partial class MainWindow
         if (Grid.GetColumnSpan(_work) == 3)
         {
             var strip = _stripBackdrop.ActualHeight > 0 ? _stripBackdrop.ActualHeight : TabsBottom ? BottomStripHeight : StripHeight;
-            clear = TabsBottom ? new Thickness(0, 0, 0, strip + _noticeHost.ActualHeight) : new Thickness(0, strip, 0, 0);
+            clear = TabsBottom ? new Thickness(0, 0, 0, strip + _workFoot.Height) : new Thickness(0, strip, 0, 0);
         }
         if (_rail.Margin == clear && _panelEdge.Margin.Top == clear.Top && _panelEdge.Margin.Bottom == clear.Bottom) return;
         _rail.Margin = _sidebarBacking.Margin = _panel.Margin = clear;
@@ -443,8 +443,8 @@ internal sealed partial class MainWindow
     /// <summary>
     /// The body below the tab strip, or above it with the tabs at the bottom, in screen pixels: where the sidebar lies over the
     /// terminals (<see cref="ClearStrip"/>). Its edge is where the pointer brings the sidebar out: at the strip's edge, where
-    /// the sidebar never is, a pointer at rest had it come and go again and again. Read from the strip where it is laid out,
-    /// since a notice lifts one at the bottom; from the sidebar's own margin while there is no strip.
+    /// the sidebar never is, a pointer at rest had it come and go again and again. Read from the strip where it is laid out;
+    /// from the sidebar's own margin while there is no strip.
     /// </summary>
     private PixelRect SidebarReach(XamlRoot root)
     {

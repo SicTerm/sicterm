@@ -97,8 +97,8 @@ internal sealed partial class MainWindow
             GoToPane(source);
             await WaitForAsync(() => Task.FromResult(_activePane == source && source.Terminal!.HasFocus));
         }
-        // A notice takes its row from the panes and gives it back as it closes, and a pane with other rows loses its selection. So none is left
-        // up, and the size has stood for longer than the page waits to take one (40 ms) and find to search again after it (200 ms).
+        // A pane given another size loses its selection. The size has stood for longer than the page waits to take one (40 ms) and find
+        // to search again after it (200 ms).
         async Task SettledAsync()
         {
             _notice.IsOpen = false;

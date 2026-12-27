@@ -2399,6 +2399,10 @@ internal sealed partial class MainWindow
             // The panel stays open through the run (it closed for it until November 9, 2026), and its saved state is left as it is.
             if (!_panelOpen) await SetPanelOpen(true, persist: false, animate: false);
             var panelSavedBefore = _preferences.PanelOpen;
+            // The terminal shown keeps its size and its selection while the notice comes and goes.
+            await terminal.SendFromRendererAsync("PING:TOAST\r");
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PONG:TOAST"));
+            var toastChanged = await WatchTerminalsAsync([pane], "PONG:TOAST");
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(railResume).Invoke();
             var greyedForRun = await EventuallyAsync(() => ResumingAll && !railResume.IsEnabled);
             var panelKeptByResumeAll = _panelOpen && _panel.Width > 0 && _preferences.PanelOpen == panelSavedBefore;
@@ -2408,6 +2412,8 @@ internal sealed partial class MainWindow
             var briefNotice = LastNotice is { Title: "Resumed 1 session", Message: "", Brief: true, Severity: InfoBarSeverity.Informational };
             var noticeToasted = briefNotice && await EventuallyAsync(() => !_notice.IsOpen) && _noticeSlide.Y == 0;
             BriefNoticeHold = TimeSpan.FromSeconds(4);
+            var toastChanges = await toastChanged();
+            await terminal.ClearSelectionAsync();
             var resumeAllButton = greyedWhenNothing && litForPlaceholder && greyedForRun && buttonHost.Panes[0].IsRunning && !railResume.IsEnabled
                 && briefNotice && ReferenceEquals(_tabs.SelectedItem, shellHost.Item);
             if (buttonHost.Panes[0].Terminal is { Headless: false } pagedbuttonHost) await pagedbuttonHost.SendFromRendererAsync("EXIT\r"); await buttonHost.Panes[0].Terminal!.StopAsync();
@@ -2415,6 +2421,7 @@ internal sealed partial class MainWindow
             _tabs.SelectedItem = shellHost.Item;
             if (!resumeAllButton) throw new InvalidOperationException($"The rail's Resume all button was not greyed with nothing to resume, lit for a placeholder, and greyed for the run it started: nothing={greyedWhenNothing} lit={litForPlaceholder} run={greyedForRun} running={buttonHost.Panes[0].IsRunning} notice='{LastNotice?.Title}' message='{LastNotice?.Message}'.");
             if (!noticeToasted) throw new InvalidOperationException($"The brief notice did not close on its own after its hold: open={_notice.IsOpen} slide={_noticeSlide.Y} notice='{LastNotice?.Title}'.");
+            if (toastChanges != "") throw new InvalidOperationException("The brief notice changed the terminal under it: " + toastChanges + ".");
 
             // F5 from inside a live terminal, through the page's chord table: the run the button starts, for a new placeholder.
             var keyHost = PlaceholderTab("PowerShell · F5", data, "shell");
@@ -3977,6 +3984,8 @@ internal sealed partial class MainWindow
             await CheckInterfaceAsync();
             await CheckCalmLooksAsync(data);
             await CheckSendSelectionAsync(data);
+            await CheckNoticesAsync(data);
+            await CheckNoticePressAsync(data);
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not
@@ -4540,8 +4549,8 @@ internal sealed partial class MainWindow
             bottomChecks["tab-meets-panes"] = stripGrid is not null && Near(TopOf(shellHost.Item), TopOf(stripGrid));
             bottomChecks["headers-below"] = AllPanes.All(item => item.HeaderAtBottom) && HeaderBelow(pane)
                 && stripGrid is not null && Near(TopOf(pane.Header) + pane.Header.ActualHeight, TopOf(stripGrid));
-            // The 6 px a closed notice leaves between the strip and the status bar is the strip's color, not a line of the base.
-            bottomChecks["notice-row"] = ReferenceEquals(_noticeHost.Background, _theme.Rail);
+            // The 6 px band between the strip and the status bar is the strip's color, not a line of the base.
+            bottomChecks["foot-band"] = ReferenceEquals(_workFoot.Background, _theme.Rail) && Near(_workFoot.ActualHeight, 6) && _noticeHost.Background is null;
             bottomChecks["saved"] = SavedPreferences(() => new AppPreferences()).TabBar == TabBarSide.Bottom;
             await terminal.SendFromRendererAsync("PING:BOTTOM\r");
             await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("PONG:BOTTOM"));
@@ -4613,10 +4622,17 @@ internal sealed partial class MainWindow
             var tabsBottomImage = await CaptureShellAsync(Path.Combine(data, "tabs-bottom-native.png"), terminal);
             // And as Windows composes the window, the live terminal included.
             var tabsBottomWindowImage = await CaptureWindowAsync(Path.Combine(data, "tabs-bottom-window.png")) is not null ? Path.Combine(data, "tabs-bottom-window.png") : null;
+            // A notice down here lies over the terminal, above its header and the strip, which stay where they are.
+            var bottomChanged = await WatchTerminalsAsync([pane], "PONG:BOTTOM");
+            var stripAt = TopOf(_stripBackdrop);
             NotifyBriefly("Tabs", "The tabs are at the bottom.");
             await Task.Delay(500);
+            var bottomChanges = await bottomChanged();
+            bottomChecks["notice-over " + bottomChanges + NoticeCovers()] = bottomChanges == "" && NoticeCovers() == "" && Near(TopOf(_stripBackdrop), stripAt);
             var tabsBottomNoticeImage = await CaptureShellAsync(Path.Combine(data, "tabs-bottom-notice-native.png"), terminal);
+            await CaptureWindowAsync(Path.Combine(data, "tabs-bottom-notice-window.png"));
             _notice.IsOpen = false;
+            await terminal.ClearSelectionAsync();
             var themeBeforeBottom = _theme.Definition.Id;
             ApplyTheme("sic-light");
             var tabsBottomLightImage = await CaptureShellAsync(Path.Combine(data, "tabs-bottom-light-native.png"), terminal);
@@ -4649,7 +4665,7 @@ internal sealed partial class MainWindow
                 && Grid.GetRow(stripGrid!) == 0 && stripFrame!.RowDefinitions[0].Height.IsAuto && !_open.Values.Any(TabTurned)
                 && _tabs.Margin == new Thickness(0) && _tabs.Padding == new Thickness(0, StripPadding, 0, 0)
                 && stripEdges.All(edge => edge.VerticalAlignment == VerticalAlignment.Bottom) && pane.Neighbors == new PaneNeighbors(false, false, false, false)
-                && _railMark.Visibility == Visibility.Visible && _windowButtons.Visibility == Visibility.Collapsed && _noticeHost.Background is null
+                && _railMark.Visibility == Visibility.Visible && _windowButtons.Visibility == Visibility.Collapsed && _workFoot.Background is null
                 && !pane.HeaderAtBottom && Near(TopOf(pane.Header), TopOf(pane)) && pane.Header.BorderThickness == new Thickness(0, 0, 0, 1);
             // Windows' buttons are back over the strip's end, which keeps clear of them again.
             bottomChecks["back-top-caption"] = await EventuallyAsync(() => titleBar.PreferredHeightOption == Microsoft.UI.Windowing.TitleBarHeightOption.Standard
@@ -4877,13 +4893,13 @@ internal sealed partial class MainWindow
             SetTabBarSide(TabBarSide.Bottom);
             await EventuallyAsync(() => TopOf(_stripBackdrop) > _work.ActualHeight / 2 && Near(_stripBackdrop.ActualHeight, BottomStripHeight));
             autoHideChecks["all-bottom-edges"] = await EdgesAnswerAsync();
-            // A notice lifts the strip at the bottom: the panel that is out gives way to it, and the edges answer where the strip is now.
+            // A notice leaves the strip at the bottom where it is, and the panel that is out with it; the edges answer as before.
             var noticeBefore = LastNotice;
             var stripRested = TopOf(_stripBackdrop);
             TendSidebar(EdgePoint());
             var outForNotice = await EventuallyAsync(PanelOver);
-            Notify(InfoBarSeverity.Informational, "Autohide sidebar", "The strip above this notice brings nothing out.");
-            autoHideChecks["all-notice-lifts"] = outForNotice && await EventuallyAsync(() => TopOf(_stripBackdrop) < stripRested - 20 && PanelOver());
+            Notify(InfoBarSeverity.Informational, "Autohide sidebar", "The strip under this notice brings nothing out.");
+            autoHideChecks["all-notice-moves-nothing"] = outForNotice && await EventuallyAsync(() => _noticeCard.ActualHeight > 40 && _noticeMotion is null) && Near(TopOf(_stripBackdrop), stripRested) && PanelOver();
             TendSidebar(PanelPoint());
             TendSidebar(AwayPoint());
             autoHideChecks["all-notice-edges"] = await EdgesAnswerAsync();

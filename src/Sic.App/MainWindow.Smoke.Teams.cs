@@ -981,6 +981,9 @@ internal sealed partial class MainWindow
     {
         var id = lead.Descriptor.Id;
         var now = DateTimeOffset.UtcNow;
+        // The row comes, changes and goes over both terminals' own sizes and selections.
+        SessionPane[] watched = [lead, HostOf(lead)!.Panes.First(pane => pane != lead)];
+        var changed = await WatchTerminalsAsync(watched, "READY");
         // As if the lead had worked until three minutes ago, with the results ready then.
         team.Held.Look([], busy: true, now.AddMinutes(-5));
         team.Held.Look([], busy: true, now.AddMinutes(-4));
@@ -991,6 +994,8 @@ internal sealed partial class MainWindow
         var why = words + WakeReason.Words(WakeReason.Stopped);
         var said = (lead.HeldRow, lead.Session.Words, _watchText.Text, _watchButton.Content as string);
         var shown = said == ((why, HeldNotice.ResumeLead), SessionState.ResultsWaiting, why, HeldNotice.ResumeLead) && HostOf(lead) is { } host && MarkOf([.. host.Panes]) == StatusMark.NeedsYou;
+        var changes = await changed();
+        var rowOver = lead.NoticeRows.ActualHeight > 20;
         lead.ClickDirect();
         LookAtHeldResults(id);
         var (off, inComms) = (lead.HeldRow, _watchButton.Content as string);
@@ -1008,8 +1013,11 @@ internal sealed partial class MainWindow
         var clicked = woken is { Exit: 2 } && woken.Error.StartsWith(LeadWaiters.NoError + WakeMessage.Clicked, StringComparison.Ordinal);
         LookAtHeldResults(id);
         var gone = lead.HeldRow is null && lead.Session.Words != SessionState.ResultsWaiting && _watchButton.Visibility == Microsoft.UI.Xaml.Visibility.Collapsed;
-        if (!shown || !toLead || !clicked || !gone)
-            throw new InvalidOperationException($"Results not collected were not shown as expected: shown={shown} ({said}) Direct off={toLead} ({off}, {inComms}, sub-agent had the keyboard={away}, Show lead went there={went}) clicked={clicked} ({woken}) gone={gone} (row={lead.HeldRow} words='{lead.Session.Words}' hold={team.CarrierHold}).");
+        changes += await changed();
+        var still = changes == "" && rowOver && lead.NoticeRows.ActualHeight == 0;
+        foreach (var pane in watched) await pane.Terminal!.ClearSelectionAsync();
+        if (!shown || !toLead || !clicked || !gone || !still)
+            throw new InvalidOperationException($"Results not collected were not shown as expected: terminals as they were={still} (row over the lead={rowOver} {changes}) shown={shown} ({said}) Direct off={toLead} ({off}, {inComms}, sub-agent had the keyboard={away}, Show lead went there={went}) clicked={clicked} ({woken}) gone={gone} (row={lead.HeldRow} words='{lead.Session.Words}' hold={team.CarrierHold}).");
     }
 
     /// <summary>A carrier that counts what it is told, for a check of when it is.</summary>

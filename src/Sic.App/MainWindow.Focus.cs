@@ -154,7 +154,7 @@ internal sealed partial class MainWindow
         finally { _givingToStarted = null; }
     }
 
-    /// <summary>Whether a mouse button is down with the cursor on <paramref name="pane"/>. A touch is not told so: the pane takes the keyboard as its press arrives (SessionPane).</summary>
+    /// <summary>Whether a mouse button is down with the cursor on <paramref name="pane"/>, and not on a notice over its terminal. A touch is not told so: the pane takes the keyboard as its press arrives (SessionPane).</summary>
     private static bool PressedOn(SessionPane pane)
     {
         if (!KeyHeld(Windows.System.VirtualKey.LeftButton) && !KeyHeld(Windows.System.VirtualKey.RightButton) && !KeyHeld(Windows.System.VirtualKey.MiddleButton)) return false;
@@ -162,7 +162,8 @@ internal sealed partial class MainWindow
         try
         {
             var at = root.CoordinateConverter.ConvertScreenToLocal(new Windows.Graphics.PointInt32(screen.X, screen.Y));
-            return pane.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, pane.ActualWidth, pane.ActualHeight)).Contains(at);
+            bool On(FrameworkElement part) => part.ActualHeight > 0 && part.TransformToVisual(null).TransformBounds(new Windows.Foundation.Rect(0, 0, part.ActualWidth, part.ActualHeight)).Contains(at);
+            return On(pane) && !On(pane.NoticeRows);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("keyboard: the cursor's place could not be read: " + exception.Message); return false; }
     }
