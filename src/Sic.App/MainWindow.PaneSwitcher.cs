@@ -107,10 +107,10 @@ internal sealed partial class MainWindow
         if (choices.Count == 0) { NotifyBriefly("No open panes", ""); return; }
         var fromPane = _activePane is not null && !KeyboardHeldOutsidePanes() && !KeyboardOnStrip();
         // The control the user was at, the find bar's box or a button. A terminal, and a pane that holds the keyboard itself, are none, and take it
-        // their own way.
+        // their own way; so is a scroller, where the keyboard falls when nothing has it, but for a notice's, which is scrolled from there.
         var from = FocusManager.GetFocusedElement(_root.XamlRoot) as Control;
         var fromState = from?.FocusState ?? FocusState.Unfocused;
-        if (from is ScrollViewer) from = null;
+        if (from is ScrollViewer && from != _noticeScroll && !AllPanes.Any(pane => pane.NoticeRows == from)) from = null;
 
         // As they are now: a pane may close while the list is up.
         var looks = AllPanes.ToDictionary(pane => pane.LiveId, pane => (pane.Descriptor.AgentId, pane.Session.Mark), StringComparer.Ordinal);
