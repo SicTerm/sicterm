@@ -813,7 +813,7 @@ internal sealed partial class MainWindow
         if (HostOf(pane) is not { } host) return;
         ShowHost(host);
         ChoosePane(pane);
-        pane.FocusInput();
+        pane.FocusInput(named: true);
     }
 
     /// <summary>
@@ -826,7 +826,7 @@ internal sealed partial class MainWindow
         if (HostOf(pane) is not { } host) return;
         ShowHost(host);
         SetActivePane(KeyboardFor(pane).Pane);
-        if (focus || HasSubAgent(host)) pane.FocusInput();
+        if (focus || HasSubAgent(host)) pane.FocusInput(named: true);
     }
 
     /// <summary>A line was added: drawn if its team shows, else marked unseen on the status bar's button.</summary>

@@ -756,7 +756,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // terminal's own color is laid under it. With no row there is nothing to press.
         _notices.Background = _theme.Terminal;
         _notices.Children.Add(_hostNotice);
-        _noticeScroll = NoticeScroll.Around(_notices, FocusInput);
+        _noticeScroll = NoticeScroll.Around(_notices, () => FocusInput());
         _noticeScroll.VerticalAlignment = VerticalAlignment.Top;
         _noticeScroll.TabIndex = 0;
         _frame.Children.Add(_viewport);
@@ -1510,17 +1510,20 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whoever asks, the pane that has the keyboard is the one <see cref="KeyboardFor"/> names at that moment: for a sub-agent the user did
     /// not choose, another pane, or this one holding it.
     /// </summary>
-    internal void FocusInput()
+    /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what takes the keyboard after this.</param>
+    internal void FocusInput(bool named = false)
     {
         var (to, hold) = KeyboardFor?.Invoke(this) ?? (this, false);
         if (to != this)
         {
             CancelFocus();
             KeyboardPassed?.Invoke(to);
-            to.FocusInput();
+            to.FocusInput(named);
             return;
         }
         _focusWanted = !IsLoaded || Terminal is { IsLoaded: false };
+        if (!_focusWanted) _heldAsNamed = null;
+        else if (named) _heldAsNamed = KeyboardNow?.Invoke();
         if (_focusWanted)
         {
             // Beside a sub-agent it waits here, not on whatever loses it meanwhile, from where it would fall to the next control.
@@ -1630,6 +1633,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     private bool _focusWanted;
 
+    // What had the keyboard as the user named this pane, while the focus waits: the control they were at, or the one WinUI let it fall to as
+    // the tab shown before left the window (the rail's first button, for a pane with a button in use). It has not taken it since.
+    private object? _heldAsNamed;
+
+    /// <summary>What has the window's keyboard, for a pane that is in no window yet.</summary>
+    internal Func<object?>? KeyboardNow { get; set; }
+
     /// <summary>Verification: the pane's body, for a control that comes and goes in it.</summary>
     internal Panel BodyForCheck => _frame;
 
@@ -1640,7 +1650,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal bool FocusWanted => _focusWanted;
 
     /// <summary>Drops a focus still waiting for the pane to load (<see cref="FocusInput"/>): another pane has been chosen.</summary>
-    internal void CancelFocus() => _focusWanted = false;
+    internal void CancelFocus() { _focusWanted = false; _heldAsNamed = null; }
 
     /// <summary>
     /// A focus waiting for the pane, or its terminal, to load is given once whichever loads last has; queued, so every element
@@ -1653,7 +1663,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         {
             if (!_focusWanted) return;
             // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it.
-            if (KeyboardHeldElsewhere?.Invoke() == true) { _focusWanted = false; return; }
+            if (KeyboardHeldElsewhere?.Invoke() == true && !(_heldAsNamed is { } held && ReferenceEquals(held, KeyboardNow?.Invoke()))) { CancelFocus(); return; }
             FocusInput();
         });
     }
