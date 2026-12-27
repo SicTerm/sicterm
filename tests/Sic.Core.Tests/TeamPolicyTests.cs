@@ -243,7 +243,13 @@ public sealed class TeamPolicyTests
         // A resume, of an agent or a shell, on this PC or on another host, starts its terminal in one place.
         var start = Source("MainWindow.Start.cs");
         Assert.Contains("takeKeyboard: StartTakesKeyboard(pane, request));", start);
-        Assert.Contains("if (StartTakesKeyboard(pane, request)) await pane.ReturnKeyboardAsync(pane.Terminal!);", start);
+        Assert.Contains("if (StartTakesKeyboard(pane, request)) await ReturnKeyboardToAsync(pane, request.Together);", start);
+        // It is given by the pane, which asks whose it is, and by nothing else.
+        var focus = Source("MainWindow.Focus.cs");
+        var give = focus[focus.IndexOf("private Task ReturnKeyboardToAsync(", StringComparison.Ordinal)..].ReplaceLineEndings("\n");
+        give = give[..give.IndexOf("\n    }\n", StringComparison.Ordinal)];
+        Assert.Equal(2, give.Split("return pane.ReturnKeyboardAsync(pane.Terminal!);").Length - 1);
+        Assert.DoesNotContain("FocusInput", give);
         // The rail's button is greyed for the run, and gives the keyboard to a pane first.
         Assert.Contains("_railItems[\"resume\"].Button))", Source("MainWindow.Focus.cs"));
         // The placeholder's focus waits on its pane, and falls to no other.

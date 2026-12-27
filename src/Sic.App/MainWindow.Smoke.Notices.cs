@@ -135,12 +135,14 @@ internal sealed partial class MainWindow
             child.ShowHostNotice(null, null);
             Must(await EventuallyAsync(WithLead), "gone with the keyboard in it, it did not leave that to the lead");
 
-            // One of a line, nothing in it to scroll: its button takes the focus as a click gives it, and is off while it reconnects. WinUI
-            // then looks for the next control, which the sub-agent's terminal is not to be.
+            // One of a line, nothing in it to scroll: a press gives its button no focus, but the Tab key does, and it is off while it reconnects.
+            // WinUI then looks for the next control, which the sub-agent's terminal is not to be.
             child.ShowHostNotice("The connection was lost.", () => reconnected.Task);
             Must(await EventuallyAsync(() => Reconnect() is { IsLoaded: true } && !child.NoticeRows.IsTabStop), "a short notice did not show");
             button = Reconnect()!;
-            Must(button.Focus(FocusState.Pointer) && await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), button)) && Untouched(), "its button did not take the focus alone");
+            GoToPane(lead);
+            Must(await EventuallyAsync(WithLead) && !button.Focus(FocusState.Pointer) && WithLead(), "a press gave its button the focus");
+            Must(button.Focus(FocusState.Keyboard) && await EventuallyAsync(() => ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), button)) && Untouched(), "its button did not take the focus alone");
             var fell = await KeyboardMovesAsync(lead, () => { new ButtonAutomationPeer(button).Invoke(); return Task.CompletedTask; });
             Must(!button.IsEnabled && Untouched() && !fell.Contains("another's WebView2"), $"its button, off with the keyboard on it, gave that to the sub-agent [{string.Join(", ", fell)}]");
             child.ShowHostNotice(null, null);
@@ -257,10 +259,10 @@ internal sealed partial class MainWindow
                 Must(drawn > 200 && above == 0, $"Windows' picture has {drawn} pixels of it, and {above} changed above it");
                 new ButtonAutomationPeer(act).Invoke();
                 Must(await EventuallyAsync(() => pressed == 1), "its button did nothing");
-                // The card's margin, at its left and above the terminals' foot, is the terminal's.
+                // The card's margin, at its right and above the terminals' foot, is the terminal's. At its left the panel's own edge, which is dragged, lies over the first few pixels.
                 var middle = _noticeHost.ActualHeight / 2;
                 Must(Presses(_noticeHost.ActualWidth / 2, middle, _noticeCard), "a press on it does not reach it");
-                Must(Presses(3, middle, panes[0]) && Presses(_noticeHost.ActualWidth / 4, -6, panes[0]) && Presses(_noticeHost.ActualWidth / 4, _noticeHost.ActualHeight - 2, panes[0]), "a press beside it does not reach the terminal");
+                Must(Presses(_noticeHost.ActualWidth - 3, middle, lower) && Presses(_noticeHost.ActualWidth / 4, -6, panes[0]) && Presses(_noticeHost.ActualWidth / 4, _noticeHost.ActualHeight - 2, panes[0]), "a press beside it does not reach the terminal");
 
                 // Replaced by a wrapped one, then by one with more lines than the lower pane has room for.
                 var line = _noticeCard.ActualHeight;

@@ -173,7 +173,9 @@ internal sealed partial class MainWindow
                 Must(await SwitchedToAsync(right), "the pane that is not running did not take the keyboard again");
                 if (await OpenSwitcherAsync() is not { } over) { misses.Add("the list did not open to pick from"); break; }
                 over.Search.Text = "switch-pane left";
-                Must(await EventuallyAsync(() => Rows(over).SequenceEqual([left.LiveId])) && await TabToAsync(there), "Tab did not reach the place " + where);
+                // Its tab is called after its first pane, so the other pane of it is found by the name as well; the one gone to is chosen.
+                Must(await EventuallyAsync(() => Rows(over).SequenceEqual([right.LiveId, left.LiveId]) && Chosen(over) == left.LiveId), "the search did not find a split tab's panes by its name, and choose the one not current, " + where);
+                Must(await TabToAsync(there), "Tab did not reach the place " + where);
                 await HoldAsync(over, key, where);
                 await ShutAsync();
                 Must(await SwitchedToAsync(left) && !left.IsRunning && !left.Starting && !right.IsRunning && !right.Starting, key + " " + where + " did not go to the pane chosen, or started one");
@@ -194,6 +196,19 @@ internal sealed partial class MainWindow
             }
             first.Find.Close();
             Must(await EventuallyAsync(first.HoldsKeys), "the find bar did not give the keyboard back to the terminal");
+
+            // From a notice over the terminal that is being scrolled, Esc gives the keyboard back to the notice.
+            first.ShowHostNotice(string.Join(" ", Enumerable.Repeat("The connection was lost.", 150)), null);
+            Must(await EventuallyAsync(() => first.NoticeRows.IsTabStop) && first.NoticeRows.Focus(FocusState.Keyboard) && await EventuallyAsync(() => ReferenceEquals(SwitcherFocus(), first.NoticeRows)), "a notice did not take the keyboard to be scrolled");
+            if (await OpenSwitcherAsync() is { } fromNotice)
+            {
+                await HoldAsync(fromNotice, VirtualKey.Escape, "opened from a notice");
+                await ShutAsync();
+                await Task.Delay(300);
+                Must(ReferenceEquals(SwitcherFocus(), first.NoticeRows) && _activePane == first && !first.HoldsKeys(), "Esc did not give the keyboard back to the notice");
+            }
+            first.ShowHostNotice(null, null);
+            Must(await EventuallyAsync(first.HoldsKeys), "the notice did not give the keyboard back to the terminal");
 
             if (await WrongPaneTwinsAsync(first, folder, Make) is { } twins) misses.Add(twins);
             // Neither key starts an agent or a shell.
@@ -227,7 +242,8 @@ internal sealed partial class MainWindow
         return misses.Count == 0 ? null : string.Join("; ", misses);
     }
 
-    private async Task<bool> SwitchedToAsync(SessionPane pane) => await EventuallyAsync(() => _activePane == pane && SelectedHost == HostOf(pane) && pane.HoldsFocus());
+    /// <summary>Whether the user is in the pane, with the move there recorded: two moves in one turn of the UI thread, as no user makes them, are one.</summary>
+    private async Task<bool> SwitchedToAsync(SessionPane pane) => await EventuallyAsync(() => _activePane == pane && SelectedHost == HostOf(pane) && pane.HoldsFocus() && !_paneHistory.Moving);
 
     private object? SwitcherFocus() => FocusManager.GetFocusedElement(_root.XamlRoot);
 
