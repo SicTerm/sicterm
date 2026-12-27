@@ -46,6 +46,16 @@ public sealed class HeadlessOutputBuffer
         }
     }
 
+    /// <summary>
+    /// A kept page message, a JSON object, marked as the replay it is once the page is given it: its output came before, and was noted
+    /// as it did, so the page must not report it as the agent's activity now (activity.ts).
+    /// </summary>
+    public static string AsReplay(string message)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        return message.EndsWith('}') ? message.Insert(message.Length - 1, ",\"replay\":true") : throw new ArgumentException("The message is not a JSON object.", nameof(message));
+    }
+
     /// <summary>Everything held, oldest first, and how many characters were let go before it; the buffer is empty after.</summary>
     public (IReadOnlyList<string> Chunks, long Dropped) Drain()
     {

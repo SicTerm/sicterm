@@ -6,6 +6,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links';
 import { connectInput, hasOwnScreen, insertWhenParsed, type InsertRequest, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input';
 import { decodeBase64 } from './base64';
 import { followOutput } from './follow';
+import { isSend, reportActivity } from './activity';
 
 type Bridge = {
   postMessage(message: unknown): void;
@@ -80,7 +81,11 @@ declare global {
 }
 
 const bridge = window.chrome?.webview;
-const post = (message: unknown): void => { bridge?.postMessage(message); };
+const post = (message: unknown): void => {
+  if (isSend(message)) activity.sent();
+  bridge?.postMessage(message);
+};
+const activity = reportActivity(post);
 window.addEventListener('error', event => post({ type: 'renderer-error', message: event.message }));
 window.addEventListener('unhandledrejection', event => post({ type: 'renderer-error', message: String(event.reason) }));
 
@@ -284,24 +289,6 @@ terminal.onResize(({ cols, rows }) => post({ type: 'resize', columns: cols, rows
 // The bell and the title are read by the host from the output before it gets here (TerminalOscScanner), so a hidden tab's
 // are not late; the page reports neither.
 search.onDidChangeResults(({ resultIndex, resultCount }) => post({ type: 'search-results', index: resultIndex, count: resultCount }));
-
-// Output tells the host the agent may be working (docs/decisions/agent-presence.md); throttled so a burst posts once. Output
-// inside the throttle window posts once when it ends, so a burst just after a post is not lost: the redraw that answers a focus
-// report posts at once, and the host takes it for an echo, not work; the work that follows within the window must still reach it.
-// Each post says how long ago the latest output was, so the host dates the output and not the post.
-let lastActivity = 0;
-let lastOutput = 0;
-let trailingActivity: number | undefined;
-const postActivity = (): void => {
-  lastActivity = performance.now();
-  post({ type: 'activity', age: Math.round(lastActivity - lastOutput) });
-};
-const noteActivity = (): void => {
-  lastOutput = performance.now();
-  const since = lastOutput - lastActivity;
-  if (since >= 750) { postActivity(); return; }
-  trailingActivity ??= window.setTimeout(() => { trailingActivity = undefined; postActivity(); }, 750 - since);
-};
 
 // Which sides of this pane another pane of its tab lies on, sent by the host whenever the tab's tree changes. Alt+Arrow toward one
 // of them moves the focus there, and Alt+Arrow means nothing else: the tab strip is never a side. Toward the tab's edges, or in a
@@ -716,12 +703,12 @@ const setAppearance = (settings: Appearance): void => {
 };
 
 bridge?.addEventListener('message', event => {
-  const message = event.data as { type?: string; data?: string; buildNumber?: number } & Appearance & Partial<Neighbors>;
+  const message = event.data as { type?: string; data?: string; replay?: boolean; buildNumber?: number } & Appearance & Partial<Neighbors>;
   if (message.type === 'output' && typeof message.data === 'string') {
     // Acknowledged once xterm has parsed it: the host keeps a shown pane's output at most a few messages ahead of the parser
     // (TerminalView's output credits), so a flood cannot queue seconds of writes ahead of a Ctrl+C.
     terminal.write(decodeBase64(message.data), () => post({ type: 'output-ack' }));
-    noteActivity();
+    activity.output(message.replay === true);
   } else if (message.type === 'insert') {
     // It comes the way the output does, so it is after all of that the host had sent (TerminalView.InsertExactAsync).
     const { id, ...request } = event.data as InsertRequest & { id: string };

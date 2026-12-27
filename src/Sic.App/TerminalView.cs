@@ -77,8 +77,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal DateTimeOffset? ProcessStartedAt { get; private set; }
     internal event Action<Exception>? Failed;
     internal event Action<int>? Exited;
-    /// <summary>The terminal showed output, the latest that long ago: the page posts at most one report a burst, at its start and once at its end.</summary>
-    internal event Action<TimeSpan>? Activity;
+    /// <summary>The terminal showed output, the latest that long ago: the page posts at most one report a burst, at its start and once at its end;
+    /// and whether that was only what had been kept for it before it loaded (<see cref="AttachHeadless"/>),
+    /// and how long ago the last output before each send of that burst was, which a redraw at its end would hide.</summary>
+    internal event Action<TimeSpan, bool, IReadOnlyList<TimeSpan>>? Activity;
+    /// <summary>The program is about to be given another size, which makes it draw its screen again.</summary>
+    internal event Action? Resizing;
     // The bell, the title and the program's own reports are read from the output here, as it leaves the pseudoconsole
     // (TerminalOscScanner), not by the page: a hidden tab's page runs late, and a program asking whether the terminal reads
     // OSC 7501 waits for the answer. Raised on the UI thread, once each, after the output that carried them is handed over.
@@ -469,7 +473,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                         Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true });
                     break;
                 case "activity":
-                    Activity?.Invoke(TimeSpan.FromMilliseconds(message.TryGetProperty("age", out var age) && age.TryGetDouble(out var ago) ? Math.Max(0, ago) : 0));
+                    Activity?.Invoke(TimeSpan.FromMilliseconds(message.TryGetProperty("age", out var age) && age.TryGetDouble(out var ago) ? Math.Max(0, ago) : 0),
+                        message.TryGetProperty("replay", out var replay) && replay.ValueKind == JsonValueKind.True,
+                        message.TryGetProperty("earlier", out var earlier) && earlier.ValueKind == JsonValueKind.Array ? [.. earlier.EnumerateArray().Select(each => TimeSpan.FromMilliseconds(Math.Max(0, each.GetDouble())))] : []);
                     break;
                 case "contextmenu":
                     ContextMenuRequested?.Invoke(new TerminalContextMenuRequest(message.GetProperty("x").GetDouble(), message.GetProperty("y").GetDouble(),
@@ -649,7 +655,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         if (held is not null)
         {
             var (chunks, dropped) = held.Drain();
-            foreach (var chunk in chunks) core.PostWebMessageAsJson(chunk);
+            foreach (var chunk in chunks) core.PostWebMessageAsJson(HeadlessOutputBuffer.AsReplay(chunk));
             if (dropped > 0) Diagnostics.Log($"terminal: {dropped} characters of output kept before the page loaded were let go (process {session.ProcessId})");
             HeadlessFlushed = chunks.Count;
         }
@@ -679,6 +685,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     private void ResizePty(ConPtySession session, int columns, int rows)
     {
+        if ((columns, rows) != _ptySize) Resizing?.Invoke();
         session.Resize(columns, rows);
         _ptySize = (columns, rows);
     }
@@ -768,9 +775,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                     else if (_headless is { } held)
                     {
                         held.Add(message);
-                        // The page reports output as activity once it writes it (terminal.ts, noteActivity); with no page yet the
+                        // The page reports output as activity once it writes it (activity.ts); with no page yet the
                         // host does, so a tab not shown still says its agent works.
-                        if (!_disposed) Activity?.Invoke(TimeSpan.Zero);
+                        if (!_disposed) Activity?.Invoke(TimeSpan.Zero, false, []);
                     }
                     else if (_webView.CoreWebView2 is { } core) core.PostWebMessageAsJson(message);
                     else if (!droppedLogged && _disposal is null)

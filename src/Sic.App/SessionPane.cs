@@ -108,6 +108,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private readonly TextBlock _state;
     /// <summary>The header's status mark, in the tab's inks; no room is kept for it while there is none, since the state's word follows it.</summary>
     private readonly StatusMarkView _status;
+    // One tooltip whose words change: a new one set in its place would close the one being read, and a turn's time changes by the second.
+    private readonly ToolTip _statusTip = new();
     private readonly Button _pinButton;
     private bool _pinShown;
     private readonly StackPanel _context;
@@ -583,6 +585,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         }), handledEventsToo: true);
         SetColumn(_titleArea, 1); header.Children.Add(_titleArea);
         _status = new StatusMarkView(_theme.Sizes.HeaderStatusRing, _theme.Sizes.HeaderStatusDot, _theme.Sizes.HeaderStatusRing) { IsHitTestVisible = true };
+        ToolTipService.SetToolTip(_status, _statusTip);
         _state = _theme.Tertiary("Not started");
         _state.Sized(11); _state.Foreground = chrome.HeaderInkMuted;
         var status = _info = new StackPanel { Orientation = Orientation.Horizontal, Spacing = HeaderGap, VerticalAlignment = VerticalAlignment.Center };
@@ -1913,7 +1916,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); ProcessExited?.Invoke(this); };
             view.Failed += exception => { if (ReferenceEquals(Terminal, view)) SetStatus(PaneStatus.Failed, "Error: " + exception.Message); };
             // Every report of a terminal the pane has since replaced is dropped: it would land on the new process's record.
-            view.Activity += age => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Output(now, age)); };
+            view.Activity += (age, replayed, earlier) => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Output(now, age, replayed, earlier)); };
+            view.Resizing += () => { if (ReferenceEquals(Terminal, view)) Presence.Resized(DateTimeOffset.UtcNow); };
             view.Bell += () => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Bell(now)); };
             view.TitleChanged += title =>
             {
@@ -2520,11 +2524,15 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// </summary>
     internal void RefreshStatusMark()
     {
-        var mark = Session.Mark;
+        var session = Session;
+        var mark = session.Mark;
         var changed = mark != _status.Shown || _state.Text != _stateFitted;
         // The mark speaks for words a narrow header leaves out, and for what a brief one drops, such as what is waited for.
-        var tip = Session.Words + (_teamBadges?.Waiting is { Length: > 0 } waiting && waiting != Session.Words ? "\n" + waiting : "");
-        if (ToolTipService.GetToolTip(_status) as string != tip) ToolTipService.SetToolTip(_status, tip);
+        // While the agent works it says for how long, and when it last gave a sign of it. The header's own words stay as they are: they
+        // are what it is fitted by.
+        var words = session.State == PaneState.Working && Presence.Timing is { } timing ? timing.Words(DateTimeOffset.UtcNow) : session.Words;
+        var tip = words + (_teamBadges?.Waiting is { Length: > 0 } waiting && waiting != session.Words ? "\n" + waiting : "");
+        if (StatusTip != tip) _statusTip.Content = tip;
         _status.Show(mark, _chrome.HeaderMarks);
         _status.Visibility = mark == StatusMark.None ? Visibility.Collapsed : Visibility.Visible;
         if (!changed) return;
@@ -2535,6 +2543,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>The header's status mark and its dot's fill, null while it has none, for verification.</summary>
     internal StatusMark HeaderMark => _status.Shown;
     internal Brush? HeaderDotFill => _status.Dot.Visibility == Visibility.Visible ? _status.Dot.Fill : null;
+    /// <summary>What the header's status mark says when pointed at, for verification.</summary>
+    internal string? StatusTip => _statusTip.Content as string;
 
     private bool _disposed;
 

@@ -96,6 +96,13 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
     // it alone says whether the agent works; titles and output are still recorded but not consulted.
     private ProgramState? _reported;
     private bool _working, _attention, _ended, _inputSinceRest, _typed;
+    // For Timing alone; nothing else is decided by them.
+    private DateTimeOffset? _workingSince, _lastActivity;
+    private bool _sinceReported;
+    // The spans in which output only answers what the terminal sent or the size it was given (EchoWindow after each), oldest first;
+    // sends that follow each other within the window share one. Reports of output come up to a second or so late, by when the terminal may have sent more.
+    private readonly List<(DateTimeOffset First, DateTimeOffset Last)> _echoes = [];
+    private const int EchoesKept = 16;
 
     public bool IsSelected { get; private set; } = selected;
 
@@ -121,26 +128,55 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
     public int TurnsEnded { get; private set; }
 
     /// <summary>
+    /// How long the agent has worked and when it last gave a sign of it, as of the last event or <see cref="State"/>; null while it
+    /// does not work, and always for a PowerShell pane, whose commands are not turns. A repeated report, a redraw or the pane
+    /// coming into view leaves the start as it was. An agent that stops for an answer starts anew once it works again.
+    /// Null too while only an echo or a replay holds the pane working (<see cref="Output"/>), which says nothing of when the agent did.
+    /// </summary>
+    public TurnTiming? Timing => agentId != "shell" && _working && _workingSince is { } since && _lastActivity is { } last
+        ? new(since, last, _reported == ProgramState.Working ? TurnEvidence.Reported : TurnEvidence.Inferred) : null;
+
+    /// <summary>
     /// The pane showed output, the latest <paramref name="age"/> ago: the page reports a burst at its start and once at its end,
     /// so the end's report comes later than the output it reports.
+    /// One that is <paramref name="replayed"/> came before and was noted then: a page shown for the first time writes what was kept for
+    /// it. It counts for the pane's state as any output does, but is no sign of life.
+    /// <paramref name="earlier"/> are the ages of output before it in the same report that a redraw at its end would hide, for
+    /// <see cref="Timing"/> alone.
     /// </summary>
-    public void Output(DateTimeOffset now, TimeSpan age = default)
+    public void Output(DateTimeOffset now, TimeSpan age = default, bool replayed = false, IReadOnlyList<TimeSpan>? earlier = null)
     {
         Update(now);
         var at = now - age;
         // An answer to what the terminal just sent (a redraw for a focus change, a key's echo) is not work by itself.
         if (!_working && _lastSent is { } sent && at >= sent && at - sent < EchoWindow) return;
         if (_lastOutput is not { } last || at > last) _lastOutput = at;
+        // Nor is it a sign of life in a turn: a click into a pane that has long been silent makes the agent redraw.
+        // Here every recent send counts, not the last alone, since the report may come after another.
+        if (!replayed) Seen(at);
+        foreach (var before in earlier ?? []) Seen(now - before);
         Update(now);
     }
 
     /// <summary>The user sent text or a control key that counts as typing for presence.</summary>
-    public void Input(DateTimeOffset now) { Update(now); _lastInput = _lastSent = now; _inputSinceRest = _typed = true; }
+    public void Input(DateTimeOffset now) { Update(now); _lastInput = _lastSent = now; _inputSinceRest = _typed = true; Echoes(now); }
 
     /// <summary>The terminal sent an escape sequence, such as a navigation key, a mouse report or a query reply.</summary>
-    public void Sent(DateTimeOffset now) { Update(now); _lastSent = now; }
+    public void Sent(DateTimeOffset now) { Update(now); _lastSent = now; Echoes(now); }
 
-    public void Title(string title, DateTimeOffset now) { Update(now); _titleWorking = AgentTitles.Working(agentId, title); Update(now); }
+    /// <summary>
+    /// The program was given another size, as a pane shown for the first time is, and draws its screen again. For <see cref="Timing"/>
+    /// alone: the pane's state is judged as if nothing had been said.
+    /// </summary>
+    public void Resized(DateTimeOffset now) => Echoes(now);
+
+    public void Title(string title, DateTimeOffset now)
+    {
+        Update(now);
+        _titleWorking = AgentTitles.Working(agentId, title);
+        if (_titleWorking is not null) Active(now);
+        Update(now);
+    }
 
     public void Bell(DateTimeOffset now)
     {
@@ -158,6 +194,7 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
     {
         Update(now);
         if (status.Id is not null) return;
+        Active(now);
         var previous = _reported;
         if (status.State == ProgramState.Clear)
         {
@@ -226,5 +263,37 @@ public sealed class PresenceTracker(string agentId, bool selected = true)
             _inputSinceRest = false;
         }
         _working = working;
+        Time(now);
+    }
+
+    /// <summary>Output came then: a sign of life, unless it only answered a send or a new size.</summary>
+    private void Seen(DateTimeOffset at) { if (!_echoes.Exists(echo => at >= echo.First && at - echo.Last < EchoWindow)) Active(at); }
+
+    private void Echoes(DateTimeOffset now)
+    {
+        if (_echoes.Count > 0 && _echoes[^1] is var (first, last) && now >= last && now - last < EchoWindow) { _echoes[^1] = (first, now); return; }
+        if (_echoes.Count == EchoesKept) _echoes.RemoveAt(0);
+        _echoes.Add((now, now));
+    }
+
+    /// <summary>The agent gave a sign of life; one reported late does not take the place of a later one.</summary>
+    private void Active(DateTimeOffset at) { if (_lastActivity is not { } last || at > last) _lastActivity = at; }
+
+    /// <summary>
+    /// Keeps the start of the work there is now. Work first seen by its titles or output starts again with the agent's own report,
+    /// which says when the turn did; a report withdrawn while the work goes on leaves the start it gave.
+    /// </summary>
+    private void Time(DateTimeOffset now)
+    {
+        var reported = _reported == ProgramState.Working;
+        // Neither time outlives its turn: with the clock set back since, the last one's would lie ahead of the next.
+        if (!_working) { _workingSince = _lastActivity = null; _sinceReported = false; }
+        else if (_workingSince is null || reported && !_sinceReported)
+        {
+            if (reported) _lastActivity = now;
+            // The sign of life that began it, dated by when it came; none yet when it was an echo or a replay.
+            _workingSince = _lastActivity;
+            _sinceReported = reported;
+        }
     }
 }

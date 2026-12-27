@@ -63,6 +63,16 @@ public sealed class InitialGridEstimatorTests
 public sealed class HeadlessOutputBufferTests
 {
     [Fact]
+    public void AKeptMessageIsMarkedAsAReplayAndOtherwiseUnchanged()
+    {
+        using var message = System.Text.Json.JsonDocument.Parse(HeadlessOutputBuffer.AsReplay("{\"type\":\"output\",\"data\":\"aGk=\"}"));
+        Assert.Equal(["type", "data", "replay"], message.RootElement.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("aGk=", message.RootElement.GetProperty("data").GetString());
+        Assert.True(message.RootElement.GetProperty("replay").GetBoolean());
+        Assert.Throws<ArgumentException>(() => HeadlessOutputBuffer.AsReplay("aGk="));
+    }
+
+    [Fact]
     public void KeepsChunksInOrderAndDrainsEmpty()
     {
         var buffer = new HeadlessOutputBuffer(100);

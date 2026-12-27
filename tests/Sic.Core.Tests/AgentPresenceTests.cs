@@ -578,4 +578,376 @@ public sealed class AgentPresenceTests
         Assert.True(PaneState.Blocked > PaneState.Attention && PaneState.Attention > PaneState.Error && PaneState.Error > PaneState.Done
             && PaneState.Done > PaneState.Working && PaneState.Working > PaneState.Idle);
     }
+
+    // How long a turn has gone on and when the agent last gave a sign of it: shown, and nothing decided by it.
+
+    public static TheoryData<string> Agents => ["claude", "codex", "opencode", "agy", "grok"];
+
+    private static ProgramStatus Says(ProgramState state, string? id = null) => new(state, id);
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void ARepeatedWorkingReportKeepsTheTurnsStart(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        Assert.Null(tracker.Timing);
+        tracker.Report(Says(ProgramState.Working), At(10));
+        Assert.Equal(new TurnTiming(At(10), At(10), TurnEvidence.Reported), tracker.Timing);
+        tracker.Report(Says(ProgramState.Working), At(40));
+        tracker.Report(Says(ProgramState.Working), At(70));
+        Assert.Equal(new TurnTiming(At(10), At(70), TurnEvidence.Reported), tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void SilenceNeverEndsAReportedTurn(string agent)
+    {
+        var tracker = new PresenceTracker(agent, selected: false);
+        tracker.Input(At(0));
+        tracker.Report(Says(ProgramState.Working), At(1));
+        tracker.Output(At(5));
+        for (var second = 6; second < 4 * 3600; second += 60) Assert.Equal(PaneState.Working, tracker.State(At(second)));
+        Assert.Equal(new TurnTiming(At(1), At(5), TurnEvidence.Reported), tracker.Timing);
+        Assert.Equal(0, tracker.TurnsEnded);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void OutputReportedLateNeverMovesTheLastActivityBack(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(0));
+        tracker.Output(At(10));
+        tracker.Output(At(11), TimeSpan.FromSeconds(4));
+        Assert.Equal(At(10), tracker.Timing!.LastActivityAt);
+        // Dated by when it came, not by when it was reported.
+        tracker.Output(At(12), TimeSpan.FromSeconds(0.5));
+        Assert.Equal(At(11.5), tracker.Timing!.LastActivityAt);
+        Assert.Equal(At(0), tracker.Timing.WorkingSince);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void OutputAloneIsActivityObservedUntilItHasBeenQuietForTheWindow(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Output(At(1), TimeSpan.FromSeconds(0.5));
+        for (var second = 2; second <= 20; second += 2) tracker.Output(At(second));
+        Assert.Equal(new TurnTiming(At(0.5), At(20), TurnEvidence.Inferred), tracker.Timing);
+        Assert.Equal(PaneState.Working, tracker.State(At(20) + PresenceTracker.QuietAfter - TimeSpan.FromMilliseconds(1)));
+        Assert.NotNull(tracker.Timing);
+        Assert.Equal(PaneState.Idle, tracker.State(At(20) + PresenceTracker.QuietAfter));
+        Assert.Null(tracker.Timing);
+        // Work after that is timed from its own start.
+        tracker.Output(At(60));
+        Assert.Equal(new TurnTiming(At(60), At(60), TurnEvidence.Inferred), tracker.Timing);
+    }
+
+    [Theory]
+    [InlineData("claude", "◐ Topic", "◑ Topic")]
+    [InlineData("codex", "⠋ | folder", "⠙ | folder")]
+    public void AWorkingTitleIsActivityObservedAndATitleThatSaysNothingIsNoSign(string agent, string title, string next)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Title(title, At(1));
+        tracker.Title(next, At(30));
+        Assert.Equal(new TurnTiming(At(1), At(30), TurnEvidence.Inferred), tracker.Timing);
+        tracker.Report(Says(ProgramState.Working), At(31));
+        tracker.Title("folder", At(50));
+        Assert.Equal(At(31), tracker.Timing!.LastActivityAt);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void TheAgentsOwnReportDatesATurnFirstSeenByItsOutput(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Output(At(1));
+        tracker.Output(At(3));
+        tracker.Report(Says(ProgramState.Working), At(4));
+        Assert.Equal(new TurnTiming(At(4), At(4), TurnEvidence.Reported), tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AnAnswerToTheTerminalIsNoSignOfLife(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        // At rest, it starts nothing.
+        tracker.Sent(At(0));
+        tracker.Output(At(0.02));
+        Assert.Null(tracker.Timing);
+        // In a turn long silent, a click into the pane or a key makes the agent redraw, which leaves both times as they were.
+        tracker.Report(Says(ProgramState.Working), At(10));
+        tracker.Output(At(20));
+        tracker.Sent(At(300));
+        tracker.Output(At(300.02));
+        tracker.Input(At(301));
+        tracker.Output(At(301.7), TimeSpan.FromSeconds(0.65));
+        Assert.Equal(new TurnTiming(At(10), At(20), TurnEvidence.Reported), tracker.Timing);
+        tracker.Output(At(302));
+        Assert.Equal(new TurnTiming(At(10), At(302), TurnEvidence.Reported), tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AnAnswerReportedAfterTheTerminalSentAgainIsStillNoSignOfLife(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(10));
+        tracker.Output(At(20));
+        // A key at 300.00, its redraw at 300.02, another key at 300.10, and the page's report of the redraw at 300.75.
+        tracker.Input(At(300));
+        tracker.Input(At(300.1));
+        tracker.Output(At(300.75), TimeSpan.FromSeconds(0.73));
+        Assert.Equal(At(20), tracker.Timing!.LastActivityAt);
+        // As much for sends too far apart to share a window, and for a long run of keys.
+        tracker.Sent(At(310));
+        tracker.Sent(At(310.5));
+        tracker.Output(At(310.75), TimeSpan.FromSeconds(0.73));
+        for (var key = 0; key < 100; key++) tracker.Input(At(320 + key * 0.1));
+        tracker.Output(At(330), TimeSpan.FromSeconds(5));
+        Assert.Equal(At(20), tracker.Timing!.LastActivityAt);
+        // Between two sends, once the window after the first has passed, it is the agent's own.
+        tracker.Sent(At(340));
+        tracker.Sent(At(340.6));
+        tracker.Output(At(340.75), TimeSpan.FromSeconds(0.25));
+        Assert.Equal(At(340.5), tracker.Timing!.LastActivityAt);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void APaneShownAfterALongSilenceKeepsItsLastActivity(string agent)
+    {
+        // It ran in a tab not shown; shown ten minutes on, its page writes what was kept for it, and the program takes the page's size.
+        var tracker = new PresenceTracker(agent, selected: false);
+        tracker.Report(Says(ProgramState.Working), At(0));
+        tracker.Output(At(5));
+        tracker.Selected(true, At(605));
+        tracker.Output(At(605.3), replayed: true);
+        tracker.Resized(At(605.3));
+        tracker.Output(At(605.4));
+        tracker.Output(At(606.05), TimeSpan.FromSeconds(0.6), replayed: true);
+        Assert.Equal(new TurnTiming(At(0), At(5), TurnEvidence.Reported), tracker.Timing);
+        tracker.Output(At(607));
+        Assert.Equal(new TurnTiming(At(0), At(607), TurnEvidence.Reported), tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AReplayHoldsAPaneJudgedByOutputAsBeforeButStartsNoTimes(string agent)
+    {
+        var tracker = new PresenceTracker(agent, selected: false);
+        tracker.Output(At(1));
+        tracker.Selected(true, At(600));
+        tracker.Output(At(600.1), replayed: true);
+        Assert.Equal(PaneState.Working, tracker.State(At(600.1)));
+        Assert.Null(tracker.Timing);
+        // The agent's own output starts them.
+        tracker.Output(At(602));
+        Assert.Equal(new TurnTiming(At(602), At(602), TurnEvidence.Inferred), tracker.Timing);
+        Assert.Equal(PaneState.Idle, tracker.State(At(602) + PresenceTracker.QuietAfter));
+    }
+
+    [Fact]
+    public void ANewSizeSaysNothingOfThePanesState()
+    {
+        // The redraw it brings counts for the state as it always has: only a send makes it an echo there.
+        var tracker = new PresenceTracker("opencode");
+        tracker.Resized(At(10));
+        tracker.Output(At(10.02));
+        Assert.Equal(PaneState.Working, tracker.State(At(10.02)));
+        Assert.Null(tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AClockSetBackBetweenTurnsCarriesNothingIntoTheNext(string agent)
+    {
+        foreach (var end in new[] { ProgramState.Idle, ProgramState.Done, ProgramState.Blocked, ProgramState.Error, ProgramState.Clear })
+        {
+            var tracker = new PresenceTracker(agent);
+            tracker.Report(Says(ProgramState.Working), At(7200));
+            tracker.Output(At(7260));
+            tracker.Report(Says(end), At(7300));
+            if (end != ProgramState.Clear) tracker.Output(At(7301));
+            // An hour back.
+            tracker.Report(Says(ProgramState.Working), At(3710));
+            Assert.Equal(new TurnTiming(At(3710), At(3710), TurnEvidence.Reported), tracker.Timing);
+            tracker.Output(At(3720));
+            Assert.Equal("Working for 1m 0s · Last activity 50s ago", tracker.Timing!.Words(At(3770)));
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void ARedrawForANewSizeDoesNotHideTheOutputBeforeIt(string agent)
+    {
+        // Silent ten minutes: a focus report's redraw at 600.00, the agent's own output at 600.30, a new size at 600.50, its redraw
+        // at 600.52, and the page's report at 600.75, dated by the redraw, with the output before the new size beside it.
+        static DateTimeOffset Ms(int milliseconds) => Start + TimeSpan.FromMilliseconds(milliseconds);
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(0));
+        tracker.Sent(Ms(600_000));
+        tracker.Output(Ms(600_000));
+        tracker.Resized(Ms(600_500));
+        tracker.Output(Ms(600_750), TimeSpan.FromMilliseconds(230), earlier: [TimeSpan.FromMilliseconds(450)]);
+        Assert.Equal(new TurnTiming(At(0), Ms(600_300), TurnEvidence.Reported), tracker.Timing);
+        // One before a send that was itself an answer is still none.
+        tracker.Sent(Ms(700_000));
+        tracker.Sent(Ms(700_400));
+        tracker.Output(Ms(700_750), TimeSpan.FromMilliseconds(330), earlier: [TimeSpan.FromMilliseconds(730)]);
+        Assert.Equal(Ms(600_300), tracker.Timing!.LastActivityAt);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void ComingIntoViewAndABellLeaveTheTimesAsTheyWere(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(1));
+        tracker.Output(At(2));
+        var before = tracker.Timing;
+        tracker.Selected(false, At(10));
+        tracker.Bell(At(11));
+        tracker.Selected(true, At(20));
+        tracker.State(At(30));
+        Assert.Equal(before, tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void ASubRecordChangesNeitherTime(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working, "build/test"), At(0));
+        Assert.Null(tracker.Timing);
+        tracker.Report(Says(ProgramState.Working), At(1));
+        tracker.Report(Says(ProgramState.Done, "build/test"), At(9));
+        tracker.Report(Says(ProgramState.Working, "build/test"), At(10));
+        Assert.Equal(new TurnTiming(At(1), At(1), TurnEvidence.Reported), tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void ATurnsEndClearsItsTimesAndTheNextIsTimedAfresh(string agent)
+    {
+        foreach (var end in new[] { ProgramState.Idle, ProgramState.Done, ProgramState.Blocked, ProgramState.Error, ProgramState.Clear })
+            foreach (var inView in new[] { true, false })
+            {
+                var tracker = new PresenceTracker(agent, inView);
+                tracker.Report(Says(ProgramState.Working), At(1));
+                tracker.Report(Says(end), At(60));
+                Assert.Null(tracker.Timing);
+                tracker.Report(Says(ProgramState.Working), At(100));
+                Assert.Equal(new TurnTiming(At(100), At(100), TurnEvidence.Reported), tracker.Timing);
+            }
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AWithdrawnReportKeepsTheStartWhileOutputGoesOn(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(1));
+        tracker.Output(At(59));
+        tracker.Report(Says(ProgramState.Clear), At(60));
+        Assert.Equal(new TurnTiming(At(1), At(60), TurnEvidence.Inferred), tracker.Timing);
+        tracker.Report(Says(ProgramState.Working), At(61));
+        Assert.Equal(new TurnTiming(At(1), At(61), TurnEvidence.Reported), tracker.Timing);
+        tracker.Report(Says(ProgramState.Clear), At(62));
+        Assert.Equal(PaneState.Idle, tracker.State(At(70)));
+        Assert.Null(tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void AnEndedProcessHasNoTimesAndANewOneStartsWithout(string agent)
+    {
+        var tracker = new PresenceTracker(agent);
+        tracker.Report(Says(ProgramState.Working), At(1));
+        tracker.Exited(At(5));
+        tracker.Output(At(5.5));
+        tracker.Report(Says(ProgramState.Working), At(6));
+        Assert.Null(tracker.Timing);
+        // A restart is a new tracker (SessionPane).
+        var next = new PresenceTracker(agent, tracker.IsSelected);
+        Assert.Null(next.Timing);
+        next.Report(Says(ProgramState.Working), At(20));
+        Assert.Equal(At(20), next.Timing!.WorkingSince);
+    }
+
+    [Fact]
+    public void APowerShellPaneHasNoTimes()
+    {
+        var tracker = new PresenceTracker("shell");
+        tracker.Output(At(1));
+        Assert.Equal(PaneState.Working, tracker.State(At(2)));
+        Assert.Null(tracker.Timing);
+    }
+
+    [Theory]
+    [MemberData(nameof(Agents))]
+    public void TheTimesChangeNothingOfWhatATurnsEndDoes(string agent)
+    {
+        // Reported: an echo within the turn is no sign of life, and the end out of view still counts once and shows as a result.
+        var reported = new PresenceTracker(agent, selected: false);
+        reported.Input(At(0));
+        reported.Report(Says(ProgramState.Working), At(0.1));
+        reported.Sent(At(100));
+        reported.Output(At(100.01));
+        Assert.Equal(PaneState.Working, reported.State(At(200)));
+        reported.Report(Says(ProgramState.Done), At(201));
+        Assert.Equal((PaneState.Done, 1), (reported.State(At(201)), reported.TurnsEnded));
+        // By output: an echo within the turn still holds it for the quiet window, as before, though it is no sign of life.
+        var judged = new PresenceTracker(agent, selected: false);
+        judged.Input(At(0));
+        for (var second = 1; second <= 10; second++) judged.Output(At(second));
+        judged.Sent(At(12));
+        judged.Output(At(12.01));
+        Assert.Equal(PaneState.Working, judged.State(At(12.01) + PresenceTracker.QuietAfter - TimeSpan.FromMilliseconds(1)));
+        Assert.Equal(At(10), judged.Timing!.LastActivityAt);
+        Assert.Equal(0, judged.TurnsEnded);
+        Assert.Equal(PaneState.Attention, judged.State(At(12.01) + PresenceTracker.QuietAfter));
+        Assert.Equal(1, judged.TurnsEnded);
+        Assert.Equal(TimeSpan.FromSeconds(3), PresenceTracker.QuietAfter);
+    }
+
+    [Theory]
+    [InlineData(-5, "0s")]
+    [InlineData(0, "0s")]
+    [InlineData(42.9, "42s")]
+    [InlineData(59.999, "59s")]
+    [InlineData(60, "1m 0s")]
+    [InlineData(252, "4m 12s")]
+    [InlineData(3599, "59m 59s")]
+    [InlineData(3600, "1h 0m")]
+    [InlineData(3959, "1h 5m")]
+    [InlineData(93900, "26h 5m")]
+    public void ALengthOfTimeIsReadInItsTwoLargestUnits(double seconds, string words)
+    {
+        Assert.Equal(words, TurnTiming.Elapsed(TimeSpan.FromSeconds(seconds)));
+    }
+
+    [Theory]
+    [InlineData(-5, "just now")]
+    [InlineData(0, "just now")]
+    [InlineData(4.9, "just now")]
+    [InlineData(5, "5s ago")]
+    [InlineData(38, "38s ago")]
+    [InlineData(125, "2m 5s ago")]
+    public void ARecentActivityIsJustNow(double seconds, string words)
+    {
+        Assert.Equal(words, TurnTiming.Ago(TimeSpan.FromSeconds(seconds)));
+    }
+
+    [Fact]
+    public void ATurnsTimesInWordsSayWhetherItsStartIsKnown()
+    {
+        Assert.Equal("Working for 4m 12s · Last activity 38s ago", new TurnTiming(At(0), At(214), TurnEvidence.Reported).Words(At(252)));
+        Assert.Equal("Activity observed for 2m 10s · Last activity 15s ago", new TurnTiming(At(0), At(115), TurnEvidence.Inferred).Words(At(130)));
+        // The same words within a second, so what shows them changes at most once in it.
+        var timing = new TurnTiming(At(0), At(10), TurnEvidence.Reported);
+        Assert.Equal(timing.Words(At(30.1)), timing.Words(At(30.9)));
+    }
 }

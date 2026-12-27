@@ -2648,7 +2648,7 @@ internal sealed partial class MainWindow
             await terminal.SendFromRendererAsync("WORK\r");
             await WaitForAsync(() => Task.FromResult(pane.PresenceState == PaneState.Working && shellHost.Presence == PaneState.Working));
             var workingAfter = bannerSent.ElapsedMilliseconds;
-            var workingShown = SpinnerShown(shellHost) && TabStateWord(shellHost) == "Working…" && pane.StatusText == "Working…" && pane.HeaderMark == StatusMark.Working && RowShows(shellHost, StatusMark.Working, null) && _statusText.Text.Contains(" · 1 working · ", StringComparison.Ordinal);
+            var workingShown = SpinnerShown(shellHost) && TabStateWord(shellHost) == "Working…" && pane.StatusText == "Working…" && pane.HeaderMark == StatusMark.Working && pane.StatusTip == "Working…" && RowShows(shellHost, StatusMark.Working, null) && _statusText.Text.Contains(" · 1 working · ", StringComparison.Ordinal);
             if (!workingShown) _options.Trace($"presence-working spinner={SpinnerShown(shellHost)} tab='{TabStateWord(shellHost)}' pane='{pane.StatusText}' status='{_statusText.Text}'");
             await WaitForAsync(() => Task.FromResult(pane.PresenceState == PaneState.Idle));
             var quietFor = bannerSent.ElapsedMilliseconds - workingAfter;
@@ -2768,11 +2768,18 @@ internal sealed partial class MainWindow
             agentTerminal.Input -= CountAnswer;
             if (!queryAnswered || answersSent != 1 || reportsHeard != 1 || hiddenReportMs >= 1000)
                 throw new InvalidOperationException($"OSC 7501 was not read by the host once and at once: query answered={queryAnswered} answers={answersSent} reports={reportsHeard} hidden tab's report in {hiddenReportMs} ms.");
+            var tipAtStart = agentPane.StatusTip;
             await agentTerminal.SendFromRendererAsync("TITLE:\\u2733 Fixture turn\r");
             await Task.Delay(PresenceTracker.QuietAfter + TimeSpan.FromMilliseconds(600));
             var reportHoldsWorking = claudeHost.Presence == PaneState.Working && SpinnerShown(claudeHost) && agentPane.Presence.Reporting;
+            // Its mark says for how long and when it last gave a sign of it, in a tab not shown as well; the time goes on through
+            // the silence, and the header's own word stays.
+            if (agentPane.StatusTip is not { } workingTip || !workingTip.StartsWith("Working for ", StringComparison.Ordinal) || !workingTip.Contains(" · Last activity ", StringComparison.Ordinal)
+                || workingTip == tipAtStart || workingTip.StartsWith("Working for 0s", StringComparison.Ordinal) || agentPane.StatusText != "Working…")
+                throw new InvalidOperationException($"A working agent's status mark did not say for how long: '{tipAtStart}', then '{agentPane.StatusTip}', header '{agentPane.StatusText}'.");
             await agentTerminal.SendFromRendererAsync("STATUS:state=blocked:kind=permission\r");
             await WaitForAsync(() => Task.FromResult(claudeHost.Presence == PaneState.Blocked));
+            if (agentPane.StatusTip != "Needs you (permission)") throw new InvalidOperationException($"A waiting agent's status mark did not say what for: '{agentPane.StatusTip}'.");
             var blockedShown = ReferenceEquals(claudeHost.Dot.Fill, claudeHost.Paint.NeedsYou) && claudeHost.Paint.NeedsYou.Color == _theme.DangerDot.Color && RowShows(claudeHost, StatusMark.NeedsYou, 700) && TabStateWord(claudeHost) == "Needs you (permission)" && Blinking
                 && claudeHost.Title.FontWeight.Weight == 600 && _statusText.Text.Contains(" · 1 waiting · ", StringComparison.Ordinal) && _statusMark.Shown == StatusMark.NeedsYou && ReferenceEquals(_statusMark.Dot.Fill, _theme.DangerDot);
             _tabs.SelectedItem = claudeHost.Item;
