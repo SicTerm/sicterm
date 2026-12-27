@@ -17,6 +17,11 @@ public enum ContextState { Comfortable, Filling, Near }
 public sealed record ContextReading(string SessionId, double? UsedPercent, long? WindowTokens, long? UsedTokens, string? Model, DateTimeOffset ReadAt,
     string? Pane = null, int? AgentProcess = null)
 {
+    /// <summary>
+    /// When the agent said what is in use, by its own record of it, however much later that is read or said again (<see cref="ReadAt"/>); null when that is not known,
+    /// or when it has since said that it does not know.
+    /// </summary>
+    public DateTimeOffset? UsedAt { get; init; }
     [JsonIgnore]
     public ContextState? State => UsedPercent is { } used ? ContextWindow.State(used) : null;
     /// <summary>Whether there is anything to show: a share, or at least a model.</summary>
@@ -66,7 +71,7 @@ public static class ContextWindow
             if (percent is null) return null;
             var model = root.TryGetProperty("model", out var modelElement) && modelElement.ValueKind == JsonValueKind.Object
                 && modelElement.TryGetProperty("display_name", out var name) && name.ValueKind == JsonValueKind.String ? name.GetString() : null;
-            return new ContextReading(sessionId, Math.Clamp(percent.Value, 0, 100), size, used, model, readAt);
+            return new ContextReading(sessionId, Math.Clamp(percent.Value, 0, 100), size, used, model, readAt) { UsedAt = readAt };
         }
         catch (JsonException) { return null; }
     }
@@ -96,7 +101,7 @@ public static class ContextWindow
                 if (parts.Any(part => part is not null)) used = parts.Sum(part => part ?? 0);
             }
             var percent = Number(window, "used_percentage");
-            return new ContextReading(id, percent is { } share ? Math.Clamp(share, 0, 100) : null, Integer(window, "context_window_size"), used, model, readAt);
+            return new ContextReading(id, percent is { } share ? Math.Clamp(share, 0, 100) : null, Integer(window, "context_window_size"), used, model, readAt) { UsedAt = percent is null && used is null ? null : readAt };
         }
         catch (JsonException) { return null; }
     }

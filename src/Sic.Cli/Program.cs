@@ -21,5 +21,8 @@ Console.OutputEncoding = utf8;
 if (args is ["doctor", .. var options]) return await BridgeDoctor.RunAsync(options, Console.Out, Console.Error, version);
 using var stop = new CancellationTokenSource();
 Console.CancelKeyPress += (_, args) => { args.Cancel = true; stop.Cancel(); };
-try { return await SicCommands.RunAsync(args, SicContext.FromEnvironment(Console.In, Console.Out, Console.Error), version, stop.Token); }
+// What an agent's server answers counts as given once it is written, so there a client that is gone must show (StandardOutput).
+var serves = args is ["mcp", ..];
+try { return await SicCommands.RunAsync(args, SicContext.FromEnvironment(Console.In, serves ? StandardOutput.Open() : Console.Out, Console.Error), version, stop.Token); }
+catch (IOException) when (serves) { return 1; }
 catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 130; }

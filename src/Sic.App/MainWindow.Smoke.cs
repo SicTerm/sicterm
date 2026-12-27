@@ -3133,6 +3133,7 @@ internal sealed partial class MainWindow
             SetShowUsageLimits(true);
             await RefreshContextAsync(contextSession);
             var contextBack = contextPane.ContextShown;
+            await CheckRulesByTheStatusLineAsync(contextPane, contextSession, data);
             await contextTerminal.SendFromRendererAsync("EXIT\r");
             await contextTerminal.StopAsync();
             await RefreshContextAsync(contextSession);

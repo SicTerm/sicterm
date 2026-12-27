@@ -61,11 +61,15 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
     public async Task<HostContext?> ContextAsync(AgentDefinition agent, string session, string? source, CancellationToken cancellationToken = default)
     {
         if (agent.Host is not { } host || !ReadsContext(agent.ToolId) || !AgentLaunchBuilder.IsExactSessionId(agent.ToolId, session)) return null;
+        var asked = _time.GetUtcNow();
         try
         {
             var answer = await AskAsync(host, new(UsageRequest.Context, HostHistory.Named(agent), session, Sources(host, [source])), ReadLimit, cancellationToken).ConfigureAwait(false);
             if (answer.Problem is not null) return null;
-            return new(Whole(ContextWindow.Deserialize(answer.Context), session), answer.Provider is { } provider && UsageRequests.Providers.Contains(provider) ? provider : null);
+            var reading = Whole(ContextWindow.Deserialize(answer.Context), session);
+            // By this PC's clock, and counted from the asking, so never later than it was.
+            if (reading?.UsedAt is { } used) reading = reading with { UsedAt = Ahead(used, answer.At) ? null : Moved(used, answer.At, asked) };
+            return new(reading, answer.Provider is { } provider && UsageRequests.Providers.Contains(provider) ? provider : null);
         }
         catch (HostUnavailableException) { return null; }
     }

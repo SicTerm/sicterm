@@ -69,8 +69,8 @@ public sealed class LeadClearTests : IDisposable
         var before = ClaudeStatusLine.ReadContext(_data, One)!;
         // As after /compact, and from another pane that has the session now.
         Say(One, null, 2, pane: "p2", process: 20);
-        Assert.Equal(before with { ReadAt = At(2), Pane = "p2", AgentProcess = 20 }, ClaudeStatusLine.ReadContext(_data, One));
-        Assert.Equal((73, "Opus", 200_000), (before.UsedPercent, before.Model, before.WindowTokens));
+        Assert.Equal(before with { ReadAt = At(2), UsedAt = null, Pane = "p2", AgentProcess = 20 }, ClaudeStatusLine.ReadContext(_data, One));
+        Assert.Equal((73, "Opus", 200_000, At(1)), (before.UsedPercent, before.Model, before.WindowTokens, before.UsedAt));
         // One with no number yet: no 0 %, nothing for the header, and no other session's number.
         Say(Two, null, 3);
         var none = ClaudeStatusLine.ReadContext(_data, Two)!;

@@ -1392,6 +1392,7 @@ internal sealed partial class MainWindow
                     || Str(response, "rules_note") != RulesDelivery.LeadNote(RulesDue.Changed))
                     throw new InvalidOperationException($"A spawn for a task did not put its sub-agent on it, or did not tell of the changed rules: {response} {listed?["tasks"]?.ToJsonString()}.");
                 CheckParallelReminder(leadId, lead, response, listed);
+                CheckRulesLeftOut(leadId, lead);
                 await CheckLeadTasksAsync(leadId, lead, environment, pane);
             }
             finally { await RunSicAsync(environment, null, "close", pane); }
@@ -1485,6 +1486,95 @@ internal sealed partial class MainWindow
         if (!(carried && kept && shown && told))
             throw new InvalidOperationException($"The lead's task list or its rules did not go as expected: carried={carried} (exit={set.Exit} answer={set.Output} {set.Error} ls={listed?["tasks"]?.ToJsonString()} parallel='{Str(listed, "parallel")}') "
                 + $"kept from the sub-agent={kept} ({foreign.Output}) shown={shown} (counts='{_commsTasksCounts.Text}' rows={_commsTasks.Children.Count}) told={told} (before='{before}' changed='{changed}' after='{after}' sub-agent before={childBefore} changed={childChanged}).");
+    }
+
+    /// <summary>
+    /// ls as an agent's tool calls it gives the posture and rules first, leaves them out of the next once that answer was written out, and gives them again when asked
+    /// for all or after a compaction; the lead's header tells of three. All at once, so that no reading of the pane's own falls in between.
+    /// </summary>
+    private void CheckRulesLeftOut(string leadId, PaneTeam lead)
+    {
+        var pane = PaneById(leadId)!;
+        var (delivery, saved, context, note) = (lead.Rules, pane.Descriptor.Rules, pane.Context, pane.ContextNote);
+        var session = LeadIsIn(leadId) ?? Guid.NewGuid().ToString("D");
+        var used = 0L;
+        void InUse(long tokens)
+        {
+            var now = DateTimeOffset.UtcNow;
+            pane.ShowContext(new ContextReading(session, null, 200_000, used = tokens, "Smoke", now) { UsedAt = now });
+        }
+        string Ls(bool full = false, bool written = true)
+        {
+            // The response that calls.
+            InUse(used + 500);
+            var parameters = new JsonObject { [WaitReceipt.Field] = true };
+            if (full) parameters["full"] = true;
+            var answer = (JsonObject)List(new LeadCall(leadId, session, session), parameters);
+            if (WaitReceipt.Take(answer) is { } receipt && written) WaitWritten(leadId, receipt);
+            var live = Bool(answer, "direct") == true && Bool(answer, "may_direct") == true && answer["profiles"] is JsonArray { Count: > 0 } && answer["children"] is JsonArray { Count: > 0 } && answer.ContainsKey("auto_wake") && answer.ContainsKey("hosts");
+            return !live ? "not live" : Str(answer, "rules") == TeamSkill.Build(TeamVoiceNow) && Str(answer, "posture") == TeamSkill.LeadPosture && !answer.ContainsKey("rules_state") ? "whole"
+                : answer["rules"] is null && answer["posture"] is null && Str(answer, "rules_state") == RulesDelivery.Unchanged ? "left out" : "neither";
+        }
+        try
+        {
+            lead.Rules = new();
+            InUse(150_000);
+            var told = new List<string> { Ls(written: false), Ls(), Ls(), Ls(full: true), Ls() };
+            InUse(30_000);
+            told.AddRange([Ls(), Ls()]);
+            for (var i = 0; i < 2; i++) { InUse(150_000); InUse(30_000); }
+            var words = string.Join(", ", told);
+            if (words != "whole, whole, left out, whole, left out, whole, left out" || pane.ContextWords?.EndsWith("\n" + RulesDelivery.HeaderNote(3), StringComparison.Ordinal) != true)
+                throw new InvalidOperationException($"ls did not give or leave out the rules as expected: {words}; header '{pane.ContextWords}'.");
+        }
+        finally
+        {
+            lead.Rules = delivery;
+            pane.KeepNotes(pane.Descriptor.Tasks, saved);
+            pane.ContextNote = note;
+            pane.ShowContext(context, sample: true);
+        }
+    }
+
+    /// <summary>
+    /// The same by the way a lead's own readings come: a running Claude Code pane is a lead for a moment, its status line's lines are kept in the session's file, and ls reads that
+    /// file itself. The rules are left out after a line with more in use, and given where the file has nothing newer, or a line that knows no use, as after /compact.
+    /// </summary>
+    private async Task CheckRulesByTheStatusLineAsync(SessionPane pane, string session, string data)
+    {
+        var id = pane.Descriptor.Id;
+        var (allowed, saved) = (_preferences.AllowAgentTeams, pane.Descriptor.Rules);
+        void Line(long? used) => ClaudeStatusLine.Handle(new JsonObject
+        {
+            ["session_id"] = session, ["model"] = new JsonObject { ["display_name"] = "Opus 4.5" },
+            ["context_window"] = used is null ? null : new JsonObject { ["context_window_size"] = 200_000, ["used_percentage"] = used / 2_000.0, ["current_usage"] = new JsonObject { ["input_tokens"] = used } }
+        }.ToJsonString(), data, DateTimeOffset.UtcNow, (_, _) => null);
+        async Task<string> Ls()
+        {
+            var answer = (JsonObject)await ListAsync(new LeadCall(id, session, session), new JsonObject { [WaitReceipt.Field] = true }, _lifetime.Token);
+            if (WaitReceipt.Take(answer) is { } receipt) WaitWritten(id, receipt);
+            return answer["rules"] is not null ? "whole" : Str(answer, "rules_state") ?? "none";
+        }
+        try
+        {
+            _preferences.AllowAgentTeams = true;
+            _paneTeams[id] = new PaneTeam { Token = TeamIds.NewToken(), Tool = "claude", Equipped = true, DirectOn = true };
+            var told = new List<string>();
+            foreach (var used in new long?[] { 150_000, 151_000 }) { Line(used); told.Add(await Ls()); }
+            told.Add(await Ls());
+            Line(152_000);
+            told.Add(await Ls());
+            Line(null);
+            told.Add(await Ls());
+            var words = string.Join(", ", told);
+            if (words != "whole, unchanged, whole, unchanged, whole") throw new InvalidOperationException("ls did not go by the status line's own readings: " + words + ".");
+        }
+        finally
+        {
+            _paneTeams.Remove(id);
+            _preferences.AllowAgentTeams = allowed;
+            pane.KeepNotes(pane.Descriptor.Tasks, saved);
+        }
     }
 
     /// <summary>A running task whose sub-agent was closed needs the lead and still says running; then the list is emptied.</summary>

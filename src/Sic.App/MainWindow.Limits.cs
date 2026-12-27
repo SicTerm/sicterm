@@ -729,7 +729,7 @@ internal sealed partial class MainWindow
     /// the meter goes. Each agent's reading comes from what it writes (docs/decisions/context-window.md): Claude Code's from
     /// the status line's kept file, Codex's from its rollout, OpenCode's from its database.
     /// </summary>
-    internal async Task RefreshContextAsync(string? sessionId = null, string? tool = null)
+    internal async Task RefreshContextAsync(string? sessionId = null, string? tool = null, CancellationToken cancellationToken = default)
     {
         if (_closing) return;
         foreach (var pane in AllPanes.Where(pane => ToolOfAgent(pane.Descriptor.AgentId) is var runs && LimitAgents.Contains(runs) && (tool is null || runs == tool)
@@ -745,7 +745,7 @@ internal sealed partial class MainWindow
             var paneHost = pane.Descriptor.Host;
             // Read in the distribution, whose answer keeps no other pane waiting.
             if (paneHost is not null && HostUsage.ReadsContext(paneTool)) { _ = RefreshHostContextAsync(pane); continue; }
-            var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id));
+            var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id), cancellationToken);
             if (_closing) return;
             // The pane may have exited, or its session changed, while the reading was made.
             if (pane.IsRunning && string.Equals(pane.Descriptor.SessionId, id, StringComparison.OrdinalIgnoreCase)) pane.ShowContext(reading);

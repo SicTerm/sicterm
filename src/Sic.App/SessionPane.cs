@@ -1375,8 +1375,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // The dot's running and starting brushes are the tab's too, and the context meter's fill.
         SetStatus(Status, _state.Text);
         PaintAlert(HeaderFit.IsError(_state.Text));
-        ShowContext(Context);
+        // Shown again in the theme's colors: no news of the conversation.
+        ShowContext(Context, sample: true);
     }
+
+    /// <summary>What the meter's tooltip says of a lead's conversation below its reading; null for nothing. Set as a reading comes in (<see cref="ContextRead"/>).</summary>
+    internal string? ContextNote { get; set; }
 
     /// <summary>The meter's width; its fill is the share of the context window used.</summary>
     private const double ContextMeterWidth = 30;
@@ -1425,7 +1429,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// reading without a share (an agent that reports no usage) shows the model alone. The tooltip adds what the header does not
     /// show: the tokens and the window's size. Null, or a reading with nothing in it, takes it all away.
     /// </summary>
-    /// <param name="sample">Made up for the tour, or shown again after it: no news of the conversation.</param>
+    /// <param name="sample">Made up for the tour, or shown again: no news of the conversation.</param>
     internal void ShowContext(ContextReading? reading, bool sample = false)
     {
         Context = reading;
@@ -1449,7 +1453,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         }
         else _contextText.Text = "";
         _contextMeterWanted = reading.UsedPercent is not null;
-        var words = ContextWindow.Describe(reading);
+        var words = ContextWindow.Describe(reading) + (ContextNote is { } note ? "\n" + note : "");
         ToolTipService.SetToolTip(_context, words);
         AutomationProperties.SetName(_context, words);
         RenderTeamModel();

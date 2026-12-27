@@ -133,12 +133,13 @@ public sealed class AgyStatusLineTests : IDisposable
         File.WriteAllLines(path,
         [
             """{"step_index":0,"type":"USER_INPUT","content":"<USER_REQUEST>hi</USER_REQUEST>"}""",
-            """{"step_index":1,"type":"PLANNER_RESPONSE","model":"gemini-4-hydrogen-low","input_tokens":2302,"cache_read_tokens":8762,"output_tokens":28,"content":"BRAVO"}""",
+            """{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-10-16T14:39:02Z","model":"gemini-4-hydrogen-low","input_tokens":2302,"cache_read_tokens":8762,"output_tokens":28,"content":"BRAVO"}""",
             """{"step_index":2,"type":"GENERIC","content":"Command exited with code 0."}"""
         ]);
         var reading = AgyContext.Read(Conversation, path, Now)!;
         Assert.Null(reading.UsedPercent);
         Assert.Equal(11064, reading.UsedTokens);
+        Assert.Equal(new DateTimeOffset(2026, 10, 16, 14, 39, 2, TimeSpan.Zero), reading.UsedAt);
         Assert.Equal("gemini-4-hydrogen-low", reading.Model);
         Assert.Null(AgyContext.Read(Conversation, Path.Combine(_root, "missing.jsonl"), Now));
     }

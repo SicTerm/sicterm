@@ -17,6 +17,8 @@ internal sealed partial class MainWindow
     /// <summary>A receipt came back: that answer was written out to the lead, and its result counts as given, in the record of a sub-agent closed or let go of meanwhile too.</summary>
     private JsonNode WaitWritten(string leadId, JsonObject receipt)
     {
+        // Of an answer of ls that had the rules (LeadRules).
+        if (Text(receipt, "rules") is { } rules) return RulesWritten(leadId, rules);
         if (Receipts.Accept(leadId, receipt) is not { } given) return new JsonObject { ["collected"] = false };
         // Raises no change of the turns, as a wait that counts its answer as given at once does not.
         QueueCommsRefresh();

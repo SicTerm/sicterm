@@ -128,7 +128,13 @@ public static class SicCommands
                     {
                         // From Antigravity's plugin, loaded by every agy session: tools only in a pane SicTerm equipped.
                         var offered = !options.Flag("plugin") || context is { Pipe.Length: > 0, Pane.Length: > 0, Token.Length: > 0 };
-                        var server = new TeamMcpServer((name, args, token) => CallAsync(client, context, name, args, token), version, offered, token => RulesAsync(client, context, token, start: true),
+                        // What an agent's tool answers reaches its model, so ls's answer here goes with a receipt, and may leave out rules the lead has.
+                        // In a shell it may be cut or read by a script, and has them each time.
+                        var server = new TeamMcpServer((name, args, token) =>
+                            {
+                                if (name == TeamProtocol.List) args[WaitReceipt.Field] = true;
+                                return CallAsync(client, context, name, args, token);
+                            }, version, offered, token => RulesAsync(client, context, token, start: true),
                             (receipt, token) => AckAsync(client, receipt, token));
                         await server.RunAsync(context.Input, context.Output, cancellationToken);
                     }
@@ -197,8 +203,8 @@ public static class SicCommands
     private static readonly TimeSpan AckTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>
-    /// Sends back the receipt of a wait's answer that was written out (<see cref="WaitReceipt"/>). One that does not get through is not sent again: the
-    /// result stays pending, and is only told once more.
+    /// Sends back the receipt of an answer that was written out (<see cref="WaitReceipt"/>). One that does not get through is not sent again: a wait's
+    /// result stays pending, and it or ls's rules are only told once more.
     /// </summary>
     private static async Task AckAsync(LazyClient client, JsonObject receipt, CancellationToken cancellationToken)
     {

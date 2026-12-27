@@ -22,7 +22,7 @@ public sealed class ContextWindowTests : IDisposable
     public void TheReadingTakesTheShareTheTokensAndTheModel()
     {
         var reading = ContextWindow.FromClaudeStatusLine(Input.Replace("__ID__", Id), Now)!;
-        Assert.Equal(new ContextReading(Id, 73, 200000, 146000, "Opus 4.5", Now), reading);
+        Assert.Equal(new ContextReading(Id, 73, 200000, 146000, "Opus 4.5", Now) { UsedAt = Now }, reading);
         Assert.Equal(ContextState.Filling, reading.State);
         Assert.Equal("73%", ContextWindow.Share(reading));
         Assert.Equal("Context window · 146k of 200k tokens · Opus 4.5", ContextWindow.Describe(reading));

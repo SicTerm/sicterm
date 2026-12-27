@@ -45,6 +45,8 @@ public sealed class WaitDeliveryTests
         /// <summary>SicTerm goes as the acknowledgement comes: nothing answers it, and it counts nothing.</summary>
         public bool GoneBeforeAck { get; init; }
         public string ServerName => "SicTerm test";
+        /// <summary>What the lead has of the rules, for <c>ls</c>, with a reading of its context window.</summary>
+        public RulesDelivery Rules { get; } = new();
 
         public Host Start()
         {
@@ -71,7 +73,15 @@ public sealed class WaitDeliveryTests
             if (method == TeamProtocol.WaitAck)
             {
                 if (GoneBeforeAck) { _stop.Cancel(); await Task.Delay(Timeout.Infinite, cancellationToken); }
-                return new JsonObject { ["collected"] = Receipts.Accept(caller.PaneId, parameters) is not null };
+                return new JsonObject { ["collected"] = (string?)parameters["rules"] is { } id ? Rules.Accept(id) : Receipts.Accept(caller.PaneId, parameters) is not null };
+            }
+            if (method == TeamProtocol.List)
+            {
+                var asks = WaitReceipt.Asked(parameters);
+                var leftOut = asks && !RulesDelivery.AsksForAll(parameters) && Rules.TryLeaveOut("v1", "s1", DateTimeOffset.UtcNow);
+                var listed = RulesDelivery.PutIn(new JsonObject { ["direct"] = true }, "Lead.", "The rules.", leftOut);
+                if (asks && !leftOut) listed[WaitReceipt.Field] = new JsonObject { ["rules"] = Rules.Offer("v1", "s1", DateTimeOffset.UtcNow) };
+                return listed;
             }
             Assert.Equal(TeamProtocol.Wait, method);
             var receipt = knowsReceipts && WaitReceipt.Asked(parameters);
@@ -319,6 +329,115 @@ public sealed class WaitDeliveryTests
         Assert.Equal(how == "cancelled" ? [TeamProtocol.Wait, TeamProtocol.Wait, TeamProtocol.WaitAck] : [TeamProtocol.Wait], host.Calls);
         Assert.Equal([turn], Pending(child));
         Assert.Contains(child.Uncollected, item => item.Id == turn);
+    }
+
+    private static Sic.Core.Limits.ContextReading InUse(long tokens) => new("s1", null, 200_000, tokens, null, DateTimeOffset.UtcNow) { UsedAt = DateTimeOffset.UtcNow };
+
+    [Fact]
+    public async Task Mcp_LsLeavesTheRulesOut_OnceAnAnswerWithThemWasWritten_UnlessAskedForAll()
+    {
+        await using var host = new Host([]).Start();
+        host.Rules.Read(InUse(60_000));
+        var (input, output) = (new LineFeed(), new Sink());
+        var serving = SicCommands.RunAsync(["mcp"], Context(host.Pipe, input, output), "test");
+        async Task<JsonObject> Ls(int id, string arguments, int calls)
+        {
+            input.Send(ToolCall(id, arguments, TeamProtocol.List));
+            await Eventually(() => host.Calls.Count == calls && output.Text.Contains("\"id\":" + id + ",", StringComparison.Ordinal), "The answer to " + id);
+            return Told(output, id);
+        }
+        var first = await Ls(1, "{}", calls: 2);
+        Assert.Equal(("Lead.", "The rules.", false), ((string?)first["posture"], (string?)first["rules"], first.ContainsKey(WaitReceipt.Field)));
+        await Eventually(() => host.Rules.Due("v1", "s1") == RulesDue.None, "The receipt");
+        // The response that calls again.
+        host.Rules.Read(InUse(61_000));
+        var second = await Ls(2, "{}", calls: 3);
+        Assert.Equal((true, null, RulesDelivery.Unchanged), ((bool?)second["direct"], (string?)second["rules"], (string?)second["rules_state"]));
+        Assert.Equal("The rules.", (string?)(await Ls(3, "{\"full\":true}", calls: 5))["rules"]);
+        input.Complete();
+        Assert.Equal(0, await serving.WaitAsync(Plumbing));
+        Assert.Equal([TeamProtocol.List, TeamProtocol.WaitAck, TeamProtocol.List, TeamProtocol.List, TeamProtocol.WaitAck], host.Calls);
+        // In a shell they come each time, and count for nothing here.
+        var shell = new Sink();
+        Assert.Equal(0, await SicCommands.RunAsync(["ls"], Context(host.Pipe, new StringReader(""), shell), "test"));
+        Assert.Contains("The rules.", shell.Text);
+        Assert.DoesNotContain("receipt", shell.Text);
+        Assert.Equal(6, host.Calls.Count);
+    }
+
+    /// <summary>
+    /// The output of <c>sic mcp</c> as it is, over a pipe of Windows' own (<see cref="StandardOutput"/>): once nothing reads it, an answer that .NET's console
+    /// would take for written is not acknowledged, though standard input is still open.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task Mcp_WithNobodyAtTheOtherEndOfItsOutput_AcknowledgesNothing(bool reads)
+    {
+        var child = Child();
+        var turn = child.Begin();
+        Finish(child, "Verdict: build it.");
+        await using var host = new Host(new() { ["p1"] = child }).Start();
+        host.Rules.Read(InUse(60_000));
+        var client = new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.None);
+        // An end of the server's own, which stays open as its client goes.
+        Assert.True(DuplicateHandle(GetCurrentProcess(), client.ClientSafePipeHandle.DangerousGetHandle(), GetCurrentProcess(), out var end, 0, false, 2));
+        client.DisposeLocalCopyOfClientHandle();
+        using var handle = new Microsoft.Win32.SafeHandles.SafeFileHandle(end, ownsHandle: true);
+        var output = StandardOutput.Over(handle);
+        var input = new LineFeed();
+        var serving = SicCommands.RunAsync(["mcp"], Context(host.Pipe, input, output), "test");
+        var lines = new StreamReader(client);
+        // Before its client goes, it is answered.
+        input.Send("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}");
+        Assert.Contains("\"id\":1", await lines.ReadLineAsync().WaitAsync(Plumbing));
+        if (!reads) client.Dispose();
+        input.Send(ToolCall(2, "{}", TeamProtocol.List));
+        await Eventually(() => host.Calls.Contains(TeamProtocol.List), "The call of ls");
+        input.Send(ToolCall(3, "{\"pane\":\"local:p1\",\"turn\":\"" + turn + "\"}"));
+        await Eventually(() => host.Calls.Contains(TeamProtocol.Wait), "The wait");
+        if (reads)
+        {
+            await Eventually(() => host.Calls.Count(call => call == TeamProtocol.WaitAck) == 2, "The receipts");
+            Assert.Contains("The rules.", await lines.ReadLineAsync().WaitAsync(Plumbing) + await lines.ReadLineAsync().WaitAsync(Plumbing));
+        }
+        // Time for one that must not come.
+        else await Task.Delay(500);
+        Assert.Equal((reads ? 2 : 0, reads ? RulesDue.None : RulesDue.NotGiven, reads ? 0 : 1),
+            (host.Calls.Count(call => call == TeamProtocol.WaitAck), host.Rules.Due("v1", "s1"), child.PendingTurns.Count));
+        input.Complete();
+        var failure = await Record.ExceptionAsync(() => serving.WaitAsync(Plumbing));
+        if (reads) Assert.Null(failure);
+        // ERROR_BROKEN_PIPE or ERROR_NO_DATA: the pipe's other end is gone, and not that the handle was no good.
+        else Assert.Contains(Assert.IsType<IOException>(failure).HResult & 0xFFFF, new[] { 109, 232 });
+        client.Dispose();
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public void StandardOutput_ThatIsNotThere_IsAnError(int handle) => Assert.Throws<IOException>(() => StandardOutput.Over((nint)handle));
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern nint GetCurrentProcess();
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] private static extern bool DuplicateHandle(nint from, nint handle, nint to, out nint copy, uint access, bool inherit, uint options);
+
+    [Fact]
+    public async Task Mcp_RulesThatCouldNotBeWritten_AreNotLeftOutOfTheNextLs()
+    {
+        await using var host = new Host([]).Start();
+        host.Rules.Read(InUse(60_000));
+        var input = new LineFeed();
+        var serving = SicCommands.RunAsync(["mcp"], Context(host.Pipe, input, new Sink(_ => throw new IOException("The pipe has been ended."))), "test");
+        input.Send(ToolCall(1, "{}", TeamProtocol.List));
+        await Eventually(() => !host.Calls.IsEmpty, "The call");
+        input.Complete();
+        await Assert.ThrowsAsync<IOException>(() => serving.WaitAsync(Plumbing));
+        Assert.Equal([TeamProtocol.List], host.Calls);
+        host.Rules.Read(InUse(61_000));
+        Assert.False(host.Rules.TryLeaveOut("v1", "s1", DateTimeOffset.UtcNow));
+        Assert.Equal(RulesDue.NotGiven, host.Rules.Due("v1", "s1"));
     }
 
     [Fact]

@@ -72,7 +72,8 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
     /// </summary>
     public static JsonArray Tools() =>
     [
-        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), and the profiles it may start, and your open tasks (tasks); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now. Call it before any task that will change files: Direct can change at any time.", new JsonObject()),
+        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), and the profiles it may start, and your open tasks (tasks); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now; with rules_state: unchanged, those it gave earlier in this conversation still apply. Call it before any task that will change files: Direct can change at any time.",
+            Properties(("full", "boolean", "Optional: true to have the posture and rules again when they are not in view."))),
         Tool(TeamProtocol.Spawn, SpawnDescription,
             Properties(("profile", "string", "A profile id from ls."), ("role", "string", "A short role, such as Reviewer."), ("task", "string", "The task, as you would write it to a teammate."),
                 ("effort", "string", "Optional reasoning effort for this sub-agent. The result reports substitutions and unconfirmed requests."),

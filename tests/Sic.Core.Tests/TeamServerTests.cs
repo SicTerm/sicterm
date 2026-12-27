@@ -279,7 +279,7 @@ public sealed class TeamServerTests
     {
         var expected = new Dictionary<string, (string[] Properties, string[] Required, bool ReadOnly)>
         {
-            ["ls"] = ([], [], true),
+            ["ls"] = (["full:boolean"], [], true),
             ["spawn"] = (["profile:string", "role:string", "task:string", "effort:string", "model:string", "host:string", "folder:string", "worktree:boolean", "summary:string", "task_id:string"], ["profile", "role", "task"], false),
             ["wait"] = (["pane:string", "turn:string", "timeout_sec:integer", "panes:array"], [], true),
             ["send"] = (["pane:string", "message:string", "wait:boolean", "task_id:string"], ["pane", "message"], false),

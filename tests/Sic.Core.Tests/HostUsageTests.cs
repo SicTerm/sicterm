@@ -96,9 +96,15 @@ public sealed class HostUsageTests : IAsyncLifetime
     public async Task Codex_ShowsTheContextOfTheLogTheCatalogNames_OnThisPcsClock()
     {
         var log = Log(One, new DateTime(2026, 1, 2));
-        Rollout(log, Meta(One), Turn("gpt-x"), Tokens(112_000, DateTimeOffset.UtcNow));
+        Rollout(log, Meta(One), Turn("gpt-x"), Tokens(112_000, DateTimeOffset.UtcNow - TimeSpan.FromMinutes(5)));
         var answer = await _usage.ContextAsync(Agent("codex"), One, Key(log));
-        Assert.Equal(new ContextReading(One, 50, 212_000, 112_000, "gpt-x", _time.GetUtcNow()), answer!.Reading);
+        // And when it was written there, five minutes before it was asked for, never later than it was.
+        Assert.InRange(_time.GetUtcNow() - answer!.Reading!.UsedAt!.Value, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(6));
+        Assert.Equal(new ContextReading(One, 50, 212_000, 112_000, "gpt-x", _time.GetUtcNow()), answer.Reading with { UsedAt = null });
+        // One dated ahead of its host says nothing of when.
+        Rollout(log, Meta(One), Turn("gpt-x"), Tokens(113_000, DateTimeOffset.UtcNow.AddHours(1)));
+        var ahead = (await _usage.ContextAsync(Agent("codex"), One, Key(log)))!.Reading!;
+        Assert.Equal((113_000L, null), (ahead.UsedTokens, ahead.UsedAt));
         Assert.Null(answer.Provider);
     }
 

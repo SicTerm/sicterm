@@ -61,10 +61,11 @@ public static class CodexContext
         var (tail, cut) = AgentFiles.Tail(log, TailBytes);
         string? model = null;
         long? total = null, window = null;
+        DateTimeOffset? usedAt = null;
         var usageFound = false;
         foreach (var line in tail.Split('\n').Reverse())
         {
-            if (!usageFound && line.Contains("\"token_count\"", StringComparison.Ordinal) && Usage(line) is { } usage) { (total, window) = usage; usageFound = true; }
+            if (!usageFound && line.Contains("\"token_count\"", StringComparison.Ordinal) && Usage(line) is { } usage) { (total, window, usedAt) = usage; usageFound = true; }
             if (model is null && line.Contains("\"turn_context\"", StringComparison.Ordinal)) model = TurnModel(line);
             if (usageFound && model is not null) break;
         }
@@ -72,7 +73,7 @@ public static class CodexContext
         if (model is null && cut) model = HeadModel(log);
         if (model is null && !usageFound) return null;
         var percent = total is { } tokens && window is { } size ? UsedPercent(tokens, size) : (double?)null;
-        return new ContextReading(sessionId, percent, window, total, model, readAt);
+        return new ContextReading(sessionId, percent, window, total, model, readAt) { UsedAt = usedAt };
     }
 
     /// <summary>The model of the first turn context in the log's first <see cref="HeadBytes"/>, or null.</summary>
@@ -83,8 +84,8 @@ public static class CodexContext
         return null;
     }
 
-    /// <summary>The last response's total tokens and the usable window from a token_count record with an info, or null for any other line.</summary>
-    private static (long Total, long? Window)? Usage(string line)
+    /// <summary>The last response's total tokens, the usable window and when that was written, from a token_count record with an info, or null for any other line.</summary>
+    private static (long Total, long? Window, DateTimeOffset? At)? Usage(string line)
     {
         try
         {
@@ -94,7 +95,7 @@ public static class CodexContext
                 || Text(payload, "type") != "token_count" || !payload.TryGetProperty("info", out var info) || info.ValueKind != JsonValueKind.Object
                 || !info.TryGetProperty("last_token_usage", out var last) || last.ValueKind != JsonValueKind.Object || Integer(last, "total_tokens") is not { } total)
                 return null;
-            return (total, Integer(info, "model_context_window"));
+            return (total, Integer(info, "model_context_window"), Time(Text(root, "timestamp")));
         }
         catch (JsonException) { return null; }
     }
@@ -113,6 +114,10 @@ public static class CodexContext
 
     internal static string? Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    /// <summary>A record's time; null for none, or for one that is not a time.</summary>
+    internal static DateTimeOffset? Time(string? text) =>
+        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var at) ? at : null;
 
     internal static long? Integer(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number
@@ -160,17 +165,26 @@ public static class OpenCodeContext
             }
         }
         long? tokens = null;
+        DateTimeOffset? usedAt = null;
         var messageColumns = SqliteHistory.Columns(connection, "session_message");
         if (new[] { "session_id", "type", "seq", "data" }.All(messageColumns.Contains))
         {
             using var last = connection.CreateCommand();
-            last.CommandText = """
-                SELECT data FROM session_message WHERE session_id=$id AND type='assistant' AND json_extract(data,'$.tokens') IS NOT NULL
+            // When the message began: its row's last change may be of old tool output taken out of it, long after its tokens were counted.
+            last.CommandText = "SELECT data," + (messageColumns.Contains("time_created") ? "time_created" : "NULL") + """
+                 FROM session_message WHERE session_id=$id AND type='assistant' AND json_extract(data,'$.tokens') IS NOT NULL
                   AND seq > COALESCE((SELECT MAX(seq) FROM session_message WHERE session_id=$id AND type='compaction' AND json_extract(data,'$.status')='completed'), -1)
                 ORDER BY seq DESC LIMIT 1
                 """;
             last.Parameters.AddWithValue("$id", sessionId);
-            if (last.ExecuteScalar() is string data)
+            string? data = null;
+            using (var row = last.ExecuteReader())
+                if (row.Read())
+                {
+                    data = row.GetValue(0) as string;
+                    if (row.GetValue(1) is long began and > 0 and < 253_402_300_800_000) usedAt = DateTimeOffset.FromUnixTimeMilliseconds(began);
+                }
+            if (data is not null)
             {
                 try
                 {
@@ -196,7 +210,7 @@ public static class OpenCodeContext
         if (modelId is null && tokens is null) return null;
         var window = modelId is null ? null : ContextLimit(connection, path, providerId, modelId, mostPluginLists, cancellationToken);
         var percent = tokens is { } used && window is > 0 ? Math.Clamp(Math.Round(100.0 * used / window.Value), 0, 100) : (double?)null;
-        return new ContextReading(sessionId, percent, window, tokens, modelId, readAt);
+        return new ContextReading(sessionId, percent, window, tokens, modelId, readAt) { UsedAt = tokens is null ? null : usedAt };
     }
 
     /// <summary>The model's context limit from the kv table: a provider plugin's list first, then the models.dev catalog; null when neither names it.</summary>
@@ -299,7 +313,7 @@ public static class AgyContext
                 var cached = Tokens("cache_read_tokens");
                 long? used = input is null && cached is null ? null : (input ?? 0) + (cached ?? 0);
                 if (model is null && used is null) continue;
-                return new ContextReading(sessionId, null, null, used, model, readAt);
+                return new ContextReading(sessionId, null, null, used, model, readAt) { UsedAt = used is null ? null : CodexContext.Time(TranscriptReader.Text(row, "created_at")) };
             }
             catch (JsonException) { }
         }

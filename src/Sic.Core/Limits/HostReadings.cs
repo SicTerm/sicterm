@@ -179,7 +179,7 @@ public sealed class HostReadings(string dataDirectory, TimeProvider? time = null
         if (report.Tool is not ("claude" or "agy") || !PaneOrigin.IsPaneId(report.Pane) || shellOf(report.Pane) is not { } shell || opened.Above?.Contains(shell) != true) return null;
         var now = _time.GetUtcNow();
         // By this PC's clock from here on: the host's may be any time.
-        var context = ContextWindow.Deserialize(report.Context) is { HasContent: true } said && AgentLaunchBuilder.IsExactSessionId(report.Tool, said.SessionId) ? Named(said) with { ReadAt = now, Pane = report.Pane, AgentProcess = null } : null;
+        var context = ContextWindow.Deserialize(report.Context) is { HasContent: true } said && AgentLaunchBuilder.IsExactSessionId(report.Tool, said.SessionId) ? Named(said) with { ReadAt = now, UsedAt = said.UsedAt is null ? null : now, Pane = report.Pane, AgentProcess = null } : null;
         var limits = UsageLimits.Deserialize(report.Limits) is { } plan ? Named(plan) with { ReadAt = now } : null;
         var session = report.Tool == "claude" && report.Session is { } id && AgentLaunchBuilder.IsExactSessionId("claude", id) && (context is null || context.SessionId == id) ? id : null;
         var last = opened.Agent == shell && Follow(host, report, session, shell, connection, now);

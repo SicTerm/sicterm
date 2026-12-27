@@ -186,8 +186,7 @@ public static class TeamProtocol
 
     /// <summary>The <c>next</c> spawn and send answer with: how to hear the turn's end without holding up the user.</summary>
     public const string StartedNext =
-        "When ls shows auto_wake.available: true, you may end your turn, and SicTerm wakes you when results are ready. " +
-        "Otherwise stay in your turn and call wait without a pane, which returns the first result ready from any sub-agent; still_working is a normal answer.";
+        "When ls shows auto_wake.available: true, you may end your turn; otherwise call wait without a pane for the first result ready. still_working is a normal answer.";
 
     /// <summary>One fixed note covers the entire transcript excerpt, including quoted messages.</summary>
     public static JsonObject ReadJson(IEnumerable<TranscriptMessage> messages) => new()
@@ -209,7 +208,7 @@ public static class TeamProtocol
     public const string List = "ls";
     public const string Spawn = "spawn";
     public const string Wait = "wait";
-    /// <summary>A wait's receipt come back, as it was given (<see cref="WaitReceipt"/>): that answer was written out, so its result counts as given. The <c>sic</c> command's own, no tool of an agent's.</summary>
+    /// <summary>The receipt of a wait, or of ls, come back as it was given (<see cref="WaitReceipt"/>): that answer was written out, so its result, or its rules, count as given. The <c>sic</c> command's own, no tool of an agent's.</summary>
     public const string WaitAck = "wait.ack";
     public const string Read = "read";
     public const string Send = "send";

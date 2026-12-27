@@ -435,7 +435,7 @@ internal sealed partial class MainWindow
             cancellationToken.ThrowIfCancellationRequested();
             return method switch
             {
-                TeamProtocol.List => await ListAsync(call),
+                TeamProtocol.List => await ListAsync(call, parameters, cancellationToken),
                 TeamProtocol.Spawn => await QueuedSpawnAsync(call, parameters, cancellationToken),
                 TeamProtocol.Send => await SendAsync(call, parameters, cancellationToken),
                 TeamProtocol.Close => await CloseChildAsync(call, parameters),
@@ -532,17 +532,33 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>ls, once the lead's carrier has said whether the lead can be woken now.</summary>
-    private async Task<JsonNode> ListAsync(LeadCall call)
+    private async Task<JsonNode> ListAsync(LeadCall call, JsonObject parameters, CancellationToken cancellationToken)
     {
         var paneId = call.Lead;
         if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null, DirectOn: true } team)
+        {
             // With usage limits hidden nothing says that a reading will follow the turn's end, so none of before it promises a wake.
             await AskCarrierAsync(team, budget: _preferences.TeamAutoWake, DateTimeOffset.UtcNow);
+            // Without the newest reading what there is may be from before a compaction, so all is given, as when it is asked for.
+            if (WaitReceipt.Asked(parameters) && !await SeeContextNowAsync(paneId, team, cancellationToken)) parameters["full"] = true;
+            cancellationToken.ThrowIfCancellationRequested();
+        }
         Settle(call);
-        return List(call);
+        return List(call, parameters);
     }
 
-    private JsonNode List(LeadCall call)
+    /// <summary>
+    /// The newest reading of a lead's context window, by which ls may leave the rules out: a compaction since the last one shows in it. An agent tells of a response a
+    /// moment after the calls in it, and after a rest that is the only word of it there is: it is waited for shortly (<see cref="RulesDelivery.SeeNowAsync"/>), and without it the rules are given. A distribution's answer comes after the look that asks for it.
+    /// </summary>
+    /// <returns>Whether it was read in time.</returns>
+    private Task<bool> SeeContextNowAsync(string paneId, PaneTeam team, CancellationToken cancellationToken) => RulesDelivery.SeeNowAsync(
+        stop => PaneById(paneId)?.Descriptor.SessionId is { } session ? RefreshContextAsync(session, cancellationToken: stop) : Task.CompletedTask,
+        () => PaneById(paneId) is { Descriptor.SessionId: not null } pane && (_hostContextAsking.Contains(paneId) || RulesOf(pane, team).WantsNewer(DateTimeOffset.UtcNow)),
+        TimeProvider.System, cancellationToken);
+
+    /// <param name="parameters">ls's own: whether it asks for everything (<see cref="RulesDelivery.AsksForAll"/>), and whether its caller sends the receipt back.</param>
+    private JsonNode List(LeadCall call, JsonObject? parameters = null)
     {
         var paneId = call.Lead;
         var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
@@ -590,8 +606,8 @@ internal sealed partial class MainWindow
         var answer = new JsonObject
         {
             ["pane"] = TeamPaneName(paneId), ["host"] = caller.Host.ToString(), ["direct"] = caller.DirectOn, ["may_direct"] = lead.Allowed, ["why_not"] = lead.Allowed ? null : lead.Message,
-            // Live, as Direct is now: the rules a lead read as it started cannot follow the header's switch.
-            ["posture"] = TeamSkill.Posture(directing),
+            // Live, as Direct is now: the rules a lead read as it started cannot follow the header's switch (PutIn, below).
+            ["posture"] = null,
             // An Antigravity lead's launch mark: its transcript records this answer, which ties its conversation to this pane (LeadSession).
             [AgyHistoryReader.LeadMarkKey] = _paneTeams.GetValueOrDefault(paneId) is { Tool: "agy", LeadMark: { } mark } ? mark : null,
             // Whether SicTerm can wake this lead when results are ready, live as Settings → SicTeams has it (MainWindow.TeamWake.cs).
@@ -613,14 +629,13 @@ internal sealed partial class MainWindow
                 if (startsOn.Count > 0) item["hosts"] = new JsonArray([.. startsOn.Where(entry => entry.Ids.Contains(profile.Id)).Select(entry => JsonValue.Create(entry.Host.ToString()))]);
                 if (QuotaHintOf(scope, profile, hintGroups) is { } hint) item["quota"] = QuotaSignals.HintJson(hint);
                 return (JsonNode)item;
-            })]),
-            // The whole rules, live as Settings → SicTeams has them, for leads that never read the server's instructions or read
-            // them before a change; last, so the short facts above come first in any view that cuts a long answer.
-            ["rules"] = TeamSkill.LsRules(directing, TeamVoiceNow)
+            })])
         };
         if (apart.Length > 0) answer["not_joined"] = new JsonArray(apart);
-        LeadHasRules(call, Text(answer, "rules"));
-        return answer;
+        // The whole rules, live as Settings → SicTeams has them, for leads that never read the server's instructions or read
+        // them before a change; last, so the short facts above come first in any view that cuts a long answer. Left out, with the
+        // posture, for a lead known to have them still: nothing else of the answer ever is.
+        return LeadRules(call, answer, TeamSkill.Posture(directing), TeamSkill.LsRules(directing, TeamVoiceNow), parameters ?? []);
     }
 
     /// <summary>
@@ -2462,7 +2477,7 @@ internal sealed partial class MainWindow
     /// <summary>The team events of a pane, wired once as it is made.</summary>
     private void WireTeam(SessionPane pane)
     {
-        pane.ContextRead = reading => { if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } team) RulesOf(pane, team).Read(reading); };
+        pane.ContextRead = reading => { if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } team) SeeContext(pane, team, reading); else pane.ContextNote = null; };
         // Read live control at the press. A hand-back or takeover can precede the next header refresh.
         pane.ConsumeFocusingClick = () =>
         {

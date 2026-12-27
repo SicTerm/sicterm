@@ -36,7 +36,8 @@ public static class TeamSkill
     /// direct with Direct on; null otherwise, so a pane that does not direct, a sub-agent's above all, never reads a lead's rules.
     /// The rules an agent got as its session started are read once and may never reach the model at all: Antigravity lists an MCP
     /// server's instructions without reading them in, and a resumed conversation keeps what it recorded first. ls is called
-    /// before every task, so its answer carries them live and whole, a change in Settings included. They carry no launch mark
+    /// before every task, so its answer carries them live and whole, a change in Settings included, and leaves them out only for a
+    /// lead known to have them still (<see cref="RulesDelivery.TryLeaveOut"/>). They carry no launch mark
     /// (<see cref="Marked"/>): a lead's session is tied to its pane only by the rules its agent records at the start (Codex) and
     /// by ls's own <c>lead_mark</c> (Antigravity), neither of which this changes.
     /// </summary>

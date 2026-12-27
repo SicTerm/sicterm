@@ -147,10 +147,44 @@ internal sealed partial class MainWindow
     /// <summary>The same with the answer to <paramref name="call"/>. What SicTerm knows is which rules the pane's own conversation has: nothing is said to another. Not known where the pane is, it goes by the caller's.</summary>
     private string? RulesNoteOf(LeadCall call) => LeftBehind(call) ? null : RulesNoteOf(call.Lead, call.Caller(LeadIsIn(call.Lead)));
 
-    /// <summary>ls gives the lead its rules, <paramref name="rules"/>, with this answer: to the pane's own conversation, and not to one known to call from out of view.</summary>
-    private void LeadHasRules(LeadCall call, string? rules)
+    /// <summary>
+    /// ls's <paramref name="answer"/> with the posture and the rules, or without them for a lead known to have them still (<see cref="RulesDelivery.TryLeaveOut"/>). They are
+    /// given to the pane's own conversation, and not to one known to call from out of view, once the answer was written out: it goes with a receipt for that. A caller
+    /// that sends none back, as <c>sic ls</c> in a shell, whose output may go anywhere, always gets them whole and has them count at once, for the <c>rules_note</c> alone.
+    /// </summary>
+    private JsonObject LeadRules(LeadCall call, JsonObject answer, string? posture, string? rules, JsonObject parameters)
     {
-        if (rules is not null && !LeftBehind(call) && PaneById(call.Lead) is { } pane && _paneTeams.GetValueOrDefault(call.Lead) is { } team) KeepRules(pane, team, RulesDelivery.VersionOf(rules), call.Caller(LeadIsIn(call.Lead)));
+        if (rules is null || LeftBehind(call) || PaneById(call.Lead) is not { } pane || _paneTeams.GetValueOrDefault(call.Lead) is not { } team) return RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
+        var given = RulesOf(pane, team);
+        // Only where the caller or the lead's carrier says which conversation it is: the one the pane is linked to may be one it has left.
+        var (version, profiles, caller, receipt, now) = (RulesDelivery.VersionOf(rules), ProfilesVersion(answer), call.Caller(LeadIsIn(call.Lead)), WaitReceipt.Asked(parameters), DateTimeOffset.UtcNow);
+        if (receipt && !RulesDelivery.AsksForAll(parameters) && given.TryLeaveOut(version, caller, now, profiles)) return RulesDelivery.PutIn(answer, posture, rules, leftOut: true);
+        RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
+        if (receipt) answer[WaitReceipt.Field] = new JsonObject { ["rules"] = given.Offer(version, caller, now, profiles, linked: RulesSession(pane)) };
+        else KeepRules(pane, team, version, caller);
+        return answer;
+    }
+
+    /// <summary>The version of the profiles as Settings defines them, by what ls lists of each: not where they may run now, nor a limit reached.</summary>
+    private static string ProfilesVersion(JsonObject answer) => RulesDelivery.VersionOf(string.Join("\n", answer["profiles"]!.AsArray().OfType<JsonObject>()
+        .Select(profile => string.Join("|", new[] { "id", "name", "agent", "permission_mode", "model", "agents_may_start" }.Select(field => profile[field]?.ToJsonString())))));
+
+    /// <summary>The receipt of an answer of ls that had the rules came back: it was written out, and the lead has them.</summary>
+    private JsonObject RulesWritten(string leadId, string id)
+    {
+        if (PaneById(leadId) is not { } pane || _paneTeams.GetValueOrDefault(leadId) is not { } team || !RulesOf(pane, team).Accept(id)) return new() { ["collected"] = false };
+        SaveRules(pane, RulesOf(pane, team));
+        return new() { ["collected"] = true };
+    }
+
+    /// <summary>A reading of a pane's context window came in: whether its agent still has its rules, and, for a lead, what its header says after many compactions.</summary>
+    private void SeeContext(SessionPane pane, PaneTeam team, Sic.Core.Limits.ContextReading? reading)
+    {
+        var rules = RulesOf(pane, team);
+        var before = rules.Compactions;
+        rules.Read(reading);
+        if (rules.Compactions != before) SaveRules(pane, rules);
+        pane.ContextNote = team is { LeadId: null, DirectOn: true } ? RulesDelivery.HeaderNote(rules.Compactions) : null;
     }
 
     /// <summary>The conversation an agent was given its rules in: a lead's by its carrier's word, and otherwise the one its pane is linked to.</summary>
@@ -167,6 +201,11 @@ internal sealed partial class MainWindow
     {
         var rules = RulesOf(pane, team);
         rules.Given(version, told ?? RulesSession(pane));
+        SaveRules(pane, rules);
+    }
+
+    private void SaveRules(SessionPane pane, RulesDelivery rules)
+    {
         if (RecordsHeld || pane.Descriptor.Rules == rules.Saved) return;
         pane.KeepNotes(pane.Descriptor.Tasks, rules.Saved);
         SaveLayout();

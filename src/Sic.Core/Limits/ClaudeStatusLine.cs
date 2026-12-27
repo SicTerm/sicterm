@@ -218,7 +218,7 @@ public static class ClaudeStatusLine
 
     /// <summary>
     /// The reading of a line that names a session and no share of its window, as before a session's first reply and after /compact:
-    /// what was last kept of that session, said again now; for one never read, its id alone, which shows nothing
+    /// what was last kept of that session, said again now, though what is in use is not known any more (<see cref="ContextReading.UsedAt"/>); for one never read, its id alone, which shows nothing
     /// (<see cref="ContextReading.HasContent"/>). Null when it names none, a later line was kept already, or what is kept is another
     /// session's. A kept file that cannot be read fails it, rather than lose what it holds.
     /// </summary>
@@ -229,7 +229,7 @@ public static class ClaudeStatusLine
         try { text = File.ReadAllText(file); }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { }
         var kept = ContextWindow.Deserialize(text);
-        return kept is null ? new(session, null, null, null, null, now) : kept.ReadAt > now || !string.Equals(kept.SessionId, session, StringComparison.OrdinalIgnoreCase) ? null : kept with { ReadAt = now };
+        return kept is null ? new(session, null, null, null, null, now) : kept.ReadAt > now || !string.Equals(kept.SessionId, session, StringComparison.OrdinalIgnoreCase) ? null : kept with { ReadAt = now, UsedAt = null };
     }
 
     /// <summary>The session the status line input names, or null.</summary>
