@@ -82,6 +82,10 @@ public static class TeamWorktrees
         internal bool Shortens { get; init; }
         /// <summary>Whether git is kept from writing anything by the way, as the index it brings up to date for a status (<c>GIT_OPTIONAL_LOCKS</c>).</summary>
         internal bool ReadsOnly { get; init; }
+        /// <summary>The repository's file of settings, where a git that could not open it is asked again (<see cref="RunGit"/>); null where none is.</summary>
+        internal string? SettingsFile { get; init; }
+        /// <summary>Runs once a git has ended by itself, before what it said is gone through; not for one that was stopped or took too long.</summary>
+        internal Action? Ended { get; init; }
         /// <summary>Settings git is given besides SicTerm's own, each as <c>name=value</c>; they win over those of any file.</summary>
         internal IReadOnlyList<string> Settings { get; init; } = [];
         /// <summary>Variables git is given besides its own, as a test's settings in place of the user's.</summary>
@@ -610,7 +614,7 @@ public static class TeamWorktrees
         // Before git looks at the files: in a submodule's folder that is a repository, that one's settings would count, and its filters run.
         string? Submodules() => WorktreeIgnored.SubmoduleHoldsFiles(tracked.Where(item => item.IsSubmodule).Select(item => item.Path), worktree.WorktreePath) ? "Kept worktree: a submodule's folder in it is not empty." : null;
         if (Submodules() is { } filled) return new(false, filled);
-        var (status, unlisted) = StatusOf(worktree.WorktreePath, place);
+        var (status, unlisted, _) = StatusOf(worktree.WorktreePath, place);
         if (status is null) return new(false, unlisted!);
         const string ignoredMark = "!! ";
         var entries = status.Split('\0', StringSplitOptions.RemoveEmptyEntries).ToLookup(entry => entry.StartsWith(ignoredMark, StringComparison.Ordinal));
@@ -627,7 +631,7 @@ public static class TeamWorktrees
         using var heldAgain = HeldSettings.Hold(commonDir);
         if (Unsettled(heldAgain) is { } unsafeNow) return new(false, unsafeNow);
         if (Submodules() is { } filledSince) return new(false, filledSince);
-        var (again, unlistedNow) = StatusOf(worktree.WorktreePath, place);
+        var (again, unlistedNow, _) = StatusOf(worktree.WorktreePath, place);
         if (again != status) return new(false, unlistedNow ?? "Kept worktree: its files changed while they were checked.");
         // An ignored folder is one entry however its files change, so they are gone through again too, and compared again with the main checkout's.
         if (Unseen() is { } since) return new(false, since);
@@ -652,15 +656,18 @@ public static class TeamWorktrees
     internal static Action? Checked { get => s_checked.Value; set => s_checked.Value = value; }
     private static readonly AsyncLocal<Action?> s_checked = new();
 
-    /// <summary>What git lists of the worktree's changed, untracked and ignored files; without it, why the worktree is kept.</summary>
-    internal static (string? Listed, string? Problem) StatusOf(string worktreePath, Place place)
+    /// <summary>
+    /// What git lists of the worktree's changed, untracked and ignored files; without it, why the worktree is kept, and whether git could not open its
+    /// settings. It is asked once: it runs the filters of the settings as they are then, which were gone through for this one status alone.
+    /// </summary>
+    internal static (string? Listed, string? Problem, bool SettingsShut) StatusOf(string worktreePath, Place place)
     {
         // All named outright: a setting of the user's may leave untracked files out. An ignored folder is one entry, whatever is in it. No
         // submodule is entered: its own settings would count there, and one whose folder holds anything keeps the worktree by itself.
-        var status = RunGit(place, worktreePath, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all");
-        if (status.ExitCode != 0) return (null, "Kept worktree: git status failed.");
+        var status = RunGitOnce(place, worktreePath, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all"]);
+        if (status.ExitCode != 0) return (null, "Kept worktree: git status failed.", SettingsShut(status));
         // Git goes on past a folder it may not open, and ends well: what is in it is in no list.
-        return status.Stderr.Contains("could not open directory", StringComparison.Ordinal) ? (null, "Kept worktree: git could not open a folder in it.") : (status.Stdout, null);
+        return status.Stderr.Contains("could not open directory", StringComparison.Ordinal) ? (null, "Kept worktree: git could not open a folder in it.", false) : (status.Stdout, null, false);
     }
 
     /// <summary>A cleanup's reason for sic.log: how many files, and none of their names, which only Team Comms and the lead are given.</summary>
@@ -697,20 +704,31 @@ public static class TeamWorktrees
     /// <summary>What a git that took too long is said to have done.</summary>
     internal const string TimedOut = "git timed out.";
 
-    /// <summary>How often a git that only reads is asked again when it could not open its settings, and how long is waited before each.</summary>
+    /// <summary>How often a git that could not open the repository's settings is asked in all, and the milliseconds waited before each time after the first.</summary>
     private const int MostAsked = 10, AskedAgainAfter = 20;
 
+    /// <summary>Whether a git failed since it could not open a file of settings, the repository's or any other.</summary>
+    internal static bool SettingsShut((int ExitCode, string Stdout, string Stderr) answer) =>
+        answer.ExitCode != 0 && answer.Stderr.Contains("error occurred while reading the configuration files", StringComparison.Ordinal);
+
+    /// <summary>Whether a git said that it could not open <paramref name="file"/>.</summary>
+    private static bool CouldNotOpen(string file, string stderr, string workingDirectory)
+    {
+        const string before = "unable to access '", after = "': Permission denied";
+        return stderr.Split('\n').Any(line => line.IndexOf(before, StringComparison.Ordinal) is >= 0 and var at && line.LastIndexOf(after, StringComparison.Ordinal) is var end && end > at + before.Length
+            && SamePath(Path.Combine(workingDirectory, line[(at + before.Length)..end]), file));
+    }
+
     /// <summary>
-    /// Runs git. On Windows one that starts in the very moment another puts new settings in place may not open that file, and says so: one that only
-    /// reads (<see cref="Place.ReadsOnly"/>) is asked again. Whatever else it said without its settings is no answer.
+    /// Runs git. On Windows one that starts in the very moment another puts new settings in place may not open that file, and fails: it is asked
+    /// again where the place names the file (<see cref="Place.SettingsFile"/>). Not for a status (<see cref="StatusOf"/>).
     /// </summary>
     internal static (int ExitCode, string Stdout, string Stderr) RunGit(Place place, string workingDirectory, params string[] arguments)
     {
         for (var asked = 1; ; asked++)
         {
             var answer = RunGitOnce(place, workingDirectory, arguments);
-            if (!place.ReadsOnly || !answer.Stderr.Contains("config': Permission denied", StringComparison.Ordinal)) return answer;
-            if (asked == MostAsked) return (answer.ExitCode is 0 or 1 ? 128 : answer.ExitCode, "", answer.Stderr);
+            if (asked == MostAsked || place.SettingsFile is not { } file || !SettingsShut(answer) || !CouldNotOpen(file, answer.Stderr, workingDirectory)) return answer;
             if (place.Stop.WaitHandle.WaitOne(AskedAgainAfter)) place.Stop.ThrowIfCancellationRequested();
         }
     }
@@ -770,7 +788,9 @@ public static class TeamWorktrees
                 place.Stop.ThrowIfCancellationRequested();
                 return (-1, "", TimedOut);
             }
+            // One that was stopped has not ended for sure where this one has: what it started is still being stopped.
             place.Stop.ThrowIfCancellationRequested();
+            place.Ended?.Invoke();
             return (process.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)

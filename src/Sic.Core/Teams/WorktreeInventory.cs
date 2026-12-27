@@ -365,7 +365,7 @@ public static class WorktreeInventory
         try
         {
             Directory.CreateDirectory(TeamWorktrees.HooksDirectory(dataDirectory));
-            var status = Ask(entry, found, with(found.Place with { ReadsOnly = true, Patience = Patience, Stop = limit.Token }));
+            var status = Ask(entry, found, with(found.Place with { ReadsOnly = true, SettingsFile = Path.Combine(found.CommonDir, "config"), Patience = Patience, Stop = limit.Token }));
             // What git said is of the worktree that was looked at first only if that one is still there.
             var (still, _) = Verify(entry.Path, dataDirectory, tempDirectory);
             return still is not null && still.Mark == found.Mark && TeamWorktrees.SamePath(still.GitDir, found.GitDir) ? status : new(Replaced);
@@ -410,9 +410,11 @@ public static class WorktreeInventory
     private static (WorktreeChanges? Changes, string? NotCompared, string? Problem) Compare(string path, string commonDir, TeamWorktrees.Place place)
     {
         var lockFile = Path.Combine(commonDir, "config.lock");
-        var read = false;
+        var (read, shut) = (false, false);
         for (var tries = 0; tries < MostTries; tries++)
         {
+            // The user's own settings were being written, most likely: everything is begun again, the filters above all.
+            if (shut) Pause();
             // One that stays was left behind: no git writes the settings while it is there.
             DateTime left;
             while (DateTime.UtcNow - (left = SettingsWatch.Written(lockFile)) < LockAge) Pause();
@@ -434,18 +436,20 @@ public static class WorktreeInventory
                     if (watch.Wanted) continue;
                     if (settings.ExitCode != 0) return (null, null, SettingsUnread);
                     if (TeamWorktrees.UnsafeSettingIn(settings.Stdout) is { } setting) return (null, null, "Not checked: the repository's git settings have " + setting + ", which may run a command.");
-                    (drivers, var filtered) = Filters(path, brief);
-                    if (watch.Wanted) continue;
+                    (drivers, var filtered, shut) = Filters(path, brief);
+                    if (watch.Wanted || shut) continue;
                     if (filtered is not null) return (null, filtered, null);
-                    var quiet = brief with { Settings = [.. drivers.SelectMany(name => new[] { "filter." + name + ".clean=", "filter." + name + ".process=", "filter." + name + ".required=false" })] };
+                    var quiet = brief with { Settings = [.. drivers.SelectMany(name => new[] { "filter." + name + ".clean=", "filter." + name + ".process=", "filter." + name + ".required=false" })], Ended = watch.EndStatus };
                     if (!watch.BeginStatus()) continue;
-                    if (TeamWorktrees.StatusOf(path, quiet).Listed is not { } listed) return (null, "Git did not list the changed files.", null);
+                    (var listed, _, shut) = TeamWorktrees.StatusOf(path, quiet);
+                    if (shut) continue;
+                    if (listed is null) return (null, "Git did not list the changed files.", null);
                     changes = WorktreeChanges.Parse(listed);
                 }
                 catch (OperationCanceledException) when (!place.Stop.IsCancellationRequested) { if (!watch.Wanted) return (null, "Git did not compare the files in time.", null); continue; }
             }
-            var (since, filteredSince) = Filters(path, place);
-            if (filteredSince is null && since.SequenceEqual(drivers)) return (changes, null, null);
+            (var since, var filteredSince, shut) = Filters(path, place);
+            if (!shut && filteredSince is null && since.SequenceEqual(drivers)) return (changes, null, null);
         }
         return read ? (null, "Not compared: git's settings were being written.", null) : (null, null, SettingsUnread);
 
@@ -456,7 +460,7 @@ public static class WorktreeInventory
     /// Looks out for another program that is about to write the settings that are held, and has them let go: git makes a <c>config.lock</c> beside the
     /// file first, then tries for about a tenth of a second to put it in place, and fails with it after that. A thread of its own looks, since a
     /// timer's turn comes too late for that while others wait for their gits on the shared ones. Only <c>git status</c> could run what a setting
-    /// written now names: until it begins the settings are let go right here, and once it has begun, when it was stopped.
+    /// written now names: until it begins the settings are let go right here, and once it has begun, when it has ended or was stopped.
     /// </summary>
     private sealed class SettingsWatch : IDisposable
     {
@@ -465,11 +469,14 @@ public static class WorktreeInventory
         private readonly Lock _gate = new();
         private readonly ManualResetEventSlim _done = new();
         private readonly Thread _thread;
-        private bool _wanted, _status;
+        private readonly TeamWorktrees.HeldSettings _held;
+        private readonly CancellationTokenSource _turn;
+        private bool _wanted, _status, _ended;
 
         /// <param name="left">When a lock that was left behind was written, which nobody waits by; that of any other time is a new one.</param>
         public SettingsWatch(TeamWorktrees.HeldSettings held, string lockFile, DateTime left, CancellationTokenSource turn)
         {
+            (_held, _turn) = (held, turn);
             _thread = new Thread(() =>
             {
                 do
@@ -478,6 +485,7 @@ public static class WorktreeInventory
                     if (written == Missing || written == left) continue;
                     lock (_gate)
                     {
+                        if (_ended) return;
                         _wanted = true;
                         if (!_status) held.Dispose();
                     }
@@ -500,8 +508,15 @@ public static class WorktreeInventory
         /// <summary>Whether another program wants to write the settings.</summary>
         public bool Wanted { get { lock (_gate) return _wanted; } }
 
-        /// <summary>From here on the settings stay held until this is disposed of; false when they were let go already, and no status may run by them.</summary>
+        /// <summary>From here on the settings stay held until <see cref="EndStatus"/>, or until this is disposed of; false when they were let go already, and no status may run by them.</summary>
         public bool BeginStatus() { lock (_gate) return _status = !_wanted; }
+
+        /// <summary>The status has ended by itself: the settings are let go, however long what it said takes to go through, and whoever writes them now ends nothing any more.</summary>
+        public void EndStatus()
+        {
+            lock (_gate) { _ended = true; _held.Dispose(); }
+            _turn.CancelAfter(Timeout.InfiniteTimeSpan);
+        }
 
         public void Dispose()
         {
@@ -511,24 +526,26 @@ public static class WorktreeInventory
         }
     }
 
-    /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one.</summary>
-    private static (IReadOnlyList<string> Drivers, string? Filtered) Filters(string path, TeamWorktrees.Place place)
+    /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one; and whether a file of settings could not be opened, so that neither is known.</summary>
+    private static (IReadOnlyList<string> Drivers, string? Filtered, bool Shut) Filters(string path, TeamWorktrees.Place place)
     {
         const string first = "filter.", unread = "Not compared: the filters in git's settings could not be read.";
         var keys = TeamWorktrees.RunGit(place, path, "config", "-z", "--name-only", "--get-regexp", @"^filter\.");
+        // It goes on past a file it could not open, and ends well without the filters in that one. It opens no other files than those of settings.
+        if (keys.Stderr.Contains("unable to access '", StringComparison.Ordinal)) return ([], unread, true);
         // 1 is git's answer when there is none.
-        if (keys.ExitCode == 1) return ([], null);
-        if (keys.ExitCode != 0) return ([], unread);
+        if (keys.ExitCode == 1) return ([], null, false);
+        if (keys.ExitCode != 0) return ([], unread, false);
         var drivers = keys.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Where(key => key.EndsWith(".clean", StringComparison.Ordinal) || key.EndsWith(".process", StringComparison.Ordinal)).Select(key => key.LastIndexOf('.') is var end && end > first.Length ? key[first.Length..end] : "").Distinct().ToList();
         // Any other name could neither be switched off nor asked for: a setting given to git ends at its first equals sign.
-        if (drivers.Any(name => name.Length == 0 || !name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_'))) return ([], "Not compared: git's settings have a filter that cannot be switched off.");
+        if (drivers.Any(name => name.Length == 0 || !name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_'))) return ([], "Not compared: git's settings have a filter that cannot be switched off.", false);
         foreach (var name in drivers)
         {
             var files = TeamWorktrees.RunGit(place, path, "ls-files", "-z", "--", ":(attr:filter=" + name + ")");
-            if (files.ExitCode != 0) return (drivers, unread);
-            if (files.Stdout.Length > 0) return (drivers, "Not compared: files have the git filter " + name + ", which is not run here.");
+            if (files.ExitCode != 0) return (drivers, unread, TeamWorktrees.SettingsShut(files));
+            if (files.Stdout.Length > 0) return (drivers, "Not compared: files have the git filter " + name + ", which is not run here.", false);
         }
-        return (drivers, null);
+        return (drivers, null, false);
     }
 
     /// <summary>The commits HEAD has and the base has not, and whether the base is no longer behind HEAD; unknown without a base this repository has.</summary>
