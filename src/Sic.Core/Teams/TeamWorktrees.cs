@@ -3,6 +3,7 @@ using System.Text;
 using Sic.Core.Hosts;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Terminals;
 
 namespace Sic.Core.Teams;
 
@@ -778,19 +779,45 @@ public static class TeamWorktrees
             foreach (var (name, value) in place.Variables ?? new Dictionary<string, string>()) start.Environment[name] = value;
             using var process = Process.Start(start);
             if (process is null) return (-1, "", "git could not be started.");
-            var stdoutTask = process.StandardOutput.ReadToEndAsync();
-            var stderrTask = process.StandardError.ReadToEndAsync();
-            void End() { try { process.Kill(entireProcessTree: true); } catch { } }
-            using var stopping = place.Stop.Register(End);
-            if (!process.WaitForExit((int)place.Patience.TotalMilliseconds))
+            using var job = place.ReadsOnly ? ProcessJob.Of(process) : null;
+            using var reading = new CancellationTokenSource();
+            var stdoutTask = process.StandardOutput.ReadToEndAsync(reading.Token);
+            var stderrTask = process.StandardError.ReadToEndAsync(reading.Token);
+            // All of it, and gone when this returns.
+            void End()
+            {
+                if (job?.End() == true) return;
+                try { process.Kill(entireProcessTree: true); process.WaitForExit(ProcessJob.MostEnding); } catch { }
+            }
+            // Its output is nobody's any more, and a process that still has it open is not waited for.
+            void Leave()
             {
                 End();
+                reading.Cancel();
+                process.StandardOutput.Dispose();
+                process.StandardError.Dispose();
+                _ = Task.WhenAll(stdoutTask, stderrTask).ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            using var stopping = place.Stop.Register(End);
+            var clock = Stopwatch.StartNew();
+            if (!process.WaitForExit((int)place.Patience.TotalMilliseconds))
+            {
+                Leave();
                 place.Stop.ThrowIfCancellationRequested();
                 return (-1, "", TimedOut);
             }
-            // One that was stopped has not ended for sure where this one has: what it started is still being stopped.
-            place.Stop.ThrowIfCancellationRequested();
+            // One that was stopped has not ended for sure where this one has: what it started may still be there.
+            if (place.Stop.IsCancellationRequested) { Leave(); place.Stop.ThrowIfCancellationRequested(); }
             place.Ended?.Invoke();
+            // What it said may still be coming in, or never end, where something it started has its output too.
+            var left = place.Patience - clock.Elapsed;
+            try
+            {
+                if (!Task.WaitAll([stdoutTask, stderrTask], left > TimeSpan.Zero ? (int)left.TotalMilliseconds : 0, place.Stop)) { Leave(); return (-1, "", TimedOut); }
+            }
+            catch (OperationCanceledException) { Leave(); throw; }
+            // Thrown as it is below.
+            catch (AggregateException) { }
             return (process.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)

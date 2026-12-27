@@ -515,6 +515,7 @@ public static class WorktreeInventory
         public void EndStatus()
         {
             lock (_gate) { _ended = true; _held.Dispose(); }
+            _done.Set();
             _turn.CancelAfter(Timeout.InfiniteTimeSpan);
         }
 

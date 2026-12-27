@@ -721,6 +721,64 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
         Assert.Single(File.ReadAllLines(asked));
     }
+
+    /// <summary>Output that does not end once the status has: the look ends in its time all the same, with the thread that watches the settings, which it waits for.</summary>
+    [Fact]
+    public async Task OutputThatStaysOpen_IsNotWaitedForPastTheDeadline()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var repo = Repo();
+        var tree = Make(repo);
+        var entry = EntryOf(tree);
+        var (git, ended) = (Path.Combine(_temp, "open-git.cmd"), Path.Combine(_temp, "ended"));
+        File.WriteAllText(git, "@echo off\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\ngit %*\r\ncmd /d /c \"start /b ping -n 25 127.0.0.1 >nul\"\r\necho x>\"" + ended + "\"\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
+        var clock = Stopwatch.StartNew();
+        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }, whole: TimeSpan.FromSeconds(6)));
+        await Until(() => File.Exists(ended));
+        await Task.Delay(500);
+        Ok(repo, "config", "test.value", "written");
+        Assert.False(probe.IsCompleted);
+        Assert.Equal(new("Git did not answer in time."), await probe);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(12), clock.Elapsed.ToString());
+        // By its own patience, and where what has the output open cannot be ended either.
+        foreach (var readsOnly in new[] { true, false })
+        {
+            clock.Restart();
+            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = readsOnly, Patience = TimeSpan.FromSeconds(4) }).Listed);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+        }
+    }
+
+    /// <summary>A process a status started, whose own parent is gone, is not there any more once the settings are let go: here it would act as soon as they were written.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAStatusStarted_IsGoneBeforeTheSettingsAreLetGo(bool tooLate)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var repo = Repo();
+        var tree = Make(repo);
+        var entry = EntryOf(tree);
+        var (git, later) = (Path.Combine(_temp, "parent-git.cmd"), Path.Combine(_temp, "later.cmd"));
+        var (began, written, acted) = (Path.Combine(_temp, "began"), Path.Combine(_temp, "written"), Path.Combine(_temp, "acted"));
+        // Looks once a second, and for half a minute at most.
+        File.WriteAllText(later, "@echo off\r\necho x>\"" + began + "\"\r\nfor /l %%i in (1,1,30) do (\r\nif exist \"" + written + "\" (echo x>\"" + acted + "\"\r\nexit)\r\nping -n 2 127.0.0.1 >nul\r\n)\r\n");
+        File.WriteAllText(git, "@echo off\r\nif exist \"" + began + "\" goto run\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\ncmd /d /c start /b cmd /d /c \"" + later + "\"\r\nping -n 30 127.0.0.1 >nul\r\n:run\r\ngit %*\r\n");
+        if (tooLate)
+            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = true, Patience = TimeSpan.FromSeconds(4) }).Listed);
+        else
+        {
+            var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
+            await Until(() => File.Exists(began));
+            Ok(repo, "config", "test.value", "written");
+            Assert.Equal((null, new(0, 0, 0), null), await probe is var status ? (status.Problem, status.Changes, status.NotCompared) : default);
+        }
+        Assert.True(File.Exists(began));
+        File.WriteAllText(written, "");
+        await Task.Delay(3000);
+        Assert.False(File.Exists(acted));
+    }
+
     [Fact]
     public void TheWholeLook_EndsInItsTime_AndTheSettingsAreLetGo()
     {
