@@ -762,6 +762,31 @@ internal sealed partial class MainWindow
             finally { _launchBegins = null; }
             Must(late == TeamRefusal.SettingsChanged && launch is not null && launch.Hold(), "a start that a later answer leaves out makes no process", late + (launch is null ? ", not begun" : ""));
 
+            // Nor does one whose switch is turned off after its last check on the window's thread: the profile named, the one named that a lower one starts for, and the one that starts in its place.
+            var (agentsThen, profilesThen) = (_preferences.Agents, _preferences.TeamProfiles);
+            try
+            {
+                _preferences.Agents = [.. agentsThen.Select(item => item.Id == "grok" ? item with { Executable = standIn, HistoryDirectory = home, Enabled = true } : item)];
+                foreach (var (asked, off) in new[] { (agentId, agentId), ("grok-auto", "grok-auto"), ("grok-auto", "grok-default") })
+                {
+                    _preferences.TeamProfiles = [.. TeamProfiles.Defaults(), profile];
+                    teamNow.Conversation.Approve(new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(_preferences.Agents, Profiles, TeamTiers.Ask), [agentId]), session, allowRest: true);
+                    launch = null;
+                    var panesBefore = AllPanes.Count();
+                    // On the window's thread, as a click in Settings is, while the worker waits to begin.
+                    _launchBegins = beginning =>
+                    {
+                        launch = beginning;
+                        OnUi(() => { _preferences.TeamProfiles = [.. Profiles.Select(item => item.Id == off ? item with { AllowSpawn = false } : item)]; return true; }).Wait(TimeSpan.FromSeconds(10));
+                    };
+                    string revoked;
+                    try { revoked = await CalledAsync(TeamProtocol.Spawn, new() { ["profile"] = asked, ["role"] = "Switched off", ["task"] = "Fixture task.", ["folder"] = data }); }
+                    finally { _launchBegins = null; }
+                    Must(revoked == TeamRefusal.SettingsChanged && launch is not null && launch.Hold() && AllPanes.Count() == panesBefore, $"{asked} makes no process once {off} is switched off", revoked + (launch is null ? ", not begun" : ""));
+                }
+            }
+            finally { (_preferences.Agents, _preferences.TeamProfiles) = (agentsThen, profilesThen); }
+
             // A Claude Code lead without SicTerm's status line, typed into since it was resumed: its hooks say where it is, from the first on.
             var hooks = new LeadWaiters(session, _ => LeadRest.Ended);
             var hooked = _paneTeams[leadId] = new PaneTeam { Token = teamNow.Token, Tool = "claude", Equipped = true, DirectOn = true, LaunchedAt = teamNow.LaunchedAt, InputAtLaunch = PaneById(leadId)!.UserInput.Count - 1, Conversation = teamNow.Conversation, Carrier = hooks };

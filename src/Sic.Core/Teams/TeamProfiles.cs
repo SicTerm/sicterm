@@ -222,6 +222,36 @@ public static class TeamProfiles
             .Select(profile => profile.Id).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
+    /// What ls says of each profile, by id: whether agents may start it, and the hosts it can start on, as <paramref name="caller"/> reaches them
+    /// (<see cref="TeamPolicy.Reaches"/>) and its agent on each is on (<see cref="Ready"/>). Off on Windows and on in a distribution, or the other way round, it may be
+    /// started, on the one it is on alone. With no distribution on (<paramref name="choices"/> empty) the only host is this PC, and none is named.
+    /// </summary>
+    public static Dictionary<string, (bool MayStart, IReadOnlyList<HostTarget>? Hosts)> Starts(HostTarget caller, IReadOnlyList<HostTarget> choices, IReadOnlyList<TeamProfile> profiles, IReadOnlyList<AgentDefinition> agents)
+    {
+        var ready = (choices.Count > 0 ? choices : [HostTarget.Local]).Where(host => TeamPolicy.Reaches(caller, host)).Select(host => (Host: host, Ids: Ready(host, profiles, agents))).ToList();
+        return profiles.ToDictionary(profile => profile.Id, profile =>
+        {
+            List<HostTarget> on = [.. ready.Where(entry => entry.Ids.Contains(profile.Id)).Select(entry => entry.Host)];
+            return (profile.AllowSpawn && on.Count > 0, choices.Count > 0 && ready.Count > 0 ? (IReadOnlyList<HostTarget>?)on : null);
+        }, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// <paramref name="profiles"/> as the settings keep them: null while they are the defaults as SicTerm defines them, every one on, and nothing else, so that a file with no
+    /// change of the user's has no list. An earlier SicTerm knows no default ceiling and reads a mode from the list: with none it is at Safe (Ask), where a list with every
+    /// default on would be Auto. Any switch turned off, option or name changed, or profile added keeps the whole list, and so does an agent id that starts
+    /// another tool (<paramref name="toolOf"/>), whose profiles null would turn off. The order counts only among one agent's profiles, where it is what
+    /// a ceiling picks by.
+    /// </summary>
+    public static List<TeamProfile>? ToSave(List<TeamProfile>? profiles, Func<string, string?>? toolOf = null)
+    {
+        if (profiles is null) return null;
+        static bool Same(TeamProfile saved, TeamProfile known) => saved.Arguments.SequenceEqual(known.Arguments) && saved with { Arguments = known.Arguments } == known;
+        var (saved, known) = (Presented(profiles), Presented(Defaults()));
+        return saved.Count == known.Count && saved.Zip(known).All(pair => Same(pair.First, pair.Second)) && saved.All(profile => TeamModes.Vouched(profile, toolOf)) ? null : profiles;
+    }
+
+    /// <summary>
     /// The saved profiles, cleaned (a malformed id, a missing agent, a repeated id or one of <see cref="BuiltInAgents.Removed"/> is dropped), and every default whose id is
     /// then not among them; null saves the defaults alone. A default the user changed keeps the user's version, and every saved switch is kept.
     /// A default added to a saved list (one SicTerm shipped after the list was saved) arrives Manual only: a list with the user's own
@@ -261,18 +291,30 @@ public static class TeamProfiles
     /// (<see cref="TeamModes.Of"/>), gives that mode's ceiling, and SicTerm's own profiles are turned on in it, since only the mode had
     /// them off. Any other list is the user's own: every switch stays, and the ceiling is the one its questions opened on
     /// (<see cref="TeamModes.OfPresetProfiles"/>), else Ask. Nothing saved is Ask. From then on
-    /// <see cref="State.AppPreferences.TeamDefaultCeiling"/> is there, and no switch is read as a mode or changed here again.
+    /// <see cref="State.AppPreferences.TeamDefaultCeiling"/> is there, and no switch is read as a mode or changed here again. A list that is nothing but the
+    /// defaults is let go either way (<see cref="ToSave"/>).
     /// </summary>
-    /// <returns>Whether saved profiles were taken up, so the settings are to be saved.</returns>
+    /// <returns>Whether saved profiles were taken up or let go, so the settings are to be saved.</returns>
     public static bool Adopt(State.AppPreferences preferences, Func<string, string?>? toolOf = null)
     {
-        if (preferences.TeamDefaultCeiling is { } word) { preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word); return false; }
+        if (preferences.TeamDefaultCeiling is { } word)
+        {
+            preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word);
+            if (preferences.TeamProfiles is not { } kept || ToSave(Merge(kept, toolOf), toolOf) is not null) return false;
+            preferences.TeamProfiles = null;
+            return true;
+        }
         if (preferences.TeamProfiles is not { } saved) { preferences.TeamDefaultCeiling = TeamTiers.Ask; return false; }
         var read = Cleaned(saved);
         // As those versions read it: a removed agent's profiles among them, and a default the list lacked on where it was by default.
         var mode = TeamModes.Of([.. read, .. Missing(read).Select(profile => profile with { AllowSpawn = TeamModes.Profiles(TeamModes.SafeAsk).Contains(profile.Id) })], toolOf);
-        if (mode == TeamModes.Custom) mode = TeamModes.OfPresetProfiles(Merge(saved, toolOf), toolOf);
-        else preferences.TeamProfiles = [.. Merge(saved, toolOf).Select(profile => TeamModes.Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom ? profile with { AllowSpawn = true } : profile)];
+        if (mode == TeamModes.Custom)
+        {
+            var own = Merge(saved, toolOf);
+            mode = TeamModes.OfPresetProfiles(own, toolOf);
+            if (ToSave(own, toolOf) is null) preferences.TeamProfiles = null;
+        }
+        else preferences.TeamProfiles = ToSave([.. Merge(saved, toolOf).Select(profile => TeamModes.Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom ? profile with { AllowSpawn = true } : profile)], toolOf);
         preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(mode);
         return true;
     }

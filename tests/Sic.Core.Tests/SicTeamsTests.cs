@@ -333,6 +333,8 @@ public sealed class SicTeamsTests : IDisposable
             var preferences = Adopted(saved);
             Assert.Equal(ceiling, preferences.TeamDefaultCeiling);
             Assert.Equal(AllIds.Order(StringComparer.Ordinal), Startable(TeamProfiles.Merge(preferences.TeamProfiles)).Order(StringComparer.Ordinal));
+            // Nothing but the defaults is no list; one with a profile of the user's own is kept whole.
+            Assert.Equal(saved.Contains(mine), preferences.TeamProfiles is not null);
         }
         // A built-in the user renamed is the user's own now, and stays as it was.
         var renamed = Adopted(Legacy(mode).Select(profile => profile.Id == "grok-auto" ? profile with { Name = "Night shift" } : profile));
@@ -445,6 +447,73 @@ public sealed class SicTeamsTests : IDisposable
                 store.Save(preferences);
             }
         }
+    }
+
+    [Fact]
+    public void Saved_OnlyTheDefaultsAsTheyAre_AreNoList()
+    {
+        List<TeamProfile> all = [.. TeamProfiles.Defaults()];
+        List<TeamProfile> With(string id, Func<TeamProfile, TeamProfile> change) => [.. all.Select(profile => profile.Id == id ? change(profile) : profile)];
+        void Kept(List<TeamProfile> profiles) => Assert.Same(profiles, TeamProfiles.ToSave(profiles));
+        Assert.Null(TeamProfiles.ToSave(null));
+        Assert.Null(TeamProfiles.ToSave(all));
+        // A default that came after the list was saved is at its end.
+        Assert.Null(TeamProfiles.ToSave([.. all.Where(profile => profile.Id is not ("codex-read-only" or "agy-plan")), Default("codex-read-only"), Default("agy-plan")]));
+        foreach (var id in AllIds) Kept(With(id, profile => profile with { AllowSpawn = false }));
+        Kept(With("claude-ask", profile => profile with { Name = "Mine" }));
+        Kept(With("claude-ask", profile => profile with { Arguments = [.. profile.Arguments, "--model", "x"] }));
+        Kept(With("claude-ask", profile => profile with { PermissionMode = "Careful" }));
+        Kept(With("claude-ask", profile => profile with { Agent = "grok" }));
+        Kept([.. all, new("mine", "Mine", "claude", [], "Ask", true)]);
+        Kept([.. all.Skip(1)]);
+        // Among one agent's profiles the order is what a ceiling picks by.
+        Kept([.. all.Where(profile => profile.Id != "agy-auto"), Default("agy-auto")]);
+        // Null would turn off the profiles of an agent id that starts another tool.
+        Assert.Same(all, TeamProfiles.ToSave(all, id => id == "grok" ? "opencode" : id));
+    }
+
+    [Theory]
+    [InlineData(TeamModes.SafeAsk)]
+    [InlineData(TeamModes.SafeAuto)]
+    [InlineData(TeamModes.Auto)]
+    public void Downgrade_WithNoChangeOfTheUsers_IsSafeAsk_AndSoIsTheUpgradeAfterIt(string mode)
+    {
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_folder, "settings.json"));
+        AppPreferences Load() => store.Load(() => throw new InvalidOperationException("Missing preferences"));
+        var preferences = Adopted(Legacy(mode));
+        store.Save(preferences);
+        Assert.DoesNotContain("\"TeamProfiles\"", File.ReadAllText(store.FilePath));
+        Assert.Equal(TeamTiers.CeilingOf(mode), Load().TeamDefaultCeiling);
+        // 0.9.81 has no ceiling to read, and drops it as it saves: no list is its own defaults, Safe (Ask), never Auto.
+        var older = Load();
+        older.TeamDefaultCeiling = null;
+        store.Save(older);
+        var again = Load();
+        Assert.False(TeamProfiles.Adopt(again));
+        Assert.Equal((TeamTiers.Ask, true), (again.TeamDefaultCeiling, again.TeamProfiles is null));
+        // The mode picked there is taken up as any other.
+        Assert.Equal(TeamTiers.AutoEdit, Adopted(Legacy(TeamModes.SafeAuto)).TeamDefaultCeiling);
+    }
+
+    [Fact]
+    public void Saved_AListOfTheDefaultsAlone_IsLetGoAtTheNextLaunch_AndAnyOtherIsKept()
+    {
+        var preferences = new AppPreferences { TeamDefaultCeiling = TeamTiers.Auto, TeamProfiles = [.. TeamProfiles.Defaults()] };
+        Assert.True(TeamProfiles.Adopt(preferences));
+        Assert.Equal((TeamTiers.Auto, true), (preferences.TeamDefaultCeiling, preferences.TeamProfiles is null));
+        Assert.False(TeamProfiles.Adopt(preferences));
+        // Every one on by hand in 0.9.81: the ceiling its questions opened on, and no list.
+        preferences = Adopted(TeamProfiles.Defaults());
+        Assert.Equal((TeamTiers.Auto, true), (preferences.TeamDefaultCeiling, preferences.TeamProfiles is null));
+        // A switch turned off is kept over launches, and the list goes once it is on again.
+        List<TeamProfile> off = [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id != "grok-auto" })];
+        preferences.TeamProfiles = TeamProfiles.ToSave(off);
+        Assert.False(TeamProfiles.Adopt(preferences));
+        Assert.Same(off, preferences.TeamProfiles);
+        Assert.Null(TeamProfiles.ToSave([.. off.Select(profile => profile with { AllowSpawn = true })]));
+        // The switch goes through the same rule.
+        Assert.Contains("_preferences.TeamProfiles = TeamProfiles.ToSave([.. Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);",
+            File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
     }
 
     [Theory]
@@ -848,8 +917,8 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Empty(TeamProfiles.Ready(HostTarget.Wsl("Ubuntu"), TeamProfiles.Defaults(), agents));
         // What ls answers with: on in Settings, and its agent on somewhere the caller reaches.
         var teams = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs"));
-        Assert.Contains("Ids: TeamProfiles.Ready(host, Profiles, _preferences.Agents)", teams);
-        Assert.Contains("[\"agents_may_start\"] = profile.AllowSpawn && startsOn.Any(entry => entry.Ids.Contains(profile.Id))", teams);
+        Assert.Contains("var starts = TeamProfiles.Starts(caller.Host, HostChoices, Profiles, _preferences.Agents);", teams);
+        Assert.Contains("[\"agents_may_start\"] = starts[profile.Id].MayStart", teams);
     }
 
     [Fact]
@@ -1404,6 +1473,108 @@ public sealed class SicTeamsTests : IDisposable
         Assert.True(begun);
         await answers.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.False(Stands(conversation, first, agent, auto));
+    }
+
+    /// <summary>A start of <paramref name="asked"/> under an Ask ceiling, approved, with every built-in on.</summary>
+    private static (AppPreferences Settings, TeamConversation Conversation, SpawnChoice Requested, Func<TeamProfile, AgentDefinition, bool> Approved) StartUnderAsk(string asked)
+    {
+        var settings = new AppPreferences { AllowAgentTeams = true, Agents = [.. BuiltInAgents.Create(@"C:\home").Select(agent => agent with { Enabled = true })] };
+        var granted = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(settings.Agents, TeamProfiles.Defaults(), TeamTiers.Ask), []);
+        var conversation = new TeamConversation("session");
+        conversation.Approve(granted, "session", allowRest: true);
+        var profile = Default(asked);
+        return (settings, conversation, new(profile, settings.Agents.Single(agent => agent.Id == profile.Agent)),
+            (starts, agent) => conversation.StillAllows(granted, starts, agent, SpawnEffort.Resolve(agent, starts, null).ConsentModel));
+    }
+
+    private static void SwitchOff(AppPreferences settings, string id) =>
+        settings.TeamProfiles = [.. TeamProfiles.Merge(settings.TeamProfiles).Select(profile => profile.Id == id ? profile with { AllowSpawn = false } : profile)];
+
+    [Theory]
+    [InlineData("claude-ask", "claude-ask", "claude-ask")]
+    [InlineData("claude-auto", "claude-ask", "claude-auto")]
+    [InlineData("claude-auto", "claude-ask", "claude-ask")]
+    [InlineData("codex-auto", "codex-ask", "codex-auto")]
+    [InlineData("codex-auto", "codex-ask", "codex-ask")]
+    [InlineData("grok-auto", "grok-default", "grok-default")]
+    public void Launch_OfAProfileSwitchedOffBeforeIt_NamedOrInItsPlace_NeverBegins(string asked, string starts, string off)
+    {
+        var (settings, conversation, requested, approved) = StartUnderAsk(asked);
+        bool? Begin(FirstLaunch launch) => requested.TryBegin(settings, conversation, launch, starts, TeamTiers.Ask, approved);
+        var before = new FirstLaunch();
+        Assert.True(Begin(before));
+        Assert.False(before.Hold());
+        // Another profile's switch, or another agent's, is nothing to it.
+        SwitchOff(settings, "opencode-auto");
+        Assert.True(Begin(new()));
+        SwitchOff(settings, off);
+        var after = new FirstLaunch();
+        Assert.Null(Begin(after));
+        // Nothing of it has begun.
+        Assert.True(after.Hold());
+    }
+
+    [Fact]
+    public void Launch_IsNotBegun_OnceItsAgentOrSicTeamsIsOff_OrItIsNoLongerWhatWasAskedFor()
+    {
+        void Never(Action<AppPreferences> change)
+        {
+            var (settings, conversation, requested, approved) = StartUnderAsk("claude-auto");
+            change(settings);
+            var launch = new FirstLaunch();
+            Assert.Null(requested.TryBegin(settings, conversation, launch, "claude-ask", TeamTiers.Ask, approved));
+            Assert.True(launch.Hold());
+        }
+        static List<TeamProfile> With(string id, params string[] arguments) => [.. TeamProfiles.Defaults().Select(profile => profile.Id == id ? profile with { Arguments = arguments } : profile)];
+        Never(settings => settings.AllowAgentTeams = false);
+        foreach (var on in new bool?[] { false, null }) Never(settings => settings.Agents = [.. settings.Agents.Select(agent => agent.Id == "claude" ? agent with { Enabled = on } : agent)]);
+        Never(settings => settings.Agents = [.. settings.Agents.Where(agent => agent.Id != "claude")]);
+        Never(settings => settings.TeamProfiles = With("claude-auto", "--permission-mode", "bypassPermissions"));
+        Never(settings => settings.TeamProfiles = With("claude-ask", "--permission-mode", "bypassPermissions"));
+    }
+
+    [Fact]
+    public async Task Launch_NoSwitchComesBetweenTheLastLookAndTheBeginning()
+    {
+        var (settings, conversation, requested, approved) = StartUnderAsk("claude-auto");
+        var launch = new FirstLaunch();
+        Task[] changes = [];
+        var begun = requested.TryBegin(settings, conversation, launch, "claude-ask", TeamTiers.Ask, (starts, agent) =>
+        {
+            changes = [Task.Run(() => settings.TeamProfiles = []), Task.Run(() => settings.Agents = []), Task.Run(() => settings.AllowAgentTeams = false)];
+            // Turned off now, each waits until the launch has begun.
+            Assert.False(Task.WhenAny(changes).Wait(TimeSpan.FromMilliseconds(200)));
+            return approved(starts, agent) && requested.StartsNow("claude-ask", TeamTiers.Ask, settings) is not null;
+        });
+        Assert.True(begun);
+        Assert.False(launch.Hold());
+        await Task.WhenAll(changes).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(requested.StartsNow("claude-ask", TeamTiers.Ask, settings));
+        // The worker that makes the process begins it so.
+        Assert.Contains("if (requested.TryBegin(_preferences, conversation, launch, profile.Id, granted.Tier, Approved) is { } begun) return begun ? null : QuittingText;",
+            File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
+    }
+
+    [Fact]
+    public void Question_IsMadeOnceNoOtherDialogIsOpen_ByTheSettingsAsTheyAreThen()
+    {
+        string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+        var spawn = Source("MainWindow.Teams.cs");
+        var from = spawn.IndexOf("        SpawnQuestion question;\n", StringComparison.Ordinal);
+        var asks = spawn.IndexOf("ConfirmFirstSpawnAsync(", from, StringComparison.Ordinal);
+        Assert.InRange(from, 0, asks);
+        var between = spawn[from..asks];
+        // Each time round: decided anew, then the wait, and only a pass that waits for nothing goes on. The default ceiling is read after it.
+        int[] order = [.. new[] { "DecideAgain();", "|| !SpawnQuestionWaits) break;", "await DialogsClosedAsync(stop);", "if (question == SpawnQuestion.First)", "TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling)" }
+            .Select(text => between.IndexOf(text, StringComparison.Ordinal))];
+        Assert.DoesNotContain(-1, order);
+        Assert.Equal(order.Order(), order);
+        Assert.DoesNotContain("await", between[order[3]..].Replace("var answer = await Ask(() => ", "", StringComparison.Ordinal));
+        // Nothing is awaited while the question is made, either.
+        var consent = Source("MainWindow.TeamConsent.cs");
+        var made = consent[consent.IndexOf("ConfirmFirstSpawnAsync(SessionPane lead", StringComparison.Ordinal)..];
+        Assert.DoesNotContain("await", made[..made.IndexOf("await ShowSpawnQuestionAsync(dialog", StringComparison.Ordinal)]);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(consent, @"while \(_dialogsOpen > 0\)"));
     }
 
     [Fact]

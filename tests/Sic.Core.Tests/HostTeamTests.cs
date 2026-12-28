@@ -205,6 +205,27 @@ public sealed class HostTeamTests : IAsyncLifetime
         // On there and not here, or here and not there: each host by itself.
         Assert.Empty(Ready(Ubuntu, SetTo(agent => agent.RunsOn.IsLocal)));
         Assert.Empty(Ready(HostTarget.Local, SetTo(agent => !agent.RunsOn.IsLocal)));
+        // What ls answers of a built-in: whether agents may start it, and the hosts it can start on.
+        void Says(bool here, bool wsl, bool may, params HostTarget[] hosts)
+        {
+            var agents = SetTo(agent => agent.ToolId == "codex" ? (agent.RunsOn.IsLocal ? here : wsl) : false);
+            var (mayStart, on) = TeamProfiles.Starts(HostTarget.Local, [HostTarget.Local, Ubuntu], TeamProfiles.Defaults(), agents)["codex-ask"];
+            Assert.Equal(may, mayStart);
+            Assert.Equal(hosts, on);
+            // Switched off by hand it may be started on none, wherever its agent is on.
+            var (offMay, offOn) = TeamProfiles.Starts(HostTarget.Local, [HostTarget.Local, Ubuntu], [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = false })], agents)["codex-ask"];
+            Assert.False(offMay);
+            Assert.Equal(hosts, offOn);
+        }
+        Says(here: false, wsl: true, may: true, Ubuntu);
+        Says(here: true, wsl: false, may: true, HostTarget.Local);
+        Says(here: true, wsl: true, may: true, HostTarget.Local, Ubuntu);
+        Says(here: false, wsl: false, may: false);
+        // Antigravity is no sub-agent in WSL, and a caller in a distribution reaches that one alone. With no distribution on, no host is named, and one off here may be started nowhere.
+        Assert.Equal([HostTarget.Local], TeamProfiles.Starts(HostTarget.Local, [HostTarget.Local, Ubuntu], TeamProfiles.Defaults(), SetTo(_ => true))["agy-auto"].Hosts);
+        Assert.Equal([Ubuntu], TeamProfiles.Starts(Ubuntu, [HostTarget.Local, Ubuntu], TeamProfiles.Defaults(), SetTo(_ => true))["codex-ask"].Hosts);
+        Assert.Equal((true, null), TeamProfiles.Starts(HostTarget.Local, [], TeamProfiles.Defaults(), SetTo(agent => agent.RunsOn.IsLocal))["codex-ask"]);
+        Assert.Equal((false, null), TeamProfiles.Starts(HostTarget.Local, [], TeamProfiles.Defaults(), SetTo(agent => !agent.RunsOn.IsLocal))["codex-ask"]);
         // The question and the launch take the profiles of the host as they are.
         Assert.Contains("TeamTiers.Opening(defaultCeiling, profile, definition.ToolId)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs")));
         Assert.Contains("(ProfilesThere(), TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling))", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));

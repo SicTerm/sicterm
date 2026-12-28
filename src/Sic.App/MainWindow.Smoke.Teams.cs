@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Sic.Core.Agents;
+using Sic.Core.Hosts;
 using Sic.Core.Limits;
 using Sic.Core.Sessions;
 using Sic.Core.State;
@@ -124,9 +125,15 @@ internal sealed partial class MainWindow
             var onShown = lsOn is not null && Bool(lsOn, "direct") == true && Bool(lsOn, "may_direct") == true && Str(lsOn, "posture") is { Length: > 0 }
                 && Str(lsOn, "rules") == TeamSkill.Build(TeamVoiceNow)
                 && lsOn["profiles"] is JsonArray { Count: > 0 } && lsOn["children"] is JsonArray { Count: 4 };
-            // Of the profiles switched on, agents may start those whose agent is on alone: an agent not found here has none.
+            // Of the profiles switched on, agents may start those whose agent is on, on Windows or in a distribution the lead reaches: an agent not found has none.
+            var listed = HostChoices;
             onShown = onShown && lsOn!["profiles"]!.AsArray().OfType<JsonObject>().All(profile => Profiles.Single(item => item.Id == Str(profile, "id")) is var item
-                && Bool(profile, "agents_may_start") == (item.AllowSpawn && _preferences.Agents.Any(agent => agent.Id == item.Agent && agent.IsOn)));
+                && (listed.Count > 0 ? listed : [HostTarget.Local]).Where(host => ProfilesOn(host).Any(there => there.Id == item.Id && _preferences.Agents.Any(agent => agent.Id == there.Agent && agent.IsOn)))
+                    .Select(host => host.ToString()).ToArray() is var hosts
+                && Bool(profile, "agents_may_start") == (item.AllowSpawn && hosts.Length > 0)
+                && (listed.Count > 0 ? profile["hosts"] is JsonArray named && named.Select(host => host!.GetValue<string>()).SequenceEqual(hosts) : !profile.ContainsKey("hosts")));
+            var hostStates = LsHostStates(leadId);
+            if (hostStates.Length > 0) throw new InvalidOperationException("ls did not say where a profile's agent is on: " + hostStates);
             // ls's rules follow Settings → SicTeams at once, Custom orchestrator instructions included; a sub-agent's ls has none.
             const string smokeLeadRule = "Smoke: a custom orchestrator line.";
             var leadRulesBefore = _preferences.TeamLeadCustomRules;
@@ -1822,6 +1829,34 @@ internal sealed partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// ls with Codex on or off on Windows and in a distribution, each way round: a built-in may be started wherever its agent is on, its hosts are those alone, and one switched off by
+    /// hand may be started on none. The distribution is a stand-in in the settings for as long as ls takes, which waits for nothing, so nobody looks for it. Empty when each is so.
+    /// </summary>
+    private string LsHostStates(string leadId)
+    {
+        var (agents, profiles, wsl) = (_preferences.Agents, _preferences.TeamProfiles, _preferences.WslHosts);
+        const string distribution = "SmokeNotThere";
+        var there = HostTarget.Wsl(distribution);
+        var wrong = new List<string>();
+        try
+        {
+            _preferences.WslHosts = [new SavedWslHost(distribution, 1000, "/home/smoke", TeamVersion, new string('a', 64), Enabled: true)];
+            foreach (var (here, inWsl, allowed) in new[] { (false, true, true), (true, false, true), (true, true, true), (false, false, true), (false, true, false) })
+            {
+                _preferences.Agents = [.. agents.Where(agent => agent.RunsOn.IsLocal).Select(agent => agent.ToolId == "codex" ? agent with { Enabled = here } : agent),
+                    new("smoke-wsl-codex", "Codex", "codex", [], "/home/smoke/.codex") { Tool = "codex", Host = there, Enabled = inWsl }];
+                _preferences.TeamProfiles = [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = allowed })];
+                var codex = List(Arrived(leadId))["profiles"]!.AsArray().OfType<JsonObject>().Single(profile => Str(profile, "id") == "codex-ask");
+                string[] expected = [.. here ? new[] { HostTarget.Local.ToString() } : [], .. inWsl ? new[] { there.ToString() } : []];
+                if (Bool(codex, "agents_may_start") != (allowed && expected.Length > 0) || codex["hosts"] is not JsonArray hosts || !hosts.Select(host => host!.GetValue<string>()).SequenceEqual(expected))
+                    wrong.Add($"Windows={here} WSL={inWsl} switch={allowed}: {codex.ToJsonString()}");
+            }
+        }
+        finally { (_preferences.Agents, _preferences.TeamProfiles, _preferences.WslHosts) = (agents, profiles, wsl); }
+        return string.Join("; ", wrong);
+    }
+
     private async Task CheckSpawnConsentAsync(string leadId, PaneTeam lead, string customId, string repo)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(lead.TokenLifetime.Token);
@@ -2038,6 +2073,47 @@ internal sealed partial class MainWindow
                     throw new InvalidOperationException($"Save as default was not said, kept or opened on: opened at {openedAt} then {reopenedAt}, Grok covered={grokNamed}, said '{saveSaid}', on disk {onDisk.TeamDefaultCeiling} with {stored} on, before {switches}.");
             }
             finally { (lead.Conversation, _preferences.TeamDefaultCeiling) = (askedIn, savedCeiling); SavePreferences(); }
+
+            // A start that arrives while another dialog is open (the setup guide, say) is asked by the settings as that dialog leaves them: the default ceiling it was
+            // finished with, and no question at all for a profile switched off in it.
+            var (askedBefore, ceilingBefore, profilesBefore, spawnsBefore) = (lead.Conversation, _preferences.TeamDefaultCeiling, _preferences.TeamProfiles, lead.Spawns.ToArray());
+            async Task<Task<JsonNode?>> BehindDialogAsync(string role, Action finishes)
+            {
+                _dialogsOpen++;
+                Task<JsonNode?> waiting;
+                try
+                {
+                    waiting = Spawn("grok-default", role);
+                    if (!await EventuallyAsync(() => _spawnAwaitsDialog || waiting.IsCompleted) || waiting.IsCompleted || _spawnQuestion is not null)
+                        throw new InvalidOperationException("A start did not wait for the dialog that was open.");
+                    finishes();
+                }
+                finally { _dialogsOpen--; }
+                return waiting;
+            }
+            try
+            {
+                lead.Conversation = new(askedBefore.SessionId);
+                _preferences.TeamDefaultCeiling = TeamTiers.Auto;
+                var behind = await BehindDialogAsync("Behind a dialog", () => _preferences.TeamDefaultCeiling = TeamTiers.Ask);
+                var after = await Question(dialog);
+                var openedOn = (string)((ComboBoxItem)View(after).Ceiling!.SelectedItem).Tag;
+                Press(FindNamed<Button>(after, "CloseButton")!);
+                try { await behind; throw new InvalidOperationException("Deny started a sub-agent that had waited for a dialog."); }
+                catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
+                if (openedOn != TeamTiers.Ask) throw new InvalidOperationException("A question that waited for a dialog opened on the default ceiling from before it: " + openedOn + ".");
+                var switchedOff = await BehindDialogAsync("Switched off behind a dialog",
+                    () => _preferences.TeamProfiles = [.. Profiles.Select(item => item.Id == "grok-default" ? item with { AllowSpawn = false } : item)]);
+                try { await switchedOff; throw new InvalidOperationException("A profile switched off while its start waited for a dialog was started."); }
+                catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.ProfileManualOnly) { }
+                if (_spawnQuestion is not null || _dialogsOpen != 0) throw new InvalidOperationException("A profile switched off while its start waited for a dialog was asked about.");
+            }
+            finally
+            {
+                (lead.Conversation, _preferences.TeamDefaultCeiling, _preferences.TeamProfiles) = (askedBefore, ceilingBefore, profilesBefore);
+                lead.Spawns.Clear();
+                lead.Spawns.AddRange(spawnsBefore);
+            }
 
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);

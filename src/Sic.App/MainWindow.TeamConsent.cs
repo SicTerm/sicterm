@@ -280,9 +280,33 @@ internal sealed partial class MainWindow
         return dialog;
     }
 
+    /// <summary>Whether a question has to wait for the dialog that is open. An answer given in its place (the rig's) waits for none.</summary>
+    private bool SpawnQuestionWaits
+    {
+        get
+        {
+#if SICTERM_TEST_RIG
+            if (_rigSpawnAnswer is not null) return false;
+#endif
+            return _dialogsOpen > 0;
+        }
+    }
+
+    /// <summary>Verification: set while a start waits for another dialog to close.</summary>
+    private bool _spawnAwaitsDialog;
+
+    /// <summary>Waits until no dialog is open. What the question shows is read after it (SpawnAsync), never before.</summary>
+    private async Task DialogsClosedAsync(CancellationToken stop)
+    {
+        _spawnAwaitsDialog = true;
+        try { while (_dialogsOpen > 0) await Task.Delay(100, stop); }
+        finally { _spawnAwaitsDialog = false; }
+    }
+
+    /// <summary>Shows a question made just now, with nothing awaited since the window was found free (<see cref="DialogsClosedAsync"/>).</summary>
     private async Task<bool> ShowSpawnQuestionAsync(ContentDialog dialog, Action chargeQuestion, CancellationToken stop, Button? allowRest = null)
     {
-        while (_dialogsOpen > 0) await Task.Delay(100, stop);
+        if (_dialogsOpen > 0) throw new InvalidOperationException("Another dialog opened first.");
         stop.ThrowIfCancellationRequested();
         dialog.Opened += (_, _) =>
         {

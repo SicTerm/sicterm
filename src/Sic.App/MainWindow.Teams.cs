@@ -574,9 +574,7 @@ internal sealed partial class MainWindow
         var hintGroups = scope.SeesLimits ? KeptAgyGroups() : null;
         // Where each profile can start now: the hosts the caller reaches on which its agent is on. An agent not found, or switched off, has its
         // profiles listed as none agents may start, until it is found.
-        var choices = HostChoices;
-        var startsOn = (choices.Count > 0 ? choices : [HostTarget.Local]).Where(host => TeamPolicy.Reaches(caller.Host, host))
-            .Select(host => (Host: host, Ids: TeamProfiles.Ready(host, Profiles, _preferences.Agents))).ToList();
+        var starts = TeamProfiles.Starts(caller.Host, HostChoices, Profiles, _preferences.Agents);
         var children = _paneTeams.Where(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is not null).Select(entry =>
         {
             var (id, child) = entry;
@@ -631,9 +629,9 @@ internal sealed partial class MainWindow
                 var item = new JsonObject
                 {
                     ["id"] = profile.Id, ["name"] = profile.Name, ["agent"] = profile.Agent, ["permission_mode"] = profile.PermissionMode,
-                    ["model"] = TeamProfiles.ModelOf(profile, ToolOfAgent(profile.Agent)) ?? "the agent's default", ["agents_may_start"] = profile.AllowSpawn && startsOn.Any(entry => entry.Ids.Contains(profile.Id))
+                    ["model"] = TeamProfiles.ModelOf(profile, ToolOfAgent(profile.Agent)) ?? "the agent's default", ["agents_may_start"] = starts[profile.Id].MayStart
                 };
-                if (choices.Count > 0 && startsOn.Count > 0) item["hosts"] = new JsonArray([.. startsOn.Where(entry => entry.Ids.Contains(profile.Id)).Select(entry => JsonValue.Create(entry.Host.ToString()))]);
+                if (starts[profile.Id].Hosts is { } on) item["hosts"] = new JsonArray([.. on.Select(host => JsonValue.Create(host.ToString()))]);
                 if (QuotaHintOf(scope, profile, hintGroups) is { } hint) item["quota"] = QuotaSignals.HintJson(hint);
                 return (JsonNode)item;
             })])
@@ -927,7 +925,28 @@ internal sealed partial class MainWindow
             return TeamConversation.Confirmed(confirmedFor, ConfirmedFor(tracked));
         }
 
-        var question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
+        // The request decided anew by the settings as they are, before it is asked about: one that is refused by now is never asked.
+        void DecideAgain()
+        {
+            var (namedNow, startsNow, agentNow) = Decide(conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null);
+            if (!requested.Matches(namedNow, agentNow)) throw SettingsChanged();
+            (named, profile, definition) = (namedNow, startsNow, agentNow);
+            if (!target.IsLocal) HostChildOptions.Check(definition, profile);
+            effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, ProfilesThere());
+            CheckBudget();
+        }
+
+        // The window shows one dialog at a time, and one before this question (the setup guide, say) may change what it is asked by: the switches, the
+        // default ceiling, whether each start is asked at all. So all of it is read once the window is free, and nothing is awaited from there until the question is open.
+        SpawnQuestion question;
+        while (true)
+        {
+            DecideAgain();
+            question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
+            if (question == SpawnQuestion.None || !SpawnQuestionWaits) break;
+            await DialogsClosedAsync(stop);
+            if (ownPlans) provider = await BudgetProviderAsync(definition, profile, effort.BudgetModel, null);
+        }
         if (question == SpawnQuestion.First)
         {
             // The profiles and the default ceiling as the question shows them.
@@ -1029,10 +1048,11 @@ internal sealed partial class MainWindow
             catch (OperationCanceledException) { return false; }
         }
         // On the worker that makes the process, right before it: an answer to another start's question since the check above, which leaves this one out, comes first here, and nothing is made.
+        // So does a switch turned off since, of the profile named, of the one that starts in its place, of their agent or of SicTeams (SpawnChoice.TryBegin).
         string? NotBegun(FirstLaunch launch)
         {
             _launchBegins?.Invoke(launch);
-            if (conversation.TryBegin(launch, () => Approved(profile, definition)) is { } begun) return begun ? null : QuittingText;
+            if (requested.TryBegin(_preferences, conversation, launch, profile.Id, granted.Tier, Approved) is { } begun) return begun ? null : QuittingText;
             launchRefused = SettingsChanged();
             return launchRefused.Message;
         }
@@ -2761,7 +2781,7 @@ internal sealed partial class MainWindow
     /// <summary>A profile's Agents may start it switch.</summary>
     private void SetProfileSpawn(string id, bool on)
     {
-        _preferences.TeamProfiles = Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile).ToList();
+        _preferences.TeamProfiles = TeamProfiles.ToSave([.. Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);
         SavePreferences();
     }
 

@@ -105,6 +105,15 @@ public sealed class WorkspaceLayout
 
 public sealed class AppPreferences : IJsonStateMigration
 {
+    /// <summary>Held as a setting that lets a sub-agent start is changed, and as one's launch begins by those settings on the worker that makes its process.</summary>
+    private readonly System.Threading.Lock _starts = new();
+
+    /// <summary>
+    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are: none of them changes until it
+    /// is done, on whichever thread it is set. Only for a look that waits for nothing.
+    /// </summary>
+    internal T WhileStartsStand<T>(Func<T> look) { lock (_starts) return look(); }
+
     void IJsonStateMigration.Migrate(System.Text.Json.JsonElement saved)
     {
         // A saved switch counts even if it is off. Files predating SicTeams use the new default.
@@ -353,7 +362,7 @@ public sealed class AppPreferences : IJsonStateMigration
     public string SortBy { get; set; } = Sessions.ConversationListing.Newest;
     /// <summary>The sections folded down to their headers, by key (<see cref="State.SectionFolds"/>); cleaned on load.</summary>
     public HashSet<string> FoldedSections { get; set; } = new(FolderKeyComparer.Instance);
-    public List<AgentDefinition> Agents { get; set; } = [];
+    public List<AgentDefinition> Agents { get; set { lock (_starts) field = value; } } = [];
     /// <summary>
     /// Whether an agent that is off was switched off by the user. False in settings saved before October 19, 2026, whose offs
     /// may be detection's; those are made undecided once at launch (<see cref="BuiltInAgents.ForgetDetectedOffs"/>).
@@ -448,15 +457,16 @@ public sealed class AppPreferences : IJsonStateMigration
     /// Settings → Agents → Let agents direct other panes: Claude Code and Codex panes started while it is on get SicTerm's tools,
     /// and a pane whose header's Direct switch is also on may start and direct sub-agents (<see cref="Teams.TeamPolicy"/>). Off by default.
     /// </summary>
-    public bool AllowAgentTeams { get; set; }
+    public bool AllowAgentTeams { get; set { lock (_starts) field = value; } }
     /// <summary>Ask for each later sub-agent as well as the first. Earlier SicTeams settings keep once per conversation.</summary>
     public bool TeamAskEverySpawn { get; set; } = true;
     /// <summary>
     /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
-    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null until a switch is turned by hand, which reads as the defaults.
+    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null, which reads as the defaults, while they are all there is
+    /// (<see cref="Teams.TeamProfiles.ToSave"/>). The list is replaced, never changed in place, so a start on another thread reads one or the other.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public List<Teams.TeamProfile>? TeamProfiles { get; set; }
+    public List<Teams.TeamProfile>? TeamProfiles { get; set { lock (_starts) field = value; } }
     /// <summary>
     /// Settings → SicTeams → Mode: the default permission ceiling, ask, auto-edit or auto (<see cref="Teams.TeamTiers.DefaultCeiling"/>), which a
     /// conversation's first question opens on; Ask by default. It is apart from the profiles' switches. Null only in a file from 0.9.81 or

@@ -164,6 +164,8 @@ public sealed class SetupGuideTests
         // The whole account stays, for the (i) beside it.
         Assert.Contains("Auto (walk away)", TeamModes.Details);
         Assert.Contains("Safe Auto", TeamModes.Details);
+        // The welcome film shows Settings with the same line.
+        Assert.Contains("Safe (Ask)<div class=\"s\">" + TeamModes.Caption(TeamModes.SafeAsk) + "</div>", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "Assets", "welcome", "welcome.html")));
         // No mode promises to turn a profile on or off.
         Assert.Contains("leaves the Sub-agent profiles switches as they are", TeamModes.Details);
     }

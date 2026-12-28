@@ -50,6 +50,34 @@ public sealed class SpawnChoice
         && Agent.Id == agent.Id && Agent.ToolId == agent.ToolId && Agent.Executable == agent.Executable
         && Agent.HistoryDirectory == agent.HistoryDirectory && Agent.RunsOn == agent.RunsOn && Agent.Arguments.SequenceEqual(agent.Arguments);
 
+    /// <summary>
+    /// What this request starts as by <paramref name="settings"/> as they are now, under <paramref name="tier"/>, with the agent it starts: null once SicTeams, its agent or its own
+    /// switch is off, once it is not the request it was (<see cref="Matches"/>), or once another profile than <paramref name="starts"/> would start, as
+    /// when the one put in its place was switched off.
+    /// </summary>
+    public (TeamProfile Profile, AgentDefinition Agent)? StartsNow(string starts, string tier, State.AppPreferences settings)
+    {
+        string ToolOf(string id) => settings.Agents.FirstOrDefault(agent => agent.Id == id)?.ToolId ?? id;
+        var profiles = TeamProfiles.On(Agent.RunsOn, TeamProfiles.Merge(settings.TeamProfiles, ToolOf), settings.Agents);
+        var named = profiles.FirstOrDefault(profile => profile.Id == Profile.Id);
+        var agent = settings.Agents.FirstOrDefault(agent => agent.Id == Agent.Id);
+        if (!settings.AllowAgentTeams || named is not { AllowSpawn: true } || agent is not { IsOn: true } || !Matches(named, agent)) return null;
+        return TeamTiers.Resolve(named, tier, profiles, agent.ToolId) is { } now && now.Id == starts ? (now, agent) : null;
+    }
+
+    /// <summary>
+    /// Begins <paramref name="launch"/> of this request, on the worker that makes its process, by the switches and the approval as they are at that moment
+    /// (<see cref="StartsNow"/>, <paramref name="approved"/>): neither a switch nor an answer changes between that look and the beginning. One turned off
+    /// before it counts, and the process is never made; one turned off after it finds the launch begun.
+    /// </summary>
+    /// <returns>As <see cref="TeamConversation.TryBegin"/>: null when it may not start, and nothing of it has begun.</returns>
+    public bool? TryBegin(State.AppPreferences settings, TeamConversation conversation, FirstLaunch launch, string starts, string tier, Func<TeamProfile, AgentDefinition, bool> approved)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(conversation);
+        return settings.WhileStartsStand(() => conversation.TryBegin(launch, () => StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
+    }
+
     // One agent can have several distinct launches below the ceiling, including different models at the same level.
     public static List<SpawnChoice> ForTier(IEnumerable<AgentDefinition> agents, IReadOnlyList<TeamProfile> profiles, string tier, string? requestedEffort = null)
     {
