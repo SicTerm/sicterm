@@ -115,6 +115,10 @@ internal static class ConPtyNative
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CreatePipe(out SafeFileHandle read, out SafeFileHandle write, IntPtr attributes, uint size);
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool PeekNamedPipe(SafePipeHandle pipe, IntPtr buffer, uint size, IntPtr read, out uint available, IntPtr leftOfMessage);
+
     // Windows' own console host, the fallback (docs/decisions/console-host.md).
     [DllImport("kernel32.dll")]
     internal static extern int CreatePseudoConsole(Coord size, SafeFileHandle input, SafeFileHandle output, uint flags, out IntPtr console);

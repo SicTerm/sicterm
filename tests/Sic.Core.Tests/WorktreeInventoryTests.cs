@@ -749,6 +749,30 @@ public sealed class WorktreeInventoryTests : IDisposable
         }
     }
 
+    /// <summary>A program SicTerm starts beside a git may have that one's output open for as long as it runs: every answer is there all the same, and in time.</summary>
+    [Fact]
+    public void AProgramStartedBesideAGit_DoesNotHoldUpItsAnswer()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var tree = Make(Repo());
+        File.WriteAllText(Path.Combine(tree.WorktreePath, "new é.txt"), "x");
+        var entry = EntryOf(tree);
+        var others = new List<Process>();
+        try
+        {
+            Sic.Core.Terminals.ProcessJob.Making = () => others.Add(Process.Start(new ProcessStartInfo("ping", "-n 40 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!);
+            var status = WorktreeInventory.Probe(entry, Data, _temp);
+            Assert.Equal((null, tree.Branch, new(0, 1, 0), null, 0), (status.Problem, status.Branch, status.Changes, status.NotCompared, status.Commits));
+            Assert.True(others.Count > 5);
+            Assert.All(others, other => Assert.False(other.HasExited));
+        }
+        finally
+        {
+            Sic.Core.Terminals.ProcessJob.Making = null;
+            foreach (var other in others) { if (!other.HasExited) other.Kill(); other.Dispose(); }
+        }
+    }
+
     /// <summary>A process a status started, whose own parent is gone, is not there any more once the settings are let go: here it would act as soon as they were written.</summary>
     [Theory]
     [InlineData(false)]

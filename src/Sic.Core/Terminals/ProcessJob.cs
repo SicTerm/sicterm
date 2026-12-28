@@ -16,14 +16,26 @@ internal sealed class ProcessJob : IDisposable
     internal static readonly TimeSpan MostEnding = TimeSpan.FromSeconds(2);
     private const int BasicAccounting = 1, ExtendedLimit = 9;
     private const uint KillOnJobClose = 0x00002000;
+    private const int BrokenPipe = 109;
+    /// <summary>What a pipe takes before the program has to wait for what it wrote to be read.</summary>
+    private const int PipeSize = 1 << 17;
 
     private readonly SafeFileHandle _job;
+    private readonly Encoding _outputEncoding, _errorEncoding;
 
-    private ProcessJob(SafeFileHandle job, Process program, StreamReader output, StreamReader errors) => (_job, Program, Output, Errors) = (job, program, output, errors);
+    private ProcessJob(SafeFileHandle job, Process program, AnonymousPipeServerStream output, AnonymousPipeServerStream errors, ProcessStartInfo start)
+    {
+        (_job, Program, Output, Errors) = (job, program, output, errors);
+        (_outputEncoding, _errorEncoding) = (start.StandardOutputEncoding ?? Encoding.UTF8, start.StandardErrorEncoding ?? Encoding.UTF8);
+    }
 
     public Process Program { get; }
-    public StreamReader Output { get; }
-    public StreamReader Errors { get; }
+    internal AnonymousPipeServerStream Output { get; }
+    internal AnonymousPipeServerStream Errors { get; }
+
+    /// <summary>For tests: runs when the program is about to be made, and another that is started may take its ends of the pipes too.</summary>
+    internal static Action? Making { get => s_making.Value; set => s_making.Value = value; }
+    private static readonly AsyncLocal<Action?> s_making = new();
 
     /// <summary>
     /// Starts a program as <see cref="Process.Start(ProcessStartInfo)"/> does with its output redirected and nothing to read, but in a job. Of what is
@@ -45,8 +57,8 @@ internal sealed class ProcessJob : IDisposable
             var limits = new ConPtyNative.JobExtendedLimitInformation { BasicLimits = new ConPtyNative.JobBasicLimitInformation { LimitFlags = KillOnJobClose } };
             ConPtyNative.Check(ConPtyNative.SetInformationJobObject(job, ExtendedLimit, ref limits, (uint)Marshal.SizeOf<ConPtyNative.JobExtendedLimitInformation>()), "SetInformationJobObject");
 
-            output = new(PipeDirection.In, HandleInheritability.Inheritable);
-            errors = new(PipeDirection.In, HandleInheritability.Inheritable);
+            output = new(PipeDirection.In, HandleInheritability.Inheritable, PipeSize);
+            errors = new(PipeDirection.In, HandleInheritability.Inheritable, PipeSize);
             // These two alone, of all that may be inherited as another program is started beside this one.
             IntPtr[] handles = [output.ClientSafePipeHandle.DangerousGetHandle(), errors.ClientSafePipeHandle.DangerousGetHandle()];
             inherited = Marshal.AllocHGlobal(IntPtr.Size * handles.Length);
@@ -64,17 +76,18 @@ internal sealed class ProcessJob : IDisposable
                 AttributeList = attributes
             };
             environment = Marshal.StringToHGlobalUni(string.Join('\0', start.Environment.Where(entry => entry.Value is not null).OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase).Select(entry => entry.Key + "=" + entry.Value)) + '\0');
+            Making?.Invoke();
             // No program is named beside the command line, so that Windows looks for it as it does for Process.Start.
             ConPtyNative.Check(ConPtyNative.CreateProcessW(null, new StringBuilder(WindowsCommandLine.Build(start.FileName, start.ArgumentList)), IntPtr.Zero, IntPtr.Zero, true,
                 ConPtyNative.ExtendedStartupInfoPresent | ConPtyNative.CreateSuspended | ConPtyNative.CreateUnicodeEnvironment | ConPtyNative.CreateNoWindow, environment,
                 start.WorkingDirectory is { Length: > 0 } folder ? folder : null, ref startup, out made), "CreateProcessW");
-            // Its own are the only ones left, so that what it says ends with it. As soon as may be: another program started now would have them too.
+            // As soon as may be: another program that is started meanwhile has them too (ReadToEndAsync).
             output.DisposeLocalCopyOfClientHandle();
             errors.DisposeLocalCopyOfClientHandle();
             ConPtyNative.Check(ConPtyNative.AssignProcessToJobObject(job, made.ProcessHandle), "AssignProcessToJobObject");
             program = Process.GetProcessById(made.ProcessId);
             _ = program.SafeHandle; // This very process, before it can end.
-            var started = new ProcessJob(job, program, new StreamReader(output, start.StandardOutputEncoding ?? Encoding.UTF8), new StreamReader(errors, start.StandardErrorEncoding ?? Encoding.UTF8));
+            var started = new ProcessJob(job, program, output, errors, start);
             ConPtyNative.Check(ConPtyNative.ResumeThread(made.ThreadHandle) != uint.MaxValue, "ResumeThread");
             return started;
         }
@@ -99,6 +112,48 @@ internal sealed class ProcessJob : IDisposable
             if (made.ThreadHandle != IntPtr.Zero) _ = ConPtyNative.CloseHandle(made.ThreadHandle);
             if (made.ProcessHandle != IntPtr.Zero) _ = ConPtyNative.CloseHandle(made.ProcessHandle);
         }
+    }
+
+    /// <summary>
+    /// What all of it writes, to the end. That is where no process of it is left and the pipes are empty, though they may never be closed: another
+    /// program of SicTerm's, started in the moment this one was, may have been given their other ends as well, and nothing here can tell it to let go.
+    /// Read on a thread of its own, which never waits for a pipe, so that it ends soon after <paramref name="stop"/>.
+    /// </summary>
+    public Task<(string Output, string Errors)> ReadToEndAsync(CancellationToken stop = default) => Task.Factory.StartNew(() =>
+    {
+        using MemoryStream output = new(), errors = new();
+        var buffer = new byte[PipeSize];
+        var idle = new SpinWait();
+        while (true)
+        {
+            stop.ThrowIfCancellationRequested();
+            // Asked before the pipes are looked in: what the last of it wrote is in them by then. Where Windows does not say, there may be more.
+            var gone = Running == 0;
+            var (first, second) = (Take(Output, output, buffer), Take(Errors, errors, buffer));
+            if (first == Taken.Some || second == Taken.Some) { idle.Reset(); continue; }
+            if (first == Taken.Closed && second == Taken.Closed || gone && first != Taken.Unknown && second != Taken.Unknown) return (Text(output, _outputEncoding), Text(errors, _errorEncoding));
+            // Until it ends, which is known at once; then for what little is left.
+            if (!Program.WaitForExit(5)) idle.Reset(); else idle.SpinOnce();
+        }
+    }, stop, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private enum Taken { Some, Nothing, Closed, Unknown }
+
+    /// <summary>Takes what is in a pipe now, if anything is.</summary>
+    private static Taken Take(AnonymousPipeServerStream pipe, MemoryStream into, byte[] buffer)
+    {
+        if (!ConPtyNative.PeekNamedPipe(pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var available, IntPtr.Zero)) return Marshal.GetLastWin32Error() == BrokenPipe ? Taken.Closed : Taken.Unknown;
+        if (available == 0) return Taken.Nothing;
+        into.Write(buffer, 0, pipe.Read(buffer, 0, (int)Math.Min(available, (uint)buffer.Length)));
+        return Taken.Some;
+    }
+
+    /// <summary>All of it at once, so that no letter is cut in two, and as a reader of the whole takes it.</summary>
+    private static string Text(MemoryStream bytes, Encoding encoding)
+    {
+        bytes.Position = 0;
+        using var reader = new StreamReader(bytes, encoding);
+        return reader.ReadToEnd();
     }
 
     /// <summary>Ends all of it and waits until it is gone; false when that took longer than <see cref="MostEnding"/>.</summary>

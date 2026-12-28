@@ -780,11 +780,15 @@ public static class TeamWorktrees
             using var job = place.ReadsOnly && OperatingSystem.IsWindows() ? ProcessJob.Start(start) : null;
             using var process = job is null ? Process.Start(start) : job.Program;
             if (process is null) return (-1, "", "git could not be started.");
-            using var output = job?.Output ?? process.StandardOutput;
-            using var errors = job?.Errors ?? process.StandardError;
+            using var output = job is null ? process.StandardOutput : null;
+            using var errors = job is null ? process.StandardError : null;
             using var reading = new CancellationTokenSource();
-            var stdoutTask = output.ReadToEndAsync(reading.Token);
-            var stderrTask = errors.ReadToEndAsync(reading.Token);
+            var said = job?.ReadToEndAsync(reading.Token) ?? Both(output!.ReadToEndAsync(reading.Token), errors!.ReadToEndAsync(reading.Token));
+            static async Task<(string Output, string Errors)> Both(Task<string> output, Task<string> errors)
+            {
+                await Task.WhenAll(output, errors).ConfigureAwait(false);
+                return (await output.ConfigureAwait(false), await errors.ConfigureAwait(false));
+            }
             // All of it, and gone when this returns.
             void End()
             {
@@ -796,7 +800,9 @@ public static class TeamWorktrees
             {
                 End();
                 reading.Cancel();
-                _ = Task.WhenAll(stdoutTask, stderrTask).ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                _ = said.ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                // Reading from a job waits for nobody, and is over before what it reads from is closed.
+                if (job is not null) try { said.Wait(ProcessJob.MostEnding); } catch (AggregateException) { }
             }
             using var stopping = place.Stop.Register(End);
             var clock = Stopwatch.StartNew();
@@ -813,12 +819,13 @@ public static class TeamWorktrees
             var left = place.Patience - clock.Elapsed;
             try
             {
-                if (!Task.WaitAll([stdoutTask, stderrTask], left > TimeSpan.Zero ? (int)left.TotalMilliseconds : 0, place.Stop)) { Leave(); return (-1, "", TimedOut); }
+                if (!said.Wait(left > TimeSpan.Zero ? (int)left.TotalMilliseconds : 0, place.Stop)) { Leave(); return (-1, "", TimedOut); }
             }
             catch (OperationCanceledException) { Leave(); throw; }
             // Thrown as it is below.
             catch (AggregateException) { }
-            return (process.ExitCode, stdoutTask.GetAwaiter().GetResult(), stderrTask.GetAwaiter().GetResult());
+            var (stdout, stderr) = said.GetAwaiter().GetResult();
+            return (process.ExitCode, stdout, stderr);
         }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception or IOException)
         {
