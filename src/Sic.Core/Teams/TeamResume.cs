@@ -47,6 +47,8 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
             var own = SavedStart.Words(tool, start.Agent, start.Salt, now, leftOut);
             // The agent it was defined for goes with it: on another host its own agent's id says nothing of whether it is a built-in.
             var profile = TeamProfiles.Renamed(new TeamProfile(start.ProfileId, start.ProfileName, agent.Id, SavedStart.Words(tool, start.Profile, start.Salt, now, leftOut), start.PermissionMode, false) { DefinedFor = start.DefinedFor });
+            // As its first start would be now: it would run as widely as YOLO, and its header would not say so.
+            TeamLaunch.RefuseChangedYolo(tool, profile);
             // An option kept by its mark says what it gives only now that it is found again.
             if (!start.Allows(tool, [.. own, .. profile.Arguments])) throw new ArgumentException("Its options let it do more without asking than that mode says.");
             // Codex goes back to what its conversation was last set to for whichever of the two is not named.

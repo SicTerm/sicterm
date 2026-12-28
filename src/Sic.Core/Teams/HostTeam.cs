@@ -87,6 +87,7 @@ public sealed record HostChildOptions(AgentDefinition Agent, string[] Profile, s
         if (!yolo && TeamProfiles.IsYolo(profile.Id)) throw new TeamRefusal(TeamRefusal.YoloOff, YoloLaunch.OffText);
         if (!TeamProfiles.HostTools.Contains(agent.ToolId)) throw new TeamRefusal(TeamRefusal.ToolUnsupported, agent.Name + " cannot be a sub-agent in WSL yet. Claude Code and Codex can.");
         TeamLaunch.RefuseCustomClaudeSettings(agent.ToolId, agent.Arguments, profile.Arguments);
+        TeamLaunch.RefuseChangedYolo(agent.ToolId, profile);
         // As they are in Settings: what a sub-agent is not given is refused here too, where it says that the agent is to ask another.
         if (agent.ToolId == "codex") CodexConfinement.RefuseReviewer(agent.Arguments);
         var own = TeamLaunch.CheckFollowerOptions(agent.ToolId, agent.Arguments, profile.Arguments, ignored, agent.Host);

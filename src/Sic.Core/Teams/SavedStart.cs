@@ -50,9 +50,9 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
 
     /// <summary>
     /// The profile as far as it is saved in words, for <paramref name="agentId"/>, under the name and mode its built-in has now (<see cref="TeamProfiles.Renamed"/>). An option kept by its
-    /// mark is there by its name alone, so a profile with one is never taken for a built-in, none of which has any.
+    /// mark is there by that mark, never by its name, which a built-in's option may have too: a profile with one is so never taken for a built-in, none of which has any.
     /// </summary>
-    private TeamProfile AsProfile(string agentId) => TeamProfiles.Renamed(new TeamProfile(ProfileId, ProfileName, agentId, [.. Profile.SelectMany(option => option.Words ?? [option.Name])], PermissionMode, false) { DefinedFor = DefinedFor });
+    private TeamProfile AsProfile(string agentId) => TeamProfiles.Renamed(new TeamProfile(ProfileId, ProfileName, agentId, [.. Profile.SelectMany(option => option.Words ?? [option.Mark!])], PermissionMode, false) { DefinedFor = DefinedFor });
 
     /// <summary>The permission mode as the pane shows it: <see cref="PermissionMode"/>, or what SicTerm calls it now where it is a built-in's that had another name when it was started.</summary>
     public string ModeShown(string agentId) => AsProfile(agentId).PermissionMode;

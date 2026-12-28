@@ -593,6 +593,34 @@ public static class TeamLaunch
     }
 
     /// <summary>
+    /// Why <paramref name="profile"/> starts nothing on <paramref name="tool"/>: it has the id of one of SicTerm's YOLO profiles, was changed by the user, and keeps an option that turns
+    /// its agent's questions or sandbox off (<see cref="YoloLaunch.LiftsLimits"/>). As a custom profile it would run as widely as YOLO with nothing in the pane's header that says so. Null for
+    /// every other: the YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>), one changed to options that keep a limit, and a profile of any other id.
+    /// </summary>
+    public static string? ChangedYolo(string tool, TeamProfile profile) =>
+        TeamProfiles.IsYolo(profile.Id) && !TeamProfiles.StartsYolo(profile, tool) && YoloLaunch.LiftsLimits(tool, profile.Arguments)
+            ? "The profile " + profile.Id + " was changed and still turns its agent's prompts or sandbox off. It starts in YOLO only as SicTerm defines it. No sub-agent was started." : null;
+
+    /// <summary>Refuses a changed YOLO profile (<see cref="ChangedYolo"/>), for a first start and a resume alike, on every host.</summary>
+    /// <exception cref="TeamRefusal">It is one.</exception>
+    public static void RefuseChangedYolo(string tool, TeamProfile profile)
+    {
+        if (ChangedYolo(tool, profile) is { } changed) throw new TeamRefusal(TeamRefusal.ToolUnsupported, changed);
+    }
+
+    /// <summary>
+    /// Whether a sub-agent's launch is YOLO's, asked as it is built: only for a YOLO profile as SicTerm defines it, whose pane says so in its header (<see cref="State.SavedPane.StartsYolo"/>).
+    /// </summary>
+    /// <param name="on">YOLO mode is on.</param>
+    /// <exception cref="TeamRefusal">It is a YOLO profile the user changed (<see cref="ChangedYolo"/>), or one of them while the mode is off.</exception>
+    public static bool TakesYolo(string tool, TeamProfile profile, bool on)
+    {
+        if (!on && TeamProfiles.IsYolo(profile.Id)) throw new TeamRefusal(TeamRefusal.YoloOff, YoloLaunch.OffText);
+        RefuseChangedYolo(tool, profile);
+        return TeamProfiles.StartsYolo(profile, tool);
+    }
+
+    /// <summary>
     /// Codex's <c>-c</c> overrides for the server. Codex passes an MCP server only the variables named in <c>env_vars</c>
     /// (probed December 15, 2026: the pane's id did not arrive without it). Its approval mode is given explicitly as
     /// <c>default_tools_approval_mode="writes"</c>, rather than left to whatever the user's config.toml or Codex's own default says:

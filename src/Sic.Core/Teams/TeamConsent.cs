@@ -23,6 +23,7 @@ public sealed class SpawnChoice
         try
         {
             TeamLaunch.RefuseCustomClaudeSettings(Agent.ToolId, Agent.Arguments, Profile.Arguments);
+            TeamLaunch.RefuseChangedYolo(Agent.ToolId, Profile);
             Preview = SpawnEffort.Resolve(Agent, Profile, requestedEffort);
         }
         catch (TeamRefusal refusal) { Problem = refusal.Message; }

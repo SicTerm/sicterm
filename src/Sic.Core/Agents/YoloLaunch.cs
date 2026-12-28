@@ -64,6 +64,39 @@ public static class YoloLaunch
     private static readonly string[] CodexSettings = ["approval_policy", "approvals_reviewer", "sandbox_mode", "sandbox_workspace_write", "default_permissions", "permissions"];
 
     /// <summary>
+    /// Whether <paramref name="arguments"/> have an option that turns an agent's questions or its sandbox off, however it is spelled, or one that may: a permission mode or sandbox SicTerm
+    /// does not know as a restricted one, a settings file, one of Codex's own profiles. Every agent's such switch counts for every tool. Asked of a YOLO profile the user changed
+    /// (<see cref="Teams.TeamLaunch.ChangedYolo"/>), where what is not known to be restricted is taken for unrestricted.
+    /// </summary>
+    internal static bool LiftsLimits(string tool, IReadOnlyList<string> arguments)
+    {
+        for (var i = 0; i < arguments.Count; i++)
+        {
+            var word = Teams.LaunchFolder.LongForm(tool, arguments[i]);
+            var next = arguments.ElementAtOrDefault(i + 1);
+            string name; string? value;
+            if (word.StartsWith("--", StringComparison.Ordinal)) (name, value) = word.IndexOf('=') is var equals and > 0 ? (word[..equals].ToLowerInvariant(), word[(equals + 1)..]) : (word.ToLowerInvariant(), next);
+            // A short option takes its value attached as well.
+            else if (word is ['-', _, ..]) (name, value) = word.Length > 2 ? (word[..2], word[2..].TrimStart('=')) : (word, next);
+            else continue;
+            if (name is "--dangerously-skip-permissions" or "--allow-dangerously-skip-permissions" or "--dangerously-bypass-approvals-and-sandbox" or "--yolo" or "--always-approve"
+                or "--approve-for-me" or "--not-so-yolo" or "--settings") return true;
+            if (name == "--permission-mode" && value is not ("default" or "manual" or "acceptEdits" or "auto" or "plan" or "dontAsk")) return true;
+            if (tool != "codex") continue;
+            if (name is "--profile" or "-p") return true;
+            if (name is "--sandbox" or "-s" && !IsCodexSandbox(value)) return true;
+            if (name is not ("--config" or "-c")) continue;
+            var setting = (value ?? "").Split('=', 2);
+            var key = setting[0].Split('.')[0].Trim().Trim('"', '\'');
+            if (key == "sandbox_mode" ? !IsCodexSandbox(setting.ElementAtOrDefault(1)?.Trim().Trim('"', '\''))
+                : key is "sandbox_workspace_write" or "sandbox_permissions" or "default_permissions" or "permissions" or "profile" or "profiles") return true;
+        }
+        return false;
+    }
+
+    private static bool IsCodexSandbox(string? value) => value is "read-only" or "workspace-write";
+
+    /// <summary>
     /// The options of an ordinary pane's agent for a YOLO session: its switch first, then <paramref name="arguments"/>, those of Settings → Agents, without any that say otherwise,
     /// however they are spelled. Everything else is as it was given, a list of denied tools among it. What follows a <c>--</c> is no option and stays.
     /// </summary>

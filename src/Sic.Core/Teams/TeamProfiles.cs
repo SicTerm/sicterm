@@ -135,7 +135,7 @@ public static class TeamProfiles
     /// <summary>
     /// Whether <paramref name="profile"/> is one of <see cref="Yolo"/> as SicTerm defines it, its name, permission mode, agent and every option, on <paramref name="tool"/>
     /// (<see cref="TeamLevel.Yolo"/>): what the consent question shows as YOLO, and the only one that is started without a sandbox SicTerm would else insist on. One changed in
-    /// any of them is a custom profile, and is started as one.
+    /// any of them is a custom profile, and starts nothing while it keeps an option that turns the questions or the sandbox off (<see cref="TeamLaunch.ChangedYolo"/>).
     /// </summary>
     public static bool StartsYolo(TeamProfile profile, string tool) => TeamTiers.Level(profile, tool) == TeamLevel.Yolo;
 
@@ -266,10 +266,10 @@ public static class TeamProfiles
     /// <summary>
     /// The profiles on <paramref name="host"/> that can start there as Settings → Agents is now: those whose agent there is on, which one not
     /// found yet is not, and can be a sub-agent. What ls says agents may start goes by it, so a profile of an agent that is not
-    /// installed is not offered, and is as soon as its agent is found.
+    /// installed is not offered, and is as soon as its agent is found. Nor is a YOLO profile that starts nothing as the user changed it (<see cref="TeamLaunch.ChangedYolo"/>).
     /// </summary>
     public static HashSet<string> Ready(HostTarget host, IEnumerable<TeamProfile> profiles, IReadOnlyList<AgentDefinition> agents) =>
-        On(host, profiles, agents).Where(profile => agents.FirstOrDefault(agent => agent.Id == profile.Agent) is { IsOn: true } agent && AgentAdapters.Of(agent).CanBeChild)
+        On(host, profiles, agents).Where(profile => agents.FirstOrDefault(agent => agent.Id == profile.Agent) is { IsOn: true } agent && AgentAdapters.Of(agent).CanBeChild && TeamLaunch.ChangedYolo(agent.ToolId, profile) is null)
             .Select(profile => profile.Id).ToHashSet(StringComparer.Ordinal);
 
     /// <summary>

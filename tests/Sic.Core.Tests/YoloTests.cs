@@ -215,15 +215,104 @@ public sealed class YoloTests
         }
     }
 
-    [Fact]
-    public void GrokYolo_ChangedByTheUser_IsNotGivenBypassPermissions()
+    /// <summary>An agent's options that lift its limits, each way of saying so on its own.</summary>
+    private static string[] Lifting(string tool) => tool switch
     {
-        var (grok, id) = (Agent("grok"), FreshStart.NewIdentity("grok", DateTimeOffset.UtcNow));
-        // As a sub-agent's start is built, with the mode on.
-        TerminalLaunchRequest Launch(TeamProfile profile) =>
-            AgentLaunchBuilder.Build("pwsh.exe", grok, @"C:\work", newSessionId: id, extraArguments: profile.Arguments, follower: true, yolo: TeamProfiles.StartsYolo(profile, "grok"));
-        Assert.Contains("bypassPermissions", Text(Launch(Yolo("grok-yolo"))));
-        foreach (var changed in Changed(Yolo("grok-yolo"))) Assert.Contains("bypassPermissions", Assert.ThrowsAny<Exception>(() => Launch(changed)).Message);
+        "claude" => ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions", "--dangerously-skip-permissions", "--permission-mode default --permission-mode bypassPermissions", "--settings C:/mine.json"],
+        "codex" => ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--sandbox danger-full-access --ask-for-approval never", "--sandbox=danger-full-access", "-s danger-full-access", "-sdanger-full-access",
+            "-c sandbox_mode=danger-full-access", "--config=sandbox_mode=\"danger-full-access\"", "-csandbox_mode='danger-full-access'", "--profile wide", "-p wide", "-c profile=wide"],
+        "agy" => ["--dangerously-skip-permissions", "-dangerously-skip-permissions", "--dangerously-skip-permissions=true", "--mode auto --dangerously-skip-permissions"],
+        _ => ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions", "--always-approve", "--yolo", "--dangerously-skip-permissions"]
+    };
+
+    /// <summary>An agent's options that keep a limit.</summary>
+    private static string[] Keeping(string tool) => tool switch
+    {
+        "codex" => ["--sandbox workspace-write --ask-for-approval on-request", "--sandbox read-only --ask-for-approval never"],
+        "agy" => ["--mode accept-edits", "--mode auto"],
+        _ => ["--permission-mode default", "--permission-mode acceptEdits"]
+    };
+
+    private const string Work = @"C:\work\tree\src";
+
+    /// <summary>What Windows starts as a sub-agent of <paramref name="profile"/>'s for the first time, built as the window builds it, with YOLO mode on.</summary>
+    private static string FirstLaunch(AgentDefinition agent, TeamProfile profile, bool on = true)
+    {
+        var id = AgentAdapters.Of(agent).AssignsSessionId ? FreshStart.NewIdentity(agent.ToolId, DateTimeOffset.UtcNow) : null;
+        return Text(AgentLaunchBuilder.Build("pwsh.exe", agent, Work, newSessionId: id, extraArguments: profile.Arguments, follower: true, yolo: TeamLaunch.TakesYolo(agent.ToolId, profile, on)));
+    }
+
+    /// <summary>The pane of a sub-agent started under <paramref name="profile"/>, and what Windows starts as its conversation is resumed, with YOLO mode on.</summary>
+    private static (SavedPane Pane, Func<string> Resume) Resumed(AgentDefinition agent, TeamProfile profile)
+    {
+        const string id = "0199c1c3-7d64-7f10-8a51-0a2b3c4d5e6f";
+        var pane = new SavedPane(SavedTeamTests.Pane, agent.Id, "Builder", Work, agent.HistoryDirectory, id) { Team = SavedTeamTests.Record(agent, profile, Work) };
+        return (pane, () => Text(TeamResume.Of(pane, agent, [profile], SavedTeamTests.Open(pane), yolo: true)!.OnWindows(pane, Work, "pwsh.exe", id)));
+    }
+
+    [Theory]
+    [InlineData("claude-yolo")]
+    [InlineData("codex-yolo")]
+    [InlineData("agy-yolo")]
+    [InlineData("grok-yolo")]
+    public void OnWindows_AYoloProfileTheUserChanged_StartsAndResumesNothing_WhileItLiftsALimit(string id)
+    {
+        var tool = Yolo(id).Agent;
+        var agent = Agent(tool);
+        var flag = YoloLaunch.Flags(tool)![^1];
+        // As SicTerm defines it: the switch is in what is started and resumed, and the header says so.
+        Assert.Equal(1, Count(FirstLaunch(agent, Yolo(id)), flag));
+        var (yolo, again) = Resumed(agent, Yolo(id));
+        Assert.True(yolo.StartsYolo);
+        Assert.Equal(1, Count(again(), flag));
+        Assert.Equal(TeamRefusal.YoloOff, Assert.Throws<TeamRefusal>(() => FirstLaunch(agent, Yolo(id), on: false)).Reason);
+
+        void Refused(AgentDefinition its, TeamProfile changed, bool leavesARecord = false)
+        {
+            // Before anything is asked, in the question, in what ls offers, and as the launch is built.
+            var folder = Path.GetFullPath(AppContext.BaseDirectory);
+            var decision = TeamPolicy.Spawn(true, new TeamLimits(), new TeamCaller("lead", "claude", IsChild: false, DirectOn: true), new SpawnFacts(changed, true, folder, [folder], 0, 0, 1, tool, Yolo: true));
+            Assert.Equal((false, TeamRefusal.ToolUnsupported), (decision.Allowed, decision.Reason));
+            var choice = new SpawnChoice(changed, its);
+            Assert.True(choice.Preview is null && choice.Problem is not null);
+            Assert.False(new TeamConsent(TeamTiers.Yolo, [choice], [changed.Id]).Covers(changed, its, null));
+            Assert.Empty(TeamProfiles.Ready(HostTarget.Local, [changed with { Agent = its.Id }], [its with { Enabled = true }]));
+            Assert.Contains("was changed and still turns", Assert.Throws<TeamRefusal>(() => FirstLaunch(its, changed)).Message);
+            // Its record, as an earlier start would have left it.
+            SavedPane pane; Func<string> resume;
+            try { (pane, resume) = Resumed(its, changed); }
+            // Options no sub-agent of any profile is given leave no record.
+            catch (TeamRefusal) when (!leavesARecord) { return; }
+            Assert.False(pane.StartsYolo);
+            Assert.Contains(leavesARecord ? "was changed and still turns" : "was not resumed", Assert.Throws<TeamRefusal>(resume).Message);
+        }
+        foreach (var changed in Changed(Yolo(id))) Refused(changed.Agent == tool ? agent : agent with { Id = changed.Agent, Tool = tool }, changed, leavesARecord: true);
+        foreach (var options in Lifting(tool)) Refused(agent, Yolo(id) with { Name = "Mine", Arguments = options.Split(' ') });
+        // The name and mode alone kept, over the same thing said otherwise, is a changed one as well. Antigravity's option with one dash is kept in a record with two: that is SicTerm's own again, badge and all.
+        foreach (var options in Lifting(tool).Where(options => "-" + options != Yolo(id).Arguments[0] && options != string.Join(' ', Yolo(id).Arguments))) Refused(agent, Yolo(id) with { Arguments = options.Split(' ') });
+
+        // Changed to options that keep a limit it is a custom profile like any other, and neither its start nor its resume has the switch.
+        foreach (var options in Keeping(tool))
+        {
+            var mine = Yolo(id) with { Name = "Mine", PermissionMode = "Mine", Arguments = options.Split(' ') };
+            Assert.Null(TeamLaunch.ChangedYolo(tool, mine));
+            Assert.DoesNotContain(flag, FirstLaunch(agent, mine));
+            var (pane, resume) = Resumed(agent, mine);
+            Assert.False(pane.StartsYolo);
+            Assert.DoesNotContain(flag, resume());
+        }
+        // The same options under an id of the user's own are what they were.
+        Assert.Null(TeamLaunch.ChangedYolo(tool, Yolo(id) with { Id = "mine" }));
+    }
+
+    [Fact]
+    public void ABuiltIn_LiftsNoLimit_AndTheWindowBuildsEverySubAgentByTheSameRule()
+    {
+        foreach (var profile in TeamProfiles.Defaults()) Assert.False(YoloLaunch.LiftsLimits(profile.Agent, profile.Arguments));
+        foreach (var profile in TeamProfiles.Yolo()) Assert.True(YoloLaunch.LiftsLimits(profile.Agent, profile.Arguments));
+        var teams = Source("MainWindow.Teams.cs");
+        Assert.Contains("_ = TeamLaunch.TakesYolo(tool, profile, _preferences.AllowYoloMode);", teams);
+        Assert.Contains("yolo: TeamLaunch.TakesYolo(tool, profile, _preferences.AllowYoloMode));", teams);
     }
 
     [Fact]
@@ -295,6 +384,7 @@ public sealed class YoloTests
         var caller = new TeamCaller("lead", "claude", IsChild: false, DirectOn: true);
         TeamDecision Ask(TeamProfile profile, bool yolo) => TeamPolicy.Spawn(true, new TeamLimits(), caller, new SpawnFacts(profile, true, folder, [folder], 0, 0, 1, profile.Agent, Yolo: yolo));
         // On the list or not, switched on or off, and with options that are not YOLO's.
+        // So is a changed one, whose options are looked at only with the mode on.
         foreach (var profile in new[] { Yolo(id), Yolo(id) with { AllowSpawn = false }, Yolo(id) with { Arguments = [] }, Yolo(id) with { Name = "Mine" } })
             Assert.Equal(TeamRefusal.YoloOff, Ask(profile, yolo: false).Reason);
         // One of the user's own is no YOLO profile for the end of its id.
@@ -461,8 +551,8 @@ public sealed class YoloTests
         var ask = bare with { Team = SavedTeamTests.Record(agent, TeamProfiles.Defaults().Single(profile => profile.Id == "codex-ask"), @"C:\work\tree\src") };
         foreach (var yolo in new[] { false, true }) Assert.False(TeamResume.Of(ask, agent, TeamProfiles.Defaults(), SavedTeamTests.Open(ask), yolo)!.Yolo);
         Assert.False(ask.StartsYolo || ask.NeedsYolo);
-        // One started under the profile as the user changed it is resumed as it was started, a custom one: no badge, nothing of YOLO's, and not while the mode is off.
-        var mine = bare with { Team = SavedTeamTests.Record(agent, Yolo("codex-yolo") with { Name = "Mine" }, @"C:\work\tree\src") };
+        // One started under the profile as the user changed it, without its switch, is resumed as the custom one it was: no badge, nothing of YOLO's, and not while the mode is off.
+        var mine = bare with { Team = SavedTeamTests.Record(agent, Yolo("codex-yolo") with { Name = "Mine", PermissionMode = "Mine", Arguments = ["--sandbox", "read-only", "--ask-for-approval", "never"] }, @"C:\work\tree\src") };
         Assert.True(mine.NeedsYolo && !mine.StartsYolo);
         Assert.False(TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine), yolo: true)!.Yolo);
         Assert.Contains("YOLO mode is off", Assert.Throws<TeamRefusal>(() => TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine))).Message);
@@ -498,10 +588,14 @@ public sealed class YoloTests
         {
             var pane = Pane(agents[0], changed with { Agent = "wcodex" });
             Assert.True(pane.NeedsYolo && !pane.StartsYolo);
-            var resume = TeamResume.Of(pane, agents[0], [], SavedTeamTests.Open(pane), yolo: true)!;
-            Assert.False(resume.Yolo);
-            // Codex is confined there, and those words cannot be.
-            Assert.Throws<TeamRefusal>(() => resume.ForHost(pane, folder));
+            Assert.Contains("was changed and still turns", Assert.Throws<TeamRefusal>(() => TeamResume.Of(pane, agents[0], [], SavedTeamTests.Open(pane), yolo: true)).Message);
+        }
+        // Claude Code, which has no confinement of SicTerm's there, is refused the same, started or resumed.
+        foreach (var changed in Changed(TeamProfiles.On(Ubuntu, TeamProfiles.Merge(null, yolo: true), agents).Single(profile => profile.Id == "claude-yolo")))
+        {
+            Assert.Contains("was changed and still turns", Assert.Throws<TeamRefusal>(() => HostChildOptions.Check(agents[1], changed, yolo: true)).Message);
+            var pane = Pane(agents[1], changed);
+            Assert.Throws<TeamRefusal>(() => TeamResume.Of(pane, agents[1], [], SavedTeamTests.Open(pane), yolo: true));
         }
         // A built-in of any other level is told again too, and a record that names an agent SicTerm did not define the profile for is damaged.
         var ask = Pane(agents[0], TeamProfiles.On(Ubuntu, TeamProfiles.Defaults(), agents).Single(profile => profile.Id == "codex-ask"));

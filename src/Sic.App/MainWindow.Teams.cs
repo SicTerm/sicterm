@@ -1210,6 +1210,8 @@ internal sealed partial class MainWindow
         var tool = definition.ToolId;
         // Refused before any pane or tab is made: Claude Code takes one --settings, and SicTerm's hooks need it.
         TeamLaunch.RefuseCustomClaudeSettings(tool, definition.Arguments, profile.Arguments);
+        // And so is a YOLO profile the user changed that would still run without prompts or a sandbox, or one with YOLO mode turned off meanwhile.
+        _ = TeamLaunch.TakesYolo(tool, profile, _preferences.AllowYoloMode);
         var adapter = AgentAdapters.Of(tool);
         var now = DateTimeOffset.UtcNow;
         var sessionId = FreshStart.NewIdentity(tool, now);
@@ -1313,7 +1315,7 @@ internal sealed partial class MainWindow
                 var startWord = tool == "opencode" ? Path.Combine(child.BriefFolder!, OpenCodeStart.WordName(nonce)) : null;
                 // The pointer goes as the first message, which the builder puts after every option.
                 var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments,
-                    firstPrompt: file.Pointer, follower: true, ignoredOptions: ignored, effort: effort, light: light, startWord: startWord, yolo: _preferences.AllowYoloMode && TeamProfiles.StartsYolo(profile, tool));
+                    firstPrompt: file.Pointer, follower: true, ignoredOptions: ignored, effort: effort, light: light, startWord: startWord, yolo: TeamLaunch.TakesYolo(tool, profile, _preferences.AllowYoloMode));
                 pane.TeamEnvironment = ChildEnvironment(saved.Id, child.Token, tool);
                 pane.PathPrepend = File.Exists(CliPath) ? [CliFolder] : null;
                 TeamChanged(saved.Id);

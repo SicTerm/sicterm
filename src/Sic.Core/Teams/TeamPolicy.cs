@@ -215,6 +215,7 @@ public static class TeamPolicy
         if (facts.Profile is not { } profile) return TeamDecision.Refuse(TeamRefusal.UnknownProfile, "There is no profile of that name in Settings → SicTeams.");
         // By its id, whatever its options are, and before its switch: with YOLO off there is no such profile to turn on.
         if (!facts.Yolo && TeamProfiles.IsYolo(profile.Id)) return TeamDecision.Refuse(TeamRefusal.YoloOff, profile.Name + " needs YOLO mode, which is off in Settings → SicTeams.");
+        if (TeamLaunch.ChangedYolo(facts.Tool ?? profile.Agent, profile) is { } changed) return TeamDecision.Refuse(TeamRefusal.ToolUnsupported, changed);
         if (!profile.AllowSpawn) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → SicTeams.");
         if (!facts.AgentOn) return TeamDecision.Refuse(TeamRefusal.AgentOff, profile.Name + "'s agent is off in Settings → Agents.");
         if (!AgentAdapters.Of(facts.Tool ?? profile.Agent).CanBeChild) return TeamDecision.Refuse(TeamRefusal.ToolUnsupported, profile.Name + "'s agent cannot be a sub-agent yet.");
