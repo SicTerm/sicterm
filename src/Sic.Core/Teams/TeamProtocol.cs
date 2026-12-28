@@ -282,6 +282,8 @@ public sealed class TeamRefusal(string reason, string message) : Exception(messa
     public const string NotALead = "not_a_lead";
     public const string UnknownProfile = "unknown_profile";
     public const string ProfileManualOnly = "profile_manual_only";
+    /// <summary>A YOLO profile, while YOLO mode is off in Settings → SicTeams.</summary>
+    public const string YoloOff = "yolo_off";
     public const string AgentOff = "agent_off";
     public const string ToolUnsupported = "tool_unsupported";
     public const string FolderNotAllowed = "folder_not_allowed";

@@ -72,7 +72,6 @@ internal sealed partial class MainWindow
 
         // The mode is the default permission ceiling: the profiles' switches below neither follow it nor change it.
         var mode = new ComboBox { Header = "Mode", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var word in TeamTiers.Choices) mode.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
         var modeCaption = _theme.Caption("");
         var profileToggles = new Dictionary<string, ToggleSwitch>(StringComparer.Ordinal);
         var syncing = false;
@@ -80,12 +79,20 @@ internal sealed partial class MainWindow
         {
             var now = TeamModeNow;
             syncing = true;
+            // YOLO is among them only while YOLO mode is on.
+            var words = TeamTiers.ChoicesFor(_preferences.AllowYoloMode);
+            if (mode.Items.Count != words.Count)
+            {
+                mode.Items.Clear();
+                foreach (var word in words) mode.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
+            }
             mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now);
             syncing = false;
             modeCaption.Text = TeamTiers.Caption(now);
+            modeCaption.Foreground = now == TeamTiers.Yolo ? _theme.WarningInk : _theme.TextSecondary;
         }
         RegisterSetting(SettingsTabs.Teams, "Mode", mode, "The default permission ceiling: Read-only, Ask, Auto-edit or Auto", "read-only ask auto-edit auto safe walk away default access level ceiling permission");
-        page.Children.Add(Captioned(mode, InfoLine(modeCaption, "Mode", () => TeamTiers.Details)));
+        page.Children.Add(Captioned(mode, InfoLine(modeCaption, "Mode", () => TeamTiers.DetailsFor(_preferences.AllowYoloMode))));
 
         var consentCaption = _theme.Caption(SpawnPrompts.Caption(_preferences.TeamSpawnPrompt));
         var consent = TeamChoiceBox("Ask before each sub-agent starts", SpawnPrompts.Choices, SpawnPrompts.Label, _preferences.TeamSpawnPrompt,
@@ -98,6 +105,7 @@ internal sealed partial class MainWindow
             });
         RegisterSetting(SettingsTabs.Teams, "Ask before each sub-agent starts", consent, "Every time, once per conversation, or never while Direct is on", "spawn consent confirmation prompt never automatic unasked");
         page.Children.Add(Captioned(consent, InfoLine(consentCaption, "Ask before each sub-agent starts", () => SpawnPrompts.Details)));
+        page.Children.Add(YoloSwitch(SettingsTabs.Teams));
 
         // Host auto-wake (MainWindow.TeamWake.cs): one switch for every lead agent, off by default.
         var autoWake = new ToggleSwitch { Header = "Wake leads when teammates finish", IsOn = _preferences.TeamAutoWake };
@@ -132,44 +140,61 @@ internal sealed partial class MainWindow
         var (profilesCard, profilesSummary, openProfiles) = SettingsFoldingCard("Sub-agent profiles", profiles);
         void ProfilesSummary() => profilesSummary.Text = Profiles.Count(profile => profile.AllowSpawn) + " of " + Profiles.Count + " enabled";
         profiles.Children.Add(InfoLine(_theme.Caption("Only the user answers prompts."), "Sub-agent profiles", ProfileDetails));
-        foreach (var (agent, group) in TeamProfiles.Grouped(Profiles))
+        // Filled again when YOLO mode is turned on or off, which adds its profiles or takes them away.
+        var listed = new List<string>();
+        var profileLines = new List<FrameworkElement>();
+        void FillProfiles()
         {
-            var agentName = AgentDisplayName(agent);
-            var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
-            head.Children.Add(_theme.AgentTile(agent, 18));
-            head.Children.Add(_theme.BodyText(agentName, 13, 600));
-            profiles.Children.Add(head);
-            var lines = new StackPanel { Spacing = 0, Margin = new Thickness(26, -6, 0, 0) };
-            foreach (var profile in group)
+            List<string> ids = [.. Profiles.Select(profile => profile.Id)];
+            if (listed.SequenceEqual(ids)) return;
+            listed = ids;
+            _settingsEntries.RemoveAll(entry => profileLines.Contains(entry.Target));
+            profileLines.Clear();
+            profileToggles.Clear();
+            while (profiles.Children.Count > 1) profiles.Children.RemoveAt(profiles.Children.Count - 1);
+            foreach (var (agent, group) in TeamProfiles.Grouped(Profiles))
             {
-                var line = new Grid { ColumnSpacing = 8, MinHeight = 32 };
-                line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                var label = _theme.BodyText(TeamProfiles.ShortLabel(profile, agentName), 13);
-                line.Children.Add(label);
-                var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = profile.AllowSpawn, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -6, 0) };
-                _theme.Accentuate(toggle.Resources);
-                AutomationProperties.SetName(toggle, profile.Label);
-                var id = profile.Id;
-                toggle.Toggled += (_, _) =>
+                var agentName = AgentDisplayName(agent);
+                var head = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 4, 0, 0) };
+                head.Children.Add(_theme.AgentTile(agent, 18));
+                head.Children.Add(_theme.BodyText(agentName, 13, 600));
+                profiles.Children.Add(head);
+                var lines = new StackPanel { Spacing = 0, Margin = new Thickness(26, -6, 0, 0) };
+                foreach (var profile in group)
                 {
-                    if (syncing) return;
-                    SetProfileSpawn(id, toggle.IsOn);
-                    ProfilesSummary();
-                };
-                var tip = "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments);
-                ToolTipService.SetToolTip(toggle, tip);
-                ToolTipService.SetToolTip(label, tip);
-                Grid.SetColumn(toggle, 1); line.Children.Add(toggle);
-                RegisterSetting(SettingsTabs.Teams, profile.Label, line, "Profile " + profile.Id, "profile spawn " + profile.Agent, openProfiles);
-                profileToggles[id] = toggle;
-                lines.Children.Add(line);
+                    var line = new Grid { ColumnSpacing = 8, MinHeight = 32 };
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                    line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                    var label = _theme.BodyText(TeamProfiles.ShortLabel(profile, agentName), 13);
+                    if (TeamProfiles.IsYolo(profile.Id)) label.Foreground = _theme.WarningInk;
+                    line.Children.Add(label);
+                    profileLines.Add(line);
+                    var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = profile.AllowSpawn, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -6, 0) };
+                    _theme.Accentuate(toggle.Resources);
+                    AutomationProperties.SetName(toggle, profile.Label);
+                    var id = profile.Id;
+                    toggle.Toggled += (_, _) =>
+                    {
+                        if (syncing) return;
+                        SetProfileSpawn(id, toggle.IsOn);
+                        ProfilesSummary();
+                    };
+                    var tip = "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments);
+                    ToolTipService.SetToolTip(toggle, tip);
+                    ToolTipService.SetToolTip(label, tip);
+                    Grid.SetColumn(toggle, 1); line.Children.Add(toggle);
+                    RegisterSetting(SettingsTabs.Teams, profile.Label, line, "Profile " + profile.Id, "profile spawn " + profile.Agent, openProfiles);
+                    profileToggles[id] = toggle;
+                    lines.Children.Add(line);
+                }
+                profiles.Children.Add(lines);
             }
-            profiles.Children.Add(lines);
         }
+        FillProfiles();
         // The switches and the mode as they are saved: after a default saved from a consent question, or the setup guide.
         void ShowProfiles()
         {
+            FillProfiles();
             syncing = true;
             foreach (var profile in Profiles) if (profileToggles.TryGetValue(profile.Id, out var toggle)) toggle.IsOn = profile.AllowSpawn;
             syncing = false;
@@ -294,6 +319,8 @@ internal sealed partial class MainWindow
                 if (name.Text != (_preferences.TeamUserName ?? "")) name.Text = _preferences.TeamUserName ?? "";
             }
             finally { pageSyncing = false; }
+            SyncYoloSwitches();
+            FillProfiles();
             refreshLeads();
             VoiceSummary(); ProfilesSummary(); LimitsSummary(); ShowMode(); RefreshSettingsSummaries();
         };

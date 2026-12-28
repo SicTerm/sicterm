@@ -521,6 +521,10 @@ public static class TeamLaunch
     private static ArgumentException Incompatible(string name) =>
         new($"SicTerm cannot safely combine {name} in Settings → Agents with a sub-agent profile. No sub-agent was started.");
 
+    /// <summary>Whether a profile has its agent's switch that turns every permission question off.</summary>
+    private static bool Bypasses(string tool, IReadOnlyList<string>? profile) => (profile ?? []).Select(word => LaunchFolder.LongForm(tool, word))
+        .Any(word => tool == "codex" ? word is "--dangerously-bypass-approvals-and-sandbox" or "--yolo" : tool == "agy" && word == "--dangerously-skip-permissions");
+
     private static bool KeepAgentValue(string tool, string name, string setting, IReadOnlyList<string>? profile)
     {
         switch (tool, name.ToLowerInvariant())
@@ -530,6 +534,8 @@ public static class TeamLaunch
             case ("codex", "-s" or "--sandbox"):
                 if (setting is "workspace-write" or "danger-full-access") return false;
                 if (setting != "read-only") throw Incompatible(name);
+                // Codex takes no sandbox beside the switch that has none, and the user's restriction is not dropped for it.
+                if (Bypasses(tool, profile)) throw Incompatible(name);
                 var requested = TeamProfile.OptionValue([.. profile ?? []], "--sandbox", "-s");
                 return requested switch { null => true, "read-only" => false, _ => throw Incompatible(name) };
             case ("grok", "--sandbox"):
@@ -544,7 +550,7 @@ public static class TeamLaunch
                 if (setting is "accept-edits" or "auto") return false;
                 // Plan narrows what Antigravity does: kept where the profile names no mode, left to a profile that is itself in
                 // plan mode, and refused beside any other mode rather than widened.
-                if (setting != "plan") throw Incompatible(name);
+                if (setting != "plan" || Bypasses(tool, profile)) throw Incompatible(name);
                 return TeamProfile.OptionValue([.. (profile ?? []).Select(word => LaunchFolder.LongForm(tool, word))], "--mode") switch { null => true, "plan" => false, _ => throw Incompatible(name) };
             case (_, "--permission-mode"):
                 return setting is "default" or "manual" or "acceptEdits" or "auto" or "bypassPermissions" ? false : throw Incompatible(name);

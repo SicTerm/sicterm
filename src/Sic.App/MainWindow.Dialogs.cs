@@ -246,6 +246,8 @@ internal sealed partial class MainWindow
     private Sic.App.Controls.LaunchLine? _newSessionLine;
     /// <summary>The dialog's Start, as its button and Enter on a tile have it; for verification.</summary>
     private Func<Task>? _newSessionStart;
+    /// <summary>The New session dialog's YOLO box, while the dialog is up and YOLO mode is on.</summary>
+    private CheckBox? _newSessionYolo;
     /// <summary>One for the window, so that a server that kept one dialog waiting is not asked once more by the next.</summary>
     private FolderFinder FolderFinder => _folderFinder ??= new(folder => LooksForFolder(folder));
     private FolderFinder? _folderFinder;
@@ -308,6 +310,8 @@ internal sealed partial class MainWindow
         // The look for a folder that Start waits for, void once a tile, a host or a folder is chosen, or the dialog begins to close (below).
         CancellationTokenSource? asking = null;
         void Changed() { asking?.Cancel(); asking = null; launch?.Refresh(); }
+        // What the dialog says under the folder, and whether YOLO is offered, go by the tile chosen.
+        Action? followChoice = null;
         var undetected = new Dictionary<string, (ToggleButton Tile, TextBlock Note)>(StringComparer.Ordinal);
         // From the chosen tile, not the one with the keyboard: a tile clicked takes the choice at once.
         void ChooseByKey(int step)
@@ -348,6 +352,7 @@ internal sealed partial class MainWindow
                 var held = group.Select(tile => tile.FocusState).FirstOrDefault(state => state != FocusState.Unfocused);
                 foreach (var other in group) { if (!ReferenceEquals(other, sender)) other.IsChecked = false; other.IsTabStop = ReferenceEquals(other, sender); }
                 if (held != FocusState.Unfocused) ((ToggleButton)sender).Focus(held == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
+                followChoice?.Invoke();
                 Changed();
             };
             button.PreviewKeyDown += (_, args) =>
@@ -449,12 +454,20 @@ internal sealed partial class MainWindow
                 + "”, in the same tab, taking half of its room." + (target.Host.Panes.Count + 1 == PaneLayout.MaxPanes ? " That fills the tab." : ""));
         hint.TextWrapping = TextWrapping.Wrap; hint.TextTrimming = TextTrimming.None;
         content.Children.Add(hint);
-        var hintHere = hint.Text;
+        var (hintHere, hintInk) = (hint.Text, hint.Foreground);
+        // Until this dialog makes its own, below.
+        _newSessionYolo = null;
+        followChoice = ShowHint;
         SavedWslHost? ChosenWsl() => WslHostOf(runsOn);
         // On a distribution the line says so, and for a Windows folder where it is there.
         void ShowHint()
         {
-            if (target is not null) return;
+            var offered = group.FirstOrDefault(item => item.IsChecked == true)?.Tag is string id && HostChoice(id) is null && YoloLaunch.Flags(ToolOfAgent(id)) is not null;
+            if (_newSessionYolo is { } box) box.Visibility = offered ? Visibility.Visible : Visibility.Collapsed;
+            var skips = offered && _newSessionYolo?.IsChecked == true;
+            hint.Foreground = skips ? _theme.WarningInk : hintInk;
+            if (skips) { hint.Text = "YOLO: the agent runs any command and changes any file without asking, with no sandbox. Its header says YOLO."; return; }
+            if (target is not null) { hint.Text = hintHere; return; }
             hint.Text = ChosenWsl() is not { } there ? hintHere
                 : ((!directory.Text.TrimStart().StartsWith('/') || WslShares.IsShare(directory.Text)) && HostPicker.FolderOn(there, directory.Text) is { } mapped ? "Opens as " + mapped + " in " : "Runs in this folder of ") + there.Distribution + ", which starts if it is stopped.";
         }
@@ -499,6 +512,16 @@ internal sealed partial class MainWindow
         }
         error = new TextBlock { TextWrapping = TextWrapping.Wrap, Foreground = _theme.DangerInk, FontFamily = Theme.Body }.Sized(14);
         content.Children.Add(error);
+        // YOLO for this one session, only while it is on in Settings, and never ticked beforehand. For an agent alone: a shell has no permissions to skip.
+        var yolo = _newSessionYolo = _preferences.AllowYoloMode ? new CheckBox { Content = "YOLO (skip permissions)" } : null;
+        if (yolo is not null)
+        {
+            ToolTipService.SetToolTip(yolo, "Starts the agent with its permission prompts and sandbox off, for this session alone");
+            yolo.Checked += (_, _) => { ShowHint(); Changed(); };
+            yolo.Unchecked += (_, _) => { ShowHint(); Changed(); };
+            content.Children.Insert(content.Children.IndexOf(hint), yolo);
+            ShowHint();
+        }
         (LaunchPlan, string?)? Planned()
         {
             if (group.FirstOrDefault(item => item.IsChecked == true)?.Tag is not string id) return null;
@@ -523,10 +546,10 @@ internal sealed partial class MainWindow
         dialog.Opened += (_, _) => { directory.SelectAll(); group.First(item => item.IsChecked == true).Focus(FocusState.Keyboard); };
         // Start, by its button and by Enter: the folder is looked for as the line looks for it, off the window's thread, and the dialog
         // stays up, and can be cancelled, until that is known. What starts is what was chosen when Start was pressed, or nothing.
-        (string Id, HostTarget Host, string Folder) Chosen() => ((string)group.First(item => item.IsChecked == true).Tag, runsOn, directory.Text);
+        (string Id, HostTarget Host, string Folder, bool Yolo) Chosen() => ((string)group.First(item => item.IsChecked == true).Tag, runsOn, directory.Text, yolo is { IsChecked: true, Visibility: Visibility.Visible });
         var closing = false;
-        (string Id, HostTarget Host, string Folder)? started = null;
-        async Task StartAsync((string Id, HostTarget Host, string Folder) request)
+        (string Id, HostTarget Host, string Folder, bool Yolo)? started = null;
+        async Task StartAsync((string Id, HostTarget Host, string Folder, bool Yolo) request)
         {
             if (closing || asking is not null || request != Chosen()) return;
             var look = asking = new CancellationTokenSource();
@@ -592,7 +615,7 @@ internal sealed partial class MainWindow
             // This dialog's own, and only its own: another may be up by the time what this one started is done.
             launch.Stop();
             asking?.Cancel();
-            if (ReferenceEquals(_newSessionDialog, dialog)) { _newSessionDialog = null; _newSessionFolder = null; _newSessionTiles = null; _newSessionLine = null; _newSessionStart = null; }
+            if (ReferenceEquals(_newSessionDialog, dialog)) { _newSessionDialog = null; _newSessionFolder = null; _newSessionTiles = null; _newSessionLine = null; _newSessionStart = null; _newSessionYolo = null; }
         }
         if (started is not { } start)
         {
@@ -607,7 +630,7 @@ internal sealed partial class MainWindow
         var scratch = offer == FolderOffer.Scratch;
         if (HostChoice(start.Id) is { } distribution) { await StartNewAsync("shell", start.Folder, target, elsewhere: distribution, scratch: scratch); return; }
         if (start.Id != "shell") { _preferences.PreferredAgent = start.Id; SavePreferences(); }
-        await StartNewAsync(start.Id, start.Folder, target, scratch: scratch);
+        await StartNewAsync(start.Id, start.Folder, target, scratch: scratch, yolo: start.Yolo);
     }
 
     /// <summary>
@@ -695,7 +718,8 @@ internal sealed partial class MainWindow
             await RefuseLinkAsync(pane, pane.Descriptor with { SessionId = selected.SessionId, HistoryDirectory = home });
             var host = HostOf(pane) ?? throw new InvalidOperationException("The pane is no longer open.");
             pane.Proof.Proved(selected.SessionId, DateTimeOffset.UtcNow);
-            pane.UpdateIdentity(pane.Descriptor with { SessionId = selected.SessionId, Title = selected.Title, WorkingDirectory = folder, HistoryDirectory = home, Unsaved = false });
+            // YOLO was the user's word for the session the pane was started with: another one linked to a pane at rest is resumed as any other.
+            pane.UpdateIdentity(pane.Descriptor with { SessionId = selected.SessionId, Title = selected.Title, WorkingDirectory = folder, HistoryDirectory = home, Unsaved = false, Yolo = pane.Descriptor.Yolo && (pane.IsRunning || selected.SessionId == pane.Descriptor.SessionId) });
             if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { } team)
             {
                 if (team.Conversation.SessionId is { } previous && previous != selected.SessionId) team.Conversation = new();

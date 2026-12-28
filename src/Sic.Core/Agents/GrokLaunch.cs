@@ -22,7 +22,7 @@ public static class CanonicalGuid
 /// <item>The session's lifecycle is SicTerm's: <c>--session-id</c> for a new session (Grok refuses an id that already has one),
 /// <c>--resume</c> with that exact id for a saved one. Every other way to pick, continue, fork or move a session is refused.</item>
 /// <item>The permission mode is always given, once: the interactive TUI may otherwise start in Auto. Bypass modes and
-/// <c>--always-approve</c> are refused, in every spelling.</item>
+/// <c>--always-approve</c> are refused, in every spelling; a launch of YOLO's alone (<see cref="YoloLaunch"/>) has bypassPermissions, by that one name.</item>
 /// <item>Only options on <see cref="Allowed"/> are taken, split (<c>--model x</c>) or joined (<c>--model=x</c>); a positional, a
 /// <c>--</c> or anything unknown is refused, so an option Grok adds later is refused until it is looked at. A sub-agent takes fewer
 /// (<see cref="GrokOption.Follower"/>): nothing that adds permission rules, folders, agents or system-prompt text.</item>
@@ -32,6 +32,9 @@ public static class GrokLaunch
 {
     /// <summary>The permission mode SicTerm gives when the options name none.</summary>
     public const string DefaultPermissionMode = "default";
+
+    /// <summary>The permission mode of a YOLO launch, and of no other.</summary>
+    public const string YoloPermissionMode = "bypassPermissions";
 
     /// <summary>The permission modes a pane may start in; bypassPermissions and dontAsk are refused.</summary>
     public static readonly IReadOnlySet<string> PermissionModes = new HashSet<string>(["default", "acceptEdits", "auto", "plan"], StringComparer.Ordinal);
@@ -111,7 +114,8 @@ public static class GrokLaunch
     /// What is wrong with <paramref name="arguments"/> as the options a Grok pane starts with (Settings → Agents, then a sub-agent's
     /// profile), or null when SicTerm may pass them on.
     /// </summary>
-    public static string? Problem(IReadOnlyList<string> arguments, bool follower)
+    /// <param name="yolo">This one launch is YOLO's, by the user's word for it: <see cref="YoloPermissionMode"/> is then taken as well. Nothing else is.</param>
+    public static string? Problem(IReadOnlyList<string> arguments, bool follower, bool yolo = false)
     {
         string? mode = null;
         string? sandbox = null;
@@ -138,7 +142,7 @@ public static class GrokLaunch
             {
                 if (mode is not null) return "Grok's options name the permission mode more than once.";
                 mode = value!;
-                if (!(follower ? FollowerPermissionModes : PermissionModes).Contains(mode))
+                if (!(follower ? FollowerPermissionModes : PermissionModes).Contains(mode) && !(yolo && mode == YoloPermissionMode))
                     return "Grok's permission mode cannot be " + mode + (follower ? "; a sub-agent starts in default, acceptEdits or auto." : "; it is one of default, acceptEdits, auto or plan.");
             }
             if (name == "--sandbox")

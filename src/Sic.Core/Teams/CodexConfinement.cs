@@ -30,6 +30,12 @@ public static partial class CodexConfinement
     public const string ReadOnly = "read-only", WorkspaceWrite = "workspace-write";
 
     /// <summary>
+    /// The word for the one sub-agent that has none of this: SicTerm's own Codex · YOLO, while YOLO mode is on. It reads and writes what the user can, every brief among it. It is no
+    /// mode (<see cref="IsMode"/>), so whatever gives a sandbox its options refuses it, as a helper of an earlier SicTerm does.
+    /// </summary>
+    public const string Unconfined = "unconfined";
+
+    /// <summary>
     /// The profile's name, new each time. Codex puts the tables of one name in all of its settings files together, a trusted repository's among
     /// them, so under a name known beforehand such a file could add to what the sub-agent may do.
     /// </summary>

@@ -70,13 +70,15 @@ internal sealed partial class MainWindow
         return line;
     }
 
-    private Border ConsentBadge(string text, string tip)
+    /// <param name="warning">In the theme's warning color, as YOLO's is.</param>
+    private Border ConsentBadge(string text, string tip, bool warning = false)
     {
         var words = _theme.Caption(text);
         words.Sized(11);
+        if (warning) (words.Foreground, words.FontWeight) = (_theme.WarningInk, Microsoft.UI.Text.FontWeights.SemiBold);
         var badge = new Border
         {
-            Child = words, BorderBrush = _theme.StrokeStrong, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
+            Child = words, BorderBrush = warning ? _theme.WarningInk : _theme.StrokeStrong, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4),
             Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center
         };
         ToolTipService.SetToolTip(badge, tip);
@@ -246,6 +248,7 @@ internal sealed partial class MainWindow
         view.Target.Text = TeamProfiles.FullName(profile, agent.Name);
         ToolTipService.SetToolTip(view.Target, view.Target.Text + " · Profile " + profile.Id);
         view.Badges.Children.Clear();
+        if (TeamTiers.Level(profile, agent.ToolId) == TeamLevel.Yolo) view.Badges.Children.Add(YoloBadge());
         if ((effort is null ? requestedModel : effort.LaunchModel) is { } model)
             view.Badges.Children.Add(ConsentBadge("Model: " + model, requestedModel is null ? "The model it starts with" : "The lead asked for " + requestedModel));
         if ((effort is null ? requestedEffort : effort.Display is "Agent default" ? null : effort.Display) is { } level) view.Badges.Children.Add(ConsentBadge("Effort: " + level, "Reasoning effort"));
@@ -253,6 +256,8 @@ internal sealed partial class MainWindow
         if (TeamTiers.Level(profile, agent.ToolId) == TeamLevel.Custom) view.Badges.Children.Add(ConsentBadge("Custom profile", "Options set in Settings → SicTeams"));
         view.Badges.Visibility = view.Badges.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private Border YoloBadge() => ConsentBadge(YoloLaunch.Name, "Runs any command and changes any file without asking", warning: true);
 
     private void ShowNotice(SpawnView view, string? text, bool problem = false)
     {
@@ -392,9 +397,10 @@ internal sealed partial class MainWindow
         var view = SpawnRequest(lead, definition, role, folder, root, task);
         var tierBox = view.Ceiling = new ComboBox { MinWidth = 120 };
         AutomationProperties.SetName(tierBox, "Permission ceiling for this conversation");
-        foreach (var word in TeamTiers.Choices) tierBox.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
+        var yolo = _preferences.AllowYoloMode;
+        foreach (var word in TeamTiers.ChoicesFor(yolo)) tierBox.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
         var defaultCeiling = _preferences.TeamDefaultCeiling;
-        var initial = held?.Tier ?? TeamTiers.Opening(defaultCeiling, profile, definition.ToolId);
+        var initial = held?.Tier ?? TeamTiers.Opening(defaultCeiling, profile, definition.ToolId, yolo);
         tierBox.SelectedItem = tierBox.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == initial);
         string Tier() => tierBox.SelectedItem is ComboBoxItem { Tag: string word } ? word : initial;
         var save = view.Save = new CheckBox { Content = "Save as default" };
@@ -408,7 +414,7 @@ internal sealed partial class MainWindow
         var tierLabel = view.CeilingText = ConsentLine("", true);
         var ceiling = new StackPanel { Spacing = 4 };
         foreach (var part in new UIElement[] { ceilingRow, saveNote, tierLabel, ConsentLine(never
-            ? "SicTerm asks before each custom profile starts. Built-in profiles start unasked, up to " + TeamTiers.ShortLabel(TeamTiers.DefaultCeiling(defaultCeiling)) + "."
+            ? "SicTerm asks before each custom profile starts. Built-in profiles start unasked, up to " + TeamTiers.ShortLabel(TeamTiers.DefaultCeiling(defaultCeiling, yolo)) + "."
             : !canTrack ? "SicTerm cannot verify the current conversation, so it asks before each start."
             : everyTime ? "SicTerm still asks before each start." : target.IsLocal ? "Allow covers these agents for the rest of this conversation." : "Allow covers these agents in " + target.Name + " for the rest of this conversation.", true) })
             ceiling.Children.Add(part);
@@ -457,7 +463,7 @@ internal sealed partial class MainWindow
         save.Unchecked += (_, _) => SaySaved();
         void SaySaved()
         {
-            var changes = save.IsChecked == true ? TeamTiers.SaveNote(defaultCeiling, Tier()) : null;
+            var changes = save.IsChecked == true ? TeamTiers.SaveNote(defaultCeiling, Tier(), yolo) : null;
             saveNote.Text = changes is null ? "" : changes + (_preferences.Agents.Any(agent => !agent.RunsOn.IsLocal) ? " Settings → SicTeams applies to Windows and WSL alike." : "");
             saveNote.Visibility = saveNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -521,6 +527,7 @@ internal sealed partial class MainWindow
                     heading.Children.Add(_theme.AgentTile(agent.ToolId, 16));
                     heading.Children.Add(_theme.BodyText(TeamProfiles.FullName(starts, agent.Name), 13, 600));
                     if (custom) heading.Children.Add(ConsentBadge("Custom", "Starts only when selected above"));
+                    if (choice.Level == TeamLevel.Yolo) heading.Children.Add(YoloBadge());
                     detail.Children.Add(heading);
                     if (choice.Preview is not { } preview)
                     {
@@ -541,7 +548,7 @@ internal sealed partial class MainWindow
                         ShowTarget(view, starts, agent, display, requestedEffort, requestedModel, useWorktree);
                         if (display is null) ShowNotice(view, refused, problem: true);
                         else ShowNotice(view, custom ? "Starts only when selected below. " + note
-                            : WithLowered(profile, starts, agent, tier, note));
+                            : WithLowered(profile, starts, agent, tier, note), problem: choice.Level == TeamLevel.Yolo);
                         dialog.IsPrimaryButtonEnabled = display is not null && !custom;
                     }
                     if (!custom) continue;
@@ -609,7 +616,7 @@ internal sealed partial class MainWindow
         var custom = TeamTiers.Level(profile, agent.ToolId) == TeamLevel.Custom;
         var view = SpawnRequest(lead, agent, role, folder, root, task, [ProfileLine(profile, agent, effort), .. custom ? new[] { CustomOptions(profile) } : []]);
         ShowTarget(view, profile, agent, effort, null, effort.RequestedModel, useWorktree);
-        ShowNotice(view, WithLowered(requested, profile, agent, tier, TeamTiers.Unasked(profile, agent.ToolId) ?? CustomWarning));
+        ShowNotice(view, WithLowered(requested, profile, agent, tier, TeamTiers.Unasked(profile, agent.ToolId) ?? CustomWarning), problem: TeamTiers.Level(profile, agent.ToolId) == TeamLevel.Yolo);
         if (!canTrack) view.Head.Children.Add(ConsentLine("SicTerm cannot verify the current conversation. Each start requires confirmation.", true));
         view.Head.Children.Add(_theme.BodyText("Full task from the lead", 13, 600));
         var dialog = SpawnDialog("Allow this sub-agent?", view);

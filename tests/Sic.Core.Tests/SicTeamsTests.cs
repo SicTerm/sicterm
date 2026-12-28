@@ -595,7 +595,7 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Same(off, preferences.TeamProfiles);
         Assert.Null(TeamProfiles.ToSave([.. off.Select(profile => profile with { AllowSpawn = true })]));
         // The switch goes through the same rule.
-        Assert.Contains("_preferences.TeamProfiles = TeamProfiles.ToSave([.. Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);",
+        Assert.Contains("_preferences.TeamProfiles = TeamProfiles.ToSave([.. TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent, yolo: true).Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);",
             File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
     }
 
@@ -620,7 +620,7 @@ public sealed class SicTeamsTests : IDisposable
         // A level's own word, or a mode's from 0.9.81 and earlier.
         Assert.All(TeamTiers.Choices, tier => Assert.Equal((tier, tier), (TeamTiers.CeilingOf(tier), TeamTiers.DefaultCeiling(tier))));
         Assert.Equal([TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Auto], TeamModes.Presets);
-        Assert.Equal([TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto], TeamModes.Presets.Select(TeamTiers.CeilingOf));
+        Assert.Equal([TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto], TeamModes.Presets.Select(word => TeamTiers.CeilingOf(word)));
         Assert.Equal((TeamTiers.Ask, TeamTiers.Ask), (TeamTiers.DefaultCeiling(null), TeamTiers.CeilingOf("custom")));
         // The page, the guide and the question save the ceiling, and none of them a profile's switch.
         string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
@@ -628,7 +628,7 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Contains("SaveDefaultCeiling(mode);", Source("MainWindow.SetupGuide.cs"));
         var teams = Source("MainWindow.Teams.cs");
         Assert.Contains("SaveDefaultCeiling(answeredTier);", teams);
-        Assert.Contains("    {\n        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier);\n        SavePreferences();\n    }", teams);
+        Assert.Contains("    {\n        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier, _preferences.AllowYoloMode);\n        SavePreferences();\n    }", teams);
         Assert.Contains("TeamProfiles.Adopt(_preferences, ToolOfAgent)) SavePreferences();", Source("MainWindow.cs"));
     }
 
@@ -793,7 +793,7 @@ public sealed class SicTeamsTests : IDisposable
         // What the question previews and the start resolves against are the profiles as they are: one switched off is not turned on by a save.
         var question = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs"));
         Assert.Contains("var effective = ProfilesOn(target);", question);
-        Assert.Contains("TeamTiers.SaveNote(defaultCeiling, Tier())", question);
+        Assert.Contains("TeamTiers.SaveNote(defaultCeiling, Tier(), yolo)", question);
         var onlyAuto = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id == "claude-auto" }).ToList();
         Assert.Null(TeamTiers.Resolve(onlyAuto.Single(profile => profile.Id == "claude-auto"), TeamTiers.Ask, onlyAuto, "claude"));
     }
@@ -1839,7 +1839,7 @@ public sealed class SicTeamsTests : IDisposable
         Assert.InRange(from, 0, asks);
         var between = spawn[from..asks];
         // Each time round: decided anew, then the wait, and only a pass that waits for nothing goes on. The default ceiling is read after it.
-        int[] order = [.. new[] { "DecideAgain();", "|| !SpawnQuestionWaits(question)) break;", "await DialogsClosedAsync(stop);", "if (question == SpawnQuestion.First)", "TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling)" }
+        int[] order = [.. new[] { "DecideAgain();", "|| !SpawnQuestionWaits(question)) break;", "await DialogsClosedAsync(stop);", "if (question == SpawnQuestion.First)", "(ProfilesThere(), TeamModeNow)" }
             .Select(text => between.IndexOf(text, StringComparison.Ordinal))];
         Assert.DoesNotContain(-1, order);
         Assert.Equal(order.Order(), order);

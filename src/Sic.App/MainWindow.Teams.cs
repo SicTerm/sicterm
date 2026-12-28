@@ -208,10 +208,10 @@ internal sealed partial class MainWindow
     private static string CliFolder => Path.Combine(AppContext.BaseDirectory, "cli");
     private static string CliPath => Path.Combine(CliFolder, "sic.exe");
 
-    private List<TeamProfile> Profiles => TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent);
+    private List<TeamProfile> Profiles => TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent, _preferences.AllowYoloMode);
 
     /// <summary>Settings → SicTeams → Mode as it is: the default permission ceiling (<see cref="TeamTiers"/>).</summary>
-    private string TeamModeNow => TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling);
+    private string TeamModeNow => TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling, _preferences.AllowYoloMode);
 
     /// <summary>Opens the control pipe for this data folder; it closes with the window. A pipe already held (another copy) is logged and left.</summary>
     private void StartTeamServer()
@@ -882,12 +882,14 @@ internal sealed partial class MainWindow
             var lastHour = team.Spawns.Count(spawned => at - spawned < TimeSpan.FromHours(1))
                 - (charged is { } whenShown && at - whenShown < TimeSpan.FromHours(1) ? 1 : 0);
             var profiles = ProfilesThere();
-            var named = profiles.FirstOrDefault(item => item.Id == profileId);
+            var yolo = _preferences.AllowYoloMode;
+            // A YOLO profile asked for while YOLO mode is off is not listed; the refusal says why rather than that there is none (TeamPolicy.Spawn).
+            var named = profiles.FirstOrDefault(item => item.Id == profileId) ?? (yolo ? null : TeamProfiles.Yolo().FirstOrDefault(item => item.Id == profileId));
             var agent = _preferences.Agents.FirstOrDefault(item => item.Id == named?.Agent);
             // The new pane goes beside the lead, so the lead counts toward the panes running: only a pane resuming itself leaves itself out.
             var panes = LiveOrStarting(lead) + 1;
             var facts = new SpawnFacts(named, agent?.IsOn == true, folder, AllowedFolders(), running, lastHour, panes, agent?.ToolId,
-                Host: target, HostOn: HostOn(target), Runtime: runtime);
+                Host: target, HostOn: HostOn(target), Runtime: runtime, Yolo: yolo);
             var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, TeamLimitsNow, caller, facts);
             if (!decision.Allowed) throw decision.ToRefusal();
             var profile = tier is not null
@@ -902,7 +904,7 @@ internal sealed partial class MainWindow
 
         var (named, profile, definition) = Decide(TierNow());
         // Options no sub-agent on another host is given are refused before anything is asked.
-        if (!target.IsLocal) HostChildOptions.Check(definition, profile);
+        if (!target.IsLocal) HostChildOptions.Check(definition, profile, yolo: _preferences.AllowYoloMode);
         // The named profile's pin first, then the starting one's: a ceiling's substitute never lets a conflicting model through.
         var effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, ProfilesThere());
         var requested = new SpawnChoice(named, definition, requestedEffort);
@@ -944,7 +946,7 @@ internal sealed partial class MainWindow
             var (namedNow, startsNow, agentNow) = Decide(TierNow());
             if (!requested.Matches(namedNow, agentNow)) throw SettingsChanged();
             (named, profile, definition) = (namedNow, startsNow, agentNow);
-            if (!target.IsLocal) HostChildOptions.Check(definition, profile);
+            if (!target.IsLocal) HostChildOptions.Check(definition, profile, yolo: _preferences.AllowYoloMode);
             effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, ProfilesThere());
             CheckBudget();
         }
@@ -966,7 +968,7 @@ internal sealed partial class MainWindow
         if (question == SpawnQuestion.First)
         {
             // The profiles and the default ceiling as the question shows them.
-            var (original, ceilingBefore) = (ProfilesThere(), TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling));
+            var (original, ceilingBefore) = (ProfilesThere(), TeamModeNow);
             // Ticks and the ceiling start from the approval only where it holds; one granted elsewhere decides nothing here.
             var held = conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null;
             var answer = await Ask(() => ConfirmFirstSpawnAsync(lead, named, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), task, requestedEffort, requestedModel, useWorktree, held, canTrack, ChargeQuestion, stop));
@@ -978,7 +980,9 @@ internal sealed partial class MainWindow
             var answeredTier = answer.Consent.Tier;
             var saves = answer.SaveAsDefault;
             // The default the question said the save changes is the one it changes.
-            if (saves && TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling) != ceilingBefore) throw SettingsChanged();
+            if (saves && TeamModeNow != ceilingBefore) throw SettingsChanged();
+            // A YOLO ceiling is one only while YOLO mode is on.
+            if (answeredTier == TeamTiers.Yolo && !_preferences.AllowYoloMode) throw SettingsChanged();
             var shown = TeamTiers.Resolve(named, answeredTier, original, definition.ToolId) ?? throw NoProfile(named, definition, answeredTier);
             var profilesNow = ProfilesThere();
             profile = TeamTiers.Resolve(named, answeredTier, profilesNow, definition.ToolId) ?? throw SettingsChanged();
@@ -1021,7 +1025,7 @@ internal sealed partial class MainWindow
             throw SettingsChanged();
         TeamWorktree? worktree = null;
         var ignored = new List<string>();
-        var options = target.IsLocal ? null : HostChildOptions.Check(definition, profile, ignored);
+        var options = target.IsLocal ? null : HostChildOptions.Check(definition, profile, ignored, _preferences.AllowYoloMode);
         // As its host writes it, from here on.
         if (!HostPath.TrySplit(folder, out _, out var ownFolder) || ownFolder.Length == 0) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder is no full path on " + target + ".");
         var targetFolder = ownFolder;
@@ -1076,7 +1080,8 @@ internal sealed partial class MainWindow
                 : requested.TryBegin(_preferences, team.Standing, conversation, launch, profile.Id, granted.Tier, (starts, agent) => !GoneOn() && Approved(starts, agent))) is { } begun)
                 return begun ? null : QuittingText;
             launchRefused = !team.Standing.IsIn(conversation) ? ConversationEnded() : GoneOn() ? InAnother()
-                : TeamPolicy.Lead(_preferences.AllowAgentTeams, new TeamCaller(paneId, team.Tool, IsChild: false, team.DirectOn)) is { Allowed: false } off ? off.ToRefusal() : SettingsChanged();
+                : TeamPolicy.Lead(_preferences.AllowAgentTeams, new TeamCaller(paneId, team.Tool, IsChild: false, team.DirectOn)) is { Allowed: false } off ? off.ToRefusal()
+                : TeamProfiles.IsYolo(profile.Id) && !_preferences.AllowYoloMode ? new TeamRefusal(TeamRefusal.YoloOff, YoloLaunch.OffText) : SettingsChanged();
             return launchRefused.Message;
         }
         stop.ThrowIfCancellationRequested();
@@ -1308,7 +1313,7 @@ internal sealed partial class MainWindow
                 var startWord = tool == "opencode" ? Path.Combine(child.BriefFolder!, OpenCodeStart.WordName(nonce)) : null;
                 // The pointer goes as the first message, which the builder puts after every option.
                 var request = AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, folder, newSessionId: adapter.AssignsSessionId ? sessionId : null, extraArguments: arguments,
-                    firstPrompt: file.Pointer, follower: true, ignoredOptions: ignored, effort: effort, light: light, startWord: startWord);
+                    firstPrompt: file.Pointer, follower: true, ignoredOptions: ignored, effort: effort, light: light, startWord: startWord, yolo: _preferences.AllowYoloMode && TeamProfiles.StartsYolo(profile, tool));
                 pane.TeamEnvironment = ChildEnvironment(saved.Id, child.Token, tool);
                 pane.PathPrepend = File.Exists(CliPath) ? [CliFolder] : null;
                 TeamChanged(saved.Id);
@@ -2804,7 +2809,8 @@ internal sealed partial class MainWindow
     /// <summary>A profile's Agents may start it switch.</summary>
     private void SetProfileSpawn(string id, bool on)
     {
-        _preferences.TeamProfiles = TeamProfiles.ToSave([.. Profiles.Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);
+        // The YOLO profiles among them whichever way YOLO mode is, so that what the user set of them is kept.
+        _preferences.TeamProfiles = TeamProfiles.ToSave([.. TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent, yolo: true).Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)], ToolOfAgent);
         SavePreferences();
     }
 
@@ -2814,7 +2820,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private void SaveDefaultCeiling(string tier)
     {
-        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier);
+        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier, _preferences.AllowYoloMode);
         SavePreferences();
     }
 

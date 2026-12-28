@@ -63,7 +63,7 @@ public sealed record WorktreeAsk(string Folder, string Resolved, string Role, st
 
 /// <summary>Whether what an agent needs of its own sandbox and settings holds in a folder, for a pane's briefs (<see cref="HostSandbox"/>).</summary>
 /// <param name="Folder">The folder the agent is started in, no link on the way to it.</param>
-/// <param name="Mode">Codex's sandbox (<see cref="CodexConfinement"/>); null for a tool without one.</param>
+/// <param name="Mode">Codex's sandbox (<see cref="CodexConfinement"/>), or its word for none; null for a tool without one.</param>
 public sealed record SandboxAsk(string Pane, string Tool, string Executable, string History, string Folder, string? Mode = null, string? Drives = null)
 {
     /// <summary>Of the start's own options, those Codex's trial takes too (<see cref="CodexConfinement.ForTrial"/>).</summary>
@@ -449,6 +449,8 @@ internal static class HostSandbox
             case "codex" when CodexConfinement.IsMode(ask.Mode):
                 if (ask.Mode == CodexConfinement.WorkspaceWrite && MeetsState(ask.Folder, HostWork.StateOf(home)) is { } meets) return new(meets, TeamRefusal.FolderNotAllowed);
                 return await TryCodexAsync(ask, home, briefs, side, cancellationToken).ConfigureAwait(false) is { } failed ? new(failed, TeamRefusal.ToolUnsupported) : new() { Briefs = briefs };
+            // Started with no sandbox by the user's word for it: there is none to try.
+            case "codex" when ask.Mode == CodexConfinement.Unconfined: return new() { Briefs = briefs };
             default: return new("This agent cannot be a sub-agent on another host yet.", TeamRefusal.ToolUnsupported);
         }
     }

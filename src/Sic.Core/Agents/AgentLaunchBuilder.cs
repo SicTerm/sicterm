@@ -11,14 +11,15 @@ public static class AgentLaunchBuilder
     /// the user's own settings, and any program can read a command line. A PowerShell profile that sets one of them has the last word.
     /// </param>
     /// <param name="startWord">The file an OpenCode sub-agent's plugin says in what came of the first prompt (<see cref="Teams.OpenCodeStart.WithFirstPrompt"/>).</param>
+    /// <param name="yolo">This launch is YOLO's (<see cref="Arguments"/>).</param>
     public static TerminalLaunchRequest Build(string powerShell, AgentDefinition agent, string directory,
         string? resumeId = null, string? newSessionId = null, bool loadProfile = true, IReadOnlyList<string>? extraArguments = null,
         string? firstPrompt = null, bool follower = false, ICollection<string>? ignoredOptions = null,
-        Teams.SpawnEffort? effort = null, bool restoring = false, LightLaunch? light = null, string? startWord = null)
+        Teams.SpawnEffort? effort = null, bool restoring = false, LightLaunch? light = null, string? startWord = null, bool yolo = false)
     {
         // The script below is PowerShell for this PC's Windows: an agent of another host is never started here under its name.
         if (agent.Host is { } elsewhere) throw new InvalidOperationException(agent.Name + " runs on " + elsewhere + ", and is started there, by its LinuxLaunchPlan.");
-        var (arguments, environment) = Arguments(agent, directory, resumeId, newSessionId, extraArguments, firstPrompt, follower, ignoredOptions, effort, restoring, startWord);
+        var (arguments, environment) = Arguments(agent, directory, resumeId, newSessionId, extraArguments, firstPrompt, follower, ignoredOptions, effort, restoring, startWord, yolo);
         var tool = agent.ToolId;
         var history = HistoryVariable(agent);
         var grokVariables = tool == "grok" ? GrokVariables(history, follower) : null;
@@ -45,9 +46,13 @@ public static class AgentLaunchBuilder
     /// order, and the variables that go with them. The start has already changed into the folder, so the arguments name it <c>.</c>.
     /// </summary>
     /// <param name="restoring">A sub-agent is started again in its pane, with its conversation or, where the agent had saved none, without one.</param>
+    /// <param name="yolo">
+    /// This launch is YOLO's, which the caller has seen to be allowed. An ordinary pane's agent then has its own switch for it, and none of its options that say otherwise
+    /// (<see cref="YoloLaunch.Apply"/>); a sub-agent's profile has the switch already.
+    /// </param>
     internal static (List<string> Arguments, Dictionary<string, string?> Environment) Arguments(AgentDefinition agent, string directory, string? resumeId = null, string? newSessionId = null,
         IReadOnlyList<string>? extraArguments = null, string? firstPrompt = null, bool follower = false, ICollection<string>? ignoredOptions = null,
-        Teams.SpawnEffort? effort = null, bool restoring = false, string? startWord = null)
+        Teams.SpawnEffort? effort = null, bool restoring = false, string? startWord = null, bool yolo = false)
     {
         if (resumeId is not null && newSessionId is not null)
             throw new ArgumentException("A launch cannot be both new and resumed.");
@@ -67,7 +72,7 @@ public static class AgentLaunchBuilder
             : AgentAdapters.FirstPromptArguments(tool, firstPrompt) ?? throw new ArgumentException("This agent takes no first message at launch.", nameof(firstPrompt));
         // Grok's are looked at as a whole below (GrokLaunch.Problem).
         if (follower && tool != "grok") Teams.TeamLaunch.RefuseUnfit(tool, agent.Arguments, extraArguments ?? [], asStarted: true, host: agent.Host);
-        var own = follower ? Teams.TeamLaunch.FollowerArguments(tool, agent.Arguments, ignoredOptions, extraArguments) : agent.Arguments;
+        var own = follower ? Teams.TeamLaunch.FollowerArguments(tool, agent.Arguments, ignoredOptions, extraArguments) : yolo ? YoloLaunch.Apply(tool, agent.Arguments) : agent.Arguments;
         var arguments = new List<string>(own);
         // Options SIC adds of its own, as Claude Code's --settings for the usage-limit status line (ClaudeStatusLine), a
         // sub-agent's profile and first message, and a lead's MCP server.
@@ -83,7 +88,7 @@ public static class AgentLaunchBuilder
         // Grok's options are checked against what SicTerm passes on every time a launch is built: Settings checks them when they
         // are saved, and a settings file edited by hand is caught here (GrokLaunch). Checked as they will run, after a spawn's model
         // or effort has replaced the options it supersedes (a Settings -mX among them); any other unsupported spelling is refused.
-        if (tool == "grok" && GrokLaunch.Problem(arguments, follower) is { } refused) throw new ArgumentException(refused);
+        if (tool == "grok" && GrokLaunch.Problem(arguments, follower, yolo) is { } refused) throw new ArgumentException(refused);
         // Every other agent takes its first message here, right after the options, where a sub-agent's pointer has always gone
         // (before Claude Code's --session-id, OpenCode's --session and --standalone, and Codex's --no-daemon).
         if (tool != "grok" && promptArguments is not null) arguments.AddRange(promptArguments);

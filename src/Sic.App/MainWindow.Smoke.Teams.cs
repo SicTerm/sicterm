@@ -2157,6 +2157,7 @@ internal sealed partial class MainWindow
                 lead.Spawns.Clear();
                 lead.Spawns.AddRange(chargedBefore);
             }
+            await CheckYoloSubAgentAsync(lead, Spawn, () => Question(dialog), Close);
 
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);

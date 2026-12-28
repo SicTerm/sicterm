@@ -86,9 +86,10 @@ public sealed record TeamCaller(string PaneId, string Tool, bool IsChild, bool D
 /// <param name="Host">Where the profile's agent runs; null for this PC's Windows.</param>
 /// <param name="HostOn">That host is one the user has turned on. Asked only of a host other than this PC, and off until SicTerm says so.</param>
 /// <param name="Runtime">What answers for that host's folders; null for this PC's own, or when the other host cannot be asked, which refuses the start.</param>
+/// <param name="Yolo">YOLO mode is on in Settings → SicTeams (<see cref="State.AppPreferences.AllowYoloMode"/>); off until SicTerm says so.</param>
 public sealed record SpawnFacts(TeamProfile? Profile, bool AgentOn, string Folder, IReadOnlyList<string> AllowedFolders, int RunningChildren, int SpawnsLastHour, int PanesRunning, string? Tool = null,
     BudgetBreach? Budget = null,
-    HostTarget? Host = null, bool HostOn = false, IHostRuntime? Runtime = null);
+    HostTarget? Host = null, bool HostOn = false, IHostRuntime? Runtime = null, bool Yolo = false);
 
 /// <summary>
 /// A sub-agent as the policy needs it, on <paramref name="Host"/> (null for this PC's Windows), which <paramref name="HostOn"/> says the user
@@ -212,6 +213,8 @@ public static class TeamPolicy
         var lead = Lead(allowDirection, caller);
         if (!lead.Allowed) return lead;
         if (facts.Profile is not { } profile) return TeamDecision.Refuse(TeamRefusal.UnknownProfile, "There is no profile of that name in Settings → SicTeams.");
+        // By its id, whatever its options are, and before its switch: with YOLO off there is no such profile to turn on.
+        if (!facts.Yolo && TeamProfiles.IsYolo(profile.Id)) return TeamDecision.Refuse(TeamRefusal.YoloOff, profile.Name + " needs YOLO mode, which is off in Settings → SicTeams.");
         if (!profile.AllowSpawn) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → SicTeams.");
         if (!facts.AgentOn) return TeamDecision.Refuse(TeamRefusal.AgentOff, profile.Name + "'s agent is off in Settings → Agents.");
         if (!AgentAdapters.Of(facts.Tool ?? profile.Agent).CanBeChild) return TeamDecision.Refuse(TeamRefusal.ToolUnsupported, profile.Name + "'s agent cannot be a sub-agent yet.");

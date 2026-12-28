@@ -2227,6 +2227,7 @@ internal sealed partial class MainWindow
                     && lostPane.HistoryMissing is null && lostPane.Descriptor.WorkingDirectory == data && lostHost.Saved.Title == "Claude Code · " + Paths.Leaf(data);
                 await lostPane.Terminal.StopAsync();
                 await CloseTabAsync(lostHost.Item);
+                await CheckYoloSessionAsync(data);
             }
             finally { _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "claude" ? claudeAsSet : agent).ToList(); }
             _tabs.SelectedItem = shellHost.Item;
@@ -3782,6 +3783,7 @@ internal sealed partial class MainWindow
             if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode and the profiles' switches were not kept apart: " + string.Join("; ", modes) + ".");
             var modeNames = modeBox.Items.OfType<ComboBoxItem>().Select(item => item.Content as string).ToList();
             if (!modeNames.SequenceEqual(["Read-only", "Ask", "Auto-edit", "Auto"])) throw new InvalidOperationException("SicTeams → Mode has other names than the consent question: " + string.Join(", ", modeNames) + ".");
+            await CheckYoloSettingAsync(modeBox);
             // Ask before each sub-agent starts: three choices, each saved at once, with the older switch beside it for an earlier SicTerm.
             var askBox = Logical(teamsPage).OfType<ComboBox>().Single(box => box.Header as string == "Ask before each sub-agent starts");
             var asks = new List<string> { string.Join(",", askBox.Items.OfType<ComboBoxItem>().Select(item => item.Content)) };

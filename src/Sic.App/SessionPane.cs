@@ -415,7 +415,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal bool HistoryUnreadable { get; set; }
 
     /// <summary>
-    /// Why the last start of a sub-agent's pane was refused: the limits it was started with could not be given again (<see cref="TeamResume"/>).
+    /// Why the last start of a sub-agent's pane was refused: the limits it was started with could not be given again (<see cref="TeamResume"/>);
+    /// or of a YOLO session's, sub-agent or not: YOLO mode is off in Settings.
     /// The placeholder says so beside Start new session here. A start that succeeds, or a new identity, clears it.
     /// </summary>
     internal string? LimitsRefused { get; set; }
@@ -682,10 +683,15 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _teamControl.Click += (_, _) => RequestTeamControl(takeOver: _teamBadges?.UserHasControl == false);
         _teamControl.Visibility = _direct.Visibility = Visibility.Collapsed;
         _alert = new FontIcon { Glyph = "\uE7BA", FontFamily = Theme.Icons, FontSize = 12, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        // YOLO, in the header's warning ink: there at any width, for as long as the pane runs so or would be started so.
+        _yoloBadge = Badge("Runs any command and changes any file without asking");
+        ((TextBlock)_yoloBadge.Child).Text = Sic.Core.Agents.YoloLaunch.Name;
+        ((TextBlock)_yoloBadge.Child).FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
+        PaintYolo();
         // An agent asked for a second opinion says so, and what it is held to (SessionPane.Consult.cs).
         _consultRole = Badge("This agent was asked for a second opinion");
         _consultMode = Badge("");
-        foreach (var part in new UIElement[] { _teamWaiting, _alert, _teamState, _teamRole, _teamMode, _consultRole, _consultMode, _teamModel, _teamControl, _leadChip, _direct, _context, _status, _state }) status.Children.Add(part);
+        foreach (var part in new UIElement[] { _teamWaiting, _alert, _yoloBadge, _teamState, _teamRole, _teamMode, _consultRole, _consultMode, _teamModel, _teamControl, _leadChip, _direct, _context, _status, _state }) status.Children.Add(part);
         SetColumn(status, 2); header.Children.Add(status);
         _linkButton = Theme.TextButton("Link", "Associate this pane with an exact saved conversation");
         _linkButton.Padding = new Thickness(6, 0, 6, 1); _linkButton.MinHeight = 20; _linkButton.Sized(11);
@@ -832,6 +838,21 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the header says that the sub-agent stopped at its usage limit.</summary>
     internal bool LimitShown => _teamBadges?.QuotaStopped == true;
 
+    private readonly Border _yoloBadge;
+    /// <summary>The process that runs now was started in YOLO, whatever the pane's session or team has become since.</summary>
+    private bool _runsYolo;
+
+    /// <summary>Whether the header says YOLO: the pane runs so, or its session is one that starts so.</summary>
+    internal bool YoloShown => Descriptor.StartsYolo || _runsYolo && IsRunning;
+    /// <summary>Whether the badge is in view, for verification.</summary>
+    internal bool YoloBadgeInView => _yoloBadge.Visibility == Visibility.Visible;
+
+    private void PaintYolo()
+    {
+        _yoloBadge.BorderBrush = _chrome.HeaderWarning;
+        ((TextBlock)_yoloBadge.Child).Foreground = _chrome.HeaderWarning;
+    }
+
     /// <summary>Shows <paramref name="badges"/> in the header, or nothing of agent teams.</summary>
     internal void ShowTeam(TeamBadges? badges)
     {
@@ -839,7 +860,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _teamBadges = badges;
         // With no team left, none of its words are.
         ((TextBlock)_teamWaiting.Child).Text = badges?.Waiting ?? "";
-        ((TextBlock)_teamMode.Child).Text = badges?.Mode ?? "";
+        // YOLO has a badge of its own, which no width takes away.
+        ((TextBlock)_teamMode.Child).Text = YoloShown ? "" : badges?.Mode ?? "";
         if (badges is not null)
         {
             ToolTipService.SetToolTip(_teamWaiting, badges.QuotaStopped ? QuotaTip : WaitingTip);
@@ -955,9 +977,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         var control = badges?.UserHasControl is null ? "" : _teamControlText.Text;
         var error = HeaderFit.IsError(state);
         var teamState = Words(_teamState);
+        var yolo = YoloShown;
         var parts = new HeaderParts
         {
-            Fixed = _header.Padding.Left + _header.Padding.Right + 3 * _header.ColumnSpacing + _tileHost.ActualWidth + (_mark.Text.Length > 0 ? PartWidth(_mark, _mark.Text) + 6 : 0) + marks + 22 + 2,
+            Fixed = (yolo ? Badge(_yoloBadge) + HeaderGap : 0) + _header.Padding.Left + _header.Padding.Right + 3 * _header.ColumnSpacing + _tileHost.ActualWidth + (_mark.Text.Length > 0 ? PartWidth(_mark, _mark.Text) + 6 : 0) + marks + 22 + 2,
             Gap = HeaderGap,
             Title = Math.Min(Of(_name, _name.Text), TitleMost * TextSizes.Scale),
             Tools = _tools.Children.Count(button => button.Visibility == Visibility.Visible) * 24 - 2, Menu = 22,
@@ -982,6 +1005,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         (string Words, bool Whole)[] urgent = [(state, !parts.StateUrgent || shown.State >= parts.State), (NotJoinedTip ?? teamState, shown.TeamState >= parts.TeamState), (Words(_teamWaiting), shown.Waiting >= parts.Waiting)];
         _cutWords = urgent.Where(part => part.Words.Length > 0 && !part.Whole).Select(part => part.Words).ToList();
         Set(_alert, shown.Alert);
+        Set(_yoloBadge, yolo);
         PaintAlert(error);
         Set(_teamRole, shown.Role && Words(_teamRole).Length > 0); Set(_teamMode, shown.Mode && Words(_teamMode).Length > 0);
         Set(_consultRole, shown.Role && Words(_consultRole).Length > 0); Set(_consultMode, shown.Mode && Words(_consultMode).Length > 0); Set(_teamModel, shown.Model && _teamModelWanted && parts.Model > 0);
@@ -1381,6 +1405,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         foreach (var badge in new[] { _teamRole, _teamMode, _teamModel, _consultRole, _consultMode }) { badge.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)badge.Child).Foreground = chrome.HeaderInk; }
         if (_hostBadge is { } on) { on.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)on.Child).Foreground = chrome.HeaderInk; }
         _teamWaiting.BorderBrush = chrome.HeaderDanger; ((TextBlock)_teamWaiting.Child).Foreground = chrome.SelectedInk;
+        PaintYolo();
         RenderTeamChrome();
         RefreshStatusMark();
         foreach (var button in _tools.Children.Concat(_actions.Children).OfType<Button>()) if (button.Content is FontIcon icon) icon.Foreground = chrome.HeaderInk;
@@ -1898,6 +1923,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (_keepsForStart && HoldsKeys()) FocusInput();
         // The tool started, which may differ from the pane's agent id for an agent the user defined to start one (AgentDefinition.ToolId).
         _launchedTool = request.Tool;
+        _runsYolo = Descriptor.StartsYolo;
         var tool = request.Tool ?? AgentTool;
         AgentProcess = null;
         Proof.Began(tool, Descriptor.SessionId, DateTimeOffset.UtcNow);

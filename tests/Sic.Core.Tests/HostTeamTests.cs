@@ -227,8 +227,8 @@ public sealed class HostTeamTests : IAsyncLifetime
         Assert.Equal((true, null), TeamProfiles.Starts(HostTarget.Local, [], TeamProfiles.Defaults(), SetTo(agent => agent.RunsOn.IsLocal))["codex-ask"]);
         Assert.Equal((false, null), TeamProfiles.Starts(HostTarget.Local, [], TeamProfiles.Defaults(), SetTo(agent => !agent.RunsOn.IsLocal))["codex-ask"]);
         // The question and the launch take the profiles of the host as they are.
-        Assert.Contains("TeamTiers.Opening(defaultCeiling, profile, definition.ToolId)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs")));
-        Assert.Contains("(ProfilesThere(), TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling))", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
+        Assert.Contains("TeamTiers.Opening(defaultCeiling, profile, definition.ToolId, yolo)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs")));
+        Assert.Contains("(ProfilesThere(), TeamModeNow)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
     }
 
     [Fact]
@@ -1671,6 +1671,24 @@ public sealed class HostTeamTests : IAsyncLifetime
             Assert.False(HostHookTime.Earliest(early, sample, launched, time.GetUtcNow()) is { } late && turns.StopHookFired(late));
             Assert.True(HostHookTime.Earliest(There(time.GetUtcNow()), sample, launched, time.GetUtcNow()) is { } now && turns.StopHookFired(now));
         }
+    }
+
+    [Fact]
+    public async Task CodexYolo_IsStartedWithNoTrial_AndWithNoSandboxsOptions()
+    {
+        var profile = TeamProfiles.On(Ubuntu, TeamProfiles.Merge(null, yolo: true), Agents).First(item => item.Id == "codex-yolo");
+        var options = HostChildOptions.Check(UbuntuCodex, profile, yolo: true);
+        // Nothing of it would hold: it is not tried.
+        _side.Runs = words => Codex_(words, starts: false);
+        const string briefs = "/home/me/.local/state/sicterm/briefs";
+        Assert.Equal(briefs, await Team.CheckAsync(options, Pane, "/home/me/repo", "/mnt"));
+        Assert.Empty(_side.Ran);
+        Assert.DoesNotContain(options.For(briefs, Pane), word => word.Contains("sandbox_mode", StringComparison.Ordinal) || word.Contains("default_permissions", StringComparison.Ordinal));
+        Assert.Contains("--dangerously-bypass-approvals-and-sandbox", options.For(briefs, Pane));
+        // Any other is tried as ever, YOLO on or off.
+        var ask = HostChildOptions.Check(UbuntuCodex, TeamProfiles.On(Ubuntu, TeamProfiles.Defaults(), Agents).First(item => item.Id == "codex-ask"), yolo: true);
+        await RefusedAsync(() => Team.CheckAsync(ask, Pane, "/home/me/repo", "/mnt"), TeamRefusal.ToolUnsupported);
+        Assert.NotEmpty(_side.Ran);
     }
 
     // ---- started again ----

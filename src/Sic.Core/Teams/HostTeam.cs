@@ -74,18 +74,24 @@ public static class SpawnTarget
 /// <summary>A sub-agent's options on another host, checked as they will be started and before anything of the host is asked.</summary>
 /// <param name="Agent">The agent, of its own options only those a sub-agent keeps.</param>
 /// <param name="Profile">The profile's options, less those SicTerm gives in another form there.</param>
-/// <param name="Mode">Codex's sandbox (<see cref="CodexConfinement"/>); null for Claude Code.</param>
+/// <param name="Mode">Codex's sandbox (<see cref="CodexConfinement"/>); null for Claude Code, and for Codex with none (<see cref="Unconfined"/>).</param>
 public sealed record HostChildOptions(AgentDefinition Agent, string[] Profile, string? Mode)
 {
+    /// <summary>Codex · YOLO, which is started with no sandbox at all.</summary>
+    public bool Unconfined { get; private init; }
+
+    /// <param name="yolo">YOLO mode is on. Only then is a YOLO profile started, and only SicTerm's own for Codex, to the letter of its options, is started outside <see cref="CodexConfinement"/>.</param>
     /// <exception cref="TeamRefusal">The agent cannot be a sub-agent there, or not with these options.</exception>
-    public static HostChildOptions Check(AgentDefinition agent, TeamProfile profile, ICollection<string>? ignored = null)
+    public static HostChildOptions Check(AgentDefinition agent, TeamProfile profile, ICollection<string>? ignored = null, bool yolo = false)
     {
+        if (!yolo && TeamProfiles.IsYolo(profile.Id)) throw new TeamRefusal(TeamRefusal.YoloOff, YoloLaunch.OffText);
         if (!TeamProfiles.HostTools.Contains(agent.ToolId)) throw new TeamRefusal(TeamRefusal.ToolUnsupported, agent.Name + " cannot be a sub-agent in WSL yet. Claude Code and Codex can.");
         TeamLaunch.RefuseCustomClaudeSettings(agent.ToolId, agent.Arguments, profile.Arguments);
         // As they are in Settings: what a sub-agent is not given is refused here too, where it says that the agent is to ask another.
         if (agent.ToolId == "codex") CodexConfinement.RefuseReviewer(agent.Arguments);
         var own = TeamLaunch.CheckFollowerOptions(agent.ToolId, agent.Arguments, profile.Arguments, ignored, agent.Host);
         if (agent.ToolId != "codex") return new(agent with { Arguments = own }, [.. profile.Arguments], null);
+        if (TeamProfiles.StartsYolo(profile, "codex")) return new(agent with { Arguments = own }, [.. profile.Arguments], null) { Unconfined = true };
         var (mode, kept, asked) = CodexConfinement.Take(own, profile.Arguments);
         return new(agent with { Arguments = kept }, asked, mode);
     }
@@ -109,7 +115,7 @@ public sealed record HostChildOptions(AgentDefinition Agent, string[] Profile, s
     internal SandboxAsk Ask(string pane, string folder, string? drives)
     {
         string[] given = [.. Agent.Arguments, .. Profile];
-        return new(pane, Agent.ToolId, Agent.Executable, HostPath.NormalizePosix(Agent.HistoryDirectory) ?? "", folder, Mode, drives)
+        return new(pane, Agent.ToolId, Agent.Executable, HostPath.NormalizePosix(Agent.HistoryDirectory) ?? "", folder, Unconfined ? CodexConfinement.Unconfined : Mode, drives)
         {
             Options = Agent.ToolId == "codex" ? CodexConfinement.ForTrial(given) : null,
             Added = Agent.ToolId == "claude" && AddedFolders(given) is { Count: > 0 } added ? added : null

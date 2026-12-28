@@ -66,7 +66,7 @@ public static class FreshStart
     /// History that could not be read (<paramref name="historyUnreadable"/>, <see cref="ResumeVerdict.Unavailable"/>) is offered
     /// it too, saved or not: nothing starts in its place by itself, and a session that stays unreadable (a format a later version of
     /// its agent writes) would otherwise leave the pane with no way on. The unread conversation is left as it is. So is a sub-agent's pane
-    /// whose resume was refused because its limits could not be given again (<paramref name="limitsRefused"/>, <see cref="Teams.TeamResume"/>).
+    /// whose resume was refused because its limits could not be given again (<paramref name="limitsRefused"/>, <see cref="Teams.TeamResume"/>), and a YOLO session's while YOLO mode is off.
     /// </summary>
     public static bool Offered(SavedPane pane, bool historyMissing, bool historyUnreadable = false, bool limitsRefused = false) =>
         pane.AgentId != "shell" && (historyUnreadable || limitsRefused || !BeginsAgain(pane) && (historyMissing || pane.SessionId is null));
@@ -75,12 +75,13 @@ public static class FreshStart
     /// The pane as a new session in its folder, under a new identity, named as a new session is (<paramref name="title"/>). The
     /// identity is the kind <paramref name="tool"/> takes (<see cref="AgentDefinition.ToolId"/>), the pane's agent id when none is given.
     /// It is the user's own session: a sub-agent's team record stays with the conversation it was for.
-    /// Its tasks go too, and their numbering goes on (<see cref="Teams.LeadTaskList.Cleared"/>). A consulted agent's pane becomes an ordinary one.
+    /// Its tasks go too, and their numbering goes on (<see cref="Teams.LeadTaskList.Cleared"/>). A consulted agent's pane becomes an ordinary one, and so does one of YOLO,
+    /// which is chosen for one session at a time.
     /// </summary>
     public static SavedPane Renewed(SavedPane pane, string title, string historyDirectory, DateTimeOffset now, string? tool = null)
     {
         var id = NewIdentity(tool ?? pane.AgentId, now);
-        return pane with { SessionId = id, Title = title, HistoryDirectory = historyDirectory, Unsaved = true, RemovedFromSicTerm = false, Team = null, Consult = null, Tasks = pane.Tasks?.Cleared(id), Rules = null };
+        return pane with { SessionId = id, Title = title, HistoryDirectory = historyDirectory, Unsaved = true, RemovedFromSicTerm = false, Team = null, Consult = null, Tasks = pane.Tasks?.Cleared(id), Rules = null, Yolo = false };
     }
 
     /// <summary>

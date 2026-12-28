@@ -136,7 +136,7 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
     {
         if (level > Ceiling(tool, PermissionMode)) return false;
         return level is not null || unread
-            || TeamProfiles.Defaults().FirstOrDefault(item => item.Id == ProfileId && item.Agent == tool && TeamProfiles.HasMode(item, PermissionMode)) is not { } own
+            || TeamProfiles.Known.FirstOrDefault(item => item.Id == ProfileId && item.Agent == tool && TeamProfiles.HasMode(item, PermissionMode)) is not { } own
             || LevelOf(tool, own.Arguments) is null;
     }
 

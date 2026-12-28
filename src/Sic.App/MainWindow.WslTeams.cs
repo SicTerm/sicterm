@@ -73,7 +73,7 @@ internal sealed partial class MainWindow
         return LinuxLaunchPlan.Create(agent, on, pane.Descriptor.WorkingDirectory, newSessionId: AgentAdapters.Of(agent).AssignsSessionId ? sessionId : null,
             extraArguments: hosted.Options.For(hosted.Briefs, pane.Descriptor.Id), firstPrompt: brief.Pointer, effort: effort,
             statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null,
-            briefs: hosted.Options.BriefsOf(hosted.Briefs, pane.Descriptor.Id), follower: true);
+            briefs: hosted.Options.BriefsOf(hosted.Briefs, pane.Descriptor.Id), follower: true, yolo: _preferences.AllowYoloMode && pane.Descriptor.StartsYolo);
     }
 
     /// <summary>Removes a worktree, on whichever host it is, when nothing in it would be lost. No distribution is started for it.</summary>

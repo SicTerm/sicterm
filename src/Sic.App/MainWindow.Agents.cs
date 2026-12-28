@@ -55,6 +55,9 @@ internal sealed partial class MainWindow
         usageInfo.VerticalAlignment = VerticalAlignment.Top;
         Grid.SetColumn(usageInfo, 1); usageRow.Children.Add(usageInfo);
         page.Children.Add(usageRow);
+        // For ordinary sessions as for sub-agents, so it is on this page as well as on SicTeams' (MainWindow.Yolo.cs).
+        page.Children.Add(Section("Permissions"));
+        page.Children.Add(YoloSwitch(SettingsTabs.Agents));
         // Agent teams have a category of their own, SicTeams (MainWindow.SicTeams.cs).
     }
 

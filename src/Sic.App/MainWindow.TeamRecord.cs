@@ -251,7 +251,7 @@ internal sealed partial class MainWindow
     /// <exception cref="TeamRefusal">It cannot be given the limits it was started with.</exception>
     private TeamResume? TeamResumeOf(SavedPane saved)
     {
-        var resume = TeamResume.Of(saved, _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId), Profiles, CurrentLayout());
+        var resume = TeamResume.Of(saved, _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId), Profiles, CurrentLayout(), _preferences.AllowYoloMode);
         if (resume is { LeftOut.Count: > 0 }) Diagnostics.Log($"teams: {saved.Id} starts without options no longer in Settings: " + string.Join(", ", resume.LeftOut));
         return resume;
     }

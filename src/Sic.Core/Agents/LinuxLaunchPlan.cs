@@ -31,11 +31,12 @@ public sealed record LinuxLaunchPlan(string AgentId, string ToolId, string Execu
     /// <param name="follower">A sub-agent of a lead's: of the user's own arguments, only those that grant it nothing are kept (<see cref="Teams.TeamLaunch.CheckFollowerOptions"/>).</param>
     /// <param name="ignoredOptions">Takes the names of those left out.</param>
     /// <param name="restoring">A sub-agent is started again in its pane, with its conversation or, where the agent had saved none, without one.</param>
+    /// <param name="yolo">This launch is YOLO's (<see cref="AgentLaunchBuilder.Arguments"/>).</param>
     /// <exception cref="ArgumentException">What was asked for is not something the agent takes.</exception>
     /// <exception cref="InvalidDataException">The history home cannot be given to the tool.</exception>
     public static LinuxLaunchPlan Create(AgentDefinition agent, SavedWslHost host, string directory, string? resumeId = null, string? newSessionId = null, IReadOnlyList<string>? extraArguments = null,
         string? firstPrompt = null, Teams.SpawnEffort? effort = null, string? statusLinePane = null,
-        string? briefs = null, bool follower = false, ICollection<string>? ignoredOptions = null, bool restoring = false)
+        string? briefs = null, bool follower = false, ICollection<string>? ignoredOptions = null, bool restoring = false, bool yolo = false)
     {
         if (agent.RunsOn != host.Host) throw new ArgumentException(agent.Name + " does not run on " + host.Host + ".", nameof(host));
         if (HostPath.NormalizePosix(directory) is not { } folder) throw new ArgumentException("Not a full path on " + host.Host + ".", nameof(directory));
@@ -43,7 +44,7 @@ public sealed record LinuxLaunchPlan(string AgentId, string ToolId, string Execu
         // Claude Code's first message goes after the session's id, which takes one word: some options take every word up to the next one
         // (--add-dir, --allowedTools), and the user's own can end with such a one.
         var last = agent.ToolId == "claude" && (newSessionId ?? resumeId) is not null && firstPrompt is not null ? AgentAdapters.FirstPromptArguments("claude", firstPrompt) : null;
-        var (arguments, environment) = AgentLaunchBuilder.Arguments(agent, folder, resumeId, newSessionId, extraArguments, last is null ? firstPrompt : null, follower, ignoredOptions, effort, restoring);
+        var (arguments, environment) = AgentLaunchBuilder.Arguments(agent, folder, resumeId, newSessionId, extraArguments, last is null ? firstPrompt : null, follower, ignoredOptions, effort, restoring, yolo: yolo);
         if (last is not null) arguments.AddRange(last);
         // The terminal's own are the pane's, set before the user's profile, which may know better.
         foreach (var name in (string[])["TERM", "COLORTERM", "TERM_PROGRAM"]) environment.Remove(name);

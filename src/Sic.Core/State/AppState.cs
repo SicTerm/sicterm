@@ -31,6 +31,17 @@ public sealed record SavedPane(string Id, string AgentId, string Title, string W
     public HostTarget? Host { get; init => field = HostTarget.OrNull(value); } = HostTarget.OrNull(Host);
 
     /// <summary>
+    /// The user started this session in YOLO (<see cref="Agents.YoloLaunch"/>), and it is resumed so, or not at all while YOLO is off in Settings. Never a sub-agent's, whose
+    /// profile says it. Written only when true.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Yolo { get; init; }
+
+    /// <summary>Whether a start of this pane is one of YOLO: the session's own (<see cref="Yolo"/>), or a sub-agent's under a YOLO profile.</summary>
+    [JsonIgnore]
+    public bool StartsYolo => Team is { Problem: null } team ? Teams.TeamProfiles.IsYolo(team.Start.ProfileId) : Yolo;
+
+    /// <summary>
     /// The pane's team record; null, and not written, for a pane that is no sub-agent's, as every pane of an older file. A null in the file is no
     /// such pane's: it is read as a damaged record.
     /// </summary>
@@ -109,7 +120,7 @@ public sealed class AppPreferences : IJsonStateMigration
     private readonly System.Threading.Lock _starts = new();
 
     /// <summary>
-    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="TeamSpawnPrompt"/>, <see cref="TeamDefaultCeiling"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are:
+    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="AllowYoloMode"/>, <see cref="TeamSpawnPrompt"/>, <see cref="TeamDefaultCeiling"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are:
     /// none of them changes until it is done, on whichever thread it is set. Only for a look that waits for nothing.
     /// </summary>
     internal T WhileStartsStand<T>(Func<T> look) { lock (_starts) return look(); }
@@ -491,10 +502,28 @@ public sealed class AppPreferences : IJsonStateMigration
     /// <summary>
     /// Settings → SicTeams → Mode: the default permission ceiling, read-only, ask, auto-edit or auto (<see cref="Teams.TeamTiers.DefaultCeiling"/>), which a
     /// conversation's first question opens on, and which built-ins start under unasked with Never (<see cref="TeamSpawnPrompt"/>); Ask by default. It is apart from the
-    /// profiles' switches. Null only in a file from 0.9.81 or earlier, which is taken up once on load (<see cref="Teams.TeamProfiles.Adopt"/>).
+    /// profiles' switches. Null only in a file from 0.9.81 or earlier, which is taken up once on load (<see cref="Teams.TeamProfiles.Adopt"/>). YOLO is one only while
+    /// <see cref="AllowYoloMode"/> is on; read it through <see cref="Teams.TeamTiers.DefaultCeiling"/>.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TeamDefaultCeiling { get; set { lock (_starts) field = value; } }
+    /// <summary>
+    /// Settings → SicTeams → Allow YOLO (unrestricted) mode, off by default: while it is on, the YOLO level and profiles are there (<see cref="Teams.TeamProfiles.Yolo"/>) and New session
+    /// offers YOLO (<see cref="Agents.YoloLaunch"/>). Off, no agent is started so, whatever was approved, saved or is on its way: every such launch looks here in the moment its
+    /// process is made. Turning it off takes a default ceiling of YOLO to Ask in the same moment.
+    /// </summary>
+    public bool AllowYoloMode
+    {
+        get { lock (_starts) return field; }
+        set
+        {
+            lock (_starts)
+            {
+                field = value;
+                if (!value && TeamDefaultCeiling == Teams.TeamTiers.Yolo) TeamDefaultCeiling = Teams.TeamTiers.Ask;
+            }
+        }
+    }
     /// <summary>Team Comms is shown beside a tab whose agents direct others; the status bar's Team Comms button hides it and shows it again.</summary>
     public bool TeamCommsOpen { get; set; } = true;
     /// <summary>Where Team Comms is docked: "right" of the panes (the default) or "bottom" under them.</summary>

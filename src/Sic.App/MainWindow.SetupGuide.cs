@@ -362,7 +362,7 @@ internal sealed partial class MainWindow
         var modes = new StackPanel { Spacing = 4 };
         _guideModes = modes;
         var now = TeamModeNow;
-        foreach (var mode in TeamTiers.Choices)
+        foreach (var mode in TeamTiers.ChoicesFor(_preferences.AllowYoloMode))
         {
             var face = new StackPanel { Spacing = 1 };
             face.Children.Add(_theme.BodyText(TeamTiers.ShortLabel(mode), 13, 600));

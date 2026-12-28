@@ -114,6 +114,25 @@ public static class TeamProfiles
         new("opencode-auto", "OpenCode · Auto", "opencode", ["--auto"], "Auto", true),
     ];
 
+    /// <summary>
+    /// The YOLO profiles: each starts its agent with every permission question off and no sandbox (<see cref="YoloLaunch"/>). They are there only while YOLO mode is on in
+    /// Settings (<see cref="State.AppPreferences.AllowYoloMode"/>); with it off, <see cref="Merge"/> leaves every one out, and <see cref="TeamPolicy.Spawn"/> refuses it by its id.
+    /// OpenCode has none: its Auto is already the widest it has.
+    /// </summary>
+    public static IReadOnlyList<TeamProfile> Yolo() => [.. new[] { ("agy", "Antigravity"), ("claude", "Claude Code"), ("codex", "Codex"), ("grok", "Grok") }
+        .Select(agent => new TeamProfile(agent.Item1 + YoloSuffix, agent.Item2 + " · " + YoloLaunch.Name, agent.Item1, [.. YoloLaunch.Flags(agent.Item1)!], YoloLaunch.Name, true))];
+
+    private const string YoloSuffix = "-yolo";
+
+    /// <summary>Whether <paramref name="id"/> is a YOLO profile's, SicTerm's own or any other that ends so: with YOLO off none of them is there.</summary>
+    public static bool IsYolo(string? id) => id?.EndsWith(YoloSuffix, StringComparison.Ordinal) == true;
+
+    /// <summary>Whether <paramref name="profile"/> is one of <see cref="Yolo"/> to the letter of its options, on <paramref name="tool"/>: the only one that is started without a sandbox SicTerm would else insist on.</summary>
+    public static bool StartsYolo(TeamProfile profile, string tool) => Yolo().FirstOrDefault(item => item.Id == profile.Id) is { } known && known.Agent == tool && known.Arguments.SequenceEqual(profile.Arguments);
+
+    /// <summary>Every profile SicTerm defines: <see cref="Defaults"/> and <see cref="Yolo"/>.</summary>
+    internal static IReadOnlyList<TeamProfile> Known { get; } = [.. Defaults(), .. Yolo()];
+
     /// <summary>The name and permission mode a built-in had before 0.9.82, by its id, where it has others now.</summary>
     private static readonly Dictionary<string, (string Name, string Mode)> FormerNames = new(StringComparer.Ordinal)
     {
@@ -137,13 +156,13 @@ public static class TeamProfiles
     }
 
     /// <summary>
-    /// Whether <paramref name="profile"/> is one of <see cref="Defaults"/> with the agent and options SicTerm gives it (the switch
+    /// Whether <paramref name="profile"/> is one of <see cref="Defaults"/> or <see cref="Yolo"/> with the agent and options SicTerm gives it (the switch
     /// and name aside). With <paramref name="anyModel"/>, a model the user added (<c>--model</c> or <c>-m</c>) is set aside too:
     /// it picks the model, never what the agent may do unasked.
     /// </summary>
     public static bool IsAsDefined(TeamProfile profile, bool anyModel = false)
     {
-        if (Defaults().FirstOrDefault(item => item.Id == profile.Id) is not { } known || known.Agent != profile.OwnAgent) return false;
+        if (Known.FirstOrDefault(item => item.Id == profile.Id) is not { } known || known.Agent != profile.OwnAgent) return false;
         return anyModel ? WithoutModel(known.Arguments).SequenceEqual(WithoutModel(profile.Arguments)) : known.Arguments.SequenceEqual(profile.Arguments);
     }
 
@@ -225,7 +244,7 @@ public static class TeamProfiles
         {
             var named = agents.FirstOrDefault(agent => agent.Id == profile.Agent);
             if (named is not null && named.RunsOn == host) { if (HostTools.Contains(named.ToolId)) there.Add(profile); }
-            else if (HostTools.Contains(profile.Agent) && Defaults().Any(item => item.Id == profile.Id && item.Agent == profile.Agent)
+            else if (HostTools.Contains(profile.Agent) && Known.Any(item => item.Id == profile.Id && item.Agent == profile.Agent)
                 && agents.FirstOrDefault(agent => agent.RunsOn == host && agent.ToolId == profile.Agent) is { } own)
                 there.Add(profile with { Agent = own.Id, DefinedFor = profile.Agent });
         }
@@ -265,12 +284,14 @@ public static class TeamProfiles
     /// change of the user's has no list. An earlier SicTerm knows no default ceiling and reads a mode from the list: with none it is at Ask, where a list with every
     /// default on would be Auto. Any switch turned off, option or name changed, or profile added keeps the whole list, and so does an agent id that starts
     /// another tool (<paramref name="toolOf"/>), whose profiles null would turn off. The order counts only among one agent's profiles, where it is what
-    /// a ceiling picks by.
+    /// a ceiling picks by. A YOLO profile that is as it would be anyway (<see cref="YoloAsShipped"/>) is never written, so no earlier SicTerm finds one it may start.
     /// </summary>
     public static List<TeamProfile>? ToSave(List<TeamProfile>? profiles, Func<string, string?>? toolOf = null)
     {
         if (profiles is null) return null;
         static bool Same(TeamProfile saved, TeamProfile known) => saved.Arguments.SequenceEqual(known.Arguments) && saved with { Arguments = known.Arguments } == known;
+        var shipped = YoloAsShipped(toolOf);
+        if (profiles.Any(profile => shipped.Any(item => Same(profile, item)))) profiles = [.. profiles.Where(profile => !shipped.Any(item => Same(profile, item)))];
         var (saved, known) = (Presented(profiles), Presented(Defaults()));
         return saved.Count == known.Count && saved.Zip(known).All(pair => Same(pair.First, pair.Second)) && saved.All(profile => TeamModes.Vouched(profile, toolOf)) ? null : profiles;
     }
@@ -284,14 +305,28 @@ public static class TeamProfiles
     /// always were on (<see cref="FirstDefaults"/>). A list saved before the default ceiling was a setting is read once by <see cref="Adopt"/>.
     /// </summary>
     /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static List<TeamProfile> Merge(IEnumerable<TeamProfile>? saved, Func<string, string?>? toolOf = null)
+    /// <param name="yolo">
+    /// Whether YOLO mode is on (<see cref="State.AppPreferences.AllowYoloMode"/>). Without it no profile with a YOLO id is there (<see cref="IsYolo"/>). With it, those the list lacks
+    /// are on (<see cref="YoloAsShipped"/>): turning YOLO on is the user's word for them. What is to be saved again is read with it whichever way the switch is, so that a switch or a
+    /// change of the user's is kept while YOLO is off.
+    /// </param>
+    public static List<TeamProfile> Merge(IEnumerable<TeamProfile>? saved, Func<string, string?>? toolOf = null, bool yolo = false)
     {
-        if (saved is null)
-            return [.. Defaults().Select(profile => TeamModes.Vouched(profile, toolOf) || FirstDefaults.Contains(profile.Id) ? profile : profile with { AllowSpawn = false })];
-        var result = Cleaned(saved);
-        result.RemoveAll(profile => profile.Agent == BuiltInAgents.Removed);
-        return [.. result, .. Missing(result).Select(profile => profile with { AllowSpawn = false })];
+        List<TeamProfile> result;
+        if (saved is null) result = [.. Defaults().Select(profile => TeamModes.Vouched(profile, toolOf) || FirstDefaults.Contains(profile.Id) ? profile : profile with { AllowSpawn = false })];
+        else
+        {
+            result = Cleaned(saved);
+            result.RemoveAll(profile => profile.Agent == BuiltInAgents.Removed);
+            result.AddRange([.. Missing(result).Select(profile => profile with { AllowSpawn = false })]);
+        }
+        if (!yolo) result.RemoveAll(profile => IsYolo(profile.Id));
+        else result.AddRange([.. YoloAsShipped(toolOf).Where(profile => !result.Any(item => item.Id == profile.Id))]);
+        return result;
     }
+
+    /// <summary>The YOLO profiles as they are while YOLO mode is on and the user changed none: agents may start each whose agent id starts the tool SicTerm gives it.</summary>
+    private static List<TeamProfile> YoloAsShipped(Func<string, string?>? toolOf) => [.. Yolo().Select(profile => profile with { AllowSpawn = TeamModes.Vouched(profile, toolOf) })];
 
     private static List<TeamProfile> Cleaned(IEnumerable<TeamProfile> saved)
     {
@@ -323,8 +358,8 @@ public static class TeamProfiles
     {
         if (preferences.TeamDefaultCeiling is { } word)
         {
-            preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word);
-            if (preferences.TeamProfiles is not { } kept || ToSave(Merge(kept, toolOf), toolOf) is not null) return false;
+            preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word, preferences.AllowYoloMode);
+            if (preferences.TeamProfiles is not { } kept || ToSave(Merge(kept, toolOf, yolo: true), toolOf) is not null) return false;
             preferences.TeamProfiles = null;
             return true;
         }
@@ -334,11 +369,11 @@ public static class TeamProfiles
         var mode = TeamModes.Of([.. read, .. Missing(read).Select(profile => profile with { AllowSpawn = TeamModes.Profiles(TeamModes.SafeAsk).Contains(profile.Id) })], toolOf);
         if (mode == TeamModes.Custom)
         {
-            var own = Merge(saved, toolOf);
+            var own = Merge(saved, toolOf, yolo: true);
             mode = TeamModes.OfPresetProfiles(own, toolOf);
             if (ToSave(own, toolOf) is null) preferences.TeamProfiles = null;
         }
-        else preferences.TeamProfiles = ToSave([.. Merge(saved, toolOf).Select(profile => TeamModes.Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom ? profile with { AllowSpawn = true } : profile)], toolOf);
+        else preferences.TeamProfiles = ToSave([.. Merge(saved, toolOf, yolo: true).Select(profile => TeamModes.Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom ? profile with { AllowSpawn = true } : profile)], toolOf);
         preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(mode);
         return true;
     }
@@ -411,19 +446,24 @@ public static class TeamModes
         TeamProfiles.IsAsDefined(profile) && (toolOf is null ? profile.Agent : toolOf(profile.Agent)) == profile.OwnAgent;
 }
 
-public enum TeamLevel { ReadOnly, Ask, AutoEdit, Auto, Custom }
+/// <summary>What a built-in does unasked, each more than the one before it; Custom is no level.</summary>
+public enum TeamLevel { ReadOnly, Ask, AutoEdit, Auto, Yolo, Custom }
 
 /// <summary>
 /// The access levels, by the same four names wherever one is picked or shown: Settings → SicTeams → Mode and the setup guide, where it is the default
 /// (<see cref="State.AppPreferences.TeamDefaultCeiling"/>), and the consent question's ceiling, the highest built-in level a directing conversation may start.
 /// Custom profiles require separate consent. A level is no profile's switch: picking one turns none on or off, and a switch turned by hand changes no level.
 /// Folder limits apply at every level, and only the user answers prompts a sub-agent shows.
+/// A fifth, YOLO, is there only while YOLO mode is on (<see cref="State.AppPreferences.AllowYoloMode"/>): with it off no list shows it and no ceiling is it.
 /// </summary>
 public static class TeamTiers
 {
-    public const string ReadOnly = "read-only", Ask = "ask", AutoEdit = "auto-edit", Auto = "auto";
+    public const string ReadOnly = "read-only", Ask = "ask", AutoEdit = "auto-edit", Auto = "auto", Yolo = "yolo";
 
     public static IReadOnlyList<string> Choices { get; } = [ReadOnly, Ask, AutoEdit, Auto];
+
+    /// <summary>The levels to pick from: <see cref="Choices"/>, and YOLO above them where <paramref name="yolo"/>, YOLO mode, is on.</summary>
+    public static IReadOnlyList<string> ChoicesFor(bool yolo) => yolo ? [.. Choices, Yolo] : Choices;
 
     /// <summary>
     /// One line on <paramref name="tier"/> alone, under Settings → SicTeams → Mode and beside each choice in the setup guide
@@ -435,8 +475,14 @@ public static class TeamTiers
         ReadOnly => "Read-only ceiling: no workspace changes.",
         AutoEdit => "Auto-edit ceiling: file edits run unasked.",
         Auto => "Auto ceiling: commands run unasked too.",
+        Yolo => "YOLO ceiling: no prompts, no sandbox.",
         _ => "Ask ceiling: agents ask by their rules."
     };
+
+    /// <summary><see cref="Details"/>, with YOLO's own part where YOLO mode is on.</summary>
+    public static string DetailsFor(bool yolo) => yolo ? Details.Replace("\n\nChanging the mode", "\n\nYOLO\n" + YoloDetails + "\n\nChanging the mode", StringComparison.Ordinal) : Details;
+
+    private const string YoloDetails = "Every command and every file change runs without asking, with no sandbox, wherever the Windows or Linux account can reach.";
 
     /// <summary>Every level in full, with what holds at all of them: the (i) under the Mode drop list.</summary>
     public const string Details =
@@ -457,22 +503,26 @@ public static class TeamTiers
         ReadOnly => "Only profiles that cannot change workspace files start.",
         AutoEdit => "File edits run without asking; commands follow each agent's own rules.",
         Auto => "Edits and commands run without asking.",
+        Yolo => "Agents run any command and change any file without asking, with no sandbox.",
         _ => "Each agent asks by its own rules; Codex edits inside its sandbox without asking."
     };
 
     /// <summary>The short name, as a caption says it.</summary>
-    public static string ShortLabel(string tier) => tier switch { ReadOnly => "Read-only", AutoEdit => "Auto-edit", Auto => "Auto", _ => "Ask" };
+    public static string ShortLabel(string tier) => tier switch { ReadOnly => "Read-only", AutoEdit => "Auto-edit", Auto => "Auto", Yolo => YoloLaunch.Name, _ => "Ask" };
 
     /// <summary>The default ceiling <paramref name="mode"/> is, by a level's own word or a mode's of 0.9.81 and earlier (<see cref="TeamModes"/>); Ask for any other.</summary>
-    public static string CeilingOf(string mode) => mode switch { TeamModes.SafeAsk => Ask, TeamModes.SafeAuto => AutoEdit, _ => DefaultCeiling(mode) };
+    public static string CeilingOf(string mode, bool yolo = false) => mode switch { TeamModes.SafeAsk => Ask, TeamModes.SafeAuto => AutoEdit, _ => DefaultCeiling(mode, yolo) };
 
-    /// <summary>The default ceiling as <see cref="State.AppPreferences.TeamDefaultCeiling"/> has it, one of <see cref="Choices"/>. Nothing saved and any other word are Ask.</summary>
-    public static string DefaultCeiling(string? saved) => saved is ReadOnly or AutoEdit or Auto ? saved : Ask;
+    /// <summary>
+    /// The default ceiling as <see cref="State.AppPreferences.TeamDefaultCeiling"/> has it, one of <see cref="ChoicesFor"/>. Nothing saved and any other word are Ask, and so is
+    /// YOLO while YOLO mode (<paramref name="yolo"/>) is off.
+    /// </summary>
+    public static string DefaultCeiling(string? saved, bool yolo = false) => saved is ReadOnly or AutoEdit or Auto || saved == Yolo && yolo ? saved : Ask;
 
     /// <summary>The highest built-in level <paramref name="tier"/> lets start; an unknown word is Ask.</summary>
     public static TeamLevel Ceiling(string tier) => tier switch
     {
-        ReadOnly => TeamLevel.ReadOnly, AutoEdit => TeamLevel.AutoEdit, Auto => TeamLevel.Auto, _ => TeamLevel.Ask
+        ReadOnly => TeamLevel.ReadOnly, AutoEdit => TeamLevel.AutoEdit, Auto => TeamLevel.Auto, Yolo => TeamLevel.Yolo, _ => TeamLevel.Ask
     };
 
     /// <summary>
@@ -482,10 +532,11 @@ public static class TeamTiers
     /// </summary>
     /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
     /// <param name="tool">The tool the requested profile's agent starts (<see cref="AgentDefinition.ToolId"/>); null takes the agent id as its tool.</param>
-    public static string Opening(string? saved, TeamProfile requested, string? tool = null)
+    /// <param name="yolo">YOLO mode is on.</param>
+    public static string Opening(string? saved, TeamProfile requested, string? tool = null, bool yolo = false)
     {
-        var ceiling = DefaultCeiling(saved);
-        var own = Level(requested, tool) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, TeamLevel.ReadOnly => ReadOnly, _ => Ask };
+        var ceiling = DefaultCeiling(saved, yolo);
+        var own = Level(requested, tool) switch { TeamLevel.Yolo when yolo => Yolo, TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, TeamLevel.ReadOnly => ReadOnly, _ => Ask };
         return Ceiling(own) > Ceiling(ceiling) ? own : ceiling;
     }
 
@@ -494,8 +545,9 @@ public static class TeamTiers
     /// default already. It changes the default ceiling alone, and no profile's switch.
     /// </summary>
     /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
-    public static string? SaveNote(string? saved, string tier) => tier == DefaultCeiling(saved) ? null
-        : $"Save as default changes the default permission ceiling from {ShortLabel(DefaultCeiling(saved))} to {ShortLabel(tier)}.";
+    /// <param name="yolo">YOLO mode is on.</param>
+    public static string? SaveNote(string? saved, string tier, bool yolo = false) => tier == DefaultCeiling(saved, yolo) ? null
+        : $"Save as default changes the default permission ceiling from {ShortLabel(DefaultCeiling(saved, yolo))} to {ShortLabel(tier)}.";
 
     /// <summary>
     /// Why nothing starts for <paramref name="requested"/> under <paramref name="tier"/>, where <see cref="Resolve"/> gives null: a custom
@@ -518,7 +570,7 @@ public static class TeamTiers
     public static string? Lowered(TeamProfile requested, TeamProfile starts, string agentName, string tier) => requested.Id == starts.Id ? null
         : $"{TeamProfiles.FullName(requested, agentName)} was requested; the {ShortLabel(tier)} ceiling lowers it.";
 
-    private static readonly Dictionary<string, TeamProfile> BuiltIns = TeamProfiles.Defaults().ToDictionary(profile => profile.Id);
+    private static readonly Dictionary<string, TeamProfile> BuiltIns = TeamProfiles.Known.ToDictionary(profile => profile.Id);
 
     // The switch controls eligibility independently. Even a model change makes a profile custom.
     public static TeamLevel Level(TeamProfile profile, string? tool = null)
@@ -537,13 +589,14 @@ public static class TeamTiers
             // OpenCode's default can run commands without asking. Antigravity's plan mode is a workflow,
             // not a sandbox, so it counts as Auto and no lower ceiling starts it.
             "claude-auto" or "agy-auto" or "agy-opus" or "agy-plan" or "grok-auto" or "opencode-default" or "opencode-auto" => TeamLevel.Auto,
+            "claude-yolo" or "codex-yolo" or "agy-yolo" or "grok-yolo" => TeamLevel.Yolo,
             _ => TeamLevel.Custom
         };
     }
 
     public static string LevelLabel(TeamLevel level) => level switch
     {
-        TeamLevel.ReadOnly => "Read-only", TeamLevel.AutoEdit => "Auto-edit", _ => level.ToString()
+        TeamLevel.ReadOnly => "Read-only", TeamLevel.AutoEdit => "Auto-edit", TeamLevel.Yolo => YoloLaunch.Name, _ => level.ToString()
     };
 
     /// <summary>
@@ -552,7 +605,7 @@ public static class TeamTiers
     /// null when none fits. A Manual only profile is never put in a request's place, and a request with nothing to put in its
     /// place under the ceiling (Claude Code under Read-only, say) is refused rather than started higher. A profile that does
     /// another kind of work (<see cref="NoStandIn"/>: Antigravity · Plan) is refused below its level rather than replaced by one
-    /// that does. A custom profile passes Ask, Auto-edit and Auto, and still needs its own tick in the consent dialog; Read-only
+    /// that does. A custom profile passes every level from Ask up, and still needs its own tick in the consent dialog; Read-only
     /// refuses it, since nothing vouches that its options cannot change workspace files.
     /// </summary>
     public static TeamProfile? Resolve(TeamProfile requested, string tier, IReadOnlyList<TeamProfile> profiles, string? tool = null)
@@ -584,6 +637,9 @@ public static class TeamTiers
     public static string? Unasked(TeamProfile profile, string? tool = null)
     {
         tool ??= profile.OwnAgent;
+        if (Level(profile, tool) == TeamLevel.Yolo)
+            return (tool switch { "agy" => "Antigravity", "claude" => "Claude Code", "grok" => "Grok", _ => "Codex" }) + " runs every command and changes any file without asking"
+                + (tool == "codex" ? ", with no sandbox." : ".");
         if (tool == "opencode") return profile.Arguments.Contains("--auto")
             ? "OpenCode approves edits and commands automatically."
             : "OpenCode can edit files and run commands without asking under its configured permissions.";

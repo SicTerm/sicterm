@@ -178,6 +178,8 @@ internal sealed partial class MainWindow
             // A sub-agent's pane is started with the limits of its first start, or not at all, whichever way its start was asked for. Before
             // its distribution is started for it.
             var team = TeamResumeOf(saved);
+            // Nor is a YOLO session resumed with YOLO off, and never as another: neither with its permissions nor without a word that it has fewer.
+            if (YoloRefusal(pane) is { } off) throw new Sic.Core.Teams.TeamRefusal(Sic.Core.Teams.TeamRefusal.YoloOff, off);
             // The user asked for this pane, which may start its distribution. The checks below are then the distribution's own answers.
             if (elsewhere) { connected = true; await ConnectWslPaneAsync(pane); }
             if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false, chosen); }
@@ -285,11 +287,13 @@ internal sealed partial class MainWindow
             {
                 if (team is not null) await StartTeamPaneAsync(pane, team, id, launch => StartTerminalAsync(pane, launch, request, Refusal));
                 else if (elsewhere) await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request, Refusal), on => WslPlan(definition, on, pane, resumeId: id, effort: chosen));
-                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), effort: chosen, light: settings.Light), request, Refusal);
+                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), effort: chosen, light: settings.Light, yolo: saved.Yolo), request, Refusal);
             }
             catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException refused)
             {
                 if (refused.Message == ResumeSource.RemovedFromSicTermText) { pane.NoteDeletedFromSicTerm(); SaveLayout(); }
+                // YOLO mode was turned off while the start waited: said on the pane too, as when it was off from the start.
+                if (refused.Message == YoloResumeOff) pane.LimitsRefused = refused.Message;
                 ShowSavedPreview(pane, key);
                 throw;
             }
@@ -310,7 +314,7 @@ internal sealed partial class MainWindow
         // The saved-history checks failed after the pane's close was decided: the request was abandoned. A terminal that fails
         // to start is still reported, and so is a failure while a close only waits on its question, which may yet be cancelled.
         catch (Exception) when (!launching && CloseDecided(pane)) { }
-        // A sub-agent's limits could not be given again: said on the pane too, which offers a new session. Nothing else is tried in its place.
+        // A sub-agent's limits could not be given again, or YOLO mode is off: said on the pane too, which offers a new session. Nothing else is tried in its place.
         catch (TeamRefusal refusal) { ShowTeamRefusal(pane, refusal.Message); Report(refusal.Message); RefreshConversationRows(); }
         catch (Exception exception) { Report(exception.Message); RefreshConversationRows(); }
         finally
@@ -329,7 +333,7 @@ internal sealed partial class MainWindow
     /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
     private LinuxLaunchPlan WslPlan(AgentDefinition definition, SavedWslHost on, SessionPane pane, string? resumeId = null, Sic.Core.Teams.SpawnEffort? effort = null) =>
         LinuxLaunchPlan.Create(definition, on, pane.Descriptor.WorkingDirectory, resumeId, resumeId is null && AgentAdapters.Of(definition).AssignsSessionId ? pane.Descriptor.SessionId : null,
-            effort: effort, statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null);
+            effort: effort, statusLinePane: _preferences.ShowUsageLimits ? pane.Descriptor.Id : null, yolo: pane.Descriptor.Yolo);
 
     /// <summary>A folder's key as <paramref name="host"/> writes the path; "" for none, or for a folder of another host.</summary>
     private static string FolderOn(HostTarget? host, string? key) => HostPath.TrySplit(key, out var on, out var path) && on == host ? path : "";
@@ -386,7 +390,7 @@ internal sealed partial class MainWindow
         var held = pane.Descriptor.Team is null ? refusal : () => _teamRecordsFrozen ? QuittingText : refusal?.Invoke();
         try
         {
-            await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane), refusal: held, takeKeyboard: StartTakesKeyboard(pane, request));
+            await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane), refusal: () => YoloRefusal(pane) ?? held?.Invoke(), takeKeyboard: StartTakesKeyboard(pane, request));
             QueueJoins();
         }
         catch (Exception exception) when (exception is not (PaneStartedException or OperationCanceledException))
@@ -452,9 +456,12 @@ internal sealed partial class MainWindow
 
     /// <param name="elsewhere">For a shell, the WSL distribution it runs in; an agent of a distribution's runs in its own. <paramref name="directory"/> is then a folder there, or one of this PC's drives as it is mounted there. Null for this PC.</param>
     /// <param name="scratch">The user chose Open in Scratch for it (<see cref="OfferFolderAsync"/>).</param>
-    private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null, HostTarget? elsewhere = null, bool scratch = false)
+    /// <param name="yolo">The user ticked YOLO for this session (<see cref="YoloLaunch"/>).</param>
+    private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null, HostTarget? elsewhere = null, bool scratch = false, bool yolo = false)
     {
         var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId);
+        if (yolo && !_preferences.AllowYoloMode) throw new InvalidOperationException(YoloLaunch.OffText);
+        if (yolo && (definition is null || YoloLaunch.Flags(definition.ToolId) is null)) throw new InvalidOperationException(AgentName(agentId) + " has no YOLO mode.");
         if (definition?.Host is { Kind: HostKind.Wsl } its) elsewhere ??= its;
         else RequireThisPc(null, definition);
         if (elsewhere is { IsLocal: false })
@@ -475,7 +482,7 @@ internal sealed partial class MainWindow
         if (definition is { Host: null }) RequireHome(agentId, definition.HistoryDirectory);
         if (LiveOrStarting() >= ResumeAll.LiveLimit) throw new InvalidOperationException($"The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");
         var id = FreshStart.NewIdentity(definition?.ToolId ?? agentId, DateTimeOffset.UtcNow);
-        var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? (agentId == "shell" && elsewhere is { IsLocal: false } ? elsewhere.Name + " · " + Paths.Leaf(directory) : NewTitle(agentId, directory)), directory, definition?.HistoryDirectory ?? "", id, Unsaved: agentId != "shell", Host: elsewhere ?? definition?.Host);
+        var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? (agentId == "shell" && elsewhere is { IsLocal: false } ? elsewhere.Name + " · " + Paths.Leaf(directory) : NewTitle(agentId, directory)), directory, definition?.HistoryDirectory ?? "", id, Unsaved: agentId != "shell", Host: elsewhere ?? definition?.Host) { Yolo = yolo };
         var tabTitle = saved.Title;
         SessionPane pane;
         // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
@@ -500,7 +507,7 @@ internal sealed partial class MainWindow
         Task StartAsync(TerminalLaunchRequest launch)
         {
             launchedAt = DateTimeOffset.UtcNow;
-            return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light));
+            return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light), refusal: () => YoloRefusal(pane) is null ? null : YoloLaunch.OffText);
         }
         try { await (request is not null ? StartAsync(request) : StartInWslAsync(pane, StartAsync, definition is null ? null : on => WslPlan(definition, on, pane))); }
         // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.
@@ -528,7 +535,7 @@ internal sealed partial class MainWindow
         var lead = pane is not null && EquipsLead(pane, definition);
         var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), effort: effort, light: settings.Light);
+            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), effort: effort, light: settings.Light, yolo: saved.Yolo);
     }
 
     /// <summary>Two lists of launch options as one; null when both are.</summary>

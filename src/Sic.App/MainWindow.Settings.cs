@@ -93,6 +93,7 @@ internal sealed partial class MainWindow
         _outlinedMarks.Clear();
         _settingsPages.Clear();
         _teamNotifySwitches.Clear();
+        _yoloSwitches.Clear();
         foreach (var id in SettingsTabs.Choices) _settingsPages[id] = new StackPanel { Spacing = 12, Padding = new Thickness(16, 12, 16, 16) };
         BuildGeneralSettings(_settingsPages[SettingsTabs.General]);
         BuildAppearanceSettings(_settingsPages[SettingsTabs.Appearance]);

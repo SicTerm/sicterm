@@ -58,7 +58,8 @@ public sealed class SpawnChoice
     public (TeamProfile Profile, AgentDefinition Agent)? StartsNow(string starts, string tier, State.AppPreferences settings)
     {
         string ToolOf(string id) => settings.Agents.FirstOrDefault(agent => agent.Id == id)?.ToolId ?? id;
-        var profiles = TeamProfiles.On(Agent.RunsOn, TeamProfiles.Merge(settings.TeamProfiles, ToolOf), settings.Agents);
+        // With YOLO off its profiles are not among them, so none starts, whatever was approved while it was on.
+        var profiles = TeamProfiles.On(Agent.RunsOn, TeamProfiles.Merge(settings.TeamProfiles, ToolOf, settings.AllowYoloMode), settings.Agents);
         var named = profiles.FirstOrDefault(profile => profile.Id == Profile.Id);
         var agent = settings.Agents.FirstOrDefault(agent => agent.Id == Agent.Id);
         if (!settings.AllowAgentTeams || named is not { AllowSpawn: true } || agent is not { IsOn: true } || !Matches(named, agent)) return null;
@@ -70,7 +71,7 @@ public sealed class SpawnChoice
     /// is Never and the profile is a built-in as SicTerm defines it. Null where it is asked about: with either of the other choices, and always for a custom profile.
     /// </summary>
     public string? UnaskedTier(State.AppPreferences settings) =>
-        settings.TeamSpawnPrompt == SpawnPrompts.Never && Level != TeamLevel.Custom ? TeamTiers.DefaultCeiling(settings.TeamDefaultCeiling) : null;
+        settings.TeamSpawnPrompt == SpawnPrompts.Never && Level != TeamLevel.Custom ? TeamTiers.DefaultCeiling(settings.TeamDefaultCeiling, settings.AllowYoloMode) : null;
 
     /// <summary>
     /// <see cref="StartsNow"/> for a start no question was asked for (<see cref="UnaskedTier"/>), under the default level as it is now: null too once Never is chosen no more, or the
@@ -242,7 +243,7 @@ public static class SpawnPrompts
         "Every time\nPrompts before each sub-agent starts, with an option to allow the rest of the conversation.\n\n" +
         "Once per conversation\nPrompts on the first sub-agent, and again only if the profile or model changes (effort alone doesn't re-prompt).\n\n" +
         "Never (while Direct is on)\nSwitching Direct on in a pane's header allows its sub-agents. Built-in profiles that are on start without a prompt at or below the mode, on Windows and in every WSL distribution that is on. " +
-        "A higher request is lowered to the mode, or refused where nothing fits. Custom profiles still prompt. Direct is off again after a restart.\n\n" +
+        "A higher request is lowered to the mode, or refused where nothing fits. Custom profiles still prompt. Direct is off again after a restart. With YOLO as the mode, nothing prompts at all.\n\n" +
         "When history can't be verified\nEvery time and Once per conversation always prompt. This applies to OpenCode, Claude Code without SicTerm's status line, or unreadable lead history.";
 }
 
@@ -331,6 +332,18 @@ public sealed class TeamConversation(string? sessionId = null)
     public void Allowed(string? confirmedFor, bool allowRest, HostTarget? host = null)
     {
         lock (_gate) _approvals[host ?? HostTarget.Local] = On(host) with { RestFor = allowRest ? confirmedFor : null };
+    }
+
+    /// <summary>
+    /// Takes back every approval given under the YOLO ceiling, on every host, those of starts still on their way among them: YOLO mode was turned off. The next start is asked about.
+    /// </summary>
+    public void WithdrawYolo()
+    {
+        lock (_gate)
+        {
+            foreach (var host in _approvals.Where(item => item.Value.Consent?.Tier == TeamTiers.Yolo).Select(item => item.Key).ToList()) _approvals.Remove(host);
+            _given.RemoveWhere(item => item.Consent.Tier == TeamTiers.Yolo);
+        }
     }
 
     /// <summary>
