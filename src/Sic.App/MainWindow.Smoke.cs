@@ -5937,10 +5937,10 @@ internal sealed partial class MainWindow
                 ["Before spawning"] = "announces or asks first",
                 ["Opening acknowledgment"] = "one-line confirmation",
                 ["Ask before each sub-agent starts"] = "effort alone doesn't re-prompt", ["Conversation history"] = "sic search and sic show", ["Lead agents"] = "Codex and OpenCode can lead",
-                ["Mode"] = "the default permission ceiling", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
+                ["Allow YOLO (unrestricted) mode"] = "the YOLO level and profiles for sub-agents", ["Mode"] = "the default permission ceiling", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
                 ["Team voice & instructions"] = $"up to {4096:N0} characters", ["Wake leads when teammates finish"] = "off by default"
             },
-            [SettingsTabs.Agents] = new() { ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
+            [SettingsTabs.Agents] = new() { ["Allow YOLO (unrestricted) mode"] = "box in New session, unticked for each session", ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
             [SettingsTabs.Terminal] = new()
             {
                 ["Extra arguments"] = "Agents start without them",
