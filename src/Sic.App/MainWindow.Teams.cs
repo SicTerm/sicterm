@@ -46,9 +46,13 @@ internal sealed partial class MainWindow
         /// <summary>For a lead, the results it does not take up, and what is shown of them now (MainWindow.HeldResults.cs).</summary>
         public HeldResults Held { get; } = new();
         public HeldNotice? HeldShown { get; set; }
-        public bool DirectOn { get; set; }
+        /// <summary>For a lead, what a start of a sub-agent begins by on another thread: Direct, the conversation, and that this launch is not over.</summary>
+        public LeadStanding Standing { get; } = new();
+        public bool DirectOn { get => Standing.DirectOn; set => Standing.DirectOn = value; }
+        /// <summary>Cancelled as this record is put aside: the pane was launched again or closed, or is of no team now.</summary>
         public CancellationTokenSource TokenLifetime { get; } = new();
-        public TeamConversation Conversation { get; set; } = new();
+        public PaneTeam() => TokenLifetime.Token.Register(Standing.End);
+        public TeamConversation Conversation { get => Standing.Conversation; set => Standing.Conversation = value; }
         public bool Confirmed => Conversation.Consent is not null;
         public string? ApprovedTier => Conversation.Consent?.Tier;
         /// <summary>For a sub-agent, the pane that started it; null once that pane is gone.</summary>
@@ -838,10 +842,12 @@ internal sealed partial class MainWindow
             stop.ThrowIfCancellationRequested();
             if (RecordsHeld) throw Quitting();
             if (!ReferenceEquals(team.Conversation, conversation) || _paneTeams.GetValueOrDefault(paneId) != team || !lead.IsRunning)
-                throw new TeamRefusal(TeamRefusal.Unauthorized, "The directing conversation has ended.");
+                throw ConversationEnded();
             // The approvals are those of the conversation the pane is in.
-            if (LeftBehind(call)) throw new TeamRefusal(TeamRefusal.OtherConversation, "This pane is in another conversation now. No sub-agent started.");
+            if (LeftBehind(call)) throw InAnother();
         }
+        static TeamRefusal ConversationEnded() => new(TeamRefusal.Unauthorized, "The directing conversation has ended.");
+        static TeamRefusal InAnother() => new(TeamRefusal.OtherConversation, "This pane is in another conversation now. No sub-agent started.");
 
         async Task<T> Ask<T>(Func<Task<T>> show)
         {
@@ -943,7 +949,7 @@ internal sealed partial class MainWindow
         {
             DecideAgain();
             question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
-            if (question == SpawnQuestion.None || !SpawnQuestionWaits) break;
+            if (question == SpawnQuestion.None || !SpawnQuestionWaits(question)) break;
             await DialogsClosedAsync(stop);
             if (ownPlans) provider = await BudgetProviderAsync(definition, profile, effort.BudgetModel, null);
         }
@@ -1048,12 +1054,16 @@ internal sealed partial class MainWindow
             catch (OperationCanceledException) { return false; }
         }
         // On the worker that makes the process, right before it: an answer to another start's question since the check above, which leaves this one out, comes first here, and nothing is made.
-        // So does a switch turned off since, of the profile named, of the one that starts in its place, of their agent or of SicTeams (SpawnChoice.TryBegin).
+        // So does a switch turned off since (of the profile named, of the one that starts in its place, of their agent, of SicTeams, or the lead's Direct), and a lead that went on to another
+        // conversation, was launched again or was closed (SpawnChoice.TryBegin). Of the window only the lead's own record is read here, never the panes.
+        bool GoneOn() => call.LeftBehind(team.Carrier?.Conversation);
         string? NotBegun(FirstLaunch launch)
         {
             _launchBegins?.Invoke(launch);
-            if (requested.TryBegin(_preferences, conversation, launch, profile.Id, granted.Tier, Approved) is { } begun) return begun ? null : QuittingText;
-            launchRefused = SettingsChanged();
+            if (requested.TryBegin(_preferences, team.Standing, conversation, launch, profile.Id, granted.Tier, (starts, agent) => !GoneOn() && Approved(starts, agent)) is { } begun)
+                return begun ? null : QuittingText;
+            launchRefused = !team.Standing.IsIn(conversation) ? ConversationEnded() : GoneOn() ? InAnother()
+                : TeamPolicy.Lead(_preferences.AllowAgentTeams, new TeamCaller(paneId, team.Tool, IsChild: false, team.DirectOn)) is { Allowed: false } off ? off.ToRefusal() : SettingsChanged();
             return launchRefused.Message;
         }
         stop.ThrowIfCancellationRequested();

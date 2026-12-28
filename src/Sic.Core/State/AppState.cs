@@ -109,7 +109,7 @@ public sealed class AppPreferences : IJsonStateMigration
     private readonly System.Threading.Lock _starts = new();
 
     /// <summary>
-    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are: none of them changes until it
+    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="TeamAskEverySpawn"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are: none of them changes until it
     /// is done, on whichever thread it is set. Only for a look that waits for nothing.
     /// </summary>
     internal T WhileStartsStand<T>(Func<T> look) { lock (_starts) return look(); }
@@ -459,7 +459,7 @@ public sealed class AppPreferences : IJsonStateMigration
     /// </summary>
     public bool AllowAgentTeams { get; set { lock (_starts) field = value; } }
     /// <summary>Ask for each later sub-agent as well as the first. Earlier SicTeams settings keep once per conversation.</summary>
-    public bool TeamAskEverySpawn { get; set; } = true;
+    public bool TeamAskEverySpawn { get; set { lock (_starts) field = value; } } = true;
     /// <summary>
     /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
     /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null, which reads as the defaults, while they are all there is

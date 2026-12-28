@@ -1476,14 +1476,14 @@ public sealed class SicTeamsTests : IDisposable
     }
 
     /// <summary>A start of <paramref name="asked"/> under an Ask ceiling, approved, with every built-in on.</summary>
-    private static (AppPreferences Settings, TeamConversation Conversation, SpawnChoice Requested, Func<TeamProfile, AgentDefinition, bool> Approved) StartUnderAsk(string asked)
+    private static (AppPreferences Settings, LeadStanding Lead, TeamConversation Conversation, SpawnChoice Requested, Func<TeamProfile, AgentDefinition, bool> Approved) StartUnderAsk(string asked)
     {
         var settings = new AppPreferences { AllowAgentTeams = true, Agents = [.. BuiltInAgents.Create(@"C:\home").Select(agent => agent with { Enabled = true })] };
         var granted = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(settings.Agents, TeamProfiles.Defaults(), TeamTiers.Ask), []);
         var conversation = new TeamConversation("session");
         conversation.Approve(granted, "session", allowRest: true);
         var profile = Default(asked);
-        return (settings, conversation, new(profile, settings.Agents.Single(agent => agent.Id == profile.Agent)),
+        return (settings, new() { DirectOn = true, Conversation = conversation }, conversation, new(profile, settings.Agents.Single(agent => agent.Id == profile.Agent)),
             (starts, agent) => conversation.StillAllows(granted, starts, agent, SpawnEffort.Resolve(agent, starts, null).ConsentModel));
     }
 
@@ -1499,8 +1499,8 @@ public sealed class SicTeamsTests : IDisposable
     [InlineData("grok-auto", "grok-default", "grok-default")]
     public void Launch_OfAProfileSwitchedOffBeforeIt_NamedOrInItsPlace_NeverBegins(string asked, string starts, string off)
     {
-        var (settings, conversation, requested, approved) = StartUnderAsk(asked);
-        bool? Begin(FirstLaunch launch) => requested.TryBegin(settings, conversation, launch, starts, TeamTiers.Ask, approved);
+        var (settings, lead, conversation, requested, approved) = StartUnderAsk(asked);
+        bool? Begin(FirstLaunch launch) => requested.TryBegin(settings, lead, conversation, launch, starts, TeamTiers.Ask, approved);
         var before = new FirstLaunch();
         Assert.True(Begin(before));
         Assert.False(before.Hold());
@@ -1519,10 +1519,10 @@ public sealed class SicTeamsTests : IDisposable
     {
         void Never(Action<AppPreferences> change)
         {
-            var (settings, conversation, requested, approved) = StartUnderAsk("claude-auto");
+            var (settings, lead, conversation, requested, approved) = StartUnderAsk("claude-auto");
             change(settings);
             var launch = new FirstLaunch();
-            Assert.Null(requested.TryBegin(settings, conversation, launch, "claude-ask", TeamTiers.Ask, approved));
+            Assert.Null(requested.TryBegin(settings, lead, conversation, launch, "claude-ask", TeamTiers.Ask, approved));
             Assert.True(launch.Hold());
         }
         static List<TeamProfile> With(string id, params string[] arguments) => [.. TeamProfiles.Defaults().Select(profile => profile.Id == id ? profile with { Arguments = arguments } : profile)];
@@ -1534,24 +1534,68 @@ public sealed class SicTeamsTests : IDisposable
     }
 
     [Fact]
-    public async Task Launch_NoSwitchComesBetweenTheLastLookAndTheBeginning()
+    public void Launch_IsNotBegun_OnceDirectIsOff_OrTheLeadIsInAnotherConversation_OrIsOver()
     {
-        var (settings, conversation, requested, approved) = StartUnderAsk("claude-auto");
-        var launch = new FirstLaunch();
-        Task[] changes = [];
-        var begun = requested.TryBegin(settings, conversation, launch, "claude-ask", TeamTiers.Ask, (starts, agent) =>
+        void Never(Action<LeadStanding> change, bool stillIn = false)
         {
-            changes = [Task.Run(() => settings.TeamProfiles = []), Task.Run(() => settings.Agents = []), Task.Run(() => settings.AllowAgentTeams = false)];
-            // Turned off now, each waits until the launch has begun.
-            Assert.False(Task.WhenAny(changes).Wait(TimeSpan.FromMilliseconds(200)));
+            var (settings, lead, conversation, requested, approved) = StartUnderAsk("claude-auto");
+            bool? Begin(FirstLaunch launch) => requested.TryBegin(settings, lead, conversation, launch, "claude-ask", TeamTiers.Ask, approved);
+            Assert.True(lead.IsIn(conversation));
+            Assert.True(Begin(new()));
+            change(lead);
+            var launch = new FirstLaunch();
+            // The approval still stands in the conversation it was given in, which is not enough.
+            Assert.True(approved(Default("claude-ask"), settings.Agents.Single(agent => agent.Id == "claude")));
+            Assert.Null(Begin(launch));
+            Assert.True(launch.Hold());
+            Assert.Equal(stillIn, lead.IsIn(conversation));
+        }
+        Never(lead => lead.DirectOn = false, stillIn: true);
+        Never(lead => lead.Conversation = lead.Conversation.Observe("other"));
+        Never(lead => lead.Conversation = lead.Conversation.Relaunch("session", resume: false));
+        Never(lead => lead.Conversation = new("session"));
+        Never(lead => lead.End());
+        // Seen in the conversation it is in already, it has not left it; its Direct off and on again is on.
+        var (settings, lead, conversation, requested, approved) = StartUnderAsk("claude-auto");
+        lead.Conversation = lead.Conversation.Observe("session");
+        (lead.DirectOn, lead.DirectOn) = (false, true);
+        Assert.True(requested.TryBegin(settings, lead, conversation, new(), "claude-ask", TeamTiers.Ask, approved));
+        // Every record that is put aside ends its lead, and what it is is kept nowhere else.
+        var teams = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs"));
+        Assert.Contains("public PaneTeam() => TokenLifetime.Token.Register(Standing.End);", teams);
+        Assert.Contains("public bool DirectOn { get => Standing.DirectOn; set => Standing.DirectOn = value; }", teams);
+        Assert.Contains("public TeamConversation Conversation { get => Standing.Conversation; set => Standing.Conversation = value; }", teams);
+    }
+
+    [Fact]
+    public async Task Launch_NoChangeComesBetweenTheLastLookAndTheBeginning()
+    {
+        var (settings, lead, conversation, requested, approved) = StartUnderAsk("claude-auto");
+        var launch = new FirstLaunch();
+        Action[] changes =
+        [
+            () => settings.TeamProfiles = [], () => settings.Agents = [], () => settings.AllowAgentTeams = false, () => settings.TeamAskEverySpawn = false,
+            () => lead.DirectOn = false, () => lead.Conversation = new("other"), lead.End
+        ];
+        Task[] made = [];
+        using var started = new CountdownEvent(changes.Length);
+        var begun = requested.TryBegin(settings, lead, conversation, launch, "claude-ask", TeamTiers.Ask, (starts, agent) =>
+        {
+            // Each on a thread of its own, so that all of them are at it now.
+            made = [.. changes.Select(change => Task.Factory.StartNew(() => { started.Signal(); change(); }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default))];
+            Assert.True(started.Wait(TimeSpan.FromSeconds(10)));
+            // Made now, each waits until the launch has begun.
+            Assert.False(Task.WhenAny(made).Wait(TimeSpan.FromMilliseconds(200)));
+            Assert.True(settings.TeamAskEverySpawn && lead.DirectOn && lead.IsIn(conversation));
             return approved(starts, agent) && requested.StartsNow("claude-ask", TeamTiers.Ask, settings) is not null;
         });
         Assert.True(begun);
         Assert.False(launch.Hold());
-        await Task.WhenAll(changes).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(made).WaitAsync(TimeSpan.FromSeconds(10));
         Assert.Null(requested.StartsNow("claude-ask", TeamTiers.Ask, settings));
+        Assert.False(settings.TeamAskEverySpawn || lead.DirectOn || lead.IsIn(conversation));
         // The worker that makes the process begins it so.
-        Assert.Contains("if (requested.TryBegin(_preferences, conversation, launch, profile.Id, granted.Tier, Approved) is { } begun) return begun ? null : QuittingText;",
+        Assert.Contains("if (requested.TryBegin(_preferences, team.Standing, conversation, launch, profile.Id, granted.Tier, (starts, agent) => !GoneOn() && Approved(starts, agent)) is { } begun)",
             File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
     }
 
@@ -1565,7 +1609,7 @@ public sealed class SicTeamsTests : IDisposable
         Assert.InRange(from, 0, asks);
         var between = spawn[from..asks];
         // Each time round: decided anew, then the wait, and only a pass that waits for nothing goes on. The default ceiling is read after it.
-        int[] order = [.. new[] { "DecideAgain();", "|| !SpawnQuestionWaits) break;", "await DialogsClosedAsync(stop);", "if (question == SpawnQuestion.First)", "TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling)" }
+        int[] order = [.. new[] { "DecideAgain();", "|| !SpawnQuestionWaits(question)) break;", "await DialogsClosedAsync(stop);", "if (question == SpawnQuestion.First)", "TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling)" }
             .Select(text => between.IndexOf(text, StringComparison.Ordinal))];
         Assert.DoesNotContain(-1, order);
         Assert.Equal(order.Order(), order);
@@ -1575,6 +1619,9 @@ public sealed class SicTeamsTests : IDisposable
         var made = consent[consent.IndexOf("ConfirmFirstSpawnAsync(SessionPane lead", StringComparison.Ordinal)..];
         Assert.DoesNotContain("await", made[..made.IndexOf("await ShowSpawnQuestionAsync(dialog", StringComparison.Ordinal)]);
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(consent, @"while \(_dialogsOpen > 0\)"));
+        // The rig's answer waits for no dialog only where it is given in place of the question: the first by its ceiling, a start's own by its answer.
+        Assert.Contains("if (question == SpawnQuestion.First ? _rigFirstSpawnTier is not null : _rigSpawnAnswer is not null) return false;", consent);
+        Assert.Contains("if (_rigFirstSpawnTier is not { } tier) return null;", Source("MainWindow.Rig.cs"));
     }
 
     [Fact]

@@ -66,16 +66,16 @@ public sealed class SpawnChoice
     }
 
     /// <summary>
-    /// Begins <paramref name="launch"/> of this request, on the worker that makes its process, by the switches and the approval as they are at that moment
-    /// (<see cref="StartsNow"/>, <paramref name="approved"/>): neither a switch nor an answer changes between that look and the beginning. One turned off
+    /// Begins <paramref name="launch"/> of this request, on the worker that makes its process, by the switches, the lead and the approval as they are at that moment
+    /// (<see cref="StartsNow"/>, <see cref="LeadStanding"/>, <paramref name="approved"/>): none of them changes between that look and the beginning. A switch turned off
     /// before it counts, and the process is never made; one turned off after it finds the launch begun.
     /// </summary>
     /// <returns>As <see cref="TeamConversation.TryBegin"/>: null when it may not start, and nothing of it has begun.</returns>
-    public bool? TryBegin(State.AppPreferences settings, TeamConversation conversation, FirstLaunch launch, string starts, string tier, Func<TeamProfile, AgentDefinition, bool> approved)
+    public bool? TryBegin(State.AppPreferences settings, LeadStanding lead, TeamConversation conversation, FirstLaunch launch, string starts, string tier, Func<TeamProfile, AgentDefinition, bool> approved)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        ArgumentNullException.ThrowIfNull(conversation);
-        return settings.WhileStartsStand(() => conversation.TryBegin(launch, () => StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
+        ArgumentNullException.ThrowIfNull(lead);
+        return settings.WhileStartsStand(() => lead.TryBegin(conversation, launch, () => StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
     }
 
     // One agent can have several distinct launches below the ceiling, including different models at the same level.

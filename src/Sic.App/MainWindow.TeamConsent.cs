@@ -280,16 +280,14 @@ internal sealed partial class MainWindow
         return dialog;
     }
 
-    /// <summary>Whether a question has to wait for the dialog that is open. An answer given in its place (the rig's) waits for none.</summary>
-    private bool SpawnQuestionWaits
+    /// <summary>Whether <paramref name="question"/> has to wait for the dialog that is open. One answered without being shown waits for none.</summary>
+    private bool SpawnQuestionWaits(SpawnQuestion question)
     {
-        get
-        {
 #if SICTERM_TEST_RIG
-            if (_rigSpawnAnswer is not null) return false;
+        // The first is answered by the ceiling the rig was given (RigFirstSpawnAnswer), a start's own by _rigSpawnAnswer. A first question with only the latter is still shown, so it waits.
+        if (question == SpawnQuestion.First ? _rigFirstSpawnTier is not null : _rigSpawnAnswer is not null) return false;
 #endif
-            return _dialogsOpen > 0;
-        }
+        return question != SpawnQuestion.None && _dialogsOpen > 0;
     }
 
     /// <summary>Verification: set while a start waits for another dialog to close.</summary>
