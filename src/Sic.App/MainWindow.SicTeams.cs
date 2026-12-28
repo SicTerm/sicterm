@@ -13,7 +13,7 @@ namespace Sic.App;
 /// Settings → SicTeams, agent teams' own tab beside Agents since December 16, 2026, made compact on December 21, 2026. Always in
 /// view: whether agents may direct panes; the lead agents found on this PC, each with its own icon and whether it is ready, and
 /// Antigravity's plugin with its Install, Update or Remove beside it; history access in every pane; the mode (Safe (Ask),
-/// Safe Auto or Auto (walk away), read from the profiles' switches and Custom when they match none) with one line on the mode
+/// Safe Auto or Auto (walk away), the default permission ceiling, apart from the profiles' switches) with one line on the mode
 /// picked; whether each sub-agent is asked for; waking leads; the sub-agent notification; and the setup guide. Then three cards
 /// folded by default: the profiles agents may start, grouped under each agent's icon and name; the limits and plan budgets; and
 /// the team's voice and the user's own instructions. Agent icons are drawn as they are, never dimmed, tinted or covered.
@@ -80,23 +80,21 @@ internal sealed partial class MainWindow
         RegisterSetting(SettingsTabs.Teams, "Conversation history", history, "Which saved history a pane can read, with SicTeams on or off", "search show history conversations privacy wsl distribution");
         page.Children.Add(history);
 
-        // The mode is read from the profiles' switches below, never saved, so a change made profile by profile shows as Custom.
+        // The mode is the default permission ceiling: the profiles' switches below neither follow it nor change it.
         var mode = new ComboBox { Header = "Mode", HorizontalAlignment = HorizontalAlignment.Stretch };
         foreach (var word in TeamModes.Presets) mode.Items.Add(new ComboBoxItem { Content = TeamModes.Label(word), Tag = word });
-        var custom = new ComboBoxItem { Content = TeamModes.Label(TeamModes.Custom), Tag = TeamModes.Custom, IsEnabled = false };
-        mode.Items.Add(custom);
         var modeCaption = _theme.Caption("");
         var profileToggles = new Dictionary<string, ToggleSwitch>(StringComparer.Ordinal);
         var syncing = false;
         void ShowMode()
         {
-            var now = TeamModes.Of(Profiles, ToolOfAgent);
+            var now = TeamModeNow;
             syncing = true;
             mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now);
             syncing = false;
             modeCaption.Text = TeamModes.Caption(now);
         }
-        RegisterSetting(SettingsTabs.Teams, "Mode", mode, "Safe (Ask), Safe Auto or Auto (walk away) profile permissions", "safe ask auto walk away custom");
+        RegisterSetting(SettingsTabs.Teams, "Mode", mode, "The default permission ceiling: Safe (Ask), Safe Auto or Auto (walk away)", "safe ask auto walk away default ceiling permission");
         page.Children.Add(Captioned(mode, InfoLine(modeCaption, "Mode", () => TeamModes.Details)));
 
         var consentCaption = _theme.Caption(ConsentCaption(_preferences.TeamAskEverySpawn));
@@ -169,8 +167,6 @@ internal sealed partial class MainWindow
                     if (syncing) return;
                     SetProfileSpawn(id, toggle.IsOn);
                     ProfilesSummary();
-                    ShowMode();
-                    RefreshSettingsSummaries();
                 };
                 var tip = "Profile " + profile.Id + ": " + string.Join(' ', profile.Arguments);
                 ToolTipService.SetToolTip(toggle, tip);
@@ -182,7 +178,7 @@ internal sealed partial class MainWindow
             }
             profiles.Children.Add(lines);
         }
-        // The switches and the mode as the saved profiles have them: after a pick here, or a default saved from a consent question.
+        // The switches and the mode as they are saved: after a default saved from a consent question, or the setup guide.
         void ShowProfiles()
         {
             syncing = true;
@@ -194,9 +190,9 @@ internal sealed partial class MainWindow
         _teamModeChanged = ShowProfiles;
         mode.SelectionChanged += (_, _) =>
         {
-            if (syncing || mode.SelectedItem is not ComboBoxItem { Tag: string word } || word == TeamModes.Custom) return;
-            SetTeamMode(word);
-            ShowProfiles();
+            if (syncing || mode.SelectedItem is not ComboBoxItem { Tag: string word }) return;
+            SaveDefaultCeiling(TeamTiers.CeilingOf(word));
+            ShowMode();
             RefreshSettingsSummaries();
         };
         ShowMode();
@@ -484,7 +480,7 @@ internal sealed partial class MainWindow
 
     /// <summary>The profiles' (i): how agents use them, then each one's id and the options it starts with, as they are now.</summary>
     private string ProfileDetails() =>
-        "Agents start sub-agents only from these profiles, by id, and never pass options of their own. A sub-agent's permission prompts are answered by the user only.\n\n"
+        "Agents start sub-agents only from these profiles, by id, and never pass options of their own. Each starts only within the permission ceiling allowed in its conversation, and only while its agent is on in Settings → Agents. A profile switched off is Manual only: agents are refused it without a question. A sub-agent's permission prompts are answered by the user only.\n\n"
         + string.Join("\n\n", Profiles.Select(profile => profile.Label + "\n" + profile.Id + (profile.Arguments.Length > 0 ? ": " + string.Join(' ', profile.Arguments) : "")));
 
     /// <summary>The plan budgets' (i).</summary>

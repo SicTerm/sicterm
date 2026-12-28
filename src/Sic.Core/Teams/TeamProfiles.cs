@@ -70,11 +70,12 @@ public sealed record TeamProfile(string Id, string Name, string Agent, string[] 
 public static class TeamProfiles
 {
     /// <summary>
-    /// The profiles SicTerm offers before the user defines any. The ones that ask before each command or edit may be started by
-    /// agents; the ones that approve on their own are Manual only until the user turns them on, since a careful lead could
-    /// otherwise start a child that approves everything. OpenCode 2.5.1 has no flag that makes it ask
+    /// The profiles SicTerm offers before the user defines any. Agents may ask for every one of them (<see cref="TeamProfile.AllowSpawn"/>);
+    /// what one may do unasked is its level (<see cref="TeamTiers.Level"/>), and the permission ceiling the user allows in the consent question
+    /// decides whether it starts, so none starts above the ceiling the user allowed. Switched off in Settings it is Manual only, refused
+    /// before any question. OpenCode 2.5.1 has no flag that makes it ask
     /// before each edit or command. OpenCode with no options ran a shell command that wrote a file without asking (December 16,
-    /// 2026), and <c>--auto</c> approves even what it would ask about. So both are Manual only. Codex's
+    /// 2026), and <c>--auto</c> approves even what it would ask about. So both count as Auto. Codex's
     /// Ask is <c>--ask-for-approval on-request</c> in the workspace-write sandbox: it edits and runs routine commands inside the
     /// sandbox without asking and asks before leaving it (<see cref="TeamTiers.Unasked"/> says so). Antigravity has no Ask: its
     /// Auto-edit is <c>--mode accept-edits</c> and its Auto <c>--mode auto</c>. Claude Code's Auto-edit is
@@ -84,31 +85,31 @@ public static class TeamProfiles
     /// and still asks about the rest; never <c>bypassPermissions</c>. Claude Code 2.1.353 offers auto only where it is available
     /// to that session (its Shift+Tab cycle says so, December 18, 2026).
     /// Grok's three run in the permission mode their option names, always given once (a Grok started with none may begin in Auto);
-    /// even its default mode runs what Grok's own allow rules, remembered approvals and read-only tools permit without asking, so
-    /// all three are Manual only and in no preset (Grok 2.0.25's permissions guide, December 19, 2026).
+    /// even its default mode runs what Grok's own allow rules, remembered approvals and read-only tools permit without asking, which
+    /// the consent question says (Grok 2.0.25's permissions guide, December 19, 2026).
     /// Codex · Read-only is <c>--sandbox read-only --ask-for-approval never</c>: it reads files and runs read-only commands unasked,
-    /// never asks, and its sandbox refuses every write to the workspace, so agents may start it and every preset includes it.
-    /// Antigravity · Plan is <c>--mode plan</c>, a planning workflow and not a sandbox: it is Manual only, in no preset, and
+    /// never asks, and its sandbox refuses every write to the workspace, so it alone starts under Read-only.
+    /// Antigravity · Plan is <c>--mode plan</c>, a planning workflow and not a sandbox: it is
     /// counted as Auto (<see cref="TeamTiers.Level"/>), so no lower ceiling ever starts it. Claude Code and OpenCode have
     /// no Read-only profile yet, and Grok none on Windows, where its sandbox is not enforced (Grok 2.0.25's sandbox guide).
     /// </summary>
     public static IReadOnlyList<TeamProfile> Defaults() =>
     [
-        new("agy-accept-edits", "Antigravity · Auto-edit", "agy", ["--mode", "accept-edits"], "Auto-edit", false),
-        new("agy-auto", "Antigravity · Auto", "agy", ["--mode", "auto"], "Auto", false),
-        new("agy-opus", "Antigravity · Opus 5.5 · Auto", "agy", ["--mode", "auto", "--model", "claude-opus-5-5-high"], "Auto", false),
-        new("agy-plan", "Antigravity · Plan", "agy", ["--mode", "plan"], "Plan", false),
+        new("agy-accept-edits", "Antigravity · Auto-edit", "agy", ["--mode", "accept-edits"], "Auto-edit", true),
+        new("agy-auto", "Antigravity · Auto", "agy", ["--mode", "auto"], "Auto", true),
+        new("agy-opus", "Antigravity · Opus 5.5 · Auto", "agy", ["--mode", "auto", "--model", "claude-opus-5-5-high"], "Auto", true),
+        new("agy-plan", "Antigravity · Plan", "agy", ["--mode", "plan"], "Plan", true),
         new("claude-ask", "Claude Code · Ask", "claude", ["--permission-mode", "default"], "Ask", true),
-        new("claude-auto-edit", "Claude Code · Auto-edit", "claude", ["--permission-mode", "acceptEdits"], "Auto-edit", false),
-        new("claude-auto", "Claude Code · Auto", "claude", ["--permission-mode", "auto"], "Auto", false),
+        new("claude-auto-edit", "Claude Code · Auto-edit", "claude", ["--permission-mode", "acceptEdits"], "Auto-edit", true),
+        new("claude-auto", "Claude Code · Auto", "claude", ["--permission-mode", "auto"], "Auto", true),
         new("codex-ask", "Codex · Ask", "codex", ["--ask-for-approval", "on-request", "--sandbox", "workspace-write"], "Ask", true),
-        new("codex-auto", "Codex · Auto-edit", "codex", ["--ask-for-approval", "never", "--sandbox", "workspace-write"], "Auto-edit", false),
+        new("codex-auto", "Codex · Auto-edit", "codex", ["--ask-for-approval", "never", "--sandbox", "workspace-write"], "Auto-edit", true),
         new("codex-read-only", "Codex · Read-only", "codex", ["--sandbox", "read-only", "--ask-for-approval", "never"], "Read-only", true),
-        new("grok-default", "Grok · Default", "grok", ["--permission-mode", "default"], "Default", false),
-        new("grok-auto-edit", "Grok · Auto-edit", "grok", ["--permission-mode", "acceptEdits"], "Auto-edit", false),
-        new("grok-auto", "Grok · Auto", "grok", ["--permission-mode", "auto"], "Auto", false),
-        new("opencode-default", "OpenCode · Default", "opencode", [], "Default", false),
-        new("opencode-auto", "OpenCode · Auto", "opencode", ["--auto"], "Auto", false),
+        new("grok-default", "Grok · Default", "grok", ["--permission-mode", "default"], "Default", true),
+        new("grok-auto-edit", "Grok · Auto-edit", "grok", ["--permission-mode", "acceptEdits"], "Auto-edit", true),
+        new("grok-auto", "Grok · Auto", "grok", ["--permission-mode", "auto"], "Auto", true),
+        new("opencode-default", "OpenCode · Default", "opencode", [], "Default", true),
+        new("opencode-auto", "OpenCode · Auto", "opencode", ["--auto"], "Auto", true),
     ];
 
     /// <summary>
@@ -212,65 +213,91 @@ public static class TeamProfiles
             .ThenBy(profile => AgentOrder.Contains(profile.OwnAgent) ? "" : profile.Agent, StringComparer.Ordinal)];
 
     /// <summary>
+    /// The profiles on <paramref name="host"/> that can start there as Settings → Agents is now: those whose agent there is on, which one not
+    /// found yet is not, and can be a sub-agent. What ls says agents may start goes by it, so a profile of an agent that is not
+    /// installed is not offered, and is as soon as its agent is found.
+    /// </summary>
+    public static HashSet<string> Ready(HostTarget host, IEnumerable<TeamProfile> profiles, IReadOnlyList<AgentDefinition> agents) =>
+        On(host, profiles, agents).Where(profile => agents.FirstOrDefault(agent => agent.Id == profile.Agent) is { IsOn: true } agent && AgentAdapters.Of(agent).CanBeChild)
+            .Select(profile => profile.Id).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
     /// The saved profiles, cleaned (a malformed id, a missing agent, a repeated id or one of <see cref="BuiltInAgents.Removed"/> is dropped), and every default whose id is
-    /// then not among them; null saves the defaults alone. A default the user changed keeps the user's version.
-    /// A default added to a saved list (one SicTerm shipped after the list was saved, such as codex-read-only) keeps its switch
-    /// only where the list, with it added, is still one of the presets (<see cref="TeamModes.Of"/>), so a saved Safe (Ask), Safe
-    /// Auto or Auto stays that preset. Anywhere else, a Custom list included, it arrives Manual only: a list the user set by hand
-    /// never gains a profile agents may start. The preset is read with <paramref name="toolOf"/>, as Settings reads it, so a list
-    /// whose agent id a settings file points at another tool is Custom here too. With nothing saved (null) the defaults keep
-    /// their switches, as they always have, except a later default (<see cref="LaterDefaults"/>): where the defaults read as
-    /// Custom with <paramref name="toolOf"/> (an agent id pointed at another tool), it arrives Manual only as well.
+    /// then not among them; null saves the defaults alone. A default the user changed keeps the user's version, and every saved switch is kept.
+    /// A default added to a saved list (one SicTerm shipped after the list was saved) arrives Manual only: a list with the user's own
+    /// switches never gains a profile agents may start. With nothing saved (null) agents may start every default SicTerm vouches for
+    /// (<see cref="TeamModes.Vouched"/>); one whose agent id a settings file points at another tool is Manual only, except the two that
+    /// always were on (<see cref="FirstDefaults"/>). A list saved before the default ceiling was a setting is read once by <see cref="Adopt"/>.
     /// </summary>
     /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
     public static List<TeamProfile> Merge(IEnumerable<TeamProfile>? saved, Func<string, string?>? toolOf = null)
     {
+        if (saved is null)
+            return [.. Defaults().Select(profile => TeamModes.Vouched(profile, toolOf) || FirstDefaults.Contains(profile.Id) ? profile : profile with { AllowSpawn = false })];
+        var result = Cleaned(saved);
+        result.RemoveAll(profile => profile.Agent == BuiltInAgents.Removed);
+        return [.. result, .. Missing(result).Select(profile => profile with { AllowSpawn = false })];
+    }
+
+    private static List<TeamProfile> Cleaned(IEnumerable<TeamProfile> saved)
+    {
         var result = new List<TeamProfile>();
-        foreach (var profile in saved ?? [])
+        foreach (var profile in saved)
         {
             if (profile is null || !IsWellFormedId(profile.Id) || string.IsNullOrWhiteSpace(profile.Agent) || result.Any(item => item.Id == profile.Id)) continue;
             result.Add(profile with { Name = string.IsNullOrWhiteSpace(profile.Name) ? profile.Id : profile.Name, Arguments = profile.Arguments ?? [], PermissionMode = profile.PermissionMode ?? "" });
         }
-        List<TeamProfile> Missing() => [.. Defaults().Where(profile => !result.Any(item => item.Id == profile.Id))];
-        // Read with the removed agent's profiles still in it: a list they made Custom stays one, and gains nothing agents may start.
-        var custom = TeamModes.Of([.. result, .. Missing()], toolOf) == TeamModes.Custom;
-        result.RemoveAll(profile => profile.Agent == BuiltInAgents.Removed);
-        var added = Missing();
-        // A saved list may gain any default agents may start; nothing saved, only a later one, the first defaults keeping theirs.
-        bool Gained(TeamProfile profile) => profile.AllowSpawn && (saved is not null || LaterDefaults.Contains(profile.Id));
-        if (custom)
-            added = [.. added.Select(profile => Gained(profile) ? profile with { AllowSpawn = false } : profile)];
-        result.AddRange(added);
         return result;
     }
 
+    private static List<TeamProfile> Missing(List<TeamProfile> profiles) => [.. Defaults().Where(profile => !profiles.Any(item => item.Id == profile.Id))];
+
+    /// <summary>The defaults agents could start from the first: a configuration with nothing saved keeps them on whatever tool their agent id starts.</summary>
+    private static readonly IReadOnlyList<string> FirstDefaults = ["claude-ask", "codex-ask"];
+
     /// <summary>
-    /// Defaults agents may start that SicTerm shipped after the first defaults (Claude Code · Ask and Codex · Ask): a configuration
-    /// that reads as Custom never gains them, whether it saved a list of profiles or none.
+    /// Takes up settings from before the default ceiling was one of them (0.9.81 and earlier), once: until then the mode was read from the
+    /// profiles' switches. A list that is one of the modes, each profile as SicTerm defines it and on its own tool
+    /// (<see cref="TeamModes.Of"/>), gives that mode's ceiling, and SicTerm's own profiles are turned on in it, since only the mode had
+    /// them off. Any other list is the user's own: every switch stays, and the ceiling is the one its questions opened on
+    /// (<see cref="TeamModes.OfPresetProfiles"/>), else Ask. Nothing saved is Ask. From then on
+    /// <see cref="State.AppPreferences.TeamDefaultCeiling"/> is there, and no switch is read as a mode or changed here again.
     /// </summary>
-    public static readonly IReadOnlyList<string> LaterDefaults = ["codex-read-only"];
+    /// <returns>Whether saved profiles were taken up, so the settings are to be saved.</returns>
+    public static bool Adopt(State.AppPreferences preferences, Func<string, string?>? toolOf = null)
+    {
+        if (preferences.TeamDefaultCeiling is { } word) { preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word); return false; }
+        if (preferences.TeamProfiles is not { } saved) { preferences.TeamDefaultCeiling = TeamTiers.Ask; return false; }
+        var read = Cleaned(saved);
+        // As those versions read it: a removed agent's profiles among them, and a default the list lacked on where it was by default.
+        var mode = TeamModes.Of([.. read, .. Missing(read).Select(profile => profile with { AllowSpawn = TeamModes.Profiles(TeamModes.SafeAsk).Contains(profile.Id) })], toolOf);
+        if (mode == TeamModes.Custom) mode = TeamModes.OfPresetProfiles(Merge(saved, toolOf), toolOf);
+        else preferences.TeamProfiles = [.. Merge(saved, toolOf).Select(profile => TeamModes.Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom ? profile with { AllowSpawn = true } : profile)];
+        preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(mode);
+        return true;
+    }
 }
 
 /// <summary>
-/// Settings → SicTeams → Mode: three presets of which profiles agents may start. Safe (Ask) lets them start only the Ask profiles
-/// (Claude Code asks before each edit and command; Codex works unasked only inside its workspace sandbox and asks before leaving
-/// it) and Codex · Read-only, whose sandbox refuses every write; Safe Auto adds the vetted ones that edit without asking (Claude Code · Auto-edit, Codex · Auto-edit, Antigravity ·
-/// Auto-edit); Auto (walk away) adds Claude Code · Auto, Antigravity · Auto and Antigravity · Opus as well, so routine
-/// commands run unasked too. OpenCode, Grok and Antigravity · Plan stay Manual only in every preset. The switches determine the
-/// mode, which is Custom when no preset matches. Conversation consent, the permission ceiling and folder limits apply
-/// in every mode. Only the user answers prompts a sub-agent shows.
+/// Settings → SicTeams → Mode: the default permission ceiling (<see cref="State.AppPreferences.TeamDefaultCeiling"/>) by its three familiar
+/// names. Safe (Ask) is Ask, Safe Auto is Auto-edit and Auto (walk away) is Auto (<see cref="TeamTiers.ModeOf"/>). A conversation's first
+/// question opens on it, or on the requested profile's own level where that is higher (<see cref="TeamTiers.Opening"/>). It is no
+/// profile's switch: picking one turns none on or off, and a switch turned by hand changes no mode. Conversation consent and folder
+/// limits apply in every mode. Only the user answers prompts a sub-agent shows. Until 0.9.81 a mode was a set of switches, which
+/// <see cref="Of"/> and <see cref="OfPresetProfiles"/> still read in settings saved then.
 /// </summary>
 public static class TeamModes
 {
     public const string SafeAsk = "safe-ask";
     public const string SafeAuto = "safe-auto";
     public const string Auto = "auto";
+    /// <summary>Switches that were none of the three; never a mode to pick or show.</summary>
     public const string Custom = "custom";
 
-    /// <summary>The presets a user picks from; Custom is only shown.</summary>
+    /// <summary>The modes a user picks from.</summary>
     public static readonly IReadOnlyList<string> Presets = [SafeAsk, SafeAuto, Auto];
 
-    /// <summary>The profiles each preset lets agents start, by id; every other profile is Manual only.</summary>
+    /// <summary>The profiles each mode let agents start until 0.9.81, by id; every other was Manual only.</summary>
     public static IReadOnlyList<string> Profiles(string mode) => mode switch
     {
         SafeAsk => ["claude-ask", "codex-ask", "codex-read-only"],
@@ -281,10 +308,9 @@ public static class TeamModes
 
     public static string Label(string mode) => mode switch
     {
-        SafeAsk => "Safe (Ask)",
         SafeAuto => "Safe Auto",
         Auto => "Auto (walk away)",
-        _ => "Custom"
+        _ => "Safe (Ask)"
     };
 
     /// <summary>
@@ -294,21 +320,21 @@ public static class TeamModes
     /// </summary>
     public static string Caption(string mode) => mode switch
     {
-        SafeAsk => "Ask and Read-only profiles only.",
-        SafeAuto => "Adds Auto-edit: file edits run unasked.",
-        Auto => "Adds Auto: commands run unasked too.",
-        _ => "Profiles set one by one."
+        SafeAuto => "Auto-edit ceiling: file edits run unasked.",
+        Auto => "Auto ceiling: commands run unasked too.",
+        _ => "Ask ceiling: agents ask by their rules."
     };
 
     /// <summary>Every mode in full, with what holds in all of them: the (i) under the Mode drop list.</summary>
     public const string Details =
-        "Safe (Ask)\nAsk profiles and Codex Read-only only. Agents ask before edits or commands (Codex Ask works inside its sandbox and asks to leave it).\n\n" +
-        "Safe Auto\nAdds Auto-edit profiles: edits files without asking (Codex Auto-edit stays inside its sandbox).\n\n" +
-        "Auto (walk away)\nAlso adds full Auto profiles that run routine commands without asking.\n\n" +
-        "In every mode, folders stay scoped and remaining prompts wait for you.";
+        "The mode is the default permission ceiling. The first question in a conversation opens on it, or on the requested profile's own level where that is higher. No built-in profile above the ceiling allowed there starts.\n\n" +
+        "Safe (Ask)\nAsk ceiling. Agents ask before edits or commands by their own rules (Codex works inside its sandbox and asks to leave it).\n\n" +
+        "Safe Auto\nAuto-edit ceiling. Files are edited without asking (Codex Auto-edit stays inside its sandbox).\n\n" +
+        "Auto (walk away)\nAuto ceiling. Routine commands run without asking too.\n\n" +
+        "Changing the mode leaves the Sub-agent profiles switches as they are. In every mode, folders stay scoped and remaining prompts wait for the user.";
 
     /// <summary>
-    /// The preset <paramref name="profiles"/> are set to: the one whose profiles alone may be started by agents, each as SicTerm
+    /// The mode <paramref name="profiles"/> were saved in until 0.9.81: the one whose profiles alone may be started by agents, each as SicTerm
     /// defines it (a default whose agent or options were changed is not vetted); <see cref="Custom"/> otherwise.
     /// </summary>
     /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
@@ -324,27 +350,8 @@ public static class TeamModes
     }
 
     /// <summary>
-    /// The profiles with only <paramref name="mode"/>'s allowed to be started by agents; unchanged for Custom. A profile is turned
-    /// on by a preset only while it is the built-in it is named after (<see cref="TeamProfiles.IsAsDefined"/>) and its agent still
-    /// starts that built-in's tool (<paramref name="toolOf"/>): a saved profile under a preset's id that runs another agent, other
-    /// options, or an agent id a settings file points at another tool, is turned off instead, so no preset vouches for it.
-    /// </summary>
-    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static List<TeamProfile> Apply(IEnumerable<TeamProfile> profiles, string mode, Func<string, string?>? toolOf = null) =>
-        Presets.Contains(mode) ? profiles.Select(profile => profile with { AllowSpawn = Vetted(profile, Profiles(mode), toolOf) }).ToList() : profiles.ToList();
-
-    /// <summary>
-    /// The profiles as the consent question's Save as default leaves them: the presets' own built-ins set as <paramref name="mode"/> sets
-    /// them, and every other profile's switch as it is. Grok, OpenCode, Antigravity · Plan and custom profiles are in no preset, and a
-    /// ceiling saved in passing says nothing of them. Picking a mode in Settings is <see cref="Apply"/>, which turns them off.
-    /// </summary>
-    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static List<TeamProfile> ApplyKeepingOthers(IEnumerable<TeamProfile> profiles, string mode, Func<string, string?>? toolOf = null) =>
-        Presets.Contains(mode) ? [.. profiles.Select(profile => InPresets(profile, toolOf) ? profile with { AllowSpawn = Profiles(mode).Contains(profile.Id) } : profile)] : [.. profiles];
-
-    /// <summary>
-    /// The preset the presets' own built-ins are set to, whatever other profiles agents may start; <see cref="Custom"/> when they match
-    /// none, or none of them is there. <see cref="Of"/> is Custom as soon as one other profile is on.
+    /// The mode the modes' own built-ins were set to until 0.9.81, whatever other profiles agents may start: the ceiling a question opened
+    /// on then. <see cref="Custom"/> when they match none, or none of them is there. <see cref="Of"/> is Custom as soon as one other profile is on.
     /// </summary>
     /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
     public static string OfPresetProfiles(IEnumerable<TeamProfile> profiles, Func<string, string?>? toolOf = null)
@@ -353,7 +360,7 @@ public static class TeamModes
         return own.Count == 0 ? Custom : Presets.FirstOrDefault(mode => own.All(profile => profile.AllowSpawn == Profiles(mode).Contains(profile.Id))) ?? Custom;
     }
 
-    /// <summary>Whether a preset decides <paramref name="profile"/>'s switch: one of its built-ins, which the consent question does not show as custom.</summary>
+    /// <summary>Whether a mode decided <paramref name="profile"/>'s switch: one of its built-ins, which the consent question does not show as custom.</summary>
     private static bool InPresets(TeamProfile profile, Func<string, string?>? toolOf) =>
         Presets.Any(mode => Profiles(mode).Contains(profile.Id)) && Vouched(profile, toolOf) && TeamTiers.Level(profile) != TeamLevel.Custom;
 
@@ -362,8 +369,8 @@ public static class TeamModes
 
     /// <summary>
     /// Whether SicTerm vouches for <paramref name="profile"/> by its id: it is the built-in it is named after
-    /// (<see cref="TeamProfiles.IsAsDefined"/>) and its agent still starts that built-in's tool (<paramref name="toolOf"/>). A preset
-    /// and an allow list given by id turn on only such a profile.
+    /// (<see cref="TeamProfiles.IsAsDefined"/>) and its agent still starts that built-in's tool (<paramref name="toolOf"/>). Only such a
+    /// profile counted for a mode, is turned on when older settings are taken up (<see cref="TeamProfiles.Adopt"/>), or by an allow list given by id.
     /// </summary>
     public static bool Vouched(TeamProfile profile, Func<string, string?>? toolOf = null) =>
         TeamProfiles.IsAsDefined(profile) && (toolOf is null ? profile.Agent : toolOf(profile.Agent)) == profile.OwnAgent;
@@ -395,23 +402,22 @@ public static class TeamTiers
     public static string ShortLabel(string tier) => tier switch { ReadOnly => "Read-only", AutoEdit => "Auto-edit", Auto => "Auto", _ => "Ask" };
 
     /// <summary>
-    /// The Settings → SicTeams preset a tier is saved as; null for Read-only, which no preset matches (Safe (Ask) would also let
-    /// agents start Claude Code · Ask and Codex · Ask), so it is never saved as the default.
+    /// The Settings → SicTeams mode a tier is saved as; null for Read-only, which applies to one conversation and is no mode, so it is
+    /// never saved as the default.
     /// </summary>
     public static string? ModeOf(string tier) => tier switch
     {
         ReadOnly => null, AutoEdit => TeamModes.SafeAuto, Auto => TeamModes.Auto, _ => TeamModes.SafeAsk
     };
 
+    /// <summary>The default ceiling <paramref name="mode"/> is; Ask for any other word.</summary>
+    public static string CeilingOf(string mode) => mode switch { TeamModes.SafeAuto => AutoEdit, TeamModes.Auto => Auto, _ => Ask };
+
     /// <summary>
-    /// The profiles a first question previews and a start resolves against: <paramref name="profiles"/> as they are, or, when the
-    /// ceiling is to be saved as the default (<paramref name="saveAsDefault"/>), as the save will leave them
-    /// (<see cref="TeamModes.ApplyKeepingOthers"/>), so what the question shows is what starts once it is saved. A tier with no preset
-    /// (Read-only) is never saved, so its list is the profiles as they are.
+    /// The default ceiling as <see cref="State.AppPreferences.TeamDefaultCeiling"/> has it: Ask, Auto-edit or Auto. Nothing saved, Read-only
+    /// and any other word are Ask.
     /// </summary>
-    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static List<TeamProfile> Effective(IEnumerable<TeamProfile> profiles, string tier, bool saveAsDefault, Func<string, string?>? toolOf = null) =>
-        saveAsDefault && ModeOf(tier) is { } mode ? TeamModes.ApplyKeepingOthers(profiles, mode, toolOf) : [.. profiles];
+    public static string DefaultCeiling(string? saved) => saved is AutoEdit or Auto ? saved : Ask;
 
     /// <summary>The highest built-in level <paramref name="tier"/> lets start; an unknown word is Ask.</summary>
     public static TeamLevel Ceiling(string tier) => tier switch
@@ -420,44 +426,26 @@ public static class TeamTiers
     };
 
     /// <summary>
-    /// The tier the question starts on: the mode's, or for Custom the one the requested profile already runs at, so leaving the
-    /// choice as it is starts what the lead asked for.
+    /// The tier a first question opens on, with no approval that holds: the default ceiling (<paramref name="saved"/>), and never below the
+    /// requested profile's own level, so leaving the choice as it is starts what the lead asked for. A custom profile has no level, and
+    /// opens on the default. Opening higher saves nothing: the default stays as it is until Save as default is ticked.
     /// </summary>
-    public static string Of(string mode, TeamProfile requested) => mode switch
+    /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
+    /// <param name="tool">The tool the requested profile's agent starts (<see cref="AgentDefinition.ToolId"/>); null takes the agent id as its tool.</param>
+    public static string Opening(string? saved, TeamProfile requested, string? tool = null)
     {
-        TeamModes.Auto => Auto,
-        TeamModes.SafeAuto => AutoEdit,
-        TeamModes.SafeAsk => Ask,
-        _ => Level(requested) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, TeamLevel.ReadOnly => ReadOnly, _ => Ask }
-    };
-
-    /// <summary>
-    /// The tier a first question opens on, with no approval that holds: the ceiling the presets' own profiles are set to
-    /// (<see cref="TeamModes.OfPresetProfiles"/>), so one saved as the default is the default whatever other profiles are on, and never
-    /// below the requested profile's own level, so leaving the choice as it is starts what the lead asked for.
-    /// </summary>
-    /// <param name="profiles">Every profile, never a host's alone (<see cref="TeamProfiles.On"/>): with Antigravity's left out, a list that turns
-    /// them all off would read as Auto.</param>
-    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static string Opening(IEnumerable<TeamProfile> profiles, TeamProfile requested, Func<string, string?>? toolOf = null)
-    {
-        var own = Of(TeamModes.Custom, requested);
-        var saved = Of(TeamModes.OfPresetProfiles(profiles, toolOf), requested);
-        return Ceiling(saved) > Ceiling(own) ? saved : own;
+        var ceiling = DefaultCeiling(saved);
+        var own = Level(requested, tool) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, _ => Ask };
+        return Ceiling(own) > Ceiling(ceiling) ? own : ceiling;
     }
 
     /// <summary>
-    /// Every switch Save as default would change at <paramref name="tier"/>, by the profiles' names, for the question to say before it is
-    /// answered; null when it changes none.
+    /// What Save as default would change at <paramref name="tier"/>, for the question to say before it is answered; null when that is the
+    /// default already, or for Read-only, which is never saved. It changes the default ceiling alone, and no profile's switch.
     /// </summary>
-    /// <param name="profiles">Every profile, as the save sets them: those of other hosts and of agents the question does not show too.</param>
-    /// <param name="toolOf">The tool an agent id starts (<see cref="AgentDefinition.ToolId"/>); null takes every agent id as its own tool.</param>
-    public static string? SaveNote(IReadOnlyList<TeamProfile> profiles, string tier, Func<string, string?>? toolOf = null)
-    {
-        var changed = profiles.Zip(Effective(profiles, tier, saveAsDefault: true, toolOf)).Where(pair => pair.First.AllowSpawn != pair.Second.AllowSpawn).Select(pair => pair.Second).ToList();
-        string? Said(string verb, bool on) => changed.Where(profile => profile.AllowSpawn == on).Select(profile => profile.NameAndMode).ToList() is { Count: > 0 } names ? verb + " " + string.Join(", ", names) : null;
-        return changed.Count == 0 ? null : "Save as default " + string.Join("; ", new[] { Said("turns on", true), Said("turns off", false) }.OfType<string>()) + ".";
-    }
+    /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
+    public static string? SaveNote(string? saved, string tier) => ModeOf(tier) is null || tier == DefaultCeiling(saved) ? null
+        : $"Save as default changes the default permission ceiling from {ShortLabel(DefaultCeiling(saved))} to {ShortLabel(tier)}.";
 
     /// <summary>
     /// Why nothing starts for <paramref name="requested"/> under <paramref name="tier"/>, where <see cref="Resolve"/> gives null: a custom

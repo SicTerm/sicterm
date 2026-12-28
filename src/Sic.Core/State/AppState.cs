@@ -453,10 +453,17 @@ public sealed class AppPreferences : IJsonStateMigration
     public bool TeamAskEverySpawn { get; set; } = true;
     /// <summary>
     /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
-    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null in a file from before agent teams, which reads as the defaults.
+    /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null until a switch is turned by hand, which reads as the defaults.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<Teams.TeamProfile>? TeamProfiles { get; set; }
+    /// <summary>
+    /// Settings → SicTeams → Mode: the default permission ceiling, ask, auto-edit or auto (<see cref="Teams.TeamTiers.DefaultCeiling"/>), which a
+    /// conversation's first question opens on; Ask by default. It is apart from the profiles' switches. Null only in a file from 0.9.81 or
+    /// earlier, which is taken up once on load (<see cref="Teams.TeamProfiles.Adopt"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TeamDefaultCeiling { get; set; }
     /// <summary>Team Comms is shown beside a tab whose agents direct others; the status bar's Team Comms button hides it and shows it again.</summary>
     public bool TeamCommsOpen { get; set; } = true;
     /// <summary>Where Team Comms is docked: "right" of the panes (the default) or "bottom" under them.</summary>

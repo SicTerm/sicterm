@@ -1422,13 +1422,13 @@ public sealed class RigExclusionTests
         Assert.Contains("(read-only, ask, auto-edit or auto)", rig);
         // The rig's automatic answer is built as the question's: the choices the ceiling resolves to, from the same list.
         var consentSource = File.ReadAllText(Repo("src", "Sic.App", "MainWindow.TeamConsent.cs"));
-        Assert.Contains("SpawnChoice.ForTier(agents, TeamTiers.Effective(profiles, answer.Tier, answer.SaveAsDefault, ToolOfAgent), answer.Tier, requestedEffort)", consentSource);
+        Assert.Contains("SpawnChoice.ForTier(agents, ProfilesOn(target), answer.Tier, requestedEffort)", consentSource);
         // That answer at read-only, with Codex and Grok profiles agents may start: Codex is lowered to codex-read-only and covered;
         // Grok, which has no Read-only profile, is refused at launch resolution rather than started higher.
         var folder = Path.Combine(Path.GetTempPath(), "sic-rig-readonly");
         var agents = Sic.Core.Agents.BuiltInAgents.Create(folder).Select(agent => agent with { Enabled = true }).ToList();
         var profiles = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id is "codex-auto" or "codex-read-only" or "grok-auto" or "grok-default" }).ToList();
-        var consent = new TeamConsent(TeamTiers.ReadOnly, SpawnChoice.ForTier(agents, TeamTiers.Effective(profiles, TeamTiers.ReadOnly, false), TeamTiers.ReadOnly), []);
+        var consent = new TeamConsent(TeamTiers.ReadOnly, SpawnChoice.ForTier(agents, profiles, TeamTiers.ReadOnly), []);
         var codex = agents.Single(agent => agent.Id == "codex");
         var lowered = TeamTiers.Resolve(profiles.Single(profile => profile.Id == "codex-auto"), TeamTiers.ReadOnly, profiles, codex.ToolId);
         Assert.Equal("codex-read-only", lowered?.Id);
@@ -1437,6 +1437,18 @@ public sealed class RigExclusionTests
         Assert.Null(TeamTiers.Resolve(profiles.Single(profile => profile.Id == "grok-auto"), TeamTiers.ReadOnly, profiles, grok.ToolId));
         Assert.Null(TeamTiers.Resolve(profiles.Single(profile => profile.Id == "grok-default"), TeamTiers.ReadOnly, profiles, grok.ToolId));
         Assert.False(consent.Covers(profiles.Single(profile => profile.Id == "grok-default"), grok, null));
+    }
+
+    [Fact]
+    public void RigTeamSetup_AModeIsTheCeilingWithEveryVouchedBuiltIn_AndAListIsTheSwitches()
+    {
+        var rig = File.ReadAllText(Repo("src", "Sic.App", "MainWindow.Rig.cs"));
+        // Each states both halves, so nothing of an earlier call is left.
+        Assert.Contains("if (mode is not null) _preferences.TeamProfiles = [.. Profiles.Select(profile => profile with { AllowSpawn = TeamModes.Vouched(profile, ToolOfAgent) })];", rig);
+        Assert.Contains("if (ids is not null) _preferences.TeamProfiles = [.. Profiles.Select(profile => profile with { AllowSpawn = ids.Contains(profile.Id) })];", rig);
+        Assert.Contains("if (mode is not null || ids is not null) _preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(mode ?? TeamModes.SafeAsk);", rig);
+        Assert.Contains("Give mode or allow_profiles, not both.", rig);
+        Assert.Contains("[\"mode\"] = TeamModeNow,", rig);
     }
 
     // ---- wait_comms ----

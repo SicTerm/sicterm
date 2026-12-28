@@ -124,6 +124,9 @@ internal sealed partial class MainWindow
             var onShown = lsOn is not null && Bool(lsOn, "direct") == true && Bool(lsOn, "may_direct") == true && Str(lsOn, "posture") is { Length: > 0 }
                 && Str(lsOn, "rules") == TeamSkill.Build(TeamVoiceNow)
                 && lsOn["profiles"] is JsonArray { Count: > 0 } && lsOn["children"] is JsonArray { Count: 4 };
+            // Of the profiles switched on, agents may start those whose agent is on alone: an agent not found here has none.
+            onShown = onShown && lsOn!["profiles"]!.AsArray().OfType<JsonObject>().All(profile => Profiles.Single(item => item.Id == Str(profile, "id")) is var item
+                && Bool(profile, "agents_may_start") == (item.AllowSpawn && _preferences.Agents.Any(agent => agent.Id == item.Agent && agent.IsOn)));
             // ls's rules follow Settings → SicTeams at once, Custom orchestrator instructions included; a sub-agent's ls has none.
             const string smokeLeadRule = "Smoke: a custom orchestrator line.";
             var leadRulesBefore = _preferences.TeamLeadCustomRules;
@@ -169,8 +172,8 @@ internal sealed partial class MainWindow
 
             // ---- teamGrokLeadershipRefused ----
             // A Grok pane at the top level, not a sub-agent, with a token, Direct on and consent given: its agent
-            // has no way to lead, so it is refused before anything else. grok-default is Manual only; switched on by hand, a Grok
-            // sub-agent may start like any other, and is refused here only by the four sub-agents already running (or by Grok being off). A Stop hook from a sub-agent whose agent sends none
+            // has no way to lead, so it is refused before anything else. With grok-default switched off by hand a Grok sub-agent is refused; on, as it is
+            // by default, one may start like any other, and is refused here only by the four sub-agents already running (or by Grok being off). A Stop hook from a sub-agent whose agent sends none
             // (OpenCode here) is ignored, its transcript path with it.
             var grokConversation = new TeamConversation();
             grokConversation.Approve(new TeamConsent(TeamTiers.Ask, [], []), null, allowRest: false);
@@ -179,11 +182,16 @@ internal sealed partial class MainWindow
             var grokTopLevel = TeamCallerOf(grokPane.Descriptor.Id, grokTeam.Token) is { IsChild: false, DirectOn: true };
             var grokLeads = await Refused(EnvironmentOf(grokPane, grokTeam), Spawn());
             string[] GrokSpawn() => ["spawn", "--profile", "grok-default", "--role", "Smoke", "--task", "Nothing: this spawn is refused."];
-            var grokManualOnly = await Refused(leadEnvironment, GrokSpawn());
             var profilesBeforeGrok = _preferences.TeamProfiles;
-            _preferences.TeamProfiles = [.. Profiles.Select(profile => profile.Id == "grok-default" ? profile with { AllowSpawn = true } : profile)];
-            string grokSwitchedOn;
-            try { grokSwitchedOn = await Refused(leadEnvironment, GrokSpawn()); }
+            void SwitchGrok(bool on) => _preferences.TeamProfiles = [.. Profiles.Select(profile => profile.Id == "grok-default" ? profile with { AllowSpawn = on } : profile)];
+            string grokManualOnly, grokSwitchedOn;
+            try
+            {
+                SwitchGrok(false);
+                grokManualOnly = await Refused(leadEnvironment, GrokSpawn());
+                SwitchGrok(true);
+                grokSwitchedOn = await Refused(leadEnvironment, GrokSpawn());
+            }
             finally { _preferences.TeamProfiles = profilesBeforeGrok; }
             var foreignStop = await RunSicAsync(EnvironmentOf(openCodePane, openCodeTeam), new JsonObject
             {
@@ -1353,6 +1361,7 @@ internal sealed partial class MainWindow
         const string id = "effort-fixture";
         var agents = _preferences.Agents;
         var profiles = _preferences.TeamProfiles;
+        var defaultCeiling = _preferences.TeamDefaultCeiling;
         var running = _preferences.TeamRunningLimit;
         var every = _preferences.TeamAskEverySpawn;
         var hourly = _preferences.TeamHourlyLimit;
@@ -1372,6 +1381,7 @@ internal sealed partial class MainWindow
                 .. agents.Select(agent => agent.Id == "grok" ? agent with { Executable = standIn, Enabled = true, Arguments = [], HistoryDirectory = data } : agent)];
             _preferences.TeamProfiles = [new TeamProfile(id, "Effort fixture", id, ["--permission-mode", "default"], "Default", true),
                 .. TeamProfiles.Defaults().Select(item => item with { AllowSpawn = item.Id is "grok-auto" or "grok-default" or "claude-ask" })];
+            _preferences.TeamDefaultCeiling = TeamTiers.Ask;
             _preferences.TeamRunningLimit = TeamLimits.MaxRunning;
             _preferences.TeamAskEverySpawn = true;
             await CheckSpawnConsentAsync(leadId, lead, id, repo);
@@ -1429,6 +1439,7 @@ internal sealed partial class MainWindow
             File.Delete(contextFile);
             leadPane.AgentProcess = process;
             _preferences.TeamProfiles = profiles;
+            _preferences.TeamDefaultCeiling = defaultCeiling;
             _preferences.Agents = agents;
         }
     }
@@ -1977,7 +1988,7 @@ internal sealed partial class MainWindow
             if (Covered() != "Covered profiles (3)" || view.Profiles!.Children.Count != 3 || !Lines().Any(line => line.EndsWith("Profile " + customId, StringComparison.Ordinal))
                 || view.NotCovered!.Visibility != Visibility.Collapsed)
                 throw new InvalidOperationException("A selected custom profile was not counted and listed as covered: " + string.Join(" | ", [Covered(), .. Lines()]));
-            // It stays selected through every ceiling and Save as default, and cleared once cleared. Saving keeps Grok's profiles, which are in no preset.
+            // It stays selected through every ceiling and Save as default, and cleared once cleared. Saving changes the default ceiling and no profile.
             CheckBox Tick() => view.Custom!.Children.OfType<CheckBox>().Single();
             var kept = true;
             foreach (var tier in new[] { TeamTiers.Auto, TeamTiers.ReadOnly, TeamTiers.Ask }) { Ceiling(tier); kept &= tier == TeamTiers.ReadOnly || Tick().IsChecked == true; }
@@ -1995,12 +2006,13 @@ internal sealed partial class MainWindow
                 || lowered["substitution"]?.GetValue<string>().Contains("grok-default") != true)
                 throw new InvalidOperationException("The spawn response did not name the lower profile.");
 
-            // Save as default, answered with Allow: said before it is done, on disk after it with every other switch as it was, and the ceiling
+            // Save as default, answered with Allow: said before it is done, on disk after it with every switch as it was, and the ceiling
             // the next conversation's first question opens on. Its approvals are of conversations of their own, put aside again after.
-            var (askedIn, switches) = (lead.Conversation, _preferences.TeamProfiles);
+            var (askedIn, savedCeiling) = (lead.Conversation, _preferences.TeamDefaultCeiling);
             try
             {
-                bool On(IEnumerable<TeamProfile> list, string id) => list.Single(item => item.Id == id).AllowSpawn;
+                static string Switches(IEnumerable<TeamProfile> list) => string.Join(" ", list.Where(item => item.AllowSpawn).Select(item => item.Id));
+                var switches = Switches(Profiles);
                 lead.Conversation = new(askedIn.SessionId);
                 var saving = Spawn("grok-default", "Saved");
                 var saveDialog = await Question(dialog);
@@ -2011,7 +2023,8 @@ internal sealed partial class MainWindow
                 var saveSaid = saveView.SaveNote!.Text;
                 Press(FindNamed<Button>(saveDialog, "PrimaryButton")!);
                 await Close(await saving);
-                var stored = TeamProfiles.Merge(SavedPreferences(() => new AppPreferences()).TeamProfiles, ToolOfAgent);
+                var onDisk = SavedPreferences(() => new AppPreferences());
+                var stored = Switches(TeamProfiles.Merge(onDisk.TeamProfiles, ToolOfAgent));
                 lead.Conversation = new(askedIn.SessionId);
                 var reopening = Spawn("grok-default", "Reopened");
                 var reopened = await Question(saveDialog);
@@ -2020,11 +2033,11 @@ internal sealed partial class MainWindow
                 Press(FindNamed<Button>(reopened, "CloseButton")!);
                 try { await reopening; throw new InvalidOperationException("Deny started a sub-agent after a save."); }
                 catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
-                if (openedAt != TeamTiers.Ask || reopenedAt != TeamTiers.AutoEdit || !grokNamed || !saveSaid.StartsWith("Save as default turns on ", StringComparison.Ordinal) || !saveSaid.Contains("Antigravity · Auto-edit", StringComparison.Ordinal)
-                    || new[] { "claude-auto-edit", "codex-auto", "agy-accept-edits", "grok-auto", "grok-default", customId }.Any(id => !On(stored, id)) || On(stored, "claude-auto") || On(stored, "agy-auto"))
-                    throw new InvalidOperationException($"Save as default was not said, kept or opened on: opened at {openedAt} then {reopenedAt}, Grok covered={grokNamed}, said '{saveSaid}', on disk {string.Join(" ", stored.Where(item => item.AllowSpawn).Select(item => item.Id))}.");
+                if (openedAt != TeamTiers.Ask || reopenedAt != TeamTiers.AutoEdit || !grokNamed || onDisk.TeamDefaultCeiling != TeamTiers.AutoEdit || TeamModeNow != TeamModes.SafeAuto
+                    || !saveSaid.StartsWith("Save as default changes the default permission ceiling from Ask to Auto-edit.", StringComparison.Ordinal) || stored != switches || Switches(Profiles) != switches)
+                    throw new InvalidOperationException($"Save as default was not said, kept or opened on: opened at {openedAt} then {reopenedAt}, Grok covered={grokNamed}, said '{saveSaid}', on disk {onDisk.TeamDefaultCeiling} with {stored} on, before {switches}.");
             }
-            finally { (lead.Conversation, _preferences.TeamProfiles) = (askedIn, switches); SavePreferences(); }
+            finally { (lead.Conversation, _preferences.TeamDefaultCeiling) = (askedIn, savedCeiling); SavePreferences(); }
 
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);

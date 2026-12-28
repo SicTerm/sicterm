@@ -229,8 +229,8 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Settings → SicTeams for this run alone, in memory: Let agents direct other panes on (or off with <c>allow_agent_teams: false</c>),
-    /// and either a Mode preset (<c>mode</c>: safe-ask, safe-auto or auto) or an explicit list of the profiles agents may start
-    /// (<c>allow_profiles</c>), and, with <c>auto_approve_first_spawn</c> (read-only, ask, auto-edit or auto), the consent question answered
+    /// and either a Mode (<c>mode</c>: safe-ask, safe-auto or auto), the default ceiling with every built-in SicTerm vouches for on and no other
+    /// profile, or an explicit list of the profiles agents may start (<c>allow_profiles</c>) with the default ceiling at Ask, and, with <c>auto_approve_first_spawn</c> (read-only, ask, auto-edit or auto), the consent question answered
     /// Allow at that ceiling. Later questions use <c>spawn_answer</c> (allow, deny, rest), defaulting to allow with an automatic
     /// first answer. With <c>tool_allowlist</c>, the delegation tools agents may call, every other one refused at the pipe
     /// (<see cref="RigGateTool"/>); refused as <c>unsupported</c> when it leaves out a tool sic.exe answers without SicTerm
@@ -283,19 +283,20 @@ internal sealed partial class MainWindow
         // Memory only: nothing here calls SavePreferences, and the data folder is the run's own scratch copy besides.
         _preferences.AllowAgentTeams = allow;
         WakeSwitchesChanged();
-        if (mode is not null) _preferences.TeamProfiles = TeamModes.Apply(Profiles, mode, ToolOfAgent);
+        if (mode is not null) _preferences.TeamProfiles = [.. Profiles.Select(profile => profile with { AllowSpawn = TeamModes.Vouched(profile, ToolOfAgent) })];
         if (ids is not null) _preferences.TeamProfiles = [.. Profiles.Select(profile => profile with { AllowSpawn = ids.Contains(profile.Id) })];
+        if (mode is not null || ids is not null) _preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(mode ?? TeamModes.SafeAsk);
         // Each call states the whole rig setup: what it leaves out is cleared, so an earlier call's answer or allowlist never carries over.
         _rigFirstSpawnTier = tier;
         _rigSpawnAnswer = spawnAnswer ?? (tier is null ? null : "allow");
         _rigToolAllowlist = allowlist;
         _teamModeChanged?.Invoke();
         RefreshSettingsSummaries();
-        Diagnostics.Log($"rig: teams {(allow ? "on" : "off")}, mode {TeamModes.Of(Profiles, ToolOfAgent)}, first spawn {(_rigFirstSpawnTier ?? "asked")}, tools {(_rigToolAllowlist is { } shown ? string.Join(" ", shown.Order(StringComparer.Ordinal)) : "all")}");
+        Diagnostics.Log($"rig: teams {(allow ? "on" : "off")}, mode {TeamModeNow}, first spawn {(_rigFirstSpawnTier ?? "asked")}, tools {(_rigToolAllowlist is { } shown ? string.Join(" ", shown.Order(StringComparer.Ordinal)) : "all")}");
         return new JsonObject
         {
             ["allow_agent_teams"] = _preferences.AllowAgentTeams,
-            ["mode"] = TeamModes.Of(Profiles, ToolOfAgent),
+            ["mode"] = TeamModeNow,
             ["allowed_profiles"] = new JsonArray([.. Profiles.Where(profile => profile.AllowSpawn).Select(profile => (JsonNode?)JsonValue.Create(profile.Id))]),
             ["auto_approve_first_spawn"] = _rigFirstSpawnTier,
             ["spawn_answer"] = _rigSpawnAnswer,

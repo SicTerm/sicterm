@@ -363,26 +363,24 @@ internal sealed partial class MainWindow
         if (RigFirstSpawnAnswer() is { } answer)
         {
             if (!answer.Allowed) throw SpawnDeclined();
-            var profiles = ProfilesOn(target);
-            return (new TeamConsent(answer.Tier, SpawnChoice.ForTier(agents, TeamTiers.Effective(profiles, answer.Tier, answer.SaveAsDefault, ToolOfAgent), answer.Tier, requestedEffort), RigTicks()), answer.SaveAsDefault, false);
+            return (new TeamConsent(answer.Tier, SpawnChoice.ForTier(agents, ProfilesOn(target), answer.Tier, requestedEffort), RigTicks()), answer.SaveAsDefault, false);
         }
 #endif
         var view = SpawnRequest(lead, definition, role, folder, root, task);
         var tierBox = view.Ceiling = new ComboBox { MinWidth = 120 };
         AutomationProperties.SetName(tierBox, "Permission ceiling for this conversation");
         foreach (var word in TeamTiers.Choices) tierBox.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
-        // Every profile, whatever its host: the default ceiling is that of the whole list, and a save changes the whole list.
-        var all = Profiles;
-        var initial = held?.Tier ?? TeamTiers.Opening(all, profile, ToolOfAgent);
+        var defaultCeiling = _preferences.TeamDefaultCeiling;
+        var initial = held?.Tier ?? TeamTiers.Opening(defaultCeiling, profile, definition.ToolId);
         tierBox.SelectedItem = tierBox.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == initial);
         string Tier() => tierBox.SelectedItem is ComboBoxItem { Tag: string word } ? word : initial;
         var save = view.Save = new CheckBox { Content = "Save as default" };
-        ToolTipService.SetToolTip(save, "Applies this ceiling's mode in Settings → SicTeams. Grok, OpenCode and custom profiles keep their own switches.");
+        ToolTipService.SetToolTip(save, "Makes this the default permission ceiling, the Mode in Settings → SicTeams. Profile switches stay as they are.");
         var ceilingRow = new TileWrapPanel { Spacing = 12 };
         ceilingRow.Children.Add(new Border { Child = _theme.BodyText("Permission ceiling", 13, 600), MinHeight = 32 });
         ceilingRow.Children.Add(tierBox);
         ceilingRow.Children.Add(save);
-        // Why the ceiling cannot be saved, or, once Save is ticked, every switch it changes, those of agents and hosts not shown here too.
+        // Why the ceiling cannot be saved, or, once Save is ticked, the default it replaces.
         var saveNote = view.SaveNote = ConsentLine("", true);
         var tierLabel = view.CeilingText = ConsentLine("", true);
         var ceiling = new StackPanel { Spacing = 4 };
@@ -430,17 +428,17 @@ internal sealed partial class MainWindow
         // What was ticked or unticked by hand, kept while the rows are made anew.
         var byHand = new CustomTicks();
         var entries = new List<(StackPanel Detail, Func<bool> Covered)>();
-        var refreshing = false;
-        void RefreshRows()
+        // Saving changes the default ceiling and no profile, so the rows are the same either way.
+        save.Checked += (_, _) => SaySaved();
+        save.Unchecked += (_, _) => SaySaved();
+        void SaySaved()
         {
-            refreshing = true;
-            try { FillRows(); }
-            finally { refreshing = false; }
+            var changes = save.IsChecked == true ? TeamTiers.SaveNote(defaultCeiling, Tier()) : null;
+            // Read-only is no mode, so it cannot be saved as the default.
+            saveNote.Text = TeamTiers.ModeOf(Tier()) is null ? "Read-only applies to this conversation only and is never the default."
+                : changes is null ? "" : changes + (_preferences.Agents.Any(agent => !agent.RunsOn.IsLocal) ? " Settings → SicTeams applies to Windows and WSL alike." : "");
+            saveNote.Visibility = saveNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
-        // Saving changes which profiles agents may start, so the rows are previewed against the list the save would leave
-        // (TeamTiers.Effective), and the spawn resolves against that same list; unticked, against the profiles as they are.
-        save.Checked += (_, _) => { if (!refreshing) RefreshRows(); };
-        save.Unchecked += (_, _) => { if (!refreshing) RefreshRows(); };
         // The tab's count and the list in it are one: what Allow covers now. The rest are listed apart, under their own words.
         void ListProfiles()
         {
@@ -463,13 +461,9 @@ internal sealed partial class MainWindow
             var savable = TeamTiers.ModeOf(tier) is not null;
             save.IsEnabled = savable;
             if (!savable) save.IsChecked = false;
-            // Read-only matches no Settings preset, so it cannot be saved as the default.
-            var changes = save.IsChecked == true ? TeamTiers.SaveNote(all, tier, ToolOfAgent) : null;
-            saveNote.Text = !savable ? "Read-only applies to this conversation only; no Settings → SicTeams preset matches it."
-                : changes is null ? "" : changes + (_preferences.Agents.Any(agent => !agent.RunsOn.IsLocal) ? " Settings → SicTeams applies to Windows and WSL alike." : "");
-            saveNote.Visibility = saveNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            // Saved or not, then those of this host: what the start resolves against.
-            var effective = TeamProfiles.On(target, TeamTiers.Effective(all, tier, save.IsChecked == true, ToolOfAgent), _preferences.Agents);
+            SaySaved();
+            // Those of this host, as they are: what the start resolves against.
+            var effective = ProfilesOn(target);
             var resolved = TeamTiers.Resolve(profile, tier, effective, definition.ToolId);
             var choices = SpawnChoice.ForTier(agents, effective, tier, requestedEffort);
             foreach (var (level, covered) in SpawnCoverage.ByLevel(SpawnCoverage.Of(choices)))
@@ -567,8 +561,8 @@ internal sealed partial class MainWindow
             customs.Visibility = ticks.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
             ListProfiles();
         }
-        tierBox.SelectionChanged += (_, _) => RefreshRows();
-        RefreshRows();
+        tierBox.SelectionChanged += (_, _) => FillRows();
+        FillRows();
         if (rest is not null) rest.IsEnabled = dialog.IsPrimaryButtonEnabled;
         var allowRest = await ShowSpawnQuestionAsync(dialog, chargeQuestion, stop, rest);
         return (new TeamConsent(Tier(), shown, ticks.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key)), save.IsChecked == true, allowRest);

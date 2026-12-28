@@ -526,7 +526,7 @@ public sealed class SpawnModelTests
         Assert.Contains("such as agy-gemini.", Refused(Profiles(true)));
         Assert.Contains("such as agy-accept-edits.", Refused(Profiles(false)));
         // None startable: a built-in of the agent.
-        Assert.Contains("such as agy-auto.", Refused(TeamProfiles.Defaults()));
+        Assert.Contains("such as agy-auto.", Refused(TeamProfiles.Defaults().Select(item => item with { AllowSpawn = false })));
         Assert.Contains("such as agy-auto.", Refused([]));
     }
 

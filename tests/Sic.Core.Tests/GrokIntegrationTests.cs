@@ -497,26 +497,21 @@ public sealed class GrokIntegrationTests
     }
 
     [Fact]
-    public void Profiles_ThreeManualOnlyGrokProfilesInNoPreset()
+    public void Profiles_ThreeGrokProfiles_EachAtItsOwnLevel()
     {
         var grok = TeamProfiles.Defaults().Where(profile => profile.Agent == "grok").ToList();
         Assert.Equal(["grok-default", "grok-auto-edit", "grok-auto"], grok.Select(profile => profile.Id));
         Assert.Equal([["--permission-mode", "default"], ["--permission-mode", "acceptEdits"], ["--permission-mode", "auto"]], grok.Select(profile => profile.Arguments));
         Assert.Equal(["Default", "Auto-edit", "Auto"], grok.Select(profile => profile.PermissionMode));
-        Assert.All(grok, profile => Assert.False(profile.AllowSpawn));
+        Assert.All(grok, profile => Assert.True(profile.AllowSpawn));
+        Assert.Equal([TeamLevel.Ask, TeamLevel.AutoEdit, TeamLevel.Auto], grok.Select(profile => TeamTiers.Level(profile)));
         Assert.All(grok, profile => Assert.Null(GrokLaunch.Problem(profile.Arguments, follower: true)));
         Assert.DoesNotContain(grok, profile => profile.Arguments.Any(word => word.Contains("bypass", StringComparison.OrdinalIgnoreCase) || word == "--always-approve"));
-        foreach (var mode in TeamModes.Presets)
-        {
-            Assert.DoesNotContain(TeamModes.Profiles(mode), id => id.StartsWith("grok", StringComparison.Ordinal));
-            Assert.All(TeamModes.Apply(TeamProfiles.Defaults(), mode).Where(profile => profile.Agent == "grok"), profile => Assert.False(profile.AllowSpawn));
-        }
-        // Switched on, grok-default stands in for the others under Ask; Manual only, as shipped, it never does.
-        var switchedOn = grok.Select(profile => profile with { AllowSpawn = true }).ToList();
-        foreach (var profile in switchedOn) Assert.Equal("grok-default", TeamTiers.Resolve(profile, TeamTiers.Ask, switchedOn)?.Id);
-        Assert.Null(TeamTiers.Resolve(switchedOn[2], TeamTiers.Ask, grok));
+        // grok-default stands in for the others under Ask; switched off, it never does.
+        foreach (var profile in grok) Assert.Equal("grok-default", TeamTiers.Resolve(profile, TeamTiers.Ask, grok)?.Id);
+        Assert.Null(TeamTiers.Resolve(grok[2], TeamTiers.Ask, [.. grok.Select(profile => profile with { AllowSpawn = false })]));
         // Grok has no Read-only profile: under Read-only every Grok request is refused.
-        foreach (var profile in switchedOn) Assert.Null(TeamTiers.Resolve(profile, TeamTiers.ReadOnly, switchedOn));
+        foreach (var profile in grok) Assert.Null(TeamTiers.Resolve(profile, TeamTiers.ReadOnly, grok));
     }
 
     [Fact]
@@ -534,31 +529,24 @@ public sealed class GrokIntegrationTests
     }
 
     [Fact]
-    public void Presets_VouchOnlyForTheBuiltInTheirIdNames()
+    public void Modes_WereMadeOnlyOfTheBuiltInsTheirIdsName()
     {
         var defaults = TeamProfiles.Defaults();
-        // A saved profile under a preset's id that starts Grok is never turned on by a preset.
+        // A saved profile under a mode's id that starts Grok never counts for the mode.
         var impostor = defaults.Select(profile => profile.Id == "claude-ask" ? profile with { Agent = "grok", Arguments = ["--permission-mode", "default"] } : profile).ToList();
         foreach (var mode in TeamModes.Presets)
-        {
-            var applied = TeamModes.Apply(impostor, mode);
-            Assert.False(applied.Single(profile => profile.Id == "claude-ask").AllowSpawn, mode);
-            Assert.Equal(TeamModes.Custom, TeamModes.Of(applied.Select(profile => profile.Id == "claude-ask" ? profile with { AllowSpawn = true } : profile)));
-        }
-        // An agent id a settings file points at Grok: the preset's own profile, unchanged, is still not vouched for.
+            Assert.Equal(TeamModes.Custom, TeamModes.Of(impostor.Select(profile => profile with { AllowSpawn = TeamModes.Profiles(mode).Contains(profile.Id) })));
+        // An agent id a settings file points at Grok: the mode's own profile, unchanged, is still not vouched for.
         string? ToolOf(string agent) => agent == "claude" ? "grok" : agent;
-        var aliased = TeamModes.Apply(defaults, TeamModes.SafeAsk, ToolOf);
-        Assert.False(aliased.Single(profile => profile.Id == "claude-ask").AllowSpawn);
-        Assert.True(aliased.Single(profile => profile.Id == "codex-ask").AllowSpawn);
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(TeamModes.Apply(defaults, TeamModes.SafeAsk), ToolOf));
+        foreach (var mode in TeamModes.Presets) Assert.Equal(TeamModes.Custom, TeamModes.Of(SicTeamsTests.Legacy(mode), ToolOf));
         // An allow list by id vouches the same way (the rig's allow_profiles).
         Assert.False(TeamModes.Vouched(impostor.Single(profile => profile.Id == "claude-ask")));
         Assert.False(TeamModes.Vouched(defaults.Single(profile => profile.Id == "claude-ask") with { Arguments = ["--permission-mode", "auto"] }));
         Assert.False(TeamModes.Vouched(defaults.Single(profile => profile.Id == "claude-ask"), ToolOf));
         Assert.False(TeamModes.Vouched(new TeamProfile("my-own", "Mine", "claude", [], "Ask", true)));
         Assert.True(TeamModes.Vouched(defaults.Single(profile => profile.Id == "claude-ask"), agent => agent));
-        // Unchanged built-ins still make each preset.
-        foreach (var mode in TeamModes.Presets) Assert.Equal(mode, TeamModes.Of(TeamModes.Apply(defaults, mode, agent => agent), agent => agent));
+        // Unchanged built-ins make each mode.
+        foreach (var mode in TeamModes.Presets) Assert.Equal(mode, TeamModes.Of(SicTeamsTests.Legacy(mode), agent => agent));
     }
 
     [Fact]
@@ -571,11 +559,10 @@ public sealed class GrokIntegrationTests
         Assert.Equal(TeamRefusal.NotALead, TeamPolicy.Lead(true, grokCaller with { IsChild = true }).Reason);
         var lead = new TeamCaller("lead", "claude", IsChild: false, DirectOn: true);
         var profile = TeamProfiles.Defaults().Single(item => item.Id == "grok-default");
-        SpawnFacts Facts(TeamProfile asked, bool approved = false) => new(asked, true, AppContext.BaseDirectory, [AppContext.BaseDirectory], 0, 0, 1, "grok", approved);
-        Assert.Equal(TeamRefusal.ProfileManualOnly, TeamPolicy.Spawn(true, limits, lead, Facts(profile)).Reason);
-        // Manual only until the user turns it on, or approves the one spawn; then it starts like any sub-agent.
-        Assert.True(TeamPolicy.Spawn(true, limits, lead, Facts(profile with { AllowSpawn = true })).Allowed);
-        Assert.True(TeamPolicy.Spawn(true, limits, lead, Facts(profile, approved: true)).Allowed);
+        SpawnFacts Facts(TeamProfile asked) => new(asked, true, AppContext.BaseDirectory, [AppContext.BaseDirectory], 0, 0, 1, "grok");
+        // On as shipped, it may be asked for like any sub-agent, within the ceiling the user allows; switched off by the user, it is refused.
+        Assert.True(TeamPolicy.Spawn(true, limits, lead, Facts(profile)).Allowed);
+        Assert.Equal(TeamRefusal.ProfileManualOnly, TeamPolicy.Spawn(true, limits, lead, Facts(profile with { AllowSpawn = false })).Reason);
     }
 
     [Fact]

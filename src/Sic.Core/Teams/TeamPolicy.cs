@@ -82,16 +82,12 @@ public sealed record TeamCaller(string PaneId, string Tool, bool IsChild, bool D
 /// <param name="SpawnsLastHour">Spawn questions and starts without a question in the last hour.</param>
 /// <param name="PanesRunning">Panes running now in the caller's workspace.</param>
 /// <param name="Tool">The tool the profile's agent starts (<see cref="AgentDefinition.ToolId"/>); null for the agent's id itself.</param>
-/// <param name="UserApproved">
-/// Saving a ceiling as the default may turn off the named request's switch. Only that check gives way for the
-/// current, explicitly approved launch. The host independently verifies the resolved profile and its options.
-/// </param>
 /// <param name="Budget">The profile's plan read at or above its budget in Settings → SicTeams (<see cref="TeamBudget.Check"/>); null when not.</param>
 /// <param name="Host">Where the profile's agent runs; null for this PC's Windows.</param>
 /// <param name="HostOn">That host is one the user has turned on. Asked only of a host other than this PC, and off until SicTerm says so.</param>
 /// <param name="Runtime">What answers for that host's folders; null for this PC's own, or when the other host cannot be asked, which refuses the start.</param>
 public sealed record SpawnFacts(TeamProfile? Profile, bool AgentOn, string Folder, IReadOnlyList<string> AllowedFolders, int RunningChildren, int SpawnsLastHour, int PanesRunning, string? Tool = null,
-    bool UserApproved = false, BudgetBreach? Budget = null,
+    BudgetBreach? Budget = null,
     HostTarget? Host = null, bool HostOn = false, IHostRuntime? Runtime = null);
 
 /// <summary>
@@ -216,7 +212,7 @@ public static class TeamPolicy
         var lead = Lead(allowDirection, caller);
         if (!lead.Allowed) return lead;
         if (facts.Profile is not { } profile) return TeamDecision.Refuse(TeamRefusal.UnknownProfile, "There is no profile of that name in Settings → SicTeams.");
-        if (!profile.AllowSpawn && !facts.UserApproved) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → SicTeams.");
+        if (!profile.AllowSpawn) return TeamDecision.Refuse(TeamRefusal.ProfileManualOnly, profile.Name + " is Manual only in Settings → SicTeams.");
         if (!facts.AgentOn) return TeamDecision.Refuse(TeamRefusal.AgentOff, profile.Name + "'s agent is off in Settings → Agents.");
         if (!AgentAdapters.Of(facts.Tool ?? profile.Agent).CanBeChild) return TeamDecision.Refuse(TeamRefusal.ToolUnsupported, profile.Name + "'s agent cannot be a sub-agent yet.");
         var place = Place(caller, facts.Host, facts.HostOn, facts.Runtime, facts.Folder, facts.AllowedFolders);

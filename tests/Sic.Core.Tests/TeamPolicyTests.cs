@@ -52,22 +52,6 @@ public sealed class TeamPolicyTests
         Assert.Equal(TeamRefusal.ProfileManualOnly, TeamPolicy.Spawn(true, Limits, Lead, Facts(Ask with { AllowSpawn = false })).Reason);
 
     [Fact]
-    public void Spawn_UserApprovedLiftsManualOnlyAlone()
-    {
-        // A ceiling just saved as the default may have turned the request's switch off; that alone gives way, nothing else.
-        var manual = Ask with { Id = "claude-auto", AllowSpawn = false };
-        Assert.True(TeamPolicy.Spawn(true, Limits, Lead, Facts(manual) with { UserApproved = true }).Allowed);
-        Assert.Equal(TeamRefusal.DirectOff, TeamPolicy.Spawn(true, Limits, Lead with { DirectOn = false }, Facts(manual) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.DirectionDisabled, TeamPolicy.Spawn(false, Limits, Lead, Facts(manual) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.AgentOff, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual, agentOn: false) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.ToolUnsupported, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual with { Agent = "copilot" }) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.FolderNotAllowed, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual, folder: @"C:\Elsewhere") with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.RunningLimit, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual, running: 4) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.HourlyLimit, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual, lastHour: 12) with { UserApproved = true }).Reason);
-        Assert.Equal(TeamRefusal.PaneLimit, TeamPolicy.Spawn(true, Limits, Lead, Facts(manual, panes: 32) with { UserApproved = true }).Reason);
-    }
-
-    [Fact]
     public void Spawn_RefusedWhenTheProfilesAgentIsOff() =>
         Assert.Equal(TeamRefusal.AgentOff, TeamPolicy.Spawn(true, Limits, Lead, Facts(agentOn: false)).Reason);
 
@@ -353,25 +337,19 @@ public sealed class TeamPolicyTests
     }
 
     [Fact]
-    public void Profiles_DefaultsLetAgentsStartOnlyTheOnesThatAsk()
+    public void Profiles_DefaultsAreAllOn_AndSayWhatTheyAre()
     {
         var defaults = TeamProfiles.Defaults();
-        // The Ask profiles, and Codex · Read-only, whose sandbox refuses every write.
-        Assert.All(defaults, profile => Assert.Equal(profile.PermissionMode is "Ask" or "Read-only", profile.AllowSpawn));
+        // Agents may ask for every one; the ceiling the user allows decides which start (TeamTiers).
+        Assert.Equal(15, defaults.Count);
+        Assert.All(defaults, profile => Assert.True(profile.AllowSpawn, profile.Id));
         Assert.Equal(["codex-read-only"], defaults.Where(profile => profile.PermissionMode == "Read-only").Select(profile => profile.Id));
-        // Antigravity · Plan is a workflow, not a sandbox: Manual only.
-        Assert.False(defaults.Single(profile => profile.Id == "agy-plan").AllowSpawn);
-        Assert.Contains(defaults, profile => profile.Agent == "claude" && profile.AllowSpawn);
-        Assert.Contains(defaults, profile => profile.Agent == "codex" && profile.AllowSpawn);
-        // OpenCode, with or without --auto, passes actions without the user: Manual only until turned on.
-        Assert.All(defaults.Where(profile => profile.Agent == "opencode"), profile => Assert.False(profile.AllowSpawn, profile.Id));
+        // OpenCode, with or without --auto, passes actions without the user.
         Assert.Equal(["--auto"], defaults.Single(profile => profile.Id == "opencode-auto").Arguments);
-        // Claude Code's Auto-edit is acceptEdits (edits approved, commands asked), Manual only until turned on.
+        // Claude Code's Auto-edit is acceptEdits (edits approved, commands asked).
         var autoEdit = defaults.Single(profile => profile.Id == "claude-auto-edit");
-        Assert.Equal(("claude", "Claude Code · Auto-edit", "Auto-edit", false), (autoEdit.Agent, autoEdit.Name, autoEdit.PermissionMode, autoEdit.AllowSpawn));
+        Assert.Equal(("claude", "Claude Code · Auto-edit", "Auto-edit", true), (autoEdit.Agent, autoEdit.Name, autoEdit.PermissionMode, autoEdit.AllowSpawn));
         Assert.Equal(["--permission-mode", "acceptEdits"], autoEdit.Arguments);
-        // Grok's three are Manual only and in no preset, though a Grok sub-agent can start once one is turned on.
-        Assert.All(defaults.Where(profile => profile.Agent == "grok"), profile => Assert.False(profile.AllowSpawn, profile.Id));
         Assert.All(defaults, profile => Assert.True(AgentAdapters.Of(profile.Agent).CanBeChild, profile.Id));
     }
 
@@ -402,7 +380,6 @@ public sealed class TeamPolicyTests
             TeamProfiles.Defaults().Select(profile => profile.Label));
         var agyOpus = TeamProfiles.Defaults().Single(profile => profile.Id == "agy-opus");
         Assert.Equal("claude-opus-5-5-high", agyOpus.Model);
-        Assert.False(agyOpus.AllowSpawn);
         Assert.Equal("Fable reviewer · Ask · claude-fable-5-2", new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true).Label);
         Assert.Equal("Quiet", new TeamProfile("quiet", "Quiet", "claude", [], "", true).Label);
     }

@@ -3739,8 +3739,8 @@ internal sealed partial class MainWindow
                 .All(header => HasSwitch(_settingsPages[SettingsTabs.Layout], header))
                 && new[] { "Interface density", "Sidebar details" }.All(header => Logical(_settingsPages[SettingsTabs.Layout]).OfType<ComboBox>().Any(box => SettingHeader(box) == header && box.SelectedItem is not null))
                 && !_settingsPages[SettingsTabs.Layout].Children.OfType<Border>().Any(card => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(card) == "Sidebar live preview");
-            // SicTeams → Mode (December 16, 2026): a new install is Safe (Ask); Safe Auto turns on the vetted Auto-edit profiles and
-            // their switches follow; a switch turned by hand shows Custom; Safe (Ask) puts them back.
+            // SicTeams → Mode (December 27, 2026): a new install is Safe (Ask) with every built-in profile on; a mode is the default ceiling alone,
+            // so picking one turns no switch, and a switch turned by hand changes no mode. Both are saved.
             static IEnumerable<FrameworkElement> Logical(UIElement element) => element switch
             {
                 Panel panel => panel.Children.OfType<FrameworkElement>().SelectMany(child => Logical(child).Prepend(child)),
@@ -3753,20 +3753,26 @@ internal sealed partial class MainWindow
             // A profile's switch has no header since December 21, 2026: its short label sits beside it, and its full label is its name.
             ToggleSwitch ProfileSwitch(string id) => Logical(teamsPage).OfType<ToggleSwitch>()
                 .Single(toggle => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(toggle) == Sic.Core.Teams.TeamProfiles.Defaults().Single(profile => profile.Id == id).Label);
-            string SavedMode() => Sic.Core.Teams.TeamModes.Of(Sic.Core.Teams.TeamProfiles.Merge(SavedPreferences(() => new AppPreferences()).TeamProfiles));
+            string Saved()
+            {
+                var saved = SavedPreferences(() => new AppPreferences());
+                return saved.TeamDefaultCeiling + " " + string.Join(",", Sic.Core.Teams.TeamProfiles.Merge(saved.TeamProfiles).Where(profile => !profile.AllowSpawn).Select(profile => profile.Id));
+            }
             void PickMode(string word) => modeBox.SelectedItem = modeBox.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == word);
-            var modes = new List<string> { "fresh " + ShownMode() };
+            string Off() => string.Join(",", Sic.Core.Teams.TeamProfiles.Defaults().Where(profile => !ProfileSwitch(profile.Id).IsOn).Select(profile => profile.Id));
+            var modes = new List<string> { "fresh " + ShownMode() + " off " + Off(), "choices " + string.Join(",", modeBox.Items.OfType<ComboBoxItem>().Select(item => item.Tag)) };
             PickMode(Sic.Core.Teams.TeamModes.SafeAuto);
-            modes.Add("auto " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-auto-edit").IsOn + ProfileSwitch("agy-accept-edits").IsOn + ProfileSwitch("opencode-auto").IsOn);
+            modes.Add("auto " + ShownMode() + " off " + Off() + " saved " + Saved());
             ProfileSwitch("agy-accept-edits").IsOn = false;
-            modes.Add("hand " + ShownMode() + " " + SavedMode());
-            // Auto (walk away), December 18, 2026: adds Claude Code · Auto, Antigravity · Auto and Antigravity · Opus; OpenCode stays Manual only.
+            modes.Add("hand " + ShownMode() + " off " + Off() + " saved " + Saved());
             PickMode(Sic.Core.Teams.TeamModes.Auto);
-            modes.Add("walk " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-auto").IsOn + ProfileSwitch("agy-opus").IsOn + ProfileSwitch("agy-auto").IsOn + ProfileSwitch("opencode-auto").IsOn);
+            modes.Add("walk " + ShownMode() + " off " + Off() + " saved " + Saved());
             PickMode(Sic.Core.Teams.TeamModes.SafeAsk);
-            modes.Add("ask " + ShownMode() + " " + SavedMode() + " " + ProfileSwitch("claude-ask").IsOn + ProfileSwitch("claude-auto-edit").IsOn + ProfileSwitch("claude-auto").IsOn);
-            var modeExpected = new[] { "fresh safe-ask", "auto safe-auto safe-auto TrueTrueFalse", "hand custom custom", "walk auto auto TrueTrueTrueFalse", "ask safe-ask safe-ask TrueFalseFalse" };
-            if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode did not follow the profiles: " + string.Join(", ", modes) + ".");
+            ProfileSwitch("agy-accept-edits").IsOn = true;
+            modes.Add("ask " + ShownMode() + " off " + Off() + " saved " + Saved());
+            var modeExpected = new[] { "fresh safe-ask off ", "choices safe-ask,safe-auto,auto", "auto safe-auto off  saved auto-edit ", "hand safe-auto off agy-accept-edits saved auto-edit agy-accept-edits",
+                "walk auto off agy-accept-edits saved auto agy-accept-edits", "ask safe-ask off  saved ask " };
+            if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode and the profiles' switches were not kept apart: " + string.Join("; ", modes) + ".");
             // SicTeams, compact (December 21, 2026): the lead agents found here right under the switch, Claude Code, Codex and OpenCode
             // Ready; one line under Mode for the mode picked alone, the account of all of them behind its (i) and in no tooltip; wake and the
             // notification in view; three folded cards and no Connectors & alerts; the profiles under each agent's icon and name, a
@@ -5634,7 +5640,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task SmokeSetupGuideAsync(string data)
     {
-        var before = (Allow: _preferences.AllowAgentTeams, Profiles: _preferences.TeamProfiles?.ToList(), Every: _preferences.TeamAskEverySpawn, Name: _preferences.TeamUserName, Seen: _preferences.SetupGuideSeen);
+        var before = (Allow: _preferences.AllowAgentTeams, Profiles: _preferences.TeamProfiles?.ToList(), Ceiling: _preferences.TeamDefaultCeiling, Every: _preferences.TeamAskEverySpawn, Name: _preferences.TeamUserName, Seen: _preferences.SetupGuideSeen);
         static IEnumerable<DependencyObject> Tree(DependencyObject parent)
         {
             for (var index = 0; index < Microsoft.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -5711,7 +5717,8 @@ internal sealed partial class MainWindow
             // Settings → SicTeams follows by Finish's own refresh, with nothing here to bring it up to date.
             var applied = await opening.WaitAsync(TimeSpan.FromSeconds(10)) == SetupGuideResult.Finished;
             var saved = SavedPreferences(() => new AppPreferences());
-            applied = applied && finished && _preferences.AllowAgentTeams && saved.AllowAgentTeams && Sic.Core.Teams.TeamModes.Of(Profiles, ToolOfAgent) == Sic.Core.Teams.TeamModes.SafeAuto
+            applied = applied && finished && _preferences.AllowAgentTeams && saved.AllowAgentTeams && TeamModeNow == Sic.Core.Teams.TeamModes.SafeAuto && saved.TeamDefaultCeiling == Sic.Core.Teams.TeamTiers.AutoEdit
+                && Profiles.Select(profile => (profile.Id, profile.AllowSpawn)).SequenceEqual(Sic.Core.Teams.TeamProfiles.Merge(before.Profiles, ToolOfAgent).Select(profile => (profile.Id, profile.AllowSpawn)))
                 && !saved.TeamAskEverySpawn && saved.TeamUserName == "Smoke Lead" && TeamsSwitchOn();
             // Opened again at step 2 and skipped with Enable turned on: nothing is saved.
             SetAllowAgentTeams(false);
@@ -5762,6 +5769,7 @@ internal sealed partial class MainWindow
             _setupGuide?.Hide();
             await EventuallyAsync(() => _setupGuide is null && _dialogsOpen == 0);
             _preferences.TeamProfiles = before.Profiles;
+            _preferences.TeamDefaultCeiling = before.Ceiling;
             _preferences.TeamAskEverySpawn = before.Every;
             _preferences.TeamUserName = before.Name;
             _preferences.SetupGuideSeen = before.Seen;
@@ -5874,7 +5882,7 @@ internal sealed partial class MainWindow
                 ["Before spawning"] = "announces or asks first",
                 ["Opening acknowledgment"] = "one-line confirmation",
                 ["Ask before each sub-agent starts"] = "effort alone doesn't re-prompt", ["Conversation history"] = "sic search and sic show", ["Lead agents"] = "Codex and OpenCode can lead",
-                ["Mode"] = "Adds Auto-edit profiles", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
+                ["Mode"] = "the default permission ceiling", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
                 ["Team voice & instructions"] = $"up to {4096:N0} characters", ["Wake leads when teammates finish"] = "off by default"
             },
             [SettingsTabs.Agents] = new() { ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },

@@ -189,35 +189,25 @@ public sealed class HostTeamTests : IAsyncLifetime
     // ---- with what ----
 
     [Fact]
-    public void OnAnotherHost_TheDefaultCeilingIsThatOfEveryProfile_AndASaveSaysWhatItChangesElsewhere()
+    public void OnAnotherHost_TheDefaultCeilingIsTheSameOne_AndLsOffersOnlyWhatIsOnThere()
     {
         string? ToolOf(string id) => Agents.FirstOrDefault(agent => agent.Id == id)?.ToolId;
-        // Every Claude Code and Codex profile of the Auto preset on and every Antigravity one off: Custom, by the user's own hand.
-        List<TeamProfile> profiles = [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Agent != "agy" && TeamModes.Profiles(TeamModes.Auto).Contains(profile.Id) })];
-        var there = TeamProfiles.On(Ubuntu, profiles, Agents);
+        var there = TeamProfiles.On(Ubuntu, TeamProfiles.Defaults(), Agents);
         Assert.DoesNotContain(there, profile => profile.OwnAgent == "agy");
-        // The distribution's list alone would read as Auto; the whole list is what the question opens by.
-        Assert.Equal(TeamModes.Auto, TeamModes.OfPresetProfiles(there, ToolOf));
-        Assert.Equal(TeamModes.Custom, TeamModes.OfPresetProfiles(profiles, ToolOf));
-        Assert.Equal(TeamTiers.ReadOnly, TeamTiers.Opening(profiles, there.Single(profile => profile.Id == "codex-read-only"), ToolOf));
-        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(profiles, there.Single(profile => profile.Id == "claude-ask"), ToolOf));
-        // What a save changes is said in full, Antigravity's profiles on Windows among it.
-        Assert.Equal("Save as default turns on Antigravity · Auto-edit, Antigravity · Auto, Antigravity · Opus 5.5 · Auto.", TeamTiers.SaveNote(profiles, TeamTiers.Auto, ToolOf));
-        Assert.Equal("Save as default turns on Antigravity · Auto-edit; turns off Claude Code · Auto.", TeamTiers.SaveNote(profiles, TeamTiers.AutoEdit, ToolOf));
-        Assert.Null(TeamTiers.SaveNote(profiles, TeamTiers.ReadOnly, ToolOf));
-        foreach (var tier in new[] { TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto })
-        {
-            var saved = TeamTiers.Effective(profiles, tier, saveAsDefault: true, ToolOf);
-            Assert.Null(TeamTiers.SaveNote(saved, tier, ToolOf));
-            // Saved, that ceiling is the one the next question opens on, there as here.
-            Assert.Equal(tier, TeamTiers.Opening(saved, TeamProfiles.On(Ubuntu, saved, Agents).Single(profile => profile.Id == "codex-read-only"), ToolOf));
-        }
-        // The question and the launch take the whole list, then the host's part of it.
-        var question = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs"));
-        Assert.Contains("var all = Profiles;", question);
-        Assert.Contains("TeamTiers.Opening(all, profile, ToolOfAgent)", question);
-        Assert.Contains("TeamProfiles.On(target, TeamTiers.Effective(all, ", question);
-        Assert.Contains("TeamProfiles.On(target, TeamTiers.Effective(all, ", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
+        string Opens(string? saved, string id) => there.Single(profile => profile.Id == id) is var profile ? TeamTiers.Opening(saved, profile, ToolOf(profile.Agent)) : "";
+        Assert.Equal((TeamTiers.Ask, TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto), (Opens(null, "claude-ask"), Opens(null, "codex-read-only"), Opens(null, "codex-auto"), Opens(null, "claude-auto")));
+        Assert.Equal((TeamTiers.AutoEdit, TeamTiers.Auto), (Opens(TeamTiers.AutoEdit, "claude-ask"), Opens(TeamTiers.Auto, "claude-ask")));
+        // ls names a host for a profile only where the agent that would start there is on.
+        List<AgentDefinition> SetTo(Func<AgentDefinition, bool?> on) => [.. Agents.Select(agent => agent with { Enabled = on(agent) })];
+        string[] Ready(HostTarget host, List<AgentDefinition> agents) => [.. TeamProfiles.Ready(host, TeamProfiles.Defaults(), agents).Order(StringComparer.Ordinal)];
+        Assert.Equal(there.Select(profile => profile.Id).Order(StringComparer.Ordinal), Ready(Ubuntu, SetTo(_ => true)));
+        Assert.Equal(["codex-ask", "codex-auto", "codex-read-only"], Ready(Ubuntu, SetTo(agent => agent.ToolId == "codex" ? true : null)));
+        // On there and not here, or here and not there: each host by itself.
+        Assert.Empty(Ready(Ubuntu, SetTo(agent => agent.RunsOn.IsLocal)));
+        Assert.Empty(Ready(HostTarget.Local, SetTo(agent => !agent.RunsOn.IsLocal)));
+        // The question and the launch take the profiles of the host as they are.
+        Assert.Contains("TeamTiers.Opening(defaultCeiling, profile, definition.ToolId)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs")));
+        Assert.Contains("(ProfilesThere(), TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling))", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
     }
 
     [Fact]

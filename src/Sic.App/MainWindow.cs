@@ -200,6 +200,8 @@ internal sealed partial class MainWindow : Window
         _preferences.CloseAndMinimize = CloseAndMinimize.Normalize(_preferences.CloseAndMinimize);
         _preferences.SettingsTab = SettingsTabs.Normalize(_preferences.SettingsTab);
         Sic.Core.Teams.TeamSettings.Normalize(_preferences);
+        // Settings from before the default ceiling was one of them: read once from the profiles' switches, and saved, so a switch turned off later stays off.
+        if (Sic.Core.Teams.TeamProfiles.Adopt(_preferences, ToolOfAgent)) SavePreferences();
         // A file from before the setup guide that had shown the welcome is an upgrade: the guide never opens there on its own,
         // and one notice says SicTeams is new (ShowSicTeamsNoticeAtLaunch).
         SetupGuide.Adopt(_preferences);

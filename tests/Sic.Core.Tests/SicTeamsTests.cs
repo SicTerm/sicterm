@@ -237,14 +237,28 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Equal("[From a -> R] Follow-up: s - full message at C:\\x.md; read it and follow its instructions.", TaskFiles.Pointer("C:\\x.md", "a", "R", "s", followUp: true));
     }
 
-    // ---- Mode: Safe (Ask) and Safe Auto ----
+    // ---- Mode, the default ceiling, and the profiles' switches ----
+
+    /// <summary>SicTerm's profiles with the switches a mode set until 0.9.81.</summary>
+    internal static List<TeamProfile> Legacy(string mode) => [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = TeamModes.Profiles(mode).Contains(profile.Id) })];
+
+    private static string[] Startable(IEnumerable<TeamProfile>? profiles) => [.. profiles!.Where(profile => profile.AllowSpawn).Select(profile => profile.Id)];
+
+    private static readonly string[] AllIds = ["agy-accept-edits", "agy-auto", "agy-opus", "agy-plan", "claude-ask", "claude-auto-edit", "claude-auto", "codex-ask", "codex-auto", "codex-read-only",
+        "grok-default", "grok-auto-edit", "grok-auto", "opencode-default", "opencode-auto"];
 
     [Fact]
-    public void Mode_TheDefaultsAreSafeAsk()
+    public void Fresh_EveryBuiltInIsOn_TheCeilingIsAsk_SicTeamsIsOff_AndEachStartIsAskedFor()
     {
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Defaults()));
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Merge(null)));
-        Assert.Equal(["claude-ask", "codex-ask", "codex-read-only"], TeamProfiles.Defaults().Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
+        Assert.Equal(AllIds, TeamProfiles.Defaults().Select(profile => profile.Id));
+        Assert.Equal(AllIds, Startable(TeamProfiles.Defaults()));
+        Assert.Equal(AllIds, Startable(TeamProfiles.Merge(null)));
+        var fresh = new AppPreferences();
+        // Nothing of the user's to save yet: the ceiling is written with the first change.
+        Assert.False(TeamProfiles.Adopt(fresh));
+        Assert.Equal((TeamTiers.Ask, false, true), (fresh.TeamDefaultCeiling, fresh.AllowAgentTeams, fresh.TeamAskEverySpawn));
+        Assert.Null(fresh.TeamProfiles);
+        Assert.Equal(TeamModes.SafeAsk, TeamTiers.ModeOf(fresh.TeamDefaultCeiling!));
     }
 
     [Fact]
@@ -258,137 +272,239 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Equal(TeamLevel.ReadOnly, TeamTiers.Level(readOnly, "codex"));
         Assert.Equal(TeamLevel.Custom, TeamTiers.Level(readOnly, "claude"));
         var plan = Default("agy-plan");
-        Assert.Equal(("Antigravity · Plan", "agy", "Plan", false), (plan.Name, plan.Agent, plan.PermissionMode, plan.AllowSpawn));
+        Assert.Equal(("Antigravity · Plan", "agy", "Plan", true), (plan.Name, plan.Agent, plan.PermissionMode, plan.AllowSpawn));
         Assert.Equal(["--mode", "plan"], plan.Arguments);
         Assert.Equal(TeamLevel.Auto, TeamTiers.Level(plan));
-        // Every preset lets agents start Codex · Read-only; none Antigravity · Plan, and Custom changes nothing.
+        // Every mode of 0.9.81 had Codex · Read-only on, and none Antigravity · Plan.
         foreach (var mode in TeamModes.Presets)
         {
             Assert.Contains("codex-read-only", TeamModes.Profiles(mode));
             Assert.DoesNotContain("agy-plan", TeamModes.Profiles(mode));
-            var applied = TeamModes.Apply(TeamProfiles.Defaults(), mode);
-            Assert.True(applied.Single(profile => profile.Id == "codex-read-only").AllowSpawn, mode);
-            Assert.False(applied.Single(profile => profile.Id == "agy-plan").AllowSpawn, mode);
         }
         Assert.Empty(TeamModes.Profiles(TeamModes.Custom));
-        // Changed options, or another tool behind the codex id, are no longer vouched for, so no preset turns them on.
+        // Changed options, or another tool behind the codex id, are not vouched for.
         var changed = readOnly with { Arguments = ["--sandbox", "workspace-write", "--ask-for-approval", "never"] };
-        Assert.False(TeamModes.Apply([changed], TeamModes.SafeAsk).Single().AllowSpawn);
+        Assert.False(TeamModes.Vouched(changed));
         Assert.Equal(TeamLevel.Custom, TeamTiers.Level(changed));
         Assert.False(TeamModes.Vouched(readOnly, _ => "claude"));
     }
 
     [Fact]
-    public void Merge_AddsCodexReadOnly_KeepingTheSavedPresetAndEveryUserProfile()
+    public void Merge_KeepsEverySavedSwitch_AndAddsAMissingDefaultManualOnly()
     {
-        // Saved lists from before the two profiles existed.
-        List<TeamProfile> Saved(string mode) => [.. TeamModes.Apply(TeamProfiles.Defaults(), mode).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan"))
-            .Select(profile => profile with { AllowSpawn = TeamModes.Profiles(mode).Contains(profile.Id) && profile.Id != "codex-read-only" })];
+        // Whatever the switches look like, a mode of 0.9.81 included: they are the user's, and a default the list lacks is no exception.
         foreach (var mode in TeamModes.Presets)
         {
-            var merged = TeamProfiles.Merge(Saved(mode));
-            Assert.Equal(mode, TeamModes.Of(merged));
-            Assert.True(merged.Single(profile => profile.Id == "codex-read-only").AllowSpawn, mode);
-            Assert.False(merged.Single(profile => profile.Id == "agy-plan").AllowSpawn, mode);
-            Assert.Equal(TeamProfiles.Defaults().Count, merged.Count);
+            var merged = TeamProfiles.Merge(Legacy(mode).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan")));
+            Assert.Equal(TeamModes.Profiles(mode).Where(id => id != "codex-read-only").Order(StringComparer.Ordinal), Startable(merged).Order(StringComparer.Ordinal));
+            Assert.Equal(AllIds.Order(StringComparer.Ordinal), merged.Select(profile => profile.Id).Order(StringComparer.Ordinal));
         }
-        // A Custom list, every switch off included, gains codex-read-only Manual only: nothing new for agents to start.
-        var allOff = Saved(TeamModes.SafeAsk).Select(profile => profile with { AllowSpawn = false }).ToList();
-        var mergedOff = TeamProfiles.Merge(allOff);
-        Assert.DoesNotContain(mergedOff, profile => profile.AllowSpawn);
-        var hand = Saved(TeamModes.SafeAuto).Select(profile => profile.Id == "agy-accept-edits" ? profile with { AllowSpawn = false } : profile).ToList();
-        var mergedHand = TeamProfiles.Merge(hand);
-        Assert.False(mergedHand.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(mergedHand));
+        Assert.Equal(AllIds.Where(id => id != "grok-auto"), Startable(TeamProfiles.Merge(TeamProfiles.Defaults().Where(profile => profile.Id != "grok-auto"))));
         // The user's own profiles and changed defaults stay exactly as saved, in their order, ahead of the added defaults.
         var mine = new TeamProfile("my-codex", "My Codex", "codex", ["--sandbox", "read-only"], "Mine", true);
         var tuned = Default("codex-ask") with { Arguments = ["--ask-for-approval", "on-request", "--sandbox", "workspace-write", "--model", "gpt-6-sol"], AllowSpawn = false };
-        var saved = new List<TeamProfile> { mine, tuned };
-        var mergedMine = TeamProfiles.Merge(saved);
+        var mergedMine = TeamProfiles.Merge([mine, tuned]);
         Assert.Equal((mine.Id, mine.Name, mine.Agent, mine.PermissionMode, mine.AllowSpawn), (mergedMine[0].Id, mergedMine[0].Name, mergedMine[0].Agent, mergedMine[0].PermissionMode, mergedMine[0].AllowSpawn));
         Assert.Equal(mine.Arguments, mergedMine[0].Arguments);
         Assert.Equal(tuned.Arguments, mergedMine[1].Arguments);
-        Assert.False(mergedMine[1].AllowSpawn);
-        Assert.False(mergedMine.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-        // A saved codex-read-only, switched off or changed by the user, is kept as saved.
-        var savedOff = TeamProfiles.Merge([.. Saved(TeamModes.SafeAsk), Default("codex-read-only") with { AllowSpawn = false }]);
-        Assert.False(savedOff.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(savedOff));
-        var renamed = TeamProfiles.Merge([Default("codex-read-only") with { Name = "Reviewer" }]);
-        Assert.Equal("Reviewer", renamed.Single(profile => profile.Id == "codex-read-only").Name);
-        // A fresh install (nothing saved) is Safe (Ask), Codex · Read-only included.
-        Assert.True(TeamProfiles.Merge(null).Single(profile => profile.Id == "codex-read-only").AllowSpawn);
+        Assert.Equal(["my-codex"], Startable(mergedMine));
+        Assert.Equal("Reviewer", TeamProfiles.Merge([Default("codex-read-only") with { Name = "Reviewer" }]).Single(profile => profile.Id == "codex-read-only").Name);
+    }
+
+    // ---- Settings from 0.9.81 and earlier ----
+
+    private static AppPreferences Adopted(IEnumerable<TeamProfile>? saved, Func<string, string?>? toolOf = null)
+    {
+        var preferences = new AppPreferences { TeamProfiles = saved?.ToList() };
+        Assert.Equal(saved is not null, TeamProfiles.Adopt(preferences, toolOf));
+        return preferences;
+    }
+
+    [Theory]
+    [InlineData(TeamModes.SafeAsk, TeamTiers.Ask)]
+    [InlineData(TeamModes.SafeAuto, TeamTiers.AutoEdit)]
+    [InlineData(TeamModes.Auto, TeamTiers.Auto)]
+    public void Upgrade_AModesOwnSwitches_BecomeItsCeiling_WithEveryBuiltInOn(string mode, string ceiling)
+    {
+        var mine = new TeamProfile("mine", "Mine", "claude", ["--model", "x"], "Ask", false);
+        // As saved, from before Codex · Read-only and Antigravity · Plan were there, and with a profile of the user's own switched off.
+        foreach (var saved in new[] { Legacy(mode), [.. Legacy(mode).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan"))], [.. Legacy(mode), mine] })
+        {
+            var preferences = Adopted(saved);
+            Assert.Equal(ceiling, preferences.TeamDefaultCeiling);
+            Assert.Equal(AllIds.Order(StringComparer.Ordinal), Startable(TeamProfiles.Merge(preferences.TeamProfiles)).Order(StringComparer.Ordinal));
+        }
+        // A built-in the user renamed is the user's own now, and stays as it was.
+        var renamed = Adopted(Legacy(mode).Select(profile => profile.Id == "grok-auto" ? profile with { Name = "Night shift" } : profile));
+        Assert.Equal(ceiling, renamed.TeamDefaultCeiling);
+        Assert.Equal(AllIds.Where(id => id != "grok-auto"), Startable(renamed.TeamProfiles));
     }
 
     [Fact]
-    public void Merge_DroppingARemovedAgentsProfiles_TurnsNothingOn()
+    public void Upgrade_AListSetByHand_KeepsEverySwitch_AndTheCeilingItsQuestionsOpenedOn()
+    {
+        static List<TeamProfile> With(string mode, string id, bool on) => [.. Legacy(mode).Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)];
+        void Check(List<TeamProfile> saved, string ceiling)
+        {
+            var before = Startable(saved);
+            var preferences = Adopted(saved);
+            Assert.Equal(ceiling, preferences.TeamDefaultCeiling);
+            Assert.Equal(before, Startable(TeamProfiles.Merge(preferences.TeamProfiles)));
+        }
+        // Another agent's profile on beside a mode's own: that mode's ceiling, as its questions opened on until then.
+        Check(With(TeamModes.SafeAsk, "grok-auto", true), TeamTiers.Ask);
+        Check(With(TeamModes.SafeAuto, "opencode-default", true), TeamTiers.AutoEdit);
+        Check(With(TeamModes.Auto, "agy-plan", true), TeamTiers.Auto);
+        // One of a mode's own switched off, or every one: no mode, so Ask, and nothing comes on.
+        Check(With(TeamModes.Auto, "agy-opus", false), TeamTiers.Ask);
+        Check(With(TeamModes.SafeAsk, "codex-read-only", false), TeamTiers.Ask);
+        Check([.. Legacy(TeamModes.Custom)], TeamTiers.Ask);
+        // A default the list lacks arrives Manual only.
+        var older = With(TeamModes.SafeAuto, "agy-accept-edits", false).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan")).ToList();
+        Check(older, TeamTiers.Ask);
+        // A changed built-in is not the one a mode turned on.
+        var changed = Legacy(TeamModes.SafeAsk).Select(profile => profile.Id == "claude-ask" ? profile with { Arguments = ["--permission-mode", "bypassPermissions"] } : profile).ToList();
+        Check(changed, TeamTiers.Ask);
+        // A custom profile on beside a mode's own, too.
+        Check([.. Legacy(TeamModes.Auto), new("mine", "Mine", "claude", ["--model", "x"], "Ask", true)], TeamTiers.Auto);
+    }
+
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    public void Upgrade_AnAgentIdOnAnotherTool_OrAnImpostor_IsNoMode_AndTurnsNothingOn(string remapped)
+    {
+        string? ToolOf(string id) => id == remapped ? "opencode" : id;
+        foreach (var mode in TeamModes.Presets)
+        {
+            Assert.Equal(TeamModes.Profiles(mode).Order(StringComparer.Ordinal), Startable(Adopted(Legacy(mode), ToolOf).TeamProfiles).Order(StringComparer.Ordinal));
+            // A saved profile under a built-in's id that starts another agent.
+            var impostor = Legacy(mode).Select(profile => profile.Id == remapped + "-ask" ? profile with { Agent = "grok", Arguments = ["--permission-mode", "auto"] } : profile);
+            Assert.Equal(TeamModes.Profiles(mode).Order(StringComparer.Ordinal), Startable(Adopted(impostor).TeamProfiles).Order(StringComparer.Ordinal));
+        }
+        // An agent no mode has a profile of: the mode is still read, and that agent's profiles stay off.
+        var grok = Adopted(Legacy(TeamModes.SafeAuto), id => id == "grok" ? "opencode" : id);
+        Assert.Equal(TeamTiers.AutoEdit, grok.TeamDefaultCeiling);
+        Assert.Equal(AllIds.Where(id => !id.StartsWith("grok", StringComparison.Ordinal)), Startable(grok.TeamProfiles));
+    }
+
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("grok")]
+    public void Fresh_ARemappedAgentsProfilesAreManualOnly_ExceptTheTwoThatAlwaysWereOn(string remapped)
+    {
+        var merged = TeamProfiles.Merge(null, id => id == remapped ? "opencode" : id);
+        Assert.Equal(AllIds, merged.Select(profile => profile.Id));
+        Assert.Equal(AllIds.Where(id => id == "claude-ask" || !id.StartsWith(remapped, StringComparison.Ordinal)), Startable(merged));
+    }
+
+    [Fact]
+    public void Upgrade_ARemovedAgentsProfiles_TurnNothingOn()
     {
         static TeamProfile Removed(string id, bool on) => new(id, "Hermes", "hermes", [], "Configured approvals", on);
-        static IEnumerable<string> Startable(IEnumerable<TeamProfile> profiles) => profiles.Where(profile => profile.AllowSpawn).Select(profile => profile.Id);
-        // Safe (Ask) as saved before Codex · Read-only, with the removed agent's profile on: Custom, so Codex · Read-only is Manual only.
-        var older = TeamProfiles.Defaults().Where(profile => profile.Id is not ("codex-read-only" or "agy-plan")).ToList();
-        var merged = TeamProfiles.Merge([.. older, Removed("hermes-smart", on: true)]);
-        Assert.Equal(["claude-ask", "codex-ask"], Startable(merged));
-        // The same with it off is Safe (Ask) and stays that preset.
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Merge([.. older, Removed("hermes-smart", on: false)])));
-        // Its profile alone: every default is added, Manual only.
-        merged = TeamProfiles.Merge([Removed("hermes-smart", on: true)]);
-        Assert.Empty(Startable(merged));
-        Assert.Equal(TeamProfiles.Defaults().Select(profile => profile.Id), merged.Select(profile => profile.Id));
-        // One under a default's id, on or off: that default is back, Manual only.
+        var older = Legacy(TeamModes.SafeAsk).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan")).ToList();
+        string[] After(IEnumerable<TeamProfile> saved) => Startable(TeamProfiles.Merge(Adopted(saved).TeamProfiles));
+        // Its profile on made the list one set by hand; off, the list is Safe (Ask).
+        Assert.Equal(["claude-ask", "codex-ask"], After([.. older, Removed("hermes-smart", on: true)]));
+        Assert.Equal(AllIds.Order(StringComparer.Ordinal), After([.. older, Removed("hermes-smart", on: false)]).Order(StringComparer.Ordinal));
+        // Its profile alone, and one under a default's id, on or off: that default is back, Manual only.
+        Assert.Empty(After([Removed("hermes-smart", on: true)]));
         foreach (var on in new[] { true, false })
         {
-            merged = TeamProfiles.Merge([.. TeamProfiles.Defaults().Where(profile => profile.Id != "claude-ask"), Removed("claude-ask", on)]);
+            var preferences = Adopted([.. Legacy(TeamModes.SafeAsk).Where(profile => profile.Id != "claude-ask"), Removed("claude-ask", on)]);
+            var merged = TeamProfiles.Merge(preferences.TeamProfiles);
             Assert.Equal(["codex-ask", "codex-read-only"], Startable(merged));
             Assert.Equal("claude", merged.Single(profile => profile.Id == "claude-ask").Agent);
         }
-        // Saved again without them, the list gains nothing on the next start either.
-        Assert.Empty(Startable(TeamProfiles.Merge(TeamProfiles.Merge([Removed("hermes-smart", on: true)]))));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(TeamModes.SafeAsk)]
+    [InlineData(TeamModes.SafeAuto)]
+    [InlineData(TeamModes.Auto)]
+    public void Upgrade_IsReadOnce_ASwitchTurnedOffAfterItStaysOff(string? mode)
+    {
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_folder, "settings.json"));
+        store.Save(new AppPreferences { TeamProfiles = mode is null ? null : Legacy(mode) });
+        Assert.DoesNotContain("TeamDefaultCeiling", File.ReadAllText(store.FilePath));
+        var preferences = store.Load(() => throw new InvalidOperationException("Missing preferences"));
+        Assert.Equal(mode is not null, TeamProfiles.Adopt(preferences));
+        var ceiling = preferences.TeamDefaultCeiling;
+        // Switched off by hand down to exactly what each mode once had on, which must never be read as that mode again.
+        foreach (var left in TeamModes.Presets)
+        {
+            preferences.TeamProfiles = [.. TeamProfiles.Merge(preferences.TeamProfiles).Select(profile => profile with { AllowSpawn = TeamModes.Profiles(left).Contains(profile.Id) })];
+            store.Save(preferences);
+            for (var launch = 0; launch < 2; launch++)
+            {
+                preferences = store.Load(() => throw new InvalidOperationException("Missing preferences"));
+                Assert.False(TeamProfiles.Adopt(preferences));
+                Assert.Equal(TeamModes.Profiles(left).Order(StringComparer.Ordinal), Startable(TeamProfiles.Merge(preferences.TeamProfiles)).Order(StringComparer.Ordinal));
+                Assert.Equal(ceiling, preferences.TeamDefaultCeiling);
+                store.Save(preferences);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(TeamTiers.Ask, TeamTiers.Ask)]
+    [InlineData(TeamTiers.AutoEdit, TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.Auto, TeamTiers.Auto)]
+    [InlineData(TeamTiers.ReadOnly, TeamTiers.Ask)]
+    [InlineData("AUTO", TeamTiers.Ask)]
+    [InlineData("", TeamTiers.Ask)]
+    public void Ceiling_ASavedWordIsNormalized_AndCountsAsTakenUp(string saved, string expected)
+    {
+        var preferences = new AppPreferences { TeamDefaultCeiling = saved, TeamProfiles = Legacy(TeamModes.SafeAsk) };
+        Assert.False(TeamProfiles.Adopt(preferences));
+        Assert.Equal(expected, preferences.TeamDefaultCeiling);
+        Assert.Equal(TeamModes.Profiles(TeamModes.SafeAsk), Startable(preferences.TeamProfiles));
     }
 
     [Fact]
-    public void Mode_SafeAutoAddsTheVettedAutoEditProfilesAlone()
+    public void Mode_IsTheCeilingByName()
     {
-        var auto = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.SafeAuto);
-        Assert.Equal(TeamModes.SafeAuto, TeamModes.Of(auto));
-        Assert.Equal(["agy-accept-edits", "claude-ask", "claude-auto-edit", "codex-ask", "codex-auto", "codex-read-only"], auto.Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
-        Assert.All(auto.Where(profile => profile.Agent == "opencode"), profile => Assert.False(profile.AllowSpawn, profile.Id));
-        // Only the switches change: each profile's agent and options stay as they were.
-        Assert.Equal(TeamProfiles.Defaults().Select(profile => string.Join(' ', profile.Arguments)), auto.Select(profile => string.Join(' ', profile.Arguments)));
-        var ask = TeamModes.Apply(auto, TeamModes.SafeAsk);
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(ask));
-        Assert.Equal(["claude-ask", "codex-ask", "codex-read-only"], ask.Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
+        Assert.Equal([TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Auto], TeamModes.Presets);
+        Assert.Equal(["Safe (Ask)", "Safe Auto", "Auto (walk away)"], TeamModes.Presets.Select(TeamModes.Label));
+        Assert.Equal([TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto], TeamModes.Presets.Select(TeamTiers.CeilingOf));
+        Assert.All(TeamModes.Presets, mode => Assert.Equal(mode, TeamTiers.ModeOf(TeamTiers.CeilingOf(mode))));
+        Assert.Null(TeamTiers.ModeOf(TeamTiers.ReadOnly));
+        Assert.Equal(TeamTiers.Ask, TeamTiers.DefaultCeiling(null));
+        // The page, the guide and the question save the ceiling, and none of them a profile's switch.
+        string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+        Assert.Contains("SaveDefaultCeiling(TeamTiers.CeilingOf(word));", Source("MainWindow.SicTeams.cs"));
+        Assert.Contains("SaveDefaultCeiling(TeamTiers.CeilingOf(mode));", Source("MainWindow.SetupGuide.cs"));
+        var teams = Source("MainWindow.Teams.cs");
+        Assert.Contains("SaveDefaultCeiling(answeredTier);", teams);
+        Assert.Contains("    {\n        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier);\n        SavePreferences();\n    }", teams);
+        Assert.Contains("TeamProfiles.Adopt(_preferences, ToolOfAgent)) SavePreferences();", Source("MainWindow.cs"));
     }
 
     [Fact]
-    public void Mode_IsCustomWhenTheSwitchesMatchNeitherPreset_AndCustomChangesNothing()
+    public void Mode_OfOlderSwitches_IsCustomWhenTheyMatchNone()
     {
-        var defaults = TeamProfiles.Defaults();
+        var defaults = Legacy(TeamModes.SafeAsk);
+        Assert.All(TeamModes.Presets, mode => Assert.Equal(mode, TeamModes.Of(Legacy(mode))));
         List<TeamProfile> With(string id, bool on, IEnumerable<TeamProfile>? from = null) =>
             [.. (from ?? defaults).Select(profile => profile.Id == id ? profile with { AllowSpawn = on } : profile)];
         // One switch turned by hand, either way.
         Assert.Equal(TeamModes.Custom, TeamModes.Of(With("opencode-auto", true)));
         Assert.Equal(TeamModes.Custom, TeamModes.Of(With("codex-ask", false)));
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(With("agy-accept-edits", false, TeamModes.Apply(defaults, TeamModes.SafeAuto))));
+        Assert.Equal(TeamModes.Custom, TeamModes.Of(With("agy-accept-edits", false, Legacy(TeamModes.SafeAuto))));
         // A user's own profile turned on is not part of a preset; one left off does not count.
         var mine = new TeamProfile("fable", "Fable reviewer", "claude", ["--model", "claude-fable-5-2"], "Ask", true);
         Assert.Equal(TeamModes.Custom, TeamModes.Of([.. defaults, mine]));
         Assert.Equal(TeamModes.SafeAsk, TeamModes.Of([.. defaults, mine with { AllowSpawn = false }]));
         // A preset's profile whose options were changed is no longer the vetted one.
         Assert.Equal(TeamModes.Custom, TeamModes.Of(defaults.Select(profile => profile.Id == "claude-ask" ? profile with { Arguments = ["--permission-mode", "bypassPermissions"] } : profile)));
-        // A preset turns off the user's own profiles; Custom is only shown and leaves every switch as it is.
-        Assert.False(TeamModes.Apply([.. defaults, mine], TeamModes.SafeAsk).Single(profile => profile.Id == "fable").AllowSpawn);
-        var custom = With("opencode-auto", true);
-        Assert.Equal(custom.Select(profile => profile.AllowSpawn), TeamModes.Apply(custom, TeamModes.Custom).Select(profile => profile.AllowSpawn));
-        Assert.Equal(["Safe (Ask)", "Safe Auto", "Auto (walk away)", "Custom"], new[] { TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Auto, TeamModes.Custom }.Select(TeamModes.Label));
-        Assert.Equal([TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Auto], TeamModes.Presets);
     }
 
     [Fact]
-    public void Profiles_ClaudeAutoIsClassifierAutoAndManualOnlyByDefault()
+    public void Profiles_ClaudeAutoIsClassifierAuto()
     {
         var auto = TeamProfiles.Defaults().Single(profile => profile.Id == "claude-auto");
-        Assert.Equal(("Claude Code · Auto", "claude", "Auto", false), (auto.Name, auto.Agent, auto.PermissionMode, auto.AllowSpawn));
+        Assert.Equal(("Claude Code · Auto", "claude", "Auto", true), (auto.Name, auto.Agent, auto.PermissionMode, auto.AllowSpawn));
         Assert.Equal(["--permission-mode", "auto"], auto.Arguments);
         // Never the mode that skips every check.
         Assert.All(TeamProfiles.Defaults(), profile => Assert.DoesNotContain("bypassPermissions", profile.Arguments));
@@ -396,18 +512,6 @@ public sealed class SicTeamsTests : IDisposable
         // A saved list from before it existed gains it, off.
         var merged = TeamProfiles.Merge([TeamProfiles.Defaults()[0]]);
         Assert.False(merged.Single(profile => profile.Id == "claude-auto").AllowSpawn);
-    }
-
-    [Fact]
-    public void Mode_AutoAddsClaudeAutoAndAntigravityOpus_OpenCodeStaysManual()
-    {
-        var walk = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto);
-        Assert.Equal(TeamModes.Auto, TeamModes.Of(walk));
-        Assert.Equal(["agy-accept-edits", "agy-auto", "agy-opus", "claude-ask", "claude-auto-edit", "claude-auto", "codex-ask", "codex-auto", "codex-read-only"], walk.Where(profile => profile.AllowSpawn).Select(profile => profile.Id));
-        Assert.All(walk.Where(profile => profile.Agent == "opencode"), profile => Assert.False(profile.AllowSpawn, profile.Id));
-        // Safe Auto is not mistaken for it, nor it for Safe Auto.
-        Assert.Equal(TeamModes.SafeAuto, TeamModes.Of(TeamModes.Apply(walk, TeamModes.SafeAuto)));
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(walk.Select(profile => profile.Id == "agy-opus" ? profile with { AllowSpawn = false } : profile)));
     }
 
     // ---- First-spawn tiers ----
@@ -485,7 +589,7 @@ public sealed class SicTeamsTests : IDisposable
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
         var codex = agents.Single(agent => agent.Id == "codex");
         var custom = new TeamProfile("codex-mine", "Codex · Mine", "codex", ["--sandbox", "workspace-write", "--ask-for-approval", "never"], "Mine", true);
-        var profiles = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.SafeAsk);
+        var profiles = Legacy(TeamModes.SafeAsk);
         profiles.Add(custom);
         // Ask, Auto-edit and Auto keep it as asked, for its own tick; Read-only refuses it.
         foreach (var tier in new[] { TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto }) Assert.Same(custom, TeamTiers.Resolve(custom, tier, profiles, "codex"));
@@ -518,7 +622,7 @@ public sealed class SicTeamsTests : IDisposable
         {
             Assert.Null(TeamTiers.Resolve(plan, tier, AllOn(), "agy"));
             // With Antigravity · Auto-edit Manual only, the question offers nothing for a plan request below Auto.
-            Assert.Empty(SpawnChoice.ForTier([new AgentDefinition("agy", "Antigravity", "agy", [], _folder)], [plan, Default("agy-accept-edits")], tier));
+            Assert.Empty(SpawnChoice.ForTier([new AgentDefinition("agy", "Antigravity", "agy", [], _folder)], [plan, Default("agy-accept-edits") with { AllowSpawn = false }], tier));
         }
         Assert.Same(plan, TeamTiers.Resolve(plan, TeamTiers.Auto, AllOn(), "agy"));
         // Other Antigravity profiles still lower to Auto-edit.
@@ -526,104 +630,21 @@ public sealed class SicTeamsTests : IDisposable
     }
 
     [Fact]
-    public void Merge_ReadsThePresetWithTheToolEachAgentStarts()
+    public void Save_ChangesTheDefaultCeilingAlone_AndSaysSo()
     {
-        // Saved Safe (Ask) switches from before codex-read-only, with one agent id pointed at another tool by a settings file.
-        var saved = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.SafeAsk).Where(profile => profile.Id is not ("codex-read-only" or "agy-plan"))
-            .Select(profile => profile with { AllowSpawn = profile.Id is "claude-ask" or "codex-ask" }).ToList();
-        foreach (var remapped in new[] { "claude", "codex" })
-        {
-            string? ToolOf(string id) => id == remapped ? "opencode" : id;
-            var merged = TeamProfiles.Merge(saved, ToolOf);
-            Assert.False(merged.Single(profile => profile.Id == "codex-read-only").AllowSpawn, remapped);
-            Assert.Equal(TeamModes.Custom, TeamModes.Of(merged, ToolOf));
-            // The saved switches themselves are untouched.
-            Assert.True(merged.Single(profile => profile.Id == "claude-ask").AllowSpawn);
-            Assert.True(merged.Single(profile => profile.Id == "codex-ask").AllowSpawn);
-        }
-        // Each agent on its own tool, the same list stays Safe (Ask) with codex-read-only on.
-        var plain = TeamProfiles.Merge(saved, id => id);
-        Assert.True(plain.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(plain, id => id));
-    }
-
-    [Theory]
-    [InlineData("claude")]
-    [InlineData("codex")]
-    public void Merge_NothingSaved_ARemappedAgentLeavesCodexReadOnlyManualOnly(string remapped)
-    {
-        // A settings file with no saved profiles whose agent id points at another tool: Settings reads it as Custom.
-        string? ToolOf(string id) => id == remapped ? "opencode" : id;
-        var merged = TeamProfiles.Merge(null, ToolOf);
-        Assert.False(merged.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-        Assert.Equal(TeamModes.Custom, TeamModes.Of(merged, ToolOf));
-        // Every other default keeps the switch it has always had.
-        Assert.Equal(TeamProfiles.Defaults().Where(profile => profile.Id != "codex-read-only").Select(profile => (profile.Id, profile.AllowSpawn)),
-            merged.Where(profile => profile.Id != "codex-read-only").Select(profile => (profile.Id, profile.AllowSpawn)));
-        Assert.True(merged.Single(profile => profile.Id == "claude-ask").AllowSpawn);
-        Assert.True(merged.Single(profile => profile.Id == "codex-ask").AllowSpawn);
-        Assert.Equal(TeamProfiles.Defaults().Count, merged.Count);
-    }
-
-    [Fact]
-    public void Merge_NothingSaved_EachAgentOnItsOwnToolIsSafeAskWithCodexReadOnly()
-    {
-        Assert.Equal(["codex-read-only"], TeamProfiles.LaterDefaults);
-        foreach (var merged in new[] { TeamProfiles.Merge(null), TeamProfiles.Merge(null, id => id), TeamProfiles.Merge(null, id => id == "grok" ? "opencode" : id) })
-        {
-            Assert.True(merged.Single(profile => profile.Id == "codex-read-only").AllowSpawn);
-            Assert.Equal(TeamProfiles.Defaults().Select(profile => (profile.Id, profile.AllowSpawn)), merged.Select(profile => (profile.Id, profile.AllowSpawn)));
-        }
-        Assert.Equal(TeamModes.SafeAsk, TeamModes.Of(TeamProfiles.Merge(null, id => id), id => id));
-    }
-
-    [Fact]
-    public void Save_OnlyClaudeAutoOn_AskPreviewsAndStartsClaudeAskOnceSaved()
-    {
-        var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
-        var claude = agents.Single(agent => agent.Id == "claude");
-        var profiles = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id == "claude-auto" }).ToList();
-        var named = profiles.Single(profile => profile.Id == "claude-auto");
-        // Unticked: claude-ask is Manual only, so nothing starts under Ask.
-        Assert.Null(TeamTiers.Resolve(named, TeamTiers.Ask, TeamTiers.Effective(profiles, TeamTiers.Ask, false), "claude"));
-        // Ticked: previewed against Safe (Ask) as it will be saved, so claude-ask shows and is approved.
-        var preview = TeamTiers.Effective(profiles, TeamTiers.Ask, true);
-        var shown = TeamTiers.Resolve(named, TeamTiers.Ask, preview, "claude");
-        Assert.Equal("claude-ask", shown?.Id);
-        var consent = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(agents, preview, TeamTiers.Ask), []);
-        // The preset saved (SetTeamMode), the launch resolves the same profile from the saved list, and the approval covers it.
-        var saved = TeamModes.Apply(profiles, TeamTiers.ModeOf(TeamTiers.Ask)!);
-        var starts = TeamTiers.Resolve(named, TeamTiers.Ask, saved, "claude");
-        Assert.Equal(shown!.Id, starts?.Id);
-        Assert.True(consent.Covers(starts!, claude, null));
-        Assert.Equal(TeamTiers.Effective(profiles, TeamTiers.Ask, true).Select(profile => profile.AllowSpawn), saved.Select(profile => profile.AllowSpawn));
-    }
-
-    [Fact]
-    public void Save_CodexAskOff_AskPreviewsReadOnlyUnticked_AndCodexAskTicked_EachAsItStarts()
-    {
-        var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
-        var codex = agents.Single(agent => agent.Id == "codex");
-        var profiles = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id is "codex-auto" or "codex-read-only" }).ToList();
-        var named = profiles.Single(profile => profile.Id == "codex-auto");
-        // Unticked: codex-ask is Manual only, so Ask lowers codex-auto to codex-read-only, and that is what starts.
-        var asIs = TeamTiers.Effective(profiles, TeamTiers.Ask, false);
-        Assert.Equal("codex-read-only", TeamTiers.Resolve(named, TeamTiers.Ask, asIs, "codex")?.Id);
-        Assert.Equal("codex-read-only", TeamTiers.Resolve(named, TeamTiers.Ask, profiles, "codex")?.Id);
-        var untickedConsent = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(agents, asIs, TeamTiers.Ask), []);
-        Assert.True(untickedConsent.Covers(Default("codex-read-only"), codex, null));
-        Assert.False(untickedConsent.Covers(Default("codex-ask"), codex, null));
-        // Ticked: Safe (Ask) turns codex-ask on, so the preview is codex-ask, and the launch from the saved list is the same.
-        var preview = TeamTiers.Effective(profiles, TeamTiers.Ask, true);
-        var shown = TeamTiers.Resolve(named, TeamTiers.Ask, preview, "codex");
-        Assert.Equal("codex-ask", shown?.Id);
-        var consent = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(agents, preview, TeamTiers.Ask), []);
-        var saved = TeamModes.Apply(profiles, TeamModes.SafeAsk);
-        var starts = TeamTiers.Resolve(named, TeamTiers.Ask, saved, "codex");
-        Assert.Equal(shown!.Id, starts?.Id);
-        Assert.True(consent.Covers(starts!, codex, null));
-        // Read-only has no preset, so ticking Save changes nothing there.
-        Assert.Equal(profiles.Select(profile => profile.AllowSpawn), TeamTiers.Effective(profiles, TeamTiers.ReadOnly, true).Select(profile => profile.AllowSpawn));
+        Assert.Equal("Save as default changes the default permission ceiling from Ask to Auto-edit.", TeamTiers.SaveNote(TeamTiers.Ask, TeamTiers.AutoEdit));
+        Assert.Equal("Save as default changes the default permission ceiling from Ask to Auto.", TeamTiers.SaveNote(null, TeamTiers.Auto));
+        Assert.Equal("Save as default changes the default permission ceiling from Auto to Ask.", TeamTiers.SaveNote(TeamTiers.Auto, TeamTiers.Ask));
+        // Already the default, or Read-only, which is never saved: nothing to say.
+        foreach (var tier in TeamTiers.Choices) Assert.Null(TeamTiers.SaveNote(tier, tier));
+        Assert.Null(TeamTiers.SaveNote(null, TeamTiers.Ask));
+        Assert.Null(TeamTiers.SaveNote(TeamTiers.Auto, TeamTiers.ReadOnly));
+        // What the question previews and the start resolves against are the profiles as they are: one switched off is not turned on by a save.
+        var question = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.TeamConsent.cs"));
+        Assert.Contains("var effective = ProfilesOn(target);", question);
+        Assert.Contains("TeamTiers.SaveNote(defaultCeiling, Tier())", question);
+        var onlyAuto = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id == "claude-auto" }).ToList();
+        Assert.Null(TeamTiers.Resolve(onlyAuto.Single(profile => profile.Id == "claude-auto"), TeamTiers.Ask, onlyAuto, "claude"));
     }
 
     [Fact]
@@ -637,16 +658,17 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Null(TeamTiers.Resolve(Default("codex-ask"), TeamTiers.ReadOnly, manual));
         Assert.Null(TeamTiers.Resolve(Default("codex-auto") with { AllowSpawn = true }, TeamTiers.ReadOnly, manual));
         // The same at every ceiling: with codex-ask Manual only, an Ask ceiling refuses codex-auto.
-        var noAsk = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.SafeAuto).Select(profile => profile.Id == "codex-ask" ? profile with { AllowSpawn = false } : profile).ToList();
+        var noAsk = Legacy(TeamModes.SafeAuto).Select(profile => profile.Id == "codex-ask" ? profile with { AllowSpawn = false } : profile).ToList();
         Assert.Equal("codex-read-only", TeamTiers.Resolve(Default("codex-auto"), TeamTiers.Ask, noAsk)?.Id);
         Assert.Null(TeamTiers.Resolve(Default("claude-auto") with { AllowSpawn = true }, TeamTiers.AutoEdit,
             [.. TeamProfiles.Defaults().Select(profile => profile.Agent == "claude" ? profile with { AllowSpawn = profile.Id == "claude-auto" } : profile)]));
-        // Grok as shipped: grok-default is Manual only, so it never stands in for grok-auto under Ask.
-        Assert.Null(TeamTiers.Resolve(Default("grok-auto") with { AllowSpawn = true }, TeamTiers.Ask, TeamProfiles.Defaults()));
-        // Antigravity · Plan, Manual only as shipped, is never chosen for an Antigravity request at any ceiling, Auto included.
-        var agy = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto);
+        // grok-default switched off never stands in for grok-auto under Ask; on, as shipped, it does.
+        Assert.Null(TeamTiers.Resolve(Default("grok-auto"), TeamTiers.Ask, Legacy(TeamModes.SafeAsk)));
+        Assert.Equal("grok-default", TeamTiers.Resolve(Default("grok-auto"), TeamTiers.Ask, TeamProfiles.Defaults())?.Id);
+        // Antigravity · Plan, on as shipped, is never chosen for another Antigravity request at any ceiling, Auto included.
+        var agy = TeamProfiles.Defaults();
         foreach (var tier in TeamTiers.Choices)
-            foreach (var request in agy.Where(profile => profile.Agent == "agy" && profile.AllowSpawn))
+            foreach (var request in agy.Where(profile => profile.Agent == "agy" && profile.Id != "agy-plan"))
                 Assert.NotEqual("agy-plan", TeamTiers.Resolve(request, tier, agy)?.Id);
         // An unknown tier word is no wider than Ask.
         Assert.Equal(TeamLevel.Ask, TeamTiers.Ceiling("other"));
@@ -658,7 +680,7 @@ public sealed class SicTeamsTests : IDisposable
     {
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
         var custom = new TeamProfile("mine", "Fast", "claude", ["--permission-mode", "auto", "--model", "x"], "Auto", true);
-        var profiles = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto).Append(custom).ToList();
+        var profiles = Legacy(TeamModes.Auto).Append(custom).ToList();
         foreach (var tier in TeamTiers.Choices)
         {
             var choices = SpawnChoice.ForTier(agents, profiles, tier);
@@ -719,7 +741,7 @@ public sealed class SicTeamsTests : IDisposable
         // Claude Code's own options name a settings file, which no sub-agent of SicTerm's is started with: every preview of it is refused.
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true, Arguments = agent.Id == "claude" ? ["--settings", "x.json"] : agent.Arguments }).ToList();
         var custom = new TeamProfile("mine", "Mine", "claude", ["--model", "x"], "Ask", true);
-        var all = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto).Select(profile => profile with { AllowSpawn = profile.AllowSpawn || profile.Agent is "grok" or "opencode" }).ToList();
+        var all = Legacy(TeamModes.Auto).Select(profile => profile with { AllowSpawn = profile.AllowSpawn || profile.Agent is "grok" or "opencode" }).ToList();
         foreach (var profiles in new List<TeamProfile>[] { all, [.. all, custom] })
             foreach (var tier in TeamTiers.Choices)
             {
@@ -753,78 +775,102 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Equal("Grok has no built-in profile at or below Read-only.", TeamTiers.Refusal(Default("grok-auto"), TeamTiers.ReadOnly, "Grok", "grok"));
     }
 
+    [Theory]
+    // The default ceiling at Ask: each request opens on its own level, and never below Ask.
+    [InlineData(null, "claude-ask", TeamTiers.Ask)]
+    [InlineData(TeamTiers.Ask, "claude-ask", TeamTiers.Ask)]
+    [InlineData(TeamTiers.Ask, "codex-ask", TeamTiers.Ask)]
+    [InlineData(TeamTiers.Ask, "grok-default", TeamTiers.Ask)]
+    [InlineData(TeamTiers.Ask, "codex-read-only", TeamTiers.Ask)]
+    [InlineData(TeamTiers.Ask, "agy-accept-edits", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.Ask, "claude-auto-edit", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.Ask, "codex-auto", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.Ask, "grok-auto-edit", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.Ask, "opencode-default", TeamTiers.Auto)]
+    [InlineData(TeamTiers.Ask, "agy-plan", TeamTiers.Auto)]
+    [InlineData(TeamTiers.Ask, "claude-auto", TeamTiers.Auto)]
+    // Saved higher, that is where a lower request opens; a higher request still opens on its own.
+    [InlineData(TeamTiers.AutoEdit, "claude-ask", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.AutoEdit, "codex-read-only", TeamTiers.AutoEdit)]
+    [InlineData(TeamTiers.AutoEdit, "agy-plan", TeamTiers.Auto)]
+    [InlineData(TeamTiers.Auto, "codex-read-only", TeamTiers.Auto)]
+    [InlineData(TeamTiers.Auto, "agy-accept-edits", TeamTiers.Auto)]
+    // Read-only is never a default, and an unknown word is Ask.
+    [InlineData(TeamTiers.ReadOnly, "codex-read-only", TeamTiers.Ask)]
+    [InlineData("other", "claude-ask", TeamTiers.Ask)]
+    public void Opening_IsTheHigherOfTheDefaultCeilingAndTheRequestsLevel(string? saved, string id, string expected)
+    {
+        Assert.Equal(expected, TeamTiers.Opening(saved, Default(id)));
+        // Left as it opened, the choice starts what was asked for.
+        Assert.Equal(id, TeamTiers.Resolve(Default(id), expected, TeamProfiles.Defaults())?.Id);
+    }
+
     [Fact]
-    public void Save_KeepsEnabledProfilesInNoPreset_AndTheQuestionPreviewsWhatIsSaved()
+    public void Opening_ACustomProfileHasNoLevel_AndOpensOnTheDefault()
+    {
+        var mine = new TeamProfile("mine", "Mine", "claude", ["--permission-mode", "auto"], "Auto", true);
+        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(TeamTiers.Ask, mine));
+        Assert.Equal(TeamTiers.AutoEdit, TeamTiers.Opening(TeamTiers.AutoEdit, mine));
+        // A built-in's id on another tool, or with other options, is custom.
+        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(TeamTiers.Ask, Default("claude-auto"), "opencode"));
+        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(TeamTiers.Ask, Default("claude-auto") with { Arguments = ["--permission-mode", "bypassPermissions"] }));
+    }
+
+    [Fact]
+    public void Approval_HeldAtAsk_BoundsEveryLaterStart_ThoughEveryProfileIsOn()
     {
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
-        var custom = new TeamProfile("mine", "Mine", "claude", ["--permission-mode", "auto", "--model", "x"], "Auto", true);
-        // A preset's profile the user gave a model is the user's own too.
-        var changed = Default("codex-auto") with { Arguments = [.. Default("codex-auto").Arguments, "--model", "y"], AllowSpawn = true };
-        List<TeamProfile> profiles = [.. TeamProfiles.Defaults().Select(profile => profile.Id == "codex-auto" ? changed
-            : profile with { AllowSpawn = profile.Id is "agy-plan" or "claude-ask" or "claude-auto" or "grok-auto" or "grok-default" or "opencode-auto" }), custom, custom with { Id = "off", AllowSpawn = false }];
-        string[] others = ["agy-plan", "codex-auto", "grok-auto", "grok-default", "mine", "opencode-auto"];
-        foreach (var tier in new[] { TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto })
+        var profiles = TeamProfiles.Defaults();
+        var consent = new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(agents, profiles, TeamTiers.Ask), []);
+        foreach (var profile in profiles)
         {
-            var saved = TeamTiers.Effective(profiles, tier, saveAsDefault: true);
-            // The preset's own built-ins, those above it off, and every other switch as it was.
-            var preset = TeamModes.Profiles(TeamTiers.ModeOf(tier)!).Where(id => id != "codex-auto");
-            Assert.Equal(preset.Concat(others).Order(StringComparer.Ordinal), saved.Where(profile => profile.AllowSpawn).Select(profile => profile.Id).Order(StringComparer.Ordinal));
-            Assert.Equal(profiles.Select(profile => profile with { AllowSpawn = false }), saved.Select(profile => profile with { AllowSpawn = false }));
-            // Grok is covered with the save as it is without it, and never named as having no profile.
-            var choices = SpawnChoice.ForTier(agents, saved, tier);
-            Assert.Contains(SpawnCoverage.Of(choices), item => item.Agent.Id == "grok");
-            Assert.DoesNotContain("Grok", SpawnCoverage.Uncovered(agents, saved, choices, tier).None);
-            // Saved again, nothing more changes.
-            Assert.Equal(saved.Select(profile => profile.AllowSpawn), TeamTiers.Effective(saved, tier, saveAsDefault: true).Select(profile => profile.AllowSpawn));
+            var agent = agents.Single(item => item.Id == profile.Agent);
+            var starts = TeamTiers.Resolve(profile, consent.Tier, profiles, agent.ToolId);
+            // Lowered to the agent's Ask profile, or refused where it has none.
+            Assert.Equal(profile.Agent switch { "claude" => "claude-ask", "codex" => profile.Id == "codex-read-only" ? profile.Id : "codex-ask", "grok" => "grok-default", _ => null }, starts?.Id);
+            Assert.Equal(TeamTiers.Level(profile) <= TeamLevel.Ask, consent.Covers(profile, agent, null));
         }
-        // Picking a mode in Settings is still the preset alone.
-        Assert.DoesNotContain(TeamModes.Apply(profiles, TeamModes.Auto), profile => profile.AllowSpawn && others.Contains(profile.Id));
-        // An agent id pointed at another tool makes its profile custom, whose switch a save leaves alone.
-        Assert.True(TeamTiers.Effective(profiles, TeamTiers.Ask, true, id => id == "claude" ? "grok" : id).Single(profile => profile.Id == "claude-auto").AllowSpawn);
     }
 
     [Fact]
-    public void Opening_IsTheSavedCeilingWhateverOtherProfilesAreOn_AndNeverBelowTheRequest()
+    public void Ready_IsTheProfilesOfAgentsThatAreOn_AndFollowsOneFoundLater()
     {
-        List<TeamProfile> With(string mode, params string[] on) => [.. TeamModes.Apply(TeamProfiles.Defaults(), mode).Select(profile => on.Contains(profile.Id) ? profile with { AllowSpawn = true } : profile)];
-        // Saved at Auto with Grok on, the list reads as Custom, and the next question still opens on Auto.
-        var saved = TeamTiers.Effective(With(TeamModes.SafeAsk, "grok-auto"), TeamTiers.Auto, saveAsDefault: true);
-        Assert.Equal((TeamModes.Custom, TeamModes.Auto), (TeamModes.Of(saved), TeamModes.OfPresetProfiles(saved)));
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Opening(saved, Default("claude-ask")));
-        // A request above it opens on its own level, so the choice as it is starts it.
-        var ask = With(TeamModes.SafeAsk, "grok-auto");
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Opening(ask, Default("grok-auto")));
-        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(ask, Default("claude-ask")));
-        Assert.Equal(TeamTiers.Ask, TeamTiers.Opening(ask, new TeamProfile("mine", "Mine", "claude", ["--model", "x"], "Auto", true)));
-        // A plain preset opens as it always has, and switches that match none on the request's own level.
-        foreach (var mode in TeamModes.Presets)
-            Assert.All(With(mode).Where(profile => profile.AllowSpawn), profile => Assert.Equal(TeamTiers.Of(mode, profile), TeamTiers.Opening(With(mode), profile)));
-        List<TeamProfile> hand = [.. TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id == "claude-auto" })];
-        Assert.Equal(TeamModes.Custom, TeamModes.OfPresetProfiles(hand));
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Opening(hand, hand.Single(profile => profile.Id == "claude-auto")));
-        Assert.Equal(TeamModes.Custom, TeamModes.OfPresetProfiles([]));
+        // As on a PC where detection found Claude Code and Codex alone: Grok was not found, OpenCode is switched off, Antigravity undecided.
+        List<AgentDefinition> agents = [.. BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = agent.Id switch { "claude" or "codex" => true, "opencode" => false, _ => (bool?)null } })];
+        string[] Ids() => [.. TeamProfiles.Defaults().Select(profile => profile.Id).Where(TeamProfiles.Ready(HostTarget.Local, TeamProfiles.Merge(null), agents).Contains)];
+        Assert.Equal(AllIds.Where(id => id.StartsWith("claude", StringComparison.Ordinal) || id.StartsWith("codex", StringComparison.Ordinal)), Ids());
+        agents = [.. agents.Select(agent => agent.Id == "agy" ? agent with { Enabled = true } : agent)];
+        Assert.Equal(AllIds.Where(id => !id.StartsWith("grok", StringComparison.Ordinal) && !id.StartsWith("opencode", StringComparison.Ordinal)), Ids());
+        agents = [.. agents.Select(agent => agent with { Enabled = true })];
+        Assert.Equal(AllIds, Ids());
+        // An agent that is gone from the settings has none, and no other host does.
+        Assert.Empty(TeamProfiles.Ready(HostTarget.Local, TeamProfiles.Defaults(), []));
+        Assert.Empty(TeamProfiles.Ready(HostTarget.Wsl("Ubuntu"), TeamProfiles.Defaults(), agents));
+        // What ls answers with: on in Settings, and its agent on somewhere the caller reaches.
+        var teams = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs"));
+        Assert.Contains("Ids: TeamProfiles.Ready(host, Profiles, _preferences.Agents)", teams);
+        Assert.Contains("[\"agents_may_start\"] = profile.AllowSpawn && startsOn.Any(entry => entry.Ids.Contains(profile.Id))", teams);
     }
 
     [Fact]
-    public void CustomTicks_HoldThroughTheCeilingAndSave_AndStartFromTheApproval()
+    public void CustomTicks_HoldThroughTheCeiling_AndStartFromTheApproval()
     {
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
         List<TeamProfile> profiles = [.. TeamProfiles.Defaults(), new("mine", "Mine", "claude", ["--model", "x"], "Ask", true), new("held", "Held", "codex", ["--model", "y"], "Ask", true)];
         var ticks = new CustomTicks();
-        // The rows as the question makes them for a ceiling and Save: each custom profile offered, ticked or not. The approval that holds covers "held".
-        string[] Ticked(string tier, bool save) => [.. SpawnChoice.ForTier(agents, TeamTiers.Effective(profiles, tier, save), tier)
+        // The rows as the question makes them for a ceiling: each custom profile offered, ticked or not. The approval that holds covers "held".
+        string[] Ticked(string tier) => [.. SpawnChoice.ForTier(agents, profiles, tier)
             .Where(choice => choice.Level == TeamLevel.Custom && ticks.IsTicked(choice.Profile.Id, approved: choice.Profile.Id == "held")).Select(choice => choice.Profile.Id).Order()];
-        Assert.Equal(["held"], Ticked(TeamTiers.Ask, false));
+        Assert.Equal(["held"], Ticked(TeamTiers.Ask));
         ticks.Set("mine", true);
         foreach (var tier in new[] { TeamTiers.Ask, TeamTiers.AutoEdit, TeamTiers.Auto })
-            foreach (var save in new[] { false, true })
-                Assert.Equal(["held", "mine"], Ticked(tier, save));
+            Assert.Equal(["held", "mine"], Ticked(tier));
         // Read-only offers no custom profile; back above it, the tick is as it was.
-        Assert.Empty(Ticked(TeamTiers.ReadOnly, false));
-        Assert.Equal(["held", "mine"], Ticked(TeamTiers.Ask, false));
+        Assert.Empty(Ticked(TeamTiers.ReadOnly));
+        Assert.Equal(["held", "mine"], Ticked(TeamTiers.Ask));
         // One cleared by hand stays cleared, though the approval covers it.
         ticks.Set("held", false);
-        Assert.Equal(["mine"], Ticked(TeamTiers.Auto, true));
+        Assert.Equal(["mine"], Ticked(TeamTiers.Auto));
     }
 
     [Fact]
@@ -832,7 +878,7 @@ public sealed class SicTeamsTests : IDisposable
     {
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
         var claude = agents.Single(agent => agent.Id == "claude");
-        var profiles = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto);
+        var profiles = Legacy(TeamModes.Auto);
         var conversation = new TeamConversation("one");
         conversation.Approve(new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(agents, profiles, TeamTiers.Ask), []), "one", allowRest: false);
         // Under Every time a later claude-auto is lowered by the approval's ceiling, and gets its own question.
@@ -852,7 +898,7 @@ public sealed class SicTeamsTests : IDisposable
     public void Consent_ReadOnlyShowsOnlyCodexReadOnly_AndNamesTheAgentsWithNone()
     {
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
-        var profiles = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto);
+        var profiles = Legacy(TeamModes.Auto);
         var shown = SpawnChoice.ForTier(agents, profiles, TeamTiers.ReadOnly);
         Assert.Equal(["codex-read-only"], shown.Select(choice => choice.Profile.Id));
         Assert.All(shown, choice => Assert.Equal(TeamLevel.ReadOnly, choice.Level));
@@ -890,7 +936,7 @@ public sealed class SicTeamsTests : IDisposable
     [Fact]
     public void Consent_CoversEachDistinctLaunchAndOnlyTickedCustomProfiles()
     {
-        var profiles = TeamModes.Apply(TeamProfiles.Defaults(), TeamModes.Auto);
+        var profiles = Legacy(TeamModes.Auto);
         var agents = BuiltInAgents.Create(_folder).Select(agent => agent with { Enabled = true }).ToList();
         var codex = agents.Single(agent => agent.Id == "codex");
         var mine = Default("codex-ask") with { Id = "mine" };
@@ -1475,12 +1521,12 @@ public sealed class SicTeamsTests : IDisposable
     }
 
     [Fact]
-    public void Profiles_AntigravityAutoEditIsAcceptEdits_InSafeAutoAndAuto_ManualOnlyByDefault()
+    public void Profiles_AntigravityAutoEditIsAcceptEdits()
     {
         var acceptEdits = Default("agy-accept-edits");
-        Assert.Equal(("Antigravity · Auto-edit", "agy", "Auto-edit", false), (acceptEdits.Name, acceptEdits.Agent, acceptEdits.PermissionMode, acceptEdits.AllowSpawn));
+        Assert.Equal(("Antigravity · Auto-edit", "agy", "Auto-edit", true), (acceptEdits.Name, acceptEdits.Agent, acceptEdits.PermissionMode, acceptEdits.AllowSpawn));
         Assert.Equal(["--mode", "accept-edits"], acceptEdits.Arguments);
-        // Safe Auto starts Antigravity's Auto-edit, never its Auto; Auto (walk away) starts all three.
+        // Until 0.9.81 Safe Auto started Antigravity's Auto-edit, never its Auto; Auto (walk away) started all three.
         Assert.Contains("agy-accept-edits", TeamModes.Profiles(TeamModes.SafeAuto));
         Assert.DoesNotContain("agy-auto", TeamModes.Profiles(TeamModes.SafeAuto));
         Assert.DoesNotContain("agy-opus", TeamModes.Profiles(TeamModes.SafeAuto));
@@ -1490,8 +1536,6 @@ public sealed class SicTeamsTests : IDisposable
         Assert.False(TeamProfiles.Merge([Default("claude-ask")]).Single(profile => profile.Id == "agy-accept-edits").AllowSpawn);
         var oldSafeAuto = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id is "claude-ask" or "codex-ask" or "claude-auto-edit" or "codex-auto" or "agy-auto" });
         Assert.Equal(TeamModes.Custom, TeamModes.Of(oldSafeAuto));
-        // Custom starts the question on the tier the profile runs at.
-        Assert.Equal(TeamTiers.AutoEdit, TeamTiers.Of(TeamModes.Custom, acceptEdits));
     }
 
     [Fact]
@@ -1525,18 +1569,9 @@ public sealed class SicTeamsTests : IDisposable
     }
 
     [Fact]
-    public void Tier_StartsOnTheModesTier_AndSavesAsItsPreset()
+    public void Tier_SavesAsItsMode_AndSaysWhatItLetsRun()
     {
-        Assert.Equal(TeamTiers.Ask, TeamTiers.Of(TeamModes.SafeAsk, Default("claude-ask")));
-        Assert.Equal(TeamTiers.AutoEdit, TeamTiers.Of(TeamModes.SafeAuto, Default("claude-ask")));
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Of(TeamModes.Auto, Default("codex-ask")));
-        // Custom: the tier the requested profile already runs at, so leaving the choice starts what was asked for.
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Of(TeamModes.Custom, Default("agy-auto")));
-        Assert.Equal(TeamTiers.AutoEdit, TeamTiers.Of(TeamModes.Custom, Default("codex-auto")));
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Of(TeamModes.Custom, Default("opencode-default")));
-        Assert.Equal(TeamTiers.ReadOnly, TeamTiers.Of(TeamModes.Custom, Default("codex-read-only")));
-        Assert.Equal(TeamTiers.Auto, TeamTiers.Of(TeamModes.Custom, Default("agy-plan")));
-        // Read-only matches no preset, so it is never saved as the default.
+        // Read-only is no mode, so it is never saved as the default.
         Assert.Equal([null, TeamModes.SafeAsk, TeamModes.SafeAuto, TeamModes.Auto], TeamTiers.Choices.Select(TeamTiers.ModeOf));
         Assert.Equal(["Read-only", "Ask", "Auto-edit", "Auto"], TeamTiers.Choices.Select(TeamTiers.ShortLabel));
         // One plain sentence each; what a profile does without asking is its own line (Unasked).

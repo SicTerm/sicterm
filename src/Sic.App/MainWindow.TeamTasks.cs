@@ -165,7 +165,7 @@ internal sealed partial class MainWindow
         return answer;
     }
 
-    /// <summary>The version of the profiles as Settings defines them, by what ls lists of each: not where they may run now, nor a limit reached.</summary>
+    /// <summary>The version of the profiles by what ls lists of each, whether agents may start it as Settings and the agents found have it: not the hosts it runs on, nor a limit reached.</summary>
     private static string ProfilesVersion(JsonObject answer) => RulesDelivery.VersionOf(string.Join("\n", answer["profiles"]!.AsArray().OfType<JsonObject>()
         .Select(profile => string.Join("|", new[] { "id", "name", "agent", "permission_mode", "model", "agents_may_start" }.Select(field => profile[field]?.ToJsonString())))));
 

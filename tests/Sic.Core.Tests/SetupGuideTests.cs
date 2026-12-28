@@ -134,7 +134,7 @@ public sealed class SetupGuideTests
         {
             SetupGuide.StepOneTitle, SetupGuide.StepOneIntro, SetupGuide.StepTwoTitle, SetupGuide.StepTwoIntro, SetupGuide.HistoryNote, SetupGuide.TeammatesNote, SetupGuide.LeadOff, SetupGuide.NameHeader,
             SetupGuide.EnableHeader, SetupGuide.EnableOffNote, SetupGuide.NextButton, SetupGuide.OpenButton, SetupGuide.StepLabel(1), SetupGuide.StepLabel(2)
-        }.Concat(TeamModes.Presets.Append(TeamModes.Custom).Select(TeamModes.Caption));
+        }.Concat(TeamModes.Presets.Select(TeamModes.Caption)).Append(TeamModes.Details);
         Assert.All(words, text => Assert.DoesNotMatch(@"\b[Yy]ou(r)?\b", text));
         // The intro is the two sentences the step opens with.
         Assert.Equal(2, SetupGuide.StepTwoIntro.Split(". ").Length);
@@ -151,7 +151,7 @@ public sealed class SetupGuideTests
     [Fact]
     public void ModeCaption_IsOneLineForTheModePickedAlone()
     {
-        var captions = TeamModes.Presets.Append(TeamModes.Custom).Select(TeamModes.Caption).ToList();
+        var captions = TeamModes.Presets.Select(TeamModes.Caption).ToList();
         Assert.Equal(captions.Count, captions.Distinct().Count());
         Assert.All(captions, caption =>
         {
@@ -159,12 +159,13 @@ public sealed class SetupGuideTests
             // One line in Settings at its default width (about 45 characters of 12-pixel text).
             Assert.InRange(caption.Length, 20, 42);
         });
-        // Each preset's line speaks of its own step up, not of the other modes.
-        Assert.DoesNotContain("Auto (walk away)", TeamModes.Caption(TeamModes.SafeAsk));
-        Assert.Contains("Auto-edit", TeamModes.Caption(TeamModes.SafeAuto));
+        // Each line names the ceiling its mode is, as the consent question does.
+        Assert.All(TeamModes.Presets, mode => Assert.StartsWith(TeamTiers.ShortLabel(TeamTiers.CeilingOf(mode)) + " ceiling: ", TeamModes.Caption(mode)));
         // The whole account stays, for the (i) beside it.
         Assert.Contains("Auto (walk away)", TeamModes.Details);
         Assert.Contains("Safe Auto", TeamModes.Details);
+        // No mode promises to turn a profile on or off.
+        Assert.Contains("leaves the Sub-agent profiles switches as they are", TeamModes.Details);
     }
 
     [Theory]

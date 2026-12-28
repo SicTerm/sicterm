@@ -302,7 +302,7 @@ internal sealed partial class MainWindow
         choices.Children.Add(_theme.Eyebrow("Starting mode"));
         var group = "sicteams-guide-" + Guid.NewGuid().ToString("N");
         var modes = _guideModes = new StackPanel { Spacing = 4 };
-        var now = TeamModes.Of(Profiles, ToolOfAgent);
+        var now = TeamModeNow;
         foreach (var mode in TeamModes.Presets)
         {
             var face = new StackPanel { Spacing = 1 };
@@ -334,17 +334,17 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Finish: Enable SicTeams' state is saved, and while it is on the mode picked (none picked keeps a Custom set of profiles as
-    /// it is), the consent choice and the name. Settings → SicTeams takes it all up.
+    /// Finish: Enable SicTeams' state is saved, and while it is on the mode picked (the default permission ceiling, no
+    /// profile's switch), the consent choice and the name. Settings → SicTeams takes it all up.
     /// </summary>
     private void FinishSetupGuide()
     {
         var on = _guideEnable?.IsOn == true;
         if (on)
         {
-            if (_guideModes?.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true) is { Tag: string mode } && TeamModes.Of(Profiles, ToolOfAgent) != mode)
+            if (_guideModes?.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true) is { Tag: string mode } && mode != TeamModeNow)
             {
-                SetTeamMode(mode);
+                SaveDefaultCeiling(TeamTiers.CeilingOf(mode));
                 _teamModeChanged?.Invoke();
             }
             if (_guideConsent?.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true) is { Tag: string word })

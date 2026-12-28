@@ -206,6 +206,9 @@ internal sealed partial class MainWindow
 
     private List<TeamProfile> Profiles => TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent);
 
+    /// <summary>Settings → SicTeams → Mode as it is: the default permission ceiling by its mode's word.</summary>
+    private string TeamModeNow => TeamTiers.ModeOf(TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling))!;
+
     /// <summary>Opens the control pipe for this data folder; it closes with the window. A pipe already held (another copy) is logged and left.</summary>
     private void StartTeamServer()
     {
@@ -569,7 +572,11 @@ internal sealed partial class MainWindow
         // The notes of a plan at its limit are of this PC's accounts: a caller that may not see them causes no read of them either.
         var scope = new TeamHostScope(caller.Host, _preferences.Agents);
         var hintGroups = scope.SeesLimits ? KeptAgyGroups() : null;
-        var startsOn = HostChoices.Where(host => TeamPolicy.Reaches(caller.Host, host)).Select(host => (Host: host, Ids: ProfilesOn(host).Select(profile => profile.Id).ToHashSet(StringComparer.Ordinal))).ToList();
+        // Where each profile can start now: the hosts the caller reaches on which its agent is on. An agent not found, or switched off, has its
+        // profiles listed as none agents may start, until it is found.
+        var choices = HostChoices;
+        var startsOn = (choices.Count > 0 ? choices : [HostTarget.Local]).Where(host => TeamPolicy.Reaches(caller.Host, host))
+            .Select(host => (Host: host, Ids: TeamProfiles.Ready(host, Profiles, _preferences.Agents))).ToList();
         var children = _paneTeams.Where(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is not null).Select(entry =>
         {
             var (id, child) = entry;
@@ -624,9 +631,9 @@ internal sealed partial class MainWindow
                 var item = new JsonObject
                 {
                     ["id"] = profile.Id, ["name"] = profile.Name, ["agent"] = profile.Agent, ["permission_mode"] = profile.PermissionMode,
-                    ["model"] = TeamProfiles.ModelOf(profile, ToolOfAgent(profile.Agent)) ?? "the agent's default", ["agents_may_start"] = profile.AllowSpawn
+                    ["model"] = TeamProfiles.ModelOf(profile, ToolOfAgent(profile.Agent)) ?? "the agent's default", ["agents_may_start"] = profile.AllowSpawn && startsOn.Any(entry => entry.Ids.Contains(profile.Id))
                 };
-                if (startsOn.Count > 0) item["hosts"] = new JsonArray([.. startsOn.Where(entry => entry.Ids.Contains(profile.Id)).Select(entry => JsonValue.Create(entry.Host.ToString()))]);
+                if (choices.Count > 0 && startsOn.Count > 0) item["hosts"] = new JsonArray([.. startsOn.Where(entry => entry.Ids.Contains(profile.Id)).Select(entry => JsonValue.Create(entry.Host.ToString()))]);
                 if (QuotaHintOf(scope, profile, hintGroups) is { } hint) item["quota"] = QuotaSignals.HintJson(hint);
                 return (JsonNode)item;
             })])
@@ -853,9 +860,9 @@ internal sealed partial class MainWindow
 
         List<string> AllowedFolders() => SpawnTarget.Roots(target, lead.Descriptor.RunsOn, lead.Descriptor.FolderKey, RootFor(lead.Descriptor.FolderKey), Folders);
 
-        // The named request always needs its switch unless saving the new preset just turned it off. The profile that starts is the
-        // one the given approval's ceiling resolves to: only an approval that holds, or the one just granted, decides it.
-        (TeamProfile Named, TeamProfile Profile, AgentDefinition Agent) Decide(TeamConsent? approval, bool savedPreset = false)
+        // The named request always needs its switch. The profile that starts is the one the given approval's ceiling resolves to: only
+        // an approval that holds, or the one just granted, decides it.
+        (TeamProfile Named, TeamProfile Profile, AgentDefinition Agent) Decide(TeamConsent? approval)
         {
             CheckConversation();
             var caller = TeamCallerOf(paneId)!;
@@ -868,7 +875,7 @@ internal sealed partial class MainWindow
             var agent = _preferences.Agents.FirstOrDefault(item => item.Id == named?.Agent);
             // The new pane goes beside the lead, so the lead counts toward the panes running: only a pane resuming itself leaves itself out.
             var panes = LiveOrStarting(lead) + 1;
-            var facts = new SpawnFacts(named, agent?.IsOn == true, folder, AllowedFolders(), running, lastHour, panes, agent?.ToolId, UserApproved: savedPreset,
+            var facts = new SpawnFacts(named, agent?.IsOn == true, folder, AllowedFolders(), running, lastHour, panes, agent?.ToolId,
                 Host: target, HostOn: HostOn(target), Runtime: runtime);
             var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, TeamLimitsNow, caller, facts);
             if (!decision.Allowed) throw decision.ToRefusal();
@@ -883,7 +890,6 @@ internal sealed partial class MainWindow
             "The sub-agent settings changed during confirmation. No sub-agent started.");
 
         var (named, profile, definition) = Decide(conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null);
-        var savedPreset = false;
         // Options no sub-agent on another host is given are refused before anything is asked.
         if (!target.IsLocal) HostChildOptions.Check(definition, profile);
         // The named profile's pin first, then the starting one's: a ceiling's substitute never lets a conflicting model through.
@@ -910,7 +916,7 @@ internal sealed partial class MainWindow
             var current = ProfilesThere().FirstOrDefault(item => item.Id == profileId);
             var agent = _preferences.Agents.FirstOrDefault(item => item.Id == named.Agent);
             if (current is null || agent is not { IsOn: true } || !requested.Matches(current, agent)
-                || (!savedPreset && !current.AllowSpawn)) throw SettingsChanged();
+                || !current.AllowSpawn) throw SettingsChanged();
         }
 
         // The conversation a question's answer is for: confirmed again once it is answered, and the same as when it opened.
@@ -924,27 +930,25 @@ internal sealed partial class MainWindow
         var question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
         if (question == SpawnQuestion.First)
         {
-            // Every profile, as the question takes them: a save sets them all, and the start is among those of its host.
-            var original = Profiles;
+            // The profiles and the default ceiling as the question shows them.
+            var (original, ceilingBefore) = (ProfilesThere(), TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling));
             // Ticks and the ceiling start from the approval only where it holds; one granted elsewhere decides nothing here.
             var held = conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null;
             var answer = await Ask(() => ConfirmFirstSpawnAsync(lead, named, definition, role, folder, SpawnTarget.RootOf(folder, AllowedFolders()), task, requestedEffort, requestedModel, useWorktree, held, canTrack, ChargeQuestion, stop));
             askedNow = true;
             var grantedFor = await AnsweredFor();
             CheckSettings();
-            // With the ceiling to be saved as the default, the question previewed the profiles as the save leaves them, and the start
-            // resolves against the same list (TeamTiers.Effective), checked in full before it is saved. Without a save, the
-            // profiles as they are: a Manual only profile is never put in the request's place.
+            // The start resolves against the profiles as they are, saved as the default or not: a Manual only profile is never put in the
+            // request's place.
             var answeredTier = answer.Consent.Tier;
             var saves = answer.SaveAsDefault && TeamTiers.ModeOf(answeredTier) is not null;
-            List<TeamProfile> AsStarted(IEnumerable<TeamProfile> all) => TeamProfiles.On(target, TeamTiers.Effective(all, answeredTier, saves, ToolOfAgent), _preferences.Agents);
-            // The switches the question said the save changes are the ones it changes.
-            if (saves && TeamTiers.SaveNote(original, answeredTier, ToolOfAgent) != TeamTiers.SaveNote(Profiles, answeredTier, ToolOfAgent)) throw SettingsChanged();
-            var shown = TeamTiers.Resolve(named, answeredTier, AsStarted(original), definition.ToolId) ?? throw NoProfile(named, definition, answeredTier);
-            var effectiveNow = AsStarted(Profiles);
-            profile = TeamTiers.Resolve(named, answeredTier, effectiveNow, definition.ToolId) ?? throw SettingsChanged();
+            // The default the question said the save changes is the one it changes.
+            if (saves && TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling) != ceilingBefore) throw SettingsChanged();
+            var shown = TeamTiers.Resolve(named, answeredTier, original, definition.ToolId) ?? throw NoProfile(named, definition, answeredTier);
+            var profilesNow = ProfilesThere();
+            profile = TeamTiers.Resolve(named, answeredTier, profilesNow, definition.ToolId) ?? throw SettingsChanged();
             if (profile.Id != shown.Id) throw SettingsChanged();
-            effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, effectiveNow);
+            effort = SpawnEffort.ForStart(definition, named, profile, requestedEffort, requestedModel, profilesNow);
             if (!answer.Consent.Covers(profile, definition, effort.ConsentModel))
             {
                 if (TeamTiers.Level(profile, definition.ToolId) == TeamLevel.Custom) throw SpawnDeclined();
@@ -954,14 +958,12 @@ internal sealed partial class MainWindow
             // for the conversation confirmed when the question opened and answered, or for this start alone.
             conversation.Approve(answer.Consent, grantedFor, answer.AllowRest, target);
             confirmedFor = grantedFor;
-            // Read-only has no preset, so it is never saved as the default (the question offers no save there). Saving sets the
-            // profiles to the list the start was just resolved and checked against.
+            // Read-only is no mode, so it is never saved as the default (the question offers no save there).
             if (saves)
             {
                 SaveDefaultCeiling(answeredTier);
                 _teamModeChanged?.Invoke();
                 RefreshSettingsSummaries();
-                savedPreset = true;
             }
         }
         else if (question == SpawnQuestion.Start)
@@ -979,7 +981,7 @@ internal sealed partial class MainWindow
         CheckSettings();
         CheckBudget();
         var granted = conversation.ConsentOn(target) ?? throw SettingsChanged();
-        var decided = Decide(granted, savedPreset);
+        var decided = Decide(granted);
         if (decided.Profile.Id != profile.Id || !granted.Covers(decided.Profile, decided.Agent, effort.ConsentModel))
             throw SettingsChanged();
         TeamWorktree? worktree = null;
@@ -1131,7 +1133,7 @@ internal sealed partial class MainWindow
         return response;
     }
 
-    /// <summary>Settings → SicTeams' Mode and profile switches shown again from the profiles, once the page is built; null before.</summary>
+    /// <summary>Settings → SicTeams' Mode and profile switches shown again as they are saved, once the page is built; null before.</summary>
     private Action? _teamModeChanged;
 
     /// <summary>
@@ -2763,20 +2765,13 @@ internal sealed partial class MainWindow
         SavePreferences();
     }
 
-    /// <summary>Settings → SicTeams → Mode: a preset's profiles alone may be started by agents (<see cref="TeamModes"/>).</summary>
-    private void SetTeamMode(string mode)
-    {
-        _preferences.TeamProfiles = TeamModes.Apply(Profiles, mode, ToolOfAgent);
-        SavePreferences();
-    }
-
     /// <summary>
-    /// The consent question's Save as default: the preset's own profiles set as <paramref name="tier"/>'s preset has them, every other one
-    /// left as it is. The same list the question previewed and the start resolved against (<see cref="TeamTiers.Effective"/>).
+    /// The default permission ceiling (<see cref="TeamTiers.ModeOf"/>), as Settings → SicTeams → Mode, the setup guide and the consent question's
+    /// Save as default set it. No profile's switch changes with it.
     /// </summary>
     private void SaveDefaultCeiling(string tier)
     {
-        _preferences.TeamProfiles = TeamTiers.Effective(Profiles, tier, saveAsDefault: true, ToolOfAgent);
+        _preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(tier);
         SavePreferences();
     }
 
