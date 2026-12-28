@@ -556,7 +556,7 @@ public sealed class ConsultTests : IDisposable
     [InlineData("codex", "Read-only", true, "--sandbox read-only --ask-for-approval never")]
     [InlineData("claude", "Ask mode", false, "--permission-mode default")]
     [InlineData("agy", "Plan mode", false, "--mode plan")]
-    [InlineData("grok", "Default", false, "--permission-mode default")]
+    [InlineData("grok", "Ask mode", false, "--permission-mode default")]
     [InlineData("opencode", "Can edit", false, "")]
     public void Profiles_AreTheSafestShippedOnes_AndSaySoHonestly(string tool, string badge, bool reads, string options)
     {

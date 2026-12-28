@@ -109,8 +109,8 @@ public sealed class AppPreferences : IJsonStateMigration
     private readonly System.Threading.Lock _starts = new();
 
     /// <summary>
-    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="TeamAskEverySpawn"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are: none of them changes until it
-    /// is done, on whichever thread it is set. Only for a look that waits for nothing.
+    /// Runs <paramref name="look"/> with <see cref="AllowAgentTeams"/>, <see cref="TeamSpawnPrompt"/>, <see cref="TeamDefaultCeiling"/>, <see cref="Agents"/> and <see cref="TeamProfiles"/> as they are:
+    /// none of them changes until it is done, on whichever thread it is set. Only for a look that waits for nothing.
     /// </summary>
     internal T WhileStartsStand<T>(Func<T> look) { lock (_starts) return look(); }
 
@@ -120,6 +120,12 @@ public sealed class AppPreferences : IJsonStateMigration
         var keys = saved.EnumerateObject().Select(item => item.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (!keys.Contains(nameof(TeamAskEverySpawn)) && (keys.Contains(nameof(AllowAgentTeams))
             || keys.Any(key => key.StartsWith("Team", StringComparison.OrdinalIgnoreCase)))) TeamAskEverySpawn = false;
+        // The three-way choice counts over the older switch saved beside it, whichever of the two comes first in the file.
+        foreach (var item in saved.EnumerateObject())
+            if (item.Name.Equals(nameof(TeamSpawnPrompt), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.String)
+                TeamSpawnPrompt = item.Value.GetString()!;
+        // SicTeams is on in a new install alone. A file from before it had the switch is an upgrade, where it stays off until it is turned on.
+        if (!keys.Contains(nameof(AllowAgentTeams))) AllowAgentTeams = false;
         // The density took the place of the two-line switch, whose off it keeps.
         if (!keys.Contains(nameof(InterfaceDensity)) && saved.EnumerateObject().Any(item =>
             item.Name.Equals(nameof(TwoLineSidebar), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.False))
@@ -423,11 +429,16 @@ public sealed class AppPreferences : IJsonStateMigration
     /// </summary>
     public int WelcomeSeen { get; set; }
     /// <summary>
-    /// The version of the two-step Get set up guide (<see cref="Shell.SetupGuide"/>) last opened on this PC; 0 before any. A file
+    /// The version of the two-step Get set up guide (<see cref="Shell.SetupGuide"/>) last finished, skipped or closed on this PC; 0 before any. A file
     /// that had shown the welcome before the guide existed is marked seen on load (<see cref="Shell.SetupGuide.Adopt"/>), so an
     /// upgrade never opens it on its own.
     /// </summary>
     public int SetupGuideSeen { get; set; }
+    /// <summary>
+    /// The guide was opened and gave way before it was finished, skipped or closed, as to the tab of an install begun in step 1, or ended with SicTerm: Continue Get set up is offered
+    /// until one of these (<see cref="Shell.SetupGuide.End"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool SetupGuideUnfinished { get; set; }
     /// <summary>
     /// The one notice on SicTeams an upgrade gets (<see cref="Shell.SetupGuide.Adopt"/>) has not been shown yet. Cleared when it is
     /// shown, when SicTeams is turned on, and when the setup guide opens.
@@ -455,11 +466,21 @@ public sealed class AppPreferences : IJsonStateMigration
     public bool ShowUsageLimits { get; set; } = true;
     /// <summary>
     /// Settings → Agents → Let agents direct other panes: Claude Code and Codex panes started while it is on get SicTerm's tools,
-    /// and a pane whose header's Direct switch is also on may start and direct sub-agents (<see cref="Teams.TeamPolicy"/>). Off by default.
+    /// and a pane whose header's Direct switch is also on may start and direct sub-agents (<see cref="Teams.TeamPolicy"/>). On in a new
+    /// install since 0.9.82; Direct is off in every pane until it is switched on there. A saved off stays off, so it is written whatever it is.
     /// </summary>
-    public bool AllowAgentTeams { get; set { lock (_starts) field = value; } }
-    /// <summary>Ask for each later sub-agent as well as the first. Earlier SicTeams settings keep once per conversation.</summary>
-    public bool TeamAskEverySpawn { get; set { lock (_starts) field = value; } } = true;
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public bool AllowAgentTeams { get; set { lock (_starts) field = value; } } = true;
+    /// <summary>
+    /// The choice before there were three (<see cref="TeamSpawnPrompt"/>), written beside it for an earlier SicTerm: ask for each later sub-agent as well as
+    /// the first. Never is written as on, so that one asks every time. Earlier SicTeams settings keep once per conversation.
+    /// </summary>
+    public bool TeamAskEverySpawn { get => TeamSpawnPrompt != Teams.SpawnPrompts.Once; set => TeamSpawnPrompt = value ? Teams.SpawnPrompts.Every : Teams.SpawnPrompts.Once; }
+    /// <summary>
+    /// Settings → SicTeams → Ask before each sub-agent starts: a <see cref="Teams.SpawnPrompts"/> word, every time by default. A file without it, or with a word
+    /// that is none of them, has what <see cref="TeamAskEverySpawn"/> says.
+    /// </summary>
+    public string TeamSpawnPrompt { get; set { if (Teams.SpawnPrompts.Choices.Contains(value)) lock (_starts) field = value; } } = Teams.SpawnPrompts.Every;
     /// <summary>
     /// The named profiles agents may ask for by id (<see cref="Teams.TeamProfile"/>): the user's, kept as edited in this file, and
     /// the defaults (<see cref="Teams.TeamProfiles.Merge"/>). Null, which reads as the defaults, while they are all there is
@@ -468,12 +489,12 @@ public sealed class AppPreferences : IJsonStateMigration
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<Teams.TeamProfile>? TeamProfiles { get; set { lock (_starts) field = value; } }
     /// <summary>
-    /// Settings → SicTeams → Mode: the default permission ceiling, ask, auto-edit or auto (<see cref="Teams.TeamTiers.DefaultCeiling"/>), which a
-    /// conversation's first question opens on; Ask by default. It is apart from the profiles' switches. Null only in a file from 0.9.81 or
-    /// earlier, which is taken up once on load (<see cref="Teams.TeamProfiles.Adopt"/>).
+    /// Settings → SicTeams → Mode: the default permission ceiling, read-only, ask, auto-edit or auto (<see cref="Teams.TeamTiers.DefaultCeiling"/>), which a
+    /// conversation's first question opens on, and which built-ins start under unasked with Never (<see cref="TeamSpawnPrompt"/>); Ask by default. It is apart from the
+    /// profiles' switches. Null only in a file from 0.9.81 or earlier, which is taken up once on load (<see cref="Teams.TeamProfiles.Adopt"/>).
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? TeamDefaultCeiling { get; set; }
+    public string? TeamDefaultCeiling { get; set { lock (_starts) field = value; } }
     /// <summary>Team Comms is shown beside a tab whose agents direct others; the status bar's Team Comms button hides it and shows it again.</summary>
     public bool TeamCommsOpen { get; set; } = true;
     /// <summary>Where Team Comms is docked: "right" of the panes (the default) or "bottom" under them.</summary>

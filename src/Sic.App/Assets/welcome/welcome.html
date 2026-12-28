@@ -614,7 +614,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
       scratch: { id: 'scratch', name: 'Scratch', e: '', color: null, tabs: [], sel: null },
     };
     spaces.notes.sel = spaces.notes.tabs[0];
-    here = spaces.work; teamsOn = wslOn = false; panelKind = settings = null; lead = child = ubuntu = null;
+    here = spaces.work; teamsOn = true; wslOn = false; panelKind = settings = null; lead = child = ubuntu = null;
     // What Sessions lists beside the open conversations
     sessions = [
       { a: 'codex', n: 'Flaky test on CI', f: 'web', w: 'yesterday' }, { a: 'agy', n: 'Hero copy for the site', f: 'web', w: 'yesterday' },
@@ -753,7 +753,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   // One page per category, as far as the film goes into each
   const PAGES = {
     general: () => setting('Always exit cleanly', toggle(true)) + setting('Resume sessions on launch<div class="s">Off: resume with F5</div>', toggle(false)) + '<div class="lbl">Welcome</div>' + setting('Get set up', '<span class="b">Open setup guide…</span>'),
-    teams: () => '<div class="lbl">SicTeams</div>' + setting('Let agents direct other panes', toggle(teamsOn, 'swTeams')) + '<div class="lbl">Lead agents</div>' + ['agy', ...LEADS].map(a => agentRow(a, leadWords(a))).join('') + '<div class="lbl">Mode</div>' + setting('Safe (Ask)<div class="s">Ask ceiling: agents ask by their rules.</div>', '<span class="v">▾</span>') + '<div class="lbl">Ask before each sub-agent starts</div>' + setting('Every time', '<span class="v">▾</span>'),
+    teams: () => '<div class="lbl">SicTeams</div>' + setting('Let agents direct other panes', toggle(teamsOn, 'swTeams')) + '<div class="lbl">Lead agents</div>' + ['agy', ...LEADS].map(a => agentRow(a, leadWords(a))).join('') + '<div class="lbl">Mode</div>' + setting('Ask<div class="s">Ask ceiling: agents ask by their rules.</div>', '<span class="v">▾</span>') + '<div class="lbl">Ask before each sub-agent starts</div>' + setting('Every time', '<span class="v">▾</span>'),
     agents: () => '<div class="lbl">On this PC</div>' + ALL_AGENTS.map(a => agentRow(a, 'On')).join('') + '<div class="lbl">WSL2</div><div class="note">Enable installs SicTerm\'s Linux helper in the distribution\'s home folder.</div>' + `<div class="set">${tile('shell')}<div class="t">Ubuntu<div class="s" id="wslState">${wslOn ? 'On · Connected' : 'Off'}</div></div><span class="b${wslOn ? '' : ' pri'}" id="wslEnable">${wslOn ? 'Disable' : 'Enable'}</span></div>`,
     appearance: () => '<div class="lbl">Theme</div><div class="themes">' + [hostTheme || THEMES.dark, ...filmThemes(), THEMES.light].map((t, i) => `<div class="th${(filmTheme || hostTheme || THEMES.dark) === t ? ' on' : ''}" id="th${i}"><div class="pv" style="--tb:${t.base};--tp:${t.panel};--ta:${t.accent}"><i></i><i></i></div>${esc(t.name || 'Your theme')}</div>`).join('') + '</div>' + setting('Match Windows', toggle(false)) + setting('Chrome', '<span class="v">Solid ▾</span>') + setting('Interface text size', '<span class="v">100% ▾</span>'),
   };
@@ -869,8 +869,8 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     at(250, () => popup(`<h4>Get set up</h4><div class="ey">Step 1 of 2</div><h5>Shell and coding agents</h5><p>One agent is enough to start; more can be installed at any time.</p><div class="ey">PowerShell</div>${row('shell', 'PowerShell 7', true)}<div class="ey">Coding agents · only one is needed</div>${ALL_AGENTS.map(a => row(a, NAME[a], true)).join('')}<div class="ft"><span class="b pri" id="gNext">Next: Lead agents →</span><span class="b">Close</span></div>`));
     const next = click(() => $('gNext'), 3300);
     at(next, () => {
-      caption('Lead agents are the optional second step, and SicTeams starts off');
-      popup(`<h4>Get set up</h4><div class="ey">Step 2 of 2</div><h5>Lead agents · optional</h5><p>With SicTeams, a lead agent can hand parts of a task to other agents. Sub-agents start only with the user's approval.</p>${['agy', ...LEADS].map(a => row(a, NAME[a], canLead(a), canLead(a) ? 'Ready' : 'Install plugin')).join('')}<p style="margin-top:5px">Grok works as a teammate (sub-agent) only.</p><div class="enable"><b>Enable SicTeams</b>${toggle(false)}</div><div class="ft"><span class="b pri">Finish</span><span class="b">Back</span><span class="b" id="gSkip">Skip for now</span></div>`);
+      caption('Lead agents are the optional second step, and Direct is off in every pane');
+      popup(`<h4>Get set up</h4><div class="ey">Step 2 of 2</div><h5>Lead agents · optional</h5><p>With SicTeams, a lead agent can hand parts of a task to other agents. A pane leads only after Direct is switched on in its header.</p>${['agy', ...LEADS].map(a => row(a, NAME[a], canLead(a), canLead(a) ? 'Ready' : 'Install plugin')).join('')}<p style="margin-top:5px">Grok works as a teammate (sub-agent) only.</p><div class="enable"><b>Enable SicTeams</b>${toggle(true)}</div><div class="ft"><span class="b pri">Finish</span><span class="b">Back</span><span class="b" id="gSkip">Skip for now</span></div>`);
     });
     const done = click(() => $('gSkip'), 7500);
     at(done, popdown);
@@ -915,7 +915,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     at(click(() => panel.querySelector('.hd .x'), back + 500, { quick: true }), closePanel);
   }
 
-  // SicTeams, off until it is turned on: Direct in a lead's header, the question before anything starts, the sub-agent beside
+  // SicTeams, on in a new install, with its settings: Direct in a lead's header, the question before anything starts, the sub-agent beside
   // its lead, what they say to each other, and Take over
   function teamsBeat() {
     caption('SicTeams is optional: a lead agent hands parts of a task to sub-agents');
@@ -923,10 +923,9 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     at(opened, () => openSettings('general'));
     const page = click(() => $('cat-teams'), opened + 350, { quick: true });
     at(page, () => { settings = 'teams'; drawPage(); });
-    const on = click(() => $('swTeams'), page + 500, { quick: true });
-    at(on, () => { teamsOn = true; $('swTeams').classList.add('on'); count(); });
+    const on = page + 900;
     at(click(() => $('dhX'), on + 500, { quick: true }), closePanel);
-    // a pane started after that can lead
+    // a pane started while it is on can lead
     const asked = click(() => rb('new'), on + 1300);
     at(asked, () => { caption('In a new session, Direct lets that agent lead'); popup(newSessionHtml(leadAgent, 'C:\\Work\\checkout')); });
     const started = click(() => $('start1'), asked + 700, { quick: true });
@@ -938,7 +937,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     // the question, in the real one's words
     const ask = direct + 1500, who = NAME[childAgent];
     at(ask, () => {
-      caption('No sub-agent starts without approval, or above the permission ceiling');
+      caption('A lead asks before a sub-agent starts, and none starts above the permission ceiling');
       popup(`<h4>Allow sub-agents in this conversation?</h4><div class="boxed"><div class="route">${tile(leadAgent)}${NAME[leadAgent]} → ${tile(childAgent)}${who} · Ask</div><div class="facts"><span>Workspace</span><span>Work</span><span>Role</span><span>Reviewer</span><span>Task</span><span>Review the checkout tests</span><span>Folder</span><span>C:\\Work\\checkout</span></div></div><div class="ceil">Permission ceiling<span class="pick" id="ceil">Ask ▾</span></div><p>Each agent asks by its own rules; Codex edits inside its sandbox without asking.</p><p>SicTerm still asks before each start.</p><div class="b" style="display:block;text-align:center">Allow for the rest of this conversation</div><div class="ft"><span class="b pri" id="allow">Allow</span><span class="b">Deny</span></div>`);
     });
     at(ask + 900, () => { const b = rel($('ceil')); cursorTo(560, 400, true); cursor.classList.add('in'); cursorTo(b.x + b.w / 2, b.y + b.h / 2); });

@@ -1370,7 +1370,7 @@ internal sealed partial class MainWindow
         var profiles = _preferences.TeamProfiles;
         var defaultCeiling = _preferences.TeamDefaultCeiling;
         var running = _preferences.TeamRunningLimit;
-        var every = _preferences.TeamAskEverySpawn;
+        var asks = _preferences.TeamSpawnPrompt;
         var hourly = _preferences.TeamHourlyLimit;
         var session = Guid.NewGuid().ToString("D");
         var contextFile = ClaudeStatusLine.ContextFile(_options.DataDirectory, session)!;
@@ -1390,7 +1390,7 @@ internal sealed partial class MainWindow
                 .. TeamProfiles.Defaults().Select(item => item with { AllowSpawn = item.Id is "grok-auto" or "grok-default" or "claude-ask" })];
             _preferences.TeamDefaultCeiling = TeamTiers.Ask;
             _preferences.TeamRunningLimit = TeamLimits.MaxRunning;
-            _preferences.TeamAskEverySpawn = true;
+            _preferences.TeamSpawnPrompt = SpawnPrompts.Every;
             await CheckSpawnConsentAsync(leadId, lead, id, repo);
             // For a task of the lead's, while its rules changed since its last ls.
             await RunSicAsync(environment, null, "tasks", "--set", """[{"title":"Smoke spawned"}]""");
@@ -1440,7 +1440,7 @@ internal sealed partial class MainWindow
         }
         finally
         {
-            _preferences.TeamAskEverySpawn = every;
+            _preferences.TeamSpawnPrompt = asks;
             _preferences.TeamHourlyLimit = hourly;
             _preferences.TeamRunningLimit = running;
             File.Delete(contextFile);
@@ -1999,23 +1999,26 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException("The question addresses its reader: " + addressed);
             void Ceiling(string tier) => box.SelectedItem = box.Items.OfType<ComboBoxItem>().Single(item => (string)item.Tag == tier);
             // Read-only: Grok has no Read-only profile, so grok-auto is refused rather than started at Ask (grok-default, which agents
-            // may start here, is never put in its place), Allow stays off, and the ceiling cannot be saved as the default.
+            // may start here, is never put in its place), and Allow stays off. The ceiling can be saved as the default as any other can.
             Ceiling(TeamTiers.ReadOnly);
             var save = view.Save!;
-            if (dialog.IsPrimaryButtonEnabled || save.IsEnabled || Lines().Length > 0 || view.Custom!.Visibility != Visibility.Collapsed
+            save.IsChecked = true;
+            var readOnlySaves = view.SaveNote!.Text;
+            save.IsChecked = false;
+            if (dialog.IsPrimaryButtonEnabled || !save.IsEnabled || !readOnlySaves.StartsWith("Save as default changes the default permission ceiling from Ask to Read-only.", StringComparison.Ordinal) || Lines().Length > 0 || view.Custom!.Visibility != Visibility.Collapsed
                 || view.Notice.Text != "Grok has no built-in profile at or below Read-only." || Covered() != "Covered profiles (0)"
                 || !Agents().Any(line => line.StartsWith("No profile at or below Read-only · ", StringComparison.Ordinal) && line.Contains("Grok")))
                 throw new InvalidOperationException("The Read-only ceiling did not refuse Grok: " + string.Join(" | ", [view.Notice.Text, .. Agents(), .. Lines()]));
             Ceiling(TeamTiers.Ask);
-            if (!save.IsEnabled || Agents().Any(line => line.StartsWith("No profile", StringComparison.Ordinal))) throw new InvalidOperationException("The Ask ceiling kept the Read-only state.");
+            if (Agents().Any(line => line.StartsWith("No profile", StringComparison.Ordinal))) throw new InvalidOperationException("The Ask ceiling kept the Read-only state.");
             var lines = Lines();
             // The custom profile's tick is in view beside its options, above the tabs.
             var tick = view.Custom!.Children.OfType<CheckBox>().Single();
             if (tick.IsChecked != false || view.Custom.Visibility != Visibility.Visible || !view.Head.Children.Contains(view.Custom) || !Words(view.Custom).Any(line => line.StartsWith("Custom options · --permission-mode default", StringComparison.Ordinal))
-                || !lines.Any(line => line.StartsWith("Default (Ask level)", StringComparison.Ordinal) && line.EndsWith("Profile grok-default", StringComparison.Ordinal))
+                || !lines.Any(line => line.StartsWith("Ask · ", StringComparison.Ordinal) && line.EndsWith("Profile grok-default", StringComparison.Ordinal))
                 || !lines.Any(line => line.StartsWith("Ask · ", StringComparison.Ordinal) && line.EndsWith("Profile claude-ask", StringComparison.Ordinal))
                 || lines.Any(line => line.Contains("Profile grok-auto")) || view.CeilingText!.Text != TeamTiers.Label(TeamTiers.Ask)
-                || view.Target.Text != "Grok · Default" || !view.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
+                || view.Target.Text != "Grok · Ask" || !view.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
                 || !Agents().SequenceEqual(["Up to Ask: Claude Code · up to Ask · 1 profile, Grok · up to Ask · 1 profile"]) || !Named() || Covered() != "Covered profiles (2)"
                 || dialog.Title as string != "Allow sub-agents in this conversation?")
                 throw new InvalidOperationException("The question did not follow the selected ceiling: " + string.Join(" | ", [view.Target.Text, view.Notice.Text, .. Agents(), Covered(), .. lines]));
@@ -2028,7 +2031,7 @@ internal sealed partial class MainWindow
             var kept = true;
             foreach (var tier in new[] { TeamTiers.Auto, TeamTiers.ReadOnly, TeamTiers.Ask }) { Ceiling(tier); kept &= tier == TeamTiers.ReadOnly || Tick().IsChecked == true; }
             save.IsChecked = true;
-            kept &= Tick().IsChecked == true && view.Target.Text == "Grok · Default" && Agents().Any(line => line.Contains("Grok · up to Ask · 1 profile"));
+            kept &= Tick().IsChecked == true && view.Target.Text == "Grok · Ask" && Agents().Any(line => line.Contains("Grok · up to Ask · 1 profile"));
             Tick().IsChecked = false;
             save.IsChecked = false;
             kept &= Tick().IsChecked == false;
@@ -2068,7 +2071,7 @@ internal sealed partial class MainWindow
                 Press(FindNamed<Button>(reopened, "CloseButton")!);
                 try { await reopening; throw new InvalidOperationException("Deny started a sub-agent after a save."); }
                 catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
-                if (openedAt != TeamTiers.Ask || reopenedAt != TeamTiers.AutoEdit || !grokNamed || onDisk.TeamDefaultCeiling != TeamTiers.AutoEdit || TeamModeNow != TeamModes.SafeAuto
+                if (openedAt != TeamTiers.Ask || reopenedAt != TeamTiers.AutoEdit || !grokNamed || onDisk.TeamDefaultCeiling != TeamTiers.AutoEdit || TeamModeNow != TeamTiers.AutoEdit
                     || !saveSaid.StartsWith("Save as default changes the default permission ceiling from Ask to Auto-edit.", StringComparison.Ordinal) || stored != switches || Switches(Profiles) != switches)
                     throw new InvalidOperationException($"Save as default was not said, kept or opened on: opened at {openedAt} then {reopenedAt}, Grok covered={grokNamed}, said '{saveSaid}', on disk {onDisk.TeamDefaultCeiling} with {stored} on, before {switches}.");
             }
@@ -2115,6 +2118,46 @@ internal sealed partial class MainWindow
                 lead.Spawns.AddRange(spawnsBefore);
             }
 
+            // Never (while Direct is on): a built-in starts with no question and no approval, lowered to the default level where it is higher and refused where nothing fits, and a
+            // custom profile is asked about still. Every time chosen while a start is prepared, or a lower level, takes it back.
+            var (askedAt, levelBefore, approvedBefore, chargedBefore) = (_preferences.TeamSpawnPrompt, _preferences.TeamDefaultCeiling, lead.Conversation, lead.Spawns.ToArray());
+            try
+            {
+                lead.Conversation = new(approvedBefore.SessionId);
+                (_preferences.TeamSpawnPrompt, _preferences.TeamDefaultCeiling) = (SpawnPrompts.Never, TeamTiers.Ask);
+                var unasked = await Spawn("grok-auto", "Unasked").WaitAsync(TimeSpan.FromSeconds(60));
+                await Close(unasked);
+                if (_spawnQuestion is not null || unasked?["profile"]?.GetValue<string>() != "grok-default" || unasked["requested_profile"]?.GetValue<string>() != "grok-auto" || lead.Conversation.Consent is not null)
+                    throw new InvalidOperationException("Never did not start a built-in unasked at the default level: " + unasked?.ToJsonString() + ".");
+                _preferences.TeamDefaultCeiling = TeamTiers.ReadOnly;
+                try { await Spawn("grok-default", "Nothing fits").WaitAsync(TimeSpan.FromSeconds(60)); throw new InvalidOperationException("Never started a profile above the default level."); }
+                catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Unavailable) { }
+                _preferences.TeamDefaultCeiling = TeamTiers.Ask;
+                var stillAsked = Spawn(customId, "Custom under Never");
+                var customQuestion = await Question(dialog);
+                var customTick = View(customQuestion).Custom!.Children.OfType<CheckBox>().Single();
+                var needsTick = customTick.IsChecked == false && !customQuestion.IsPrimaryButtonEnabled;
+                Press(FindNamed<Button>(customQuestion, "CloseButton")!);
+                try { await stillAsked; throw new InvalidOperationException("Deny started a custom profile under Never."); }
+                catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
+                if (!needsTick) throw new InvalidOperationException("A custom profile under Never did not need its own tick.");
+                foreach (var change in new Action[] { () => _preferences.TeamSpawnPrompt = SpawnPrompts.Every, () => _preferences.TeamDefaultCeiling = TeamTiers.ReadOnly })
+                {
+                    (_preferences.TeamSpawnPrompt, _preferences.TeamDefaultCeiling) = (SpawnPrompts.Never, TeamTiers.Ask);
+                    _launchBegins = _ => change();
+                    try { await Spawn("grok-default", "Taken back").WaitAsync(TimeSpan.FromSeconds(60)); throw new InvalidOperationException("A start Never allowed went on after that was taken back."); }
+                    catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.SettingsChanged) { }
+                    finally { _launchBegins = null; }
+                }
+                if (_spawnQuestion is not null || lead.Reserved != 0 || _pendingSpawns != 0) throw new InvalidOperationException($"Never left something behind: reserved={lead.Reserved} queued={_pendingSpawns}.");
+            }
+            finally
+            {
+                (_preferences.TeamSpawnPrompt, _preferences.TeamDefaultCeiling, lead.Conversation) = (askedAt, levelBefore, approvedBefore);
+                lead.Spawns.Clear();
+                lead.Spawns.AddRange(chargedBefore);
+            }
+
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);
             var original = _preferences.TeamProfiles;
@@ -2133,7 +2176,7 @@ internal sealed partial class MainWindow
             Press(FindNamed<Button>(lowers, "CloseButton")!);
             try { await lowering; throw new InvalidOperationException("Deny started a lowered sub-agent."); }
             catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
-            if (lowerView.Target.Text != "Grok · Default" || !lowerView.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
+            if (lowerView.Target.Text != "Grok · Ask" || !lowerView.Notice.Text.StartsWith("Grok · Auto was requested; the Ask ceiling lowers it.", StringComparison.Ordinal)
                 || lowerView.Ceiling is not null || lowerView.Tabs is not null || !said.Any(line => line.EndsWith("Profile grok-default", StringComparison.Ordinal)))
                 throw new InvalidOperationException("A later start's question did not say that the ceiling lowers it: " + string.Join(" | ", said));
             var charged = lead.Spawns.Count;

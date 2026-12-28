@@ -66,6 +66,20 @@ public sealed class SpawnChoice
     }
 
     /// <summary>
+    /// The access level this request starts under with no question, by <paramref name="settings"/> as they are: the default one, while Ask before each sub-agent starts
+    /// is Never and the profile is a built-in as SicTerm defines it. Null where it is asked about: with either of the other choices, and always for a custom profile.
+    /// </summary>
+    public string? UnaskedTier(State.AppPreferences settings) =>
+        settings.TeamSpawnPrompt == SpawnPrompts.Never && Level != TeamLevel.Custom ? TeamTiers.DefaultCeiling(settings.TeamDefaultCeiling) : null;
+
+    /// <summary>
+    /// <see cref="StartsNow"/> for a start no question was asked for (<see cref="UnaskedTier"/>), under the default level as it is now: null too once Never is chosen no more, or the
+    /// default was changed to one <paramref name="starts"/> is not what starts under.
+    /// </summary>
+    public (TeamProfile Profile, AgentDefinition Agent)? StartsUnasked(string starts, State.AppPreferences settings) =>
+        UnaskedTier(settings) is { } tier && StartsNow(starts, tier, settings) is { } now && TeamTiers.Level(now.Profile, now.Agent.ToolId) != TeamLevel.Custom ? now : null;
+
+    /// <summary>
     /// Begins <paramref name="launch"/> of this request, on the worker that makes its process, by the switches, the lead and the approval as they are at that moment
     /// (<see cref="StartsNow"/>, <see cref="LeadStanding"/>, <paramref name="approved"/>): none of them changes between that look and the beginning. A switch turned off
     /// before it counts, and the process is never made; one turned off after it finds the launch begun.
@@ -76,6 +90,19 @@ public sealed class SpawnChoice
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(lead);
         return settings.WhileStartsStand(() => lead.TryBegin(conversation, launch, () => StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
+    }
+
+    /// <summary>
+    /// <see cref="TryBegin"/> for a start no question was asked for: Never, the default level, the switches and the lead's Direct, which is what allows it, are all looked at
+    /// in the same moment (<see cref="StartsUnasked"/>). No approval is, for there is none.
+    /// </summary>
+    /// <param name="holds">What else has to hold in that moment.</param>
+    public bool? TryBeginUnasked(State.AppPreferences settings, LeadStanding lead, TeamConversation conversation, FirstLaunch launch, string starts, Func<bool> holds)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(lead);
+        ArgumentNullException.ThrowIfNull(holds);
+        return settings.WhileStartsStand(() => lead.TryBegin(conversation, launch, () => StartsUnasked(starts, settings) is not null && holds()));
     }
 
     // One agent can have several distinct launches below the ceiling, including different models at the same level.
@@ -187,6 +214,36 @@ public sealed class TeamConsent(string tier, IEnumerable<SpawnChoice> shown, IEn
     /// </summary>
     public bool Covers(TeamProfile profile, AgentDefinition agent, string? consentModel) =>
         _approved.Any(item => item.Matches(profile, agent) && item.Preview!.ConsentModel == consentModel);
+}
+
+/// <summary>
+/// Settings → SicTeams → Ask before each sub-agent starts (<see cref="State.AppPreferences.TeamSpawnPrompt"/>). With Never, a lead's Direct switch is what allows
+/// its sub-agents: the built-in profiles that are on start at or below the default access level with no question, on Windows and in every distribution that is on, and
+/// a higher request is lowered to it or refused (<see cref="SpawnChoice.UnaskedTier"/>). A custom profile is asked about as with Every time. The switches, folders, limits
+/// and budgets hold as they do for any start.
+/// </summary>
+public static class SpawnPrompts
+{
+    public const string Every = "every", Once = "once", Never = "never";
+
+    public static IReadOnlyList<string> Choices { get; } = [Every, Once, Never];
+
+    public static string Label(string word) => word switch { Once => "Once per conversation", Never => "Never (while Direct is on)", _ => "Every time" };
+
+    /// <summary>One line under the choice made; the whole account is <see cref="Details"/>, its (i).</summary>
+    public static string Caption(string word) => word switch
+    {
+        Once => "Asks once per conversation and on change.",
+        Never => "Built-ins start unasked, up to the mode.",
+        _ => "Asks before each sub-agent starts."
+    };
+
+    public const string Details =
+        "Every time\nPrompts before each sub-agent starts, with an option to allow the rest of the conversation.\n\n" +
+        "Once per conversation\nPrompts on the first sub-agent, and again only if the profile or model changes (effort alone doesn't re-prompt).\n\n" +
+        "Never (while Direct is on)\nSwitching Direct on in a pane's header allows its sub-agents. Built-in profiles that are on start without a prompt at or below the mode, on Windows and in every WSL distribution that is on. " +
+        "A higher request is lowered to the mode, or refused where nothing fits. Custom profiles still prompt. Direct is off again after a restart.\n\n" +
+        "When history can't be verified\nEvery time and Once per conversation always prompt. This applies to OpenCode, Claude Code without SicTerm's status line, or unreadable lead history.";
 }
 
 /// <summary>The question a start needs before it runs.</summary>

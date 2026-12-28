@@ -414,10 +414,27 @@ public sealed class SavedTeamTests : IDisposable
     [InlineData("codex", "Ask", "--sandbox workspace-write --ask-for-approval never", false)]
     [InlineData("agy", "Plan", "--mode auto", false)]
     [InlineData("opencode", "Default", "--auto", false)]
+    [InlineData("opencode", "Configured", "--auto", false)]
+    [InlineData("opencode", "Configured", "--model a/b", true)]
     public void TheOptions_GiveNoMoreThanTheWordsOfTheirMode(string tool, string mode, string words, bool fits)
     {
         var agent = new AgentDefinition(tool, tool, tool, [], tool == "agy" ? BuiltInAgents.AgyHome(LocalHostRuntime.Instance.UserHome) : @"C:\h\" + tool);
         var pane = new SavedPane(Pane, tool, "Builder", @"C:\work\repo", agent.HistoryDirectory) { Team = Record(agent, new("mine", "Mine", tool, words.Split(' '), mode, true), @"C:\work\repo") };
+        if (fits) Assert.Null(SavedTeam.ProblemOf(pane, Open(pane)));
+        else Assert.Contains("permission mode", SavedTeam.ProblemOf(pane, Open(pane)));
+    }
+
+    [Theory]
+    [InlineData("Ask", "--permission-mode default", true)]
+    [InlineData("Default", "--permission-mode default", true)]
+    [InlineData("Ask", "--model grok-5", false)]
+    [InlineData("Default", "--model grok-5", false)]
+    [InlineData("Default", "--permission-mode auto", false)]
+    [InlineData("My own words", "--model grok-5", true)]
+    public void ABuiltInsOptions_NameAMode_UnderTheWordItHadBefore0982Too(string mode, string words, bool fits)
+    {
+        var agent = new AgentDefinition("grok", "grok", "grok", [], @"C:\h\grok");
+        var pane = new SavedPane(Pane, "grok", "Builder", @"C:\work\repo", agent.HistoryDirectory) { Team = Record(agent, new("grok-default", "Grok · Default", "grok", words.Split(' '), mode, true), @"C:\work\repo") };
         if (fits) Assert.Null(SavedTeam.ProblemOf(pane, Open(pane)));
         else Assert.Contains("permission mode", SavedTeam.ProblemOf(pane, Open(pane)));
     }

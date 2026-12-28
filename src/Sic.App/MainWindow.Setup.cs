@@ -66,10 +66,12 @@ internal sealed partial class MainWindow
     {
         // The window has loaded: from here the home panel may be built (RefreshSetupRows).
         _setupReady = true;
-        _notice.CloseButtonClick += (_, _) => CloseSetupNotice();
+        _notice.CloseButtonClick += (_, _) => { CloseSetupNotice(); CloseContinueNotice(); };
         _notice.Closed += (_, _) =>
         {
-            if (_setupNoticeDue && _welcomeFilm is null) DispatcherQueue.TryEnqueue(ShowSetupNotice);
+            if (_welcomeFilm is not null) return;
+            if (_continueNoticeDue) DispatcherQueue.TryEnqueue(ShowContinueNotice);
+            else if (_setupNoticeDue) DispatcherQueue.TryEnqueue(ShowSetupNotice);
         };
     }
 
@@ -593,7 +595,8 @@ internal sealed partial class MainWindow
                 install.Ticks++;
                 if (!SetupFound(install.Item))
                 {
-                    if (!open) { _installs.Remove(install); continue; }
+                    // Its tab was closed with nothing found: the guide it may have come from is offered again.
+                    if (!open) { _installs.Remove(install); ShowContinueNotice(); continue; }
                     if (install.LookNow)
                     {
                         install.LookNow = false;
@@ -644,7 +647,8 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// The notice once an install is found, with Close tab for the install's tab while it is open (nothing closes it by itself:
-    /// PowerShell 7 is found before winget has finished, and a failure is only explained there). An agent adds Start a session,
+    /// PowerShell 7 is found before winget has finished, and a failure is only explained there). While the setup guide is unfinished it has
+    /// Continue Get set up. An agent adds Start a session,
     /// which closes the tab too, and says where the other agents are; Claude Code off Path adds Add to PATH. A step leads on to
     /// the popup it was taken from (<paramref name="then"/>): Node.js to OpenCode's, winget to PowerShell 7's or OpenCode's, whose
     /// popup then leads with Node.js where npm is still missing.
@@ -682,7 +686,13 @@ internal sealed partial class MainWindow
             next.Click += async (_, _) => { if (await CloseInstallTabAsync(pane)) await ShowInstallAsync(then); };
             actions.Children.Add(next);
         }
-        else if (!SetupTool(item.Id))
+        if (_preferences.SetupGuideUnfinished)
+        {
+            var more = Theme.TextButton(SetupGuide.ContinueButton);
+            more.Click += async (_, _) => { if (await CloseInstallTabAsync(pane)) await ContinueSetupGuideAsync(); };
+            actions.Children.Add(more);
+        }
+        if (then is null && !SetupTool(item.Id))
         {
             var start = Theme.TextButton("Start a session");
             start.Click += async (_, _) => await StartSetupSessionAsync(item.Id, pane);

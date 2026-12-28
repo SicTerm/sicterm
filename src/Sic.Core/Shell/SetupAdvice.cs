@@ -47,9 +47,9 @@ public static class SetupAdvisor
 
 /// <summary>
 /// The two-step Get set up guide (December 21, 2026). Step 1 lists PowerShell 7 and the five built-in agents, each Installed or
-/// with Install (<see cref="SetupCatalog"/>); step 2 offers SicTeams, the lead agents and where to start, and leaves SicTeams off
-/// unless it is turned on there. It opens on its own once, after the welcome's Start using SicTerm on a fresh install, and from
-/// Settings → SicTeams, Settings → General and F1 whenever asked. The wording states facts and never addresses the reader.
+/// with Install (<see cref="SetupCatalog"/>); step 2 offers SicTeams, the lead agents and where to start. It opens on its own once, after
+/// the welcome's Start using SicTerm on a fresh install, and from Settings → SicTeams, Settings → General and F1 whenever asked; one that gave
+/// way to an install is offered again until it is finished, skipped or closed. The wording states facts and never addresses the reader.
 /// </summary>
 public static class SetupGuide
 {
@@ -62,16 +62,48 @@ public static class SetupGuide
     /// <summary>
     /// A settings file from before the guide whose welcome was already shown is an upgrade: the guide is marked seen, so it never
     /// opens on its own there (it still opens from Settings), and one notice on SicTeams is due unless it is already on. A fresh
-    /// file (no welcome yet) is left due.
+    /// file (no welcome yet) is left due, and so is one whose guide was opened and not finished (<see cref="State.AppPreferences.SetupGuideUnfinished"/>).
     /// </summary>
     public static void Adopt(State.AppPreferences preferences)
     {
-        if (preferences.SetupGuideSeen == 0 && preferences.WelcomeSeen >= 1)
+        if (preferences.SetupGuideSeen == 0 && preferences.WelcomeSeen >= 1 && !preferences.SetupGuideUnfinished)
         {
             preferences.SetupGuideSeen = Version;
             preferences.SicTeamsNoticeDue = !preferences.AllowAgentTeams;
         }
     }
+
+    /// <summary>The guide opens: where it is due it is unfinished from here, so a run that ends during it offers it again. Returns whether that changed the settings.</summary>
+    public static bool Begin(State.AppPreferences preferences)
+    {
+        if (!Due(preferences.SetupGuideSeen) || preferences.SetupGuideUnfinished) return false;
+        return preferences.SetupGuideUnfinished = true;
+    }
+
+    /// <summary>
+    /// The guide ended as <paramref name="result"/>. Finish, Skip for now and Close are the user's own, and mark it seen. One that gave way, to an install's tab or to
+    /// Settings, is unfinished and not seen, whatever opened it, and Continue Get set up leads back to it. Returns whether that changed the settings.
+    /// </summary>
+    public static bool End(State.AppPreferences preferences, SetupGuideResult result)
+    {
+        var before = (preferences.SetupGuideSeen, preferences.SetupGuideUnfinished);
+        if (GaveWay(result)) preferences.SetupGuideUnfinished = true;
+        else (preferences.SetupGuideSeen, preferences.SetupGuideUnfinished) = (Version, false);
+        return before != (preferences.SetupGuideSeen, preferences.SetupGuideUnfinished);
+    }
+
+    /// <summary>Whether the guide ended by giving way to something it led to, and not by the user's own word.</summary>
+    public static bool GaveWay(SetupGuideResult result) => result is SetupGuideResult.InstallStarted or SetupGuideResult.SettingsOpened;
+
+    /// <summary>The step Continue Get set up opens: step 2, or step 1 while no coding agent is found, since nothing leads or joins a team without one.</summary>
+    public static int ContinueStep(SetupGap gaps) => gaps.HasFlag(SetupGap.Agent) ? 1 : 2;
+
+    /// <summary>The way back to a guide that gave way: on the notice of an install that has finished, and in a notice of its own at the next launch.</summary>
+    public const string ContinueButton = "Continue Get set up";
+    public const string ContinueTitle = "Get set up is not finished";
+
+    /// <summary>What is left of the guide, under <see cref="ContinueTitle"/>.</summary>
+    public static string ContinueMessage(int step) => step == 1 ? "A coding agent, then lead agents and SicTeams." : "Lead agents and SicTeams are next.";
 
     public static string StepLabel(int step) => "Step " + step + " of 2";
 
@@ -82,11 +114,11 @@ public static class SetupGuide
     public const string StepTwoTitle = "Lead agents · optional";
 
     /// <summary>
-    /// Two sentences on what SicTeams does, at the head of step 2. Sub-agents start with the user's approval, asked every time or
-    /// once per conversation as chosen below, so the words claim neither.
+    /// Two sentences on what SicTeams does, at the head of step 2. A pane directs only once its Direct is switched on; whether each start is asked
+    /// about is chosen below, so the words claim no question.
     /// </summary>
     public const string StepTwoIntro = "With SicTeams, a lead agent can hand parts of a task to other agents, each working in a split pane beside it where every step stays in view. " +
-        "Sub-agents start only with the user's approval, and any permission prompt waits for the user.";
+        "A pane leads only after Direct is switched on in its header, and any permission prompt waits for the user.";
 
     /// <summary>
     /// History access in every pane, shown regardless of the SicTeams switch.
@@ -100,7 +132,7 @@ public static class SetupGuide
 
     public const string EnableHeader = "Enable SicTeams";
 
-    public const string EnableOffNote = "SicTeams stays off. It can be turned on at any time in Settings → SicTeams.";
+    public const string EnableOffNote = "Finish leaves SicTeams off. It can be turned on at any time in Settings → SicTeams.";
 
     /// <summary>Step 2's box for what leads and sub-agents call the user.</summary>
     public const string NameHeader = "Name · optional";
@@ -157,10 +189,10 @@ public static class SetupGuide
 
     /// <summary>
     /// Whether Add folders follows the guide after the welcome's Start using SicTerm: not when the guide gave way to an install's
-    /// tab, which Add folders would cover; otherwise once an agent is found and no folder is listed.
+    /// tab or to Settings, which Add folders would cover; otherwise once an agent is found and no folder is listed.
     /// </summary>
     public static bool OffersFolders(SetupGuideResult guide, int folders, bool agentFound) =>
-        guide != SetupGuideResult.InstallStarted && folders == 0 && agentFound;
+        !GaveWay(guide) && folders == 0 && agentFound;
 }
 
 /// <summary>How the setup guide ended.</summary>
@@ -173,7 +205,9 @@ public enum SetupGuideResult
     /// <summary>Skip for now, on step 2.</summary>
     Skipped,
     /// <summary>An Install in step 1 opened its PowerShell tab, and the guide gave way to it.</summary>
-    InstallStarted
+    InstallStarted,
+    /// <summary>Step 1's row for WSL2 opened Settings → Agents, and the guide gave way to it.</summary>
+    SettingsOpened
 }
 
 /// <summary>

@@ -408,7 +408,7 @@ internal sealed partial class MainWindow
         SettingsTabs.Terminal => _preferences.FontFamily + " " + _preferences.FontSize + " · " + TerminalOptions.CursorLabel(_preferences.CursorStyle).ToLowerInvariant() + " cursor",
         SettingsTabs.Alerts => (_preferences.ReadyChime ? SoundCatalog.Find(_preferences.Sound).Name : "No sound") + " · sub-agent notifications " + (_preferences.TeamNotifications ? "on" : "off"),
         SettingsTabs.Agents => WindowsAgents.Count(agent => agent.IsOn) + " of " + WindowsAgents.Count + " agents on" + (_preferences.ShowUsageLimits ? " · usage limits shown" : ""),
-        SettingsTabs.Teams => _preferences.AllowAgentTeams ? "On · " + TeamModes.Label(TeamModeNow) : "Off",
+        SettingsTabs.Teams => _preferences.AllowAgentTeams ? "On · " + TeamTiers.ShortLabel(TeamModeNow) : "Off",
         SettingsTabs.About => "Version " + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0") + " · updates, data, shortcuts",
         _ => CloseAndMinimize.Label(_preferences.CloseAndMinimize) + " · " + (_preferences.ResumeAllOnLaunch ? "resume on launch" : "resume with F5")
     };

@@ -52,7 +52,7 @@ internal sealed partial class MainWindow
         /// <summary>Under them, the profiles it does not: a custom one not selected, and one that cannot start.</summary>
         public StackPanel? NotCovered { get; set; }
         public CheckBox? Save { get; set; }
-        /// <summary>What Save as default changes while it is ticked, or why this ceiling cannot be saved.</summary>
+        /// <summary>What Save as default changes while it is ticked.</summary>
         public TextBlock? SaveNote { get; set; }
         public Button? Rest { get; set; }
     }
@@ -380,7 +380,8 @@ internal sealed partial class MainWindow
         // Those of the host it is to run on: an approval is for that host alone (TeamConversation).
         var target = definition.RunsOn;
         var agents = target.IsLocal ? WindowsAgents : _preferences.Agents.Where(agent => agent.RunsOn == target).ToList();
-        var everyTime = _preferences.TeamAskEverySpawn;
+        // With Never only a custom profile gets here, asked about as with every time.
+        var (everyTime, never) = (_preferences.TeamAskEverySpawn, _preferences.TeamSpawnPrompt == SpawnPrompts.Never);
 #if SICTERM_TEST_RIG
         if (RigFirstSpawnAnswer() is { } answer)
         {
@@ -402,12 +403,13 @@ internal sealed partial class MainWindow
         ceilingRow.Children.Add(new Border { Child = _theme.BodyText("Permission ceiling", 13, 600), MinHeight = 32 });
         ceilingRow.Children.Add(tierBox);
         ceilingRow.Children.Add(save);
-        // Why the ceiling cannot be saved, or, once Save is ticked, the default it replaces.
+        // Once Save is ticked, the default it replaces.
         var saveNote = view.SaveNote = ConsentLine("", true);
         var tierLabel = view.CeilingText = ConsentLine("", true);
         var ceiling = new StackPanel { Spacing = 4 };
-        foreach (var part in new UIElement[] { ceilingRow, saveNote, tierLabel, ConsentLine(!canTrack
-            ? "SicTerm cannot verify the current conversation, so it asks before each start."
+        foreach (var part in new UIElement[] { ceilingRow, saveNote, tierLabel, ConsentLine(never
+            ? "SicTerm asks before each custom profile starts. Built-in profiles start unasked, up to " + TeamTiers.ShortLabel(TeamTiers.DefaultCeiling(defaultCeiling)) + "."
+            : !canTrack ? "SicTerm cannot verify the current conversation, so it asks before each start."
             : everyTime ? "SicTerm still asks before each start." : target.IsLocal ? "Allow covers these agents for the rest of this conversation." : "Allow covers these agents in " + target.Name + " for the rest of this conversation.", true) })
             ceiling.Children.Add(part);
         view.Head.Children.Add(ceiling);
@@ -456,9 +458,7 @@ internal sealed partial class MainWindow
         void SaySaved()
         {
             var changes = save.IsChecked == true ? TeamTiers.SaveNote(defaultCeiling, Tier()) : null;
-            // Read-only is no mode, so it cannot be saved as the default.
-            saveNote.Text = TeamTiers.ModeOf(Tier()) is null ? "Read-only applies to this conversation only and is never the default."
-                : changes is null ? "" : changes + (_preferences.Agents.Any(agent => !agent.RunsOn.IsLocal) ? " Settings → SicTeams applies to Windows and WSL alike." : "");
+            saveNote.Text = changes is null ? "" : changes + (_preferences.Agents.Any(agent => !agent.RunsOn.IsLocal) ? " Settings → SicTeams applies to Windows and WSL alike." : "");
             saveNote.Visibility = saveNote.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         }
         // The tab's count and the list in it are one: what Allow covers now. The rest are listed apart, under their own words.
@@ -480,9 +480,6 @@ internal sealed partial class MainWindow
             ticks.Clear();
             var tier = Tier();
             tierLabel.Text = TeamTiers.Label(tier);
-            var savable = TeamTiers.ModeOf(tier) is not null;
-            save.IsEnabled = savable;
-            if (!savable) save.IsChecked = false;
             SaySaved();
             // Those of this host, as they are: what the start resolves against.
             var effective = ProfilesOn(target);

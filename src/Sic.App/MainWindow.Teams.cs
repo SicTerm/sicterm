@@ -210,8 +210,8 @@ internal sealed partial class MainWindow
 
     private List<TeamProfile> Profiles => TeamProfiles.Merge(_preferences.TeamProfiles, ToolOfAgent);
 
-    /// <summary>Settings → SicTeams → Mode as it is: the default permission ceiling by its mode's word.</summary>
-    private string TeamModeNow => TeamTiers.ModeOf(TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling))!;
+    /// <summary>Settings → SicTeams → Mode as it is: the default permission ceiling (<see cref="TeamTiers"/>).</summary>
+    private string TeamModeNow => TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling);
 
     /// <summary>Opens the control pipe for this data folder; it closes with the window. A pipe already held (another copy) is logged and left.</summary>
     private void StartTeamServer()
@@ -816,7 +816,8 @@ internal sealed partial class MainWindow
         IHostRuntime runtime = target.IsLocal ? LocalHostRuntime.Instance : HostFolders.ByName(target);
         // The conversation SicTerm confirms the lead is in now; null when it cannot (no record of a switch, or history that could
         // not be read in full). An approval and Allow for the rest hold only for the conversation they were granted for, so an
-        // unconfirmed start is always asked, under Once per conversation too, and Allow for the rest is not offered.
+        // unconfirmed start is always asked, under Once per conversation too, and Allow for the rest is not offered. Under Never the
+        // lead's Direct is what allows a built-in, whichever conversation it is in (SpawnChoice.UnaskedTier).
         // The carrier finds it too, by its agent's own word: the sub-agent's results will be for that one (AddChild).
         await AskCarrierAsync(team);
         var canTrack = await RefreshLeadSessionAsync(lead, team, stop);
@@ -864,9 +865,15 @@ internal sealed partial class MainWindow
 
         List<string> AllowedFolders() => SpawnTarget.Roots(target, lead.Descriptor.RunsOn, lead.Descriptor.FolderKey, RootFor(lead.Descriptor.FolderKey), Folders);
 
-        // The named request always needs its switch. The profile that starts is the one the given approval's ceiling resolves to: only
-        // an approval that holds, or the one just granted, decides it.
-        (TeamProfile Named, TeamProfile Profile, AgentDefinition Agent) Decide(TeamConsent? approval)
+        // The access level this start has with no question: the default one, for a built-in under Never; null where it is asked about.
+        string? UnaskedNow() => ProfilesThere().FirstOrDefault(item => item.Id == profileId) is { } asked && _preferences.Agents.FirstOrDefault(item => item.Id == asked.Agent) is { } its
+            ? new SpawnChoice(asked, its, requestedEffort).UnaskedTier(_preferences) : null;
+        // Else that of the approval, where one holds.
+        string? TierNow() => UnaskedNow() ?? (conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target)!.Tier : null);
+
+        // The named request always needs its switch. The profile that starts is the one the given ceiling resolves to: only
+        // that of an approval that holds, or the one just granted, or the default one under Never, decides it.
+        (TeamProfile Named, TeamProfile Profile, AgentDefinition Agent) Decide(string? tier)
         {
             CheckConversation();
             var caller = TeamCallerOf(paneId)!;
@@ -883,8 +890,8 @@ internal sealed partial class MainWindow
                 Host: target, HostOn: HostOn(target), Runtime: runtime);
             var decision = TeamPolicy.Spawn(_preferences.AllowAgentTeams, TeamLimitsNow, caller, facts);
             if (!decision.Allowed) throw decision.ToRefusal();
-            var profile = approval is not null
-                ? TeamTiers.Resolve(named!, approval.Tier, profiles, agent!.ToolId) ?? throw NoProfile(named!, agent!, approval.Tier)
+            var profile = tier is not null
+                ? TeamTiers.Resolve(named!, tier, profiles, agent!.ToolId) ?? throw NoProfile(named!, agent!, tier)
                 : named!;
             TeamLaunch.RefuseCustomClaudeSettings(agent!.ToolId, agent.Arguments, profile.Arguments);
             return (named!, profile, agent);
@@ -893,7 +900,7 @@ internal sealed partial class MainWindow
         static TeamRefusal SettingsChanged() => new(TeamRefusal.SettingsChanged,
             "The sub-agent settings changed during confirmation. No sub-agent started.");
 
-        var (named, profile, definition) = Decide(conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null);
+        var (named, profile, definition) = Decide(TierNow());
         // Options no sub-agent on another host is given are refused before anything is asked.
         if (!target.IsLocal) HostChildOptions.Check(definition, profile);
         // The named profile's pin first, then the starting one's: a ceiling's substitute never lets a conflicting model through.
@@ -934,7 +941,7 @@ internal sealed partial class MainWindow
         // The request decided anew by the settings as they are, before it is asked about: one that is refused by now is never asked.
         void DecideAgain()
         {
-            var (namedNow, startsNow, agentNow) = Decide(conversation.Holds(confirmedFor, target) ? conversation.ConsentOn(target) : null);
+            var (namedNow, startsNow, agentNow) = Decide(TierNow());
             if (!requested.Matches(namedNow, agentNow)) throw SettingsChanged();
             (named, profile, definition) = (namedNow, startsNow, agentNow);
             if (!target.IsLocal) HostChildOptions.Check(definition, profile);
@@ -945,10 +952,13 @@ internal sealed partial class MainWindow
         // The window shows one dialog at a time, and one before this question (the setup guide, say) may change what it is asked by: the switches, the
         // default ceiling, whether each start is asked at all. So all of it is read once the window is free, and nothing is awaited from there until the question is open.
         SpawnQuestion question;
+        // The level it starts under with no question, as it was when that was decided; null once a question or an approval is what allows it.
+        string? unasked;
         while (true)
         {
             DecideAgain();
-            question = conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
+            unasked = requested.UnaskedTier(_preferences);
+            question = unasked is not null ? SpawnQuestion.None : conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
             if (question == SpawnQuestion.None || !SpawnQuestionWaits(question)) break;
             await DialogsClosedAsync(stop);
             if (ownPlans) provider = await BudgetProviderAsync(definition, profile, effort.BudgetModel, null);
@@ -966,7 +976,7 @@ internal sealed partial class MainWindow
             // The start resolves against the profiles as they are, saved as the default or not: a Manual only profile is never put in the
             // request's place.
             var answeredTier = answer.Consent.Tier;
-            var saves = answer.SaveAsDefault && TeamTiers.ModeOf(answeredTier) is not null;
+            var saves = answer.SaveAsDefault;
             // The default the question said the save changes is the one it changes.
             if (saves && TeamTiers.DefaultCeiling(_preferences.TeamDefaultCeiling) != ceilingBefore) throw SettingsChanged();
             var shown = TeamTiers.Resolve(named, answeredTier, original, definition.ToolId) ?? throw NoProfile(named, definition, answeredTier);
@@ -983,7 +993,6 @@ internal sealed partial class MainWindow
             // for the conversation confirmed when the question opened and answered, or for this start alone.
             conversation.Approve(answer.Consent, grantedFor, answer.AllowRest, target);
             confirmedFor = grantedFor;
-            // Read-only is no mode, so it is never saved as the default (the question offers no save there).
             if (saves)
             {
                 SaveDefaultCeiling(answeredTier);
@@ -1005,9 +1014,10 @@ internal sealed partial class MainWindow
         // Every check in full while the gate still holds the other requests, so the counts are final when the slot is taken.
         CheckSettings();
         CheckBudget();
-        var granted = conversation.ConsentOn(target) ?? throw SettingsChanged();
-        var decided = Decide(granted);
-        if (decided.Profile.Id != profile.Id || !granted.Covers(decided.Profile, decided.Agent, effort.ConsentModel))
+        var granted = unasked is not null ? null : conversation.ConsentOn(target) ?? throw SettingsChanged();
+        var startTier = granted?.Tier ?? unasked!;
+        var decided = Decide(startTier);
+        if (decided.Profile.Id != profile.Id || granted?.Covers(decided.Profile, decided.Agent, effort.ConsentModel) == false)
             throw SettingsChanged();
         TeamWorktree? worktree = null;
         var ignored = new List<string>();
@@ -1016,9 +1026,11 @@ internal sealed partial class MainWindow
         if (!HostPath.TrySplit(folder, out _, out var ownFolder) || ownFolder.Length == 0) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder is no full path on " + target + ".");
         var targetFolder = ownFolder;
         // By the approvals as they are now. A start no question covered needs the one held to be for the conversation confirmed now and nothing else to ask
-        // (Every time chosen meanwhile, say): otherwise the lead's retry goes through the queue and is asked.
-        bool Approved(TeamProfile starts, AgentDefinition agent) => conversation.StillAllows(granted, starts, agent, effort.ConsentModel)
-            && (askedNow || conversation.QuestionFor(starts, agent, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn) == SpawnQuestion.None);
+        // (Every time chosen meanwhile, say): otherwise the lead's retry goes through the queue and is asked. One that Never allows needs Never, and the default
+        // level to start this profile, still.
+        bool Approved(TeamProfile starts, AgentDefinition agent) => granted is null ? requested.StartsUnasked(starts.Id, _preferences) is not null
+            : conversation.StillAllows(granted, starts, agent, effort.ConsentModel)
+                && (askedNow || conversation.QuestionFor(starts, agent, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn) == SpawnQuestion.None);
         // Run again just before the pane is made, after the worktree and a fresh look at the lead's conversation: the switches,
         // the settings, the policy, and the approval as the conversation holds it now. A launch whose approval was revoked (a new
         // conversation), or replaced by one that does not cover it too (another start's question answered meanwhile), does not start
@@ -1038,7 +1050,7 @@ internal sealed partial class MainWindow
             if (!place.Allowed) throw place.ToRefusal();
             // On another host the look above has said so, and the launch there checks it again as it enters the folder.
             if (target.IsLocal && !Directory.Exists(targetFolder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + targetFolder);
-            var startsNow = TeamTiers.Resolve(namedNow, granted.Tier, profilesNow, agentNow.ToolId);
+            var startsNow = TeamTiers.Resolve(namedNow, startTier, profilesNow, agentNow.ToolId);
             if (startsNow is null || startsNow.Id != profile.Id || !Approved(startsNow, agentNow)) throw SettingsChanged();
             TeamLaunch.RefuseCustomClaudeSettings(agentNow.ToolId, agentNow.Arguments, startsNow.Arguments);
             CheckBudget();
@@ -1060,7 +1072,8 @@ internal sealed partial class MainWindow
         string? NotBegun(FirstLaunch launch)
         {
             _launchBegins?.Invoke(launch);
-            if (requested.TryBegin(_preferences, team.Standing, conversation, launch, profile.Id, granted.Tier, (starts, agent) => !GoneOn() && Approved(starts, agent)) is { } begun)
+            if ((granted is null ? requested.TryBeginUnasked(_preferences, team.Standing, conversation, launch, profile.Id, () => !GoneOn())
+                : requested.TryBegin(_preferences, team.Standing, conversation, launch, profile.Id, granted.Tier, (starts, agent) => !GoneOn() && Approved(starts, agent))) is { } begun)
                 return begun ? null : QuittingText;
             launchRefused = !team.Standing.IsIn(conversation) ? ConversationEnded() : GoneOn() ? InAnother()
                 : TeamPolicy.Lead(_preferences.AllowAgentTeams, new TeamCaller(paneId, team.Tool, IsChild: false, team.DirectOn)) is { Allowed: false } off ? off.ToRefusal() : SettingsChanged();
@@ -1117,7 +1130,7 @@ internal sealed partial class MainWindow
             // CheckLaunch), and evidence gone unknown stops a start that no question covered just now.
             var stillTracked = await RefreshLeadSessionAsync(lead, team, stop);
             confirmedFor = ConfirmedFor(stillTracked);
-            if (confirmedFor is null && !askedNow)
+            if (confirmedFor is null && !askedNow && granted is not null)
                 throw new TeamRefusal(TeamRefusal.SettingsChanged, "SicTerm could not confirm the lead's conversation before the start. No sub-agent started.");
             if (_spawnCommitPause is { } pause) await pause();
             stop.ThrowIfCancellationRequested();
@@ -1149,7 +1162,7 @@ internal sealed partial class MainWindow
         if (profile.Id != profileId)
         {
             response["requested_profile"] = profileId;
-            response["substitution"] = $"{profileId} started as {profile.Id} under the {TeamTiers.ShortLabel(granted.Tier)} ceiling.";
+            response["substitution"] = $"{profileId} started as {profile.Id} under the {TeamTiers.ShortLabel(startTier)} ceiling.";
         }
         if (ignored.Count > 0) response["ignored_options"] = new JsonArray([.. ignored.Select(name => JsonValue.Create(name))]);
         if (worktree is not null) response["worktree"] = new JsonObject { ["path"] = worktree.WorktreePath, ["branch"] = worktree.Branch };
@@ -2796,7 +2809,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The default permission ceiling (<see cref="TeamTiers.ModeOf"/>), as Settings → SicTeams → Mode, the setup guide and the consent question's
+    /// The default permission ceiling (<see cref="TeamTiers.DefaultCeiling"/>), as Settings → SicTeams → Mode, the setup guide and the consent question's
     /// Save as default set it. No profile's switch changes with it.
     /// </summary>
     private void SaveDefaultCeiling(string tier)

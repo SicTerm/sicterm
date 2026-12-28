@@ -12,8 +12,8 @@ namespace Sic.App;
 /// <summary>
 /// Settings → SicTeams, agent teams' own tab beside Agents since December 16, 2026, made compact on December 21, 2026. Always in
 /// view: whether agents may direct panes; the lead agents found on this PC, each with its own icon and whether it is ready, and
-/// Antigravity's plugin with its Install, Update or Remove beside it; history access in every pane; the mode (Safe (Ask),
-/// Safe Auto or Auto (walk away), the default permission ceiling, apart from the profiles' switches) with one line on the mode
+/// Antigravity's plugin with its Install, Update or Remove beside it; history access in every pane; the mode (Read-only, Ask,
+/// Auto-edit or Auto, the default permission ceiling, apart from the profiles' switches) with one line on the mode
 /// picked; whether each sub-agent is asked for; waking leads; the sub-agent notification; and the setup guide. Then three cards
 /// folded by default: the profiles agents may start, grouped under each agent's icon and name; the limits and plan budgets; and
 /// the team's voice and the user's own instructions. Agent icons are drawn as they are, never dimmed, tinted or covered.
@@ -44,16 +44,6 @@ internal sealed partial class MainWindow
         RefreshSettingsSummaries();
     }
 
-    /// <summary>The words under Ask before each sub-agent starts, for the choice made; the whole account is its (i).</summary>
-    private static string ConsentCaption(bool every) => every
-        ? "Asks before each sub-agent starts."
-        : "Asks once per conversation and on change.";
-
-    private const string ConsentDetails =
-        "Every time\nPrompts before each sub-agent starts, with an option to allow the rest of the conversation.\n\n" +
-        "Once per conversation\nPrompts on the first sub-agent, and again only if the profile or model changes (effort alone doesn't re-prompt).\n\n" +
-        "When history can't be verified\nAlways prompts every time. This applies to OpenCode, Claude Code without SicTerm's status line, or unreadable lead history.";
-
     private void BuildSicTeamsPage(StackPanel page)
     {
         page.Children.Add(Section("SicTeams"));
@@ -82,7 +72,7 @@ internal sealed partial class MainWindow
 
         // The mode is the default permission ceiling: the profiles' switches below neither follow it nor change it.
         var mode = new ComboBox { Header = "Mode", HorizontalAlignment = HorizontalAlignment.Stretch };
-        foreach (var word in TeamModes.Presets) mode.Items.Add(new ComboBoxItem { Content = TeamModes.Label(word), Tag = word });
+        foreach (var word in TeamTiers.Choices) mode.Items.Add(new ComboBoxItem { Content = TeamTiers.ShortLabel(word), Tag = word });
         var modeCaption = _theme.Caption("");
         var profileToggles = new Dictionary<string, ToggleSwitch>(StringComparer.Ordinal);
         var syncing = false;
@@ -92,23 +82,22 @@ internal sealed partial class MainWindow
             syncing = true;
             mode.SelectedItem = mode.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == now);
             syncing = false;
-            modeCaption.Text = TeamModes.Caption(now);
+            modeCaption.Text = TeamTiers.Caption(now);
         }
-        RegisterSetting(SettingsTabs.Teams, "Mode", mode, "The default permission ceiling: Safe (Ask), Safe Auto or Auto (walk away)", "safe ask auto walk away default ceiling permission");
-        page.Children.Add(Captioned(mode, InfoLine(modeCaption, "Mode", () => TeamModes.Details)));
+        RegisterSetting(SettingsTabs.Teams, "Mode", mode, "The default permission ceiling: Read-only, Ask, Auto-edit or Auto", "read-only ask auto-edit auto safe walk away default access level ceiling permission");
+        page.Children.Add(Captioned(mode, InfoLine(modeCaption, "Mode", () => TeamTiers.Details)));
 
-        var consentCaption = _theme.Caption(ConsentCaption(_preferences.TeamAskEverySpawn));
-        var consent = TeamChoiceBox("Ask before each sub-agent starts", ["every", "once"],
-            word => word == "every" ? "Every time" : "Once per conversation", _preferences.TeamAskEverySpawn ? "every" : "once",
+        var consentCaption = _theme.Caption(SpawnPrompts.Caption(_preferences.TeamSpawnPrompt));
+        var consent = TeamChoiceBox("Ask before each sub-agent starts", SpawnPrompts.Choices, SpawnPrompts.Label, _preferences.TeamSpawnPrompt,
             word =>
             {
-                consentCaption.Text = ConsentCaption(word == "every");
+                consentCaption.Text = SpawnPrompts.Caption(word);
                 if (pageSyncing) return;
-                _preferences.TeamAskEverySpawn = word == "every";
+                _preferences.TeamSpawnPrompt = word;
                 SavePreferences();
             });
-        RegisterSetting(SettingsTabs.Teams, "Ask before each sub-agent starts", consent, "Every time or once per conversation", "spawn consent confirmation");
-        page.Children.Add(Captioned(consent, InfoLine(consentCaption, "Ask before each sub-agent starts", () => ConsentDetails)));
+        RegisterSetting(SettingsTabs.Teams, "Ask before each sub-agent starts", consent, "Every time, once per conversation, or never while Direct is on", "spawn consent confirmation prompt never automatic unasked");
+        page.Children.Add(Captioned(consent, InfoLine(consentCaption, "Ask before each sub-agent starts", () => SpawnPrompts.Details)));
 
         // Host auto-wake (MainWindow.TeamWake.cs): one switch for every lead agent, off by default.
         var autoWake = new ToggleSwitch { Header = "Wake leads when teammates finish", IsOn = _preferences.TeamAutoWake };
@@ -191,7 +180,7 @@ internal sealed partial class MainWindow
         mode.SelectionChanged += (_, _) =>
         {
             if (syncing || mode.SelectedItem is not ComboBoxItem { Tag: string word }) return;
-            SaveDefaultCeiling(TeamTiers.CeilingOf(word));
+            SaveDefaultCeiling(word);
             ShowMode();
             RefreshSettingsSummaries();
         };
@@ -299,7 +288,7 @@ internal sealed partial class MainWindow
             {
                 if (allow.IsOn != _preferences.AllowAgentTeams) allow.IsOn = _preferences.AllowAgentTeams;
                 if (autoWake.IsOn != _preferences.TeamAutoWake) autoWake.IsOn = _preferences.TeamAutoWake;
-                var consentWord = _preferences.TeamAskEverySpawn ? "every" : "once";
+                var consentWord = _preferences.TeamSpawnPrompt;
                 if (consent.SelectedItem is not ComboBoxItem { Tag: string shown } || shown != consentWord)
                     consent.SelectedItem = consent.Items.OfType<ComboBoxItem>().First(item => (string)item.Tag == consentWord);
                 if (name.Text != (_preferences.TeamUserName ?? "")) name.Text = _preferences.TeamUserName ?? "";
@@ -480,7 +469,7 @@ internal sealed partial class MainWindow
 
     /// <summary>The profiles' (i): how agents use them, then each one's id and the options it starts with, as they are now.</summary>
     private string ProfileDetails() =>
-        "Agents start sub-agents only from these profiles, by id, and never pass options of their own. Each starts only within the permission ceiling allowed in its conversation, and only while its agent is on in Settings → Agents. A profile switched off is Manual only: agents are refused it without a question. A sub-agent's permission prompts are answered by the user only.\n\n"
+        "Agents start sub-agents only from these profiles, by id, and never pass options of their own. Each starts only within the permission ceiling allowed in its conversation (the mode itself, where Ask before each sub-agent starts is Never), and only while its agent is on in Settings → Agents. A profile switched off is Manual only: agents are refused it without a question. A sub-agent's permission prompts are answered by the user only.\n\n"
         + string.Join("\n\n", Profiles.Select(profile => profile.Label + "\n" + profile.Id + (profile.Arguments.Length > 0 ? ": " + string.Join(' ', profile.Arguments) : "")));
 
     /// <summary>The plan budgets' (i).</summary>

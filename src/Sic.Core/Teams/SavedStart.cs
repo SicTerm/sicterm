@@ -136,7 +136,7 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
     {
         if (level > Ceiling(tool, PermissionMode)) return false;
         return level is not null || unread
-            || TeamProfiles.Defaults().FirstOrDefault(item => item.Id == ProfileId && item.Agent == tool && item.PermissionMode == PermissionMode) is not { } own
+            || TeamProfiles.Defaults().FirstOrDefault(item => item.Id == ProfileId && item.Agent == tool && TeamProfiles.HasMode(item, PermissionMode)) is not { } own
             || LevelOf(tool, own.Arguments) is null;
     }
 
@@ -145,7 +145,7 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
     {
         // Codex alone has a mode that writes nothing. The others' nearest is to ask.
         "read-only" => tool == "codex" ? TeamLevel.ReadOnly : TeamLevel.Ask,
-        "ask" or "default" or "plan" or "configured approvals" => TeamLevel.Ask,
+        "ask" or "default" or "plan" or "configured" or "configured approvals" => TeamLevel.Ask,
         "auto-edit" => TeamLevel.AutoEdit,
         _ => null
     };

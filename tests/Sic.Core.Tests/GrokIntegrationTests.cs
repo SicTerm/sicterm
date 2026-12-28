@@ -502,7 +502,7 @@ public sealed class GrokIntegrationTests
         var grok = TeamProfiles.Defaults().Where(profile => profile.Agent == "grok").ToList();
         Assert.Equal(["grok-default", "grok-auto-edit", "grok-auto"], grok.Select(profile => profile.Id));
         Assert.Equal([["--permission-mode", "default"], ["--permission-mode", "acceptEdits"], ["--permission-mode", "auto"]], grok.Select(profile => profile.Arguments));
-        Assert.Equal(["Default", "Auto-edit", "Auto"], grok.Select(profile => profile.PermissionMode));
+        Assert.Equal(["Ask", "Auto-edit", "Auto"], grok.Select(profile => profile.PermissionMode));
         Assert.All(grok, profile => Assert.True(profile.AllowSpawn));
         Assert.Equal([TeamLevel.Ask, TeamLevel.AutoEdit, TeamLevel.Auto], grok.Select(profile => TeamTiers.Level(profile)));
         Assert.All(grok, profile => Assert.Null(GrokLaunch.Problem(profile.Arguments, follower: true)));

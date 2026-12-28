@@ -30,7 +30,7 @@ public static class ConsultProfiles
         new("codex", "codex-read-only", "Read-only", "Codex's sandbox keeps it from changing files.", Reads: true),
         new("claude", "claude-ask", "Ask mode", "Started in Ask mode — asks before edits or unapproved commands unless permissions change during the session.", Reads: false),
         new("agy", "agy-plan", "Plan mode", "Started in Plan mode — plans before it acts unless the mode changes during the session. This is not a sandbox.", Reads: false),
-        new("grok", "grok-default", "Default", "Started in Default mode — runs what its settings and remembered approvals allow and asks about the rest, unless permissions change during the session.", Reads: false),
+        new("grok", "grok-default", "Ask mode", "Started in Ask mode — runs what its settings and remembered approvals allow and asks about the rest, unless permissions change during the session.", Reads: false),
         new("opencode", "opencode-default", "Can edit", "Started with its own settings — by default it edits files and runs commands without asking. Permissions can change during the session.", Reads: false)
     ];
 

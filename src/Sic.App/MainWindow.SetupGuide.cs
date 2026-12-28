@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Sic.App.Controls;
 using Sic.Core.Appearance;
 using Sic.Core.Shell;
 using Sic.Core.Teams;
@@ -15,12 +16,13 @@ namespace Sic.App;
 /// PATH. Next: Lead agents goes on; Close ends the guide. WinUI shows one popup at a time, so Install puts the guide away for
 /// the install popup; when that popup is closed without opening a tab the guide comes back at step 1, and when it opens one
 /// the guide gives way to the tab and says so (<see cref="SetupGuideResult.InstallStarted"/>), so Add folders does not follow
-/// over it after the welcome.
+/// over it after the welcome. The guide is then unfinished: the notice of the finished install has Continue Get set up, which opens
+/// step 2, or step 1 while no agent is found, and so has a notice at the next launch, until Finish, Skip for now or Close ends it.
 /// </para>
 /// <para>
 /// Step 2, Lead agents, optional: two sentences on SicTeams, the four agents that can lead with whether each is ready here and
-/// Antigravity's plugin a click away, then Enable SicTeams, off on a new PC. It explains history access in every pane,
-/// and offers the starting mode, whether to ask before every sub-agent, and the user's name. Finish saves them and Enable's
+/// Antigravity's plugin a click away, then Enable SicTeams, on in a new install as in Settings. It explains history access in every pane,
+/// and offers the default access level, whether to ask before each sub-agent, and the user's name. Finish saves them and Enable's
 /// state; Skip for now and Back save nothing. The steps scroll inside the popup on a short window.
 /// </para>
 /// <para>
@@ -40,7 +42,7 @@ internal sealed partial class MainWindow
     private Action? _guideLeadsRefresh;
     private Border? _guideLeads;
     private ToggleSwitch? _guideEnable;
-    private StackPanel? _guideModes, _guideConsent;
+    private Panel? _guideModes, _guideConsent;
     private TextBox? _guideName;
 
     /// <summary>The step on show, 0 while the guide is closed; for verification.</summary>
@@ -90,10 +92,53 @@ internal sealed partial class MainWindow
         return true;
     }
 
+    /// <summary>The notice generation of Continue Get set up's own notice, once shown in this run, and whether one waits for a notice already up to go.</summary>
+    private int _continueNoticeGeneration = -1;
+    private bool _continueNoticeDue;
+
+    /// <summary>Whether the window's notice is the one that offers Continue Get set up now.</summary>
+    internal bool ContinueNoticeShown => _notice.IsOpen && _noticeGeneration == _continueNoticeGeneration;
+
+    /// <summary>A launch with a guide still unfinished offers the way back to it, ahead of the launch's other setup notices.</summary>
+    private void ShowContinueNoticeAtLaunch()
+    {
+        if (_options.SmokeTest || _options.RestoreOnly || _options.Open is not null || WelcomeDue) return;
+        ShowContinueNotice();
+    }
+
+    /// <summary>
+    /// Continue Get set up in a notice of its own, while the guide is unfinished (<see cref="Sic.Core.State.AppPreferences.SetupGuideUnfinished"/>): at a launch, once the guide gave way to
+    /// Settings, and once an install's tab was closed with nothing found. It waits for a notice already up. Its X ends the guide, as Close does.
+    /// </summary>
+    internal void ShowContinueNotice()
+    {
+        _continueNoticeDue = false;
+        if (_closing || !_preferences.SetupGuideUnfinished || _setupGuideOpening || _welcomeFilm is not null || ContinueNoticeShown) return;
+        if (_notice.IsOpen) { _continueNoticeDue = true; return; }
+        var more = Theme.TextButton(SetupGuide.ContinueButton);
+        more.Click += async (_, _) => await ContinueSetupGuideAsync();
+        ShowNotice(InfoBarSeverity.Informational, SetupGuide.ContinueTitle, SetupGuide.ContinueMessage(SetupGuide.ContinueStep(SetupGaps)), more, brief: false);
+        _continueNoticeGeneration = _noticeGeneration;
+    }
+
+    /// <summary>The X of that notice: the guide is not offered again.</summary>
+    internal void CloseContinueNotice()
+    {
+        if (_noticeGeneration == _continueNoticeGeneration && _preferences.SetupGuideUnfinished && SetupGuide.End(_preferences, SetupGuideResult.Closed)) SavePreferences();
+    }
+
+    /// <summary>Continue Get set up: the guide where it is left, at step 2, or at step 1 while no agent is found.</summary>
+    internal async Task<SetupGuideResult> ContinueSetupGuideAsync()
+    {
+        _notice.IsOpen = false;
+        return await ShowSetupGuideAsync(SetupGuide.ContinueStep(SetupGaps));
+    }
+
     /// <summary>
     /// Opens the guide at <paramref name="step"/> and returns how it ended, once it has closed. One at a time, and not while another
-    /// popup is up (it waits a second for one that is closing, as Add folders does). Marked seen as it opens, so a run that ends
-    /// during it does not open it again. <see cref="SetupGuideResult.InstallStarted"/> when an Install in step 1 opened its tab:
+    /// popup is up (it waits a second for one that is closing, as Add folders does). It is marked seen as the user ends it, by Finish, Skip for now or Close;
+    /// until then it is unfinished, so one that gave way to an install, or was up as SicTerm ended, is offered again (<see cref="SetupGuide.End"/>).
+    /// <see cref="SetupGuideResult.InstallStarted"/> when an Install in step 1 opened its tab:
     /// whoever opened the guide then leaves that tab in front (<see cref="SetupGuide.OffersFolders"/>).
     /// </summary>
     internal async Task<SetupGuideResult> ShowSetupGuideAsync(int step = 1)
@@ -101,23 +146,27 @@ internal sealed partial class MainWindow
         if (_setupGuideOpening || _setupGuide is not null || _closing) return SetupGuideResult.Closed;
         _setupGuideOpening = true;
         var result = SetupGuideResult.Closed;
+        // Not for one that another popup kept from coming back, or that SicTerm's own end took away.
+        var ended = false;
         try
         {
             for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
             if (_dialogsOpen > 0 || _closing) return result;
+            _continueNoticeDue = false;
+            if (ContinueNoticeShown) _notice.IsOpen = false;
             var noticeEnded = EndSicTeamsNotice();
-            if (SetupGuide.Due(_preferences.SetupGuideSeen)) { _preferences.SetupGuideSeen = SetupGuide.Version; SavePreferences(); }
-            else if (noticeEnded) SavePreferences();
+            if (SetupGuide.Begin(_preferences) || noticeEnded) SavePreferences();
             while (!_closing)
             {
                 (result, var install) = await SetupGuideOnceAsync(step);
-                if (install is null || _closing) break;
+                if (_closing) break;
+                if (install is null) { ended = true; break; }
                 // The guide's own close is counted before the install popup asks whether another is up.
                 for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
                 var started = _installsStarted;
                 await ShowInstallAsync(install);
                 // A tab was opened for the install: the guide gives way to it. Otherwise it comes back where Install was clicked.
-                if (_installsStarted != started) { result = SetupGuideResult.InstallStarted; break; }
+                if (_installsStarted != started) { (result, ended) = (SetupGuideResult.InstallStarted, true); break; }
                 result = SetupGuideResult.Closed;
                 step = 1;
                 for (var wait = 0; _dialogsOpen > 0 && wait < 20; wait++) await Task.Delay(50);
@@ -135,6 +184,8 @@ internal sealed partial class MainWindow
             _setupGuide = null;
             SetupGuideStep = 0;
         }
+        if (ended && SetupGuide.End(_preferences, result)) SavePreferences();
+        if (result == SetupGuideResult.SettingsOpened) ShowContinueNotice();
         Diagnostics.Log("setup guide: " + result);
         return result;
     }
@@ -146,12 +197,18 @@ internal sealed partial class MainWindow
     private async Task<(SetupGuideResult Result, SetupItem? Install)> SetupGuideOnceAsync(int step)
     {
         SetupItem? install = null;
+        var toSettings = false;
         _guideRows.Clear();
         var one = BuildGuideStepOne(item =>
         {
             install = item;
             _setupGuide?.Hide();
             return Task.CompletedTask;
+        }, () =>
+        {
+            toSettings = true;
+            _setupGuide?.Hide();
+            OpenSettings(SettingsTabs.Agents);
         });
         var two = BuildGuideStepTwo();
         var steps = new Grid { MinWidth = 500, MaxWidth = 600 };
@@ -196,12 +253,13 @@ internal sealed partial class MainWindow
             _guideWsl = null;
             _guideLeadsRefresh = null; _guideLeads = null; _guideEnable = null; _guideModes = null; _guideConsent = null; _guideName = null;
         }
-        var result = closed == ContentDialogResult.Primary ? SetupGuideResult.Finished : lastStep == 2 ? SetupGuideResult.Skipped : SetupGuideResult.Closed;
+        var result = closed == ContentDialogResult.Primary ? SetupGuideResult.Finished : toSettings ? SetupGuideResult.SettingsOpened
+            : lastStep == 2 ? SetupGuideResult.Skipped : SetupGuideResult.Closed;
         return (result, install);
     }
 
     /// <summary>Step 1: the step's name, one line, then PowerShell 7 and the agents under their labels, as the home panel lists them.</summary>
-    private StackPanel BuildGuideStepOne(Func<SetupItem, Task> onInstall)
+    private StackPanel BuildGuideStepOne(Func<SetupItem, Task> onInstall, Action onSettings)
     {
         var step = new StackPanel { Spacing = 6 };
         step.Children.Add(_theme.Eyebrow(SetupGuide.StepLabel(1)));
@@ -223,7 +281,7 @@ internal sealed partial class MainWindow
             }
         }
         step.Children.Add(rows);
-        step.Children.Add(BuildGuideWsl());
+        step.Children.Add(BuildGuideWsl(onSettings));
         var footnote = Wrapped(_theme.Tertiary(SetupCatalog.Footnote));
         footnote.Margin = new Thickness(0, 6, 0, 0);
         step.Children.Add(footnote);
@@ -234,7 +292,7 @@ internal sealed partial class MainWindow
     private FrameworkElement? _guideWsl;
 
     /// <summary>One optional row that leads to WSL2 in Settings → Agents; it shows only on a PC with a distribution registered.</summary>
-    private FrameworkElement BuildGuideWsl()
+    private FrameworkElement BuildGuideWsl(Action onSettings)
     {
         var part = new StackPanel { Visibility = Visibility.Collapsed };
         var header = _theme.Eyebrow("WSL2 · optional");
@@ -251,7 +309,7 @@ internal sealed partial class MainWindow
         var open = Theme.TextButton("Open Settings");
         open.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(open, "Open Settings for WSL2 distributions");
-        open.Click += (_, _) => { _setupGuide?.Hide(); OpenSettings(SettingsTabs.Agents); };
+        open.Click += (_, _) => onSettings();
         Grid.SetColumn(open, 1); row.Children.Add(open);
         part.Children.Add(row);
         _guideWsl = part;
@@ -299,26 +357,34 @@ internal sealed partial class MainWindow
         AutomationProperties.SetName(history, "Conversation history");
         step.Children.Add(history);
         var choices = new StackPanel { Spacing = 10 };
-        choices.Children.Add(_theme.Eyebrow("Starting mode"));
+        choices.Children.Add(_theme.Eyebrow("Mode"));
         var group = "sicteams-guide-" + Guid.NewGuid().ToString("N");
-        var modes = _guideModes = new StackPanel { Spacing = 4 };
+        var modes = new StackPanel { Spacing = 4 };
+        _guideModes = modes;
         var now = TeamModeNow;
-        foreach (var mode in TeamModes.Presets)
+        foreach (var mode in TeamTiers.Choices)
         {
             var face = new StackPanel { Spacing = 1 };
-            face.Children.Add(_theme.BodyText(TeamModes.Label(mode), 13, 600));
-            face.Children.Add(Wrapped(_theme.Caption(TeamModes.Caption(mode))));
+            face.Children.Add(_theme.BodyText(TeamTiers.ShortLabel(mode), 13, 600));
+            face.Children.Add(Wrapped(_theme.Caption(TeamTiers.Caption(mode))));
             var choice = new RadioButton { GroupName = group, Content = face, Tag = mode, IsChecked = mode == now };
-            AutomationProperties.SetName(choice, TeamModes.Label(mode));
+            AutomationProperties.SetName(choice, TeamTiers.ShortLabel(mode));
             modes.Children.Add(choice);
         }
         choices.Children.Add(modes);
         choices.Children.Add(_theme.Eyebrow("Ask before each sub-agent starts"));
         var consentGroup = group + "-consent";
-        var consent = _guideConsent = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16 };
-        foreach (var (word, label) in new[] { ("every", "Every time"), ("once", "Once per conversation") })
-            consent.Children.Add(new RadioButton { GroupName = consentGroup, Content = label, Tag = word, IsChecked = (word == "every") == _preferences.TeamAskEverySpawn });
+        var consent = new TileWrapPanel { Spacing = 16 };
+        _guideConsent = consent;
+        var consentNote = Wrapped(_theme.Caption(SpawnPrompts.Caption(_preferences.TeamSpawnPrompt)));
+        foreach (var word in SpawnPrompts.Choices)
+        {
+            var choice = new RadioButton { GroupName = consentGroup, Content = SpawnPrompts.Label(word), Tag = word, IsChecked = word == _preferences.TeamSpawnPrompt };
+            choice.Checked += (_, _) => consentNote.Text = SpawnPrompts.Caption(word);
+            consent.Children.Add(choice);
+        }
         choices.Children.Add(consent);
+        choices.Children.Add(consentNote);
         var name = _guideName = new TextBox { Header = SetupGuide.NameHeader, Text = _preferences.TeamUserName ?? "", PlaceholderText = "What leads and sub-agents call the user", MaxLength = TeamVoice.MaxName };
         choices.Children.Add(name);
         step.Children.Add(choices);
@@ -344,11 +410,11 @@ internal sealed partial class MainWindow
         {
             if (_guideModes?.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true) is { Tag: string mode } && mode != TeamModeNow)
             {
-                SaveDefaultCeiling(TeamTiers.CeilingOf(mode));
+                SaveDefaultCeiling(mode);
                 _teamModeChanged?.Invoke();
             }
             if (_guideConsent?.Children.OfType<RadioButton>().FirstOrDefault(choice => choice.IsChecked == true) is { Tag: string word })
-                _preferences.TeamAskEverySpawn = word == "every";
+                _preferences.TeamSpawnPrompt = word;
             if (_guideName is { } name) _preferences.TeamUserName = TeamText.OneLine(name.Text, TeamVoice.MaxName) is { Length: > 0 } typed ? typed : null;
             SavePreferences();
         }

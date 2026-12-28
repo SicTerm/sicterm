@@ -376,7 +376,7 @@ public sealed class TeamPolicyTests
     [Fact]
     public void Profiles_LabelNamesTheModeOnce()
     {
-        Assert.Equal(["Antigravity · Auto-edit", "Antigravity · Auto", "Antigravity · Opus 5.5 · Auto · claude-opus-5-5-high", "Antigravity · Plan", "Claude Code · Ask", "Claude Code · Auto-edit", "Claude Code · Auto", "Codex · Ask", "Codex · Auto-edit", "Codex · Read-only", "Grok · Default", "Grok · Auto-edit", "Grok · Auto", "OpenCode · Default", "OpenCode · Auto"],
+        Assert.Equal(["Antigravity · Auto-edit", "Antigravity · Auto", "Antigravity · Opus 5.5 · Auto · claude-opus-5-5-high", "Antigravity · Plan (Auto)", "Claude Code · Ask", "Claude Code · Auto-edit", "Claude Code · Auto", "Codex · Ask", "Codex · Auto-edit", "Codex · Read-only", "Grok · Ask", "Grok · Auto-edit", "Grok · Auto", "OpenCode · Configured (Auto)", "OpenCode · Auto"],
             TeamProfiles.Defaults().Select(profile => profile.Label));
         var agyOpus = TeamProfiles.Defaults().Single(profile => profile.Id == "agy-opus");
         Assert.Equal("claude-opus-5-5-high", agyOpus.Model);

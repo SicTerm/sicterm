@@ -29,14 +29,14 @@ public sealed record TeamProfile(string Id, string Name, string Agent, string[] 
     public string? Model => OptionValue(Arguments, "--model", "-m");
 
     /// <summary>
-    /// What Settings calls it: its name, the permission mode unless the name already ends with it (the defaults' names do), and
-    /// the model its options ask for, if any.
+    /// What Settings calls it: its name, the permission mode unless the name already ends with it (the defaults' names do, two of them
+    /// with the level the mode counts as after it), and the model its options ask for, if any.
     /// </summary>
     public string Label => Model is { } model ? NameAndMode + " · " + model : NameAndMode;
 
     /// <summary>The profile label where the launch model is shown separately.</summary>
     public string NameAndMode => PermissionMode is { Length: > 0 } mode && !Name.TrimEnd().EndsWith(mode, StringComparison.OrdinalIgnoreCase)
-        ? Name + " · " + mode : Name;
+        && !Name.TrimEnd().EndsWith(mode + " (Auto)", StringComparison.OrdinalIgnoreCase) ? Name + " · " + mode : Name;
 
     internal static string? OptionValue(string[] arguments, params string[] names)
     {
@@ -92,25 +92,49 @@ public static class TeamProfiles
     /// Antigravity · Plan is <c>--mode plan</c>, a planning workflow and not a sandbox: it is
     /// counted as Auto (<see cref="TeamTiers.Level"/>), so no lower ceiling ever starts it. Claude Code and OpenCode have
     /// no Read-only profile yet, and Grok none on Windows, where its sandbox is not enforced (Grok 2.0.25's sandbox guide).
+    /// A name ends with the profile's level, in the words every setting has for it; the two whose mode is a word of its agent's own, Plan and
+    /// Configured, say that word and then the level (<see cref="FormerNames"/> has what they were called before).
     /// </summary>
     public static IReadOnlyList<TeamProfile> Defaults() =>
     [
         new("agy-accept-edits", "Antigravity · Auto-edit", "agy", ["--mode", "accept-edits"], "Auto-edit", true),
         new("agy-auto", "Antigravity · Auto", "agy", ["--mode", "auto"], "Auto", true),
         new("agy-opus", "Antigravity · Opus 5.5 · Auto", "agy", ["--mode", "auto", "--model", "claude-opus-5-5-high"], "Auto", true),
-        new("agy-plan", "Antigravity · Plan", "agy", ["--mode", "plan"], "Plan", true),
+        new("agy-plan", "Antigravity · Plan (Auto)", "agy", ["--mode", "plan"], "Plan", true),
         new("claude-ask", "Claude Code · Ask", "claude", ["--permission-mode", "default"], "Ask", true),
         new("claude-auto-edit", "Claude Code · Auto-edit", "claude", ["--permission-mode", "acceptEdits"], "Auto-edit", true),
         new("claude-auto", "Claude Code · Auto", "claude", ["--permission-mode", "auto"], "Auto", true),
         new("codex-ask", "Codex · Ask", "codex", ["--ask-for-approval", "on-request", "--sandbox", "workspace-write"], "Ask", true),
         new("codex-auto", "Codex · Auto-edit", "codex", ["--ask-for-approval", "never", "--sandbox", "workspace-write"], "Auto-edit", true),
         new("codex-read-only", "Codex · Read-only", "codex", ["--sandbox", "read-only", "--ask-for-approval", "never"], "Read-only", true),
-        new("grok-default", "Grok · Default", "grok", ["--permission-mode", "default"], "Default", true),
+        new("grok-default", "Grok · Ask", "grok", ["--permission-mode", "default"], "Ask", true),
         new("grok-auto-edit", "Grok · Auto-edit", "grok", ["--permission-mode", "acceptEdits"], "Auto-edit", true),
         new("grok-auto", "Grok · Auto", "grok", ["--permission-mode", "auto"], "Auto", true),
-        new("opencode-default", "OpenCode · Default", "opencode", [], "Default", true),
+        new("opencode-default", "OpenCode · Configured (Auto)", "opencode", [], "Configured", true),
         new("opencode-auto", "OpenCode · Auto", "opencode", ["--auto"], "Auto", true),
     ];
+
+    /// <summary>The name and permission mode a built-in had before 0.9.82, by its id, where it has others now.</summary>
+    private static readonly Dictionary<string, (string Name, string Mode)> FormerNames = new(StringComparer.Ordinal)
+    {
+        ["agy-plan"] = ("Antigravity · Plan", "Plan"), ["grok-default"] = ("Grok · Default", "Default"), ["opencode-default"] = ("OpenCode · Default", "Default")
+    };
+
+    /// <summary>Whether <paramref name="mode"/> is the permission mode of the built-in <paramref name="known"/>, as it is called now or was before.</summary>
+    internal static bool HasMode(TeamProfile known, string mode) => known.PermissionMode == mode || FormerNames.TryGetValue(known.Id, out var former) && former.Mode == mode;
+
+    /// <summary>
+    /// <paramref name="profile"/> under the name and mode its built-in has now, where it was saved under those it had before and is that built-in otherwise, to the
+    /// agent and every option: a settings file from an earlier SicTerm has no custom profile only because SicTerm renamed its own. One whose agent, options, name or
+    /// mode the user changed is left as it is.
+    /// </summary>
+    internal static TeamProfile Renamed(TeamProfile profile)
+    {
+        if (!FormerNames.TryGetValue(profile.Id, out var former) || !IsAsDefined(profile)) return profile;
+        var known = Defaults().First(item => item.Id == profile.Id);
+        return (profile.Name == former.Name || profile.Name == known.Name) && (profile.PermissionMode == former.Mode || profile.PermissionMode == known.PermissionMode)
+            ? profile with { Name = known.Name, PermissionMode = known.PermissionMode } : profile;
+    }
 
     /// <summary>
     /// Whether <paramref name="profile"/> is one of <see cref="Defaults"/> with the agent and options SicTerm gives it (the switch
@@ -238,7 +262,7 @@ public static class TeamProfiles
 
     /// <summary>
     /// <paramref name="profiles"/> as the settings keep them: null while they are the defaults as SicTerm defines them, every one on, and nothing else, so that a file with no
-    /// change of the user's has no list. An earlier SicTerm knows no default ceiling and reads a mode from the list: with none it is at Safe (Ask), where a list with every
+    /// change of the user's has no list. An earlier SicTerm knows no default ceiling and reads a mode from the list: with none it is at Ask, where a list with every
     /// default on would be Auto. Any switch turned off, option or name changed, or profile added keeps the whole list, and so does an agent id that starts
     /// another tool (<paramref name="toolOf"/>), whose profiles null would turn off. The order counts only among one agent's profiles, where it is what
     /// a ceiling picks by.
@@ -275,7 +299,7 @@ public static class TeamProfiles
         foreach (var profile in saved)
         {
             if (profile is null || !IsWellFormedId(profile.Id) || string.IsNullOrWhiteSpace(profile.Agent) || result.Any(item => item.Id == profile.Id)) continue;
-            result.Add(profile with { Name = string.IsNullOrWhiteSpace(profile.Name) ? profile.Id : profile.Name, Arguments = profile.Arguments ?? [], PermissionMode = profile.PermissionMode ?? "" });
+            result.Add(Renamed(profile with { Name = string.IsNullOrWhiteSpace(profile.Name) ? profile.Id : profile.Name, Arguments = profile.Arguments ?? [], PermissionMode = profile.PermissionMode ?? "" }));
         }
         return result;
     }
@@ -321,22 +345,18 @@ public static class TeamProfiles
 }
 
 /// <summary>
-/// Settings → SicTeams → Mode: the default permission ceiling (<see cref="State.AppPreferences.TeamDefaultCeiling"/>) by its three familiar
-/// names. Safe (Ask) is Ask, Safe Auto is Auto-edit and Auto (walk away) is Auto (<see cref="TeamTiers.ModeOf"/>). A conversation's first
-/// question opens on it, or on the requested profile's own level where that is higher (<see cref="TeamTiers.Opening"/>). It is no
-/// profile's switch: picking one turns none on or off, and a switch turned by hand changes no mode. Conversation consent and folder
-/// limits apply in every mode. Only the user answers prompts a sub-agent shows. Until 0.9.81 a mode was a set of switches, which
-/// <see cref="Of"/> and <see cref="OfPresetProfiles"/> still read in settings saved then.
+/// The modes of 0.9.81 and earlier, each a set of the profiles' switches: read in settings saved then (<see cref="TeamProfiles.Adopt"/>), and their words
+/// still taken where a mode is given by one (<see cref="TeamTiers.CeilingOf"/>). None is shown any more: Settings → SicTeams → Mode is the default access
+/// level by the same names as everywhere else (<see cref="TeamTiers"/>).
 /// </summary>
 public static class TeamModes
 {
     public const string SafeAsk = "safe-ask";
     public const string SafeAuto = "safe-auto";
     public const string Auto = "auto";
-    /// <summary>Switches that were none of the three; never a mode to pick or show.</summary>
+    /// <summary>Switches that were none of the three.</summary>
     public const string Custom = "custom";
 
-    /// <summary>The modes a user picks from.</summary>
     public static readonly IReadOnlyList<string> Presets = [SafeAsk, SafeAuto, Auto];
 
     /// <summary>The profiles each mode let agents start until 0.9.81, by id; every other was Manual only.</summary>
@@ -347,33 +367,6 @@ public static class TeamModes
         Auto => ["claude-ask", "codex-ask", "codex-read-only", "claude-auto-edit", "claude-auto", "codex-auto", "agy-accept-edits", "agy-auto", "agy-opus"],
         _ => []
     };
-
-    public static string Label(string mode) => mode switch
-    {
-        SafeAuto => "Safe Auto",
-        Auto => "Auto (walk away)",
-        _ => "Safe (Ask)"
-    };
-
-    /// <summary>
-    /// One line on <paramref name="mode"/> alone, under Settings → SicTeams → Mode and beside each choice in the setup guide
-    /// (December 21, 2026), short enough for one line in Settings at its default width; the whole account of every mode is
-    /// <see cref="Details"/>, behind the (i) beside it.
-    /// </summary>
-    public static string Caption(string mode) => mode switch
-    {
-        SafeAuto => "Auto-edit ceiling: file edits run unasked.",
-        Auto => "Auto ceiling: commands run unasked too.",
-        _ => "Ask ceiling: agents ask by their rules."
-    };
-
-    /// <summary>Every mode in full, with what holds in all of them: the (i) under the Mode drop list.</summary>
-    public const string Details =
-        "The mode is the default permission ceiling. The first question in a conversation opens on it, or on the requested profile's own level where that is higher. No built-in profile above the ceiling allowed there starts.\n\n" +
-        "Safe (Ask)\nAsk ceiling. Agents ask before edits or commands by their own rules (Codex works inside its sandbox and asks to leave it).\n\n" +
-        "Safe Auto\nAuto-edit ceiling. Files are edited without asking (Codex Auto-edit stays inside its sandbox).\n\n" +
-        "Auto (walk away)\nAuto ceiling. Routine commands run without asking too.\n\n" +
-        "Changing the mode leaves the Sub-agent profiles switches as they are. In every mode, folders stay scoped and remaining prompts wait for the user.";
 
     /// <summary>
     /// The mode <paramref name="profiles"/> were saved in until 0.9.81: the one whose profiles alone may be started by agents, each as SicTerm
@@ -420,12 +413,39 @@ public static class TeamModes
 
 public enum TeamLevel { ReadOnly, Ask, AutoEdit, Auto, Custom }
 
-/// <summary>The highest built-in level a directing conversation may start. Custom profiles require separate consent.</summary>
+/// <summary>
+/// The access levels, by the same four names wherever one is picked or shown: Settings → SicTeams → Mode and the setup guide, where it is the default
+/// (<see cref="State.AppPreferences.TeamDefaultCeiling"/>), and the consent question's ceiling, the highest built-in level a directing conversation may start.
+/// Custom profiles require separate consent. A level is no profile's switch: picking one turns none on or off, and a switch turned by hand changes no level.
+/// Folder limits apply at every level, and only the user answers prompts a sub-agent shows.
+/// </summary>
 public static class TeamTiers
 {
     public const string ReadOnly = "read-only", Ask = "ask", AutoEdit = "auto-edit", Auto = "auto";
 
     public static IReadOnlyList<string> Choices { get; } = [ReadOnly, Ask, AutoEdit, Auto];
+
+    /// <summary>
+    /// One line on <paramref name="tier"/> alone, under Settings → SicTeams → Mode and beside each choice in the setup guide
+    /// (December 21, 2026), short enough for one line in Settings at its default width; the whole account of every level is
+    /// <see cref="Details"/>, behind the (i) beside it.
+    /// </summary>
+    public static string Caption(string tier) => tier switch
+    {
+        ReadOnly => "Read-only ceiling: no workspace changes.",
+        AutoEdit => "Auto-edit ceiling: file edits run unasked.",
+        Auto => "Auto ceiling: commands run unasked too.",
+        _ => "Ask ceiling: agents ask by their rules."
+    };
+
+    /// <summary>Every level in full, with what holds at all of them: the (i) under the Mode drop list.</summary>
+    public const string Details =
+        "The mode is the default permission ceiling. The first question in a conversation opens on it, or on the requested profile's own level where that is higher. No built-in profile above the ceiling allowed there starts.\n\n" +
+        "Read-only\nOnly profiles that cannot change workspace files start. Codex has one; the other agents have none.\n\n" +
+        "Ask\nAgents ask before edits or commands by their own rules (Codex works inside its sandbox and asks to leave it).\n\n" +
+        "Auto-edit\nFiles are edited without asking (Codex Auto-edit stays inside its sandbox).\n\n" +
+        "Auto\nRoutine commands run without asking too.\n\n" +
+        "Changing the mode leaves the Sub-agent profiles switches as they are. In every mode, folders stay scoped and remaining prompts wait for the user.";
 
     /// <summary>
     /// The ceiling in one sentence, as the consent question shows it under the choice. A ceiling never raises a request
@@ -443,23 +463,11 @@ public static class TeamTiers
     /// <summary>The short name, as a caption says it.</summary>
     public static string ShortLabel(string tier) => tier switch { ReadOnly => "Read-only", AutoEdit => "Auto-edit", Auto => "Auto", _ => "Ask" };
 
-    /// <summary>
-    /// The Settings → SicTeams mode a tier is saved as; null for Read-only, which applies to one conversation and is no mode, so it is
-    /// never saved as the default.
-    /// </summary>
-    public static string? ModeOf(string tier) => tier switch
-    {
-        ReadOnly => null, AutoEdit => TeamModes.SafeAuto, Auto => TeamModes.Auto, _ => TeamModes.SafeAsk
-    };
+    /// <summary>The default ceiling <paramref name="mode"/> is, by a level's own word or a mode's of 0.9.81 and earlier (<see cref="TeamModes"/>); Ask for any other.</summary>
+    public static string CeilingOf(string mode) => mode switch { TeamModes.SafeAsk => Ask, TeamModes.SafeAuto => AutoEdit, _ => DefaultCeiling(mode) };
 
-    /// <summary>The default ceiling <paramref name="mode"/> is; Ask for any other word.</summary>
-    public static string CeilingOf(string mode) => mode switch { TeamModes.SafeAuto => AutoEdit, TeamModes.Auto => Auto, _ => Ask };
-
-    /// <summary>
-    /// The default ceiling as <see cref="State.AppPreferences.TeamDefaultCeiling"/> has it: Ask, Auto-edit or Auto. Nothing saved, Read-only
-    /// and any other word are Ask.
-    /// </summary>
-    public static string DefaultCeiling(string? saved) => saved is AutoEdit or Auto ? saved : Ask;
+    /// <summary>The default ceiling as <see cref="State.AppPreferences.TeamDefaultCeiling"/> has it, one of <see cref="Choices"/>. Nothing saved and any other word are Ask.</summary>
+    public static string DefaultCeiling(string? saved) => saved is ReadOnly or AutoEdit or Auto ? saved : Ask;
 
     /// <summary>The highest built-in level <paramref name="tier"/> lets start; an unknown word is Ask.</summary>
     public static TeamLevel Ceiling(string tier) => tier switch
@@ -470,23 +478,23 @@ public static class TeamTiers
     /// <summary>
     /// The tier a first question opens on, with no approval that holds: the default ceiling (<paramref name="saved"/>), and never below the
     /// requested profile's own level, so leaving the choice as it is starts what the lead asked for. A custom profile has no level, and
-    /// opens on the default. Opening higher saves nothing: the default stays as it is until Save as default is ticked.
+    /// opens on the default, or on Ask where that is Read-only, which starts none. Opening higher saves nothing: the default stays as it is until Save as default is ticked.
     /// </summary>
     /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
     /// <param name="tool">The tool the requested profile's agent starts (<see cref="AgentDefinition.ToolId"/>); null takes the agent id as its tool.</param>
     public static string Opening(string? saved, TeamProfile requested, string? tool = null)
     {
         var ceiling = DefaultCeiling(saved);
-        var own = Level(requested, tool) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, _ => Ask };
+        var own = Level(requested, tool) switch { TeamLevel.Auto => Auto, TeamLevel.AutoEdit => AutoEdit, TeamLevel.ReadOnly => ReadOnly, _ => Ask };
         return Ceiling(own) > Ceiling(ceiling) ? own : ceiling;
     }
 
     /// <summary>
     /// What Save as default would change at <paramref name="tier"/>, for the question to say before it is answered; null when that is the
-    /// default already, or for Read-only, which is never saved. It changes the default ceiling alone, and no profile's switch.
+    /// default already. It changes the default ceiling alone, and no profile's switch.
     /// </summary>
     /// <param name="saved"><see cref="State.AppPreferences.TeamDefaultCeiling"/>.</param>
-    public static string? SaveNote(string? saved, string tier) => ModeOf(tier) is null || tier == DefaultCeiling(saved) ? null
+    public static string? SaveNote(string? saved, string tier) => tier == DefaultCeiling(saved) ? null
         : $"Save as default changes the default permission ceiling from {ShortLabel(DefaultCeiling(saved))} to {ShortLabel(tier)}.";
 
     /// <summary>
@@ -516,6 +524,8 @@ public static class TeamTiers
     public static TeamLevel Level(TeamProfile profile, string? tool = null)
     {
         if (tool is not null && tool != profile.OwnAgent) return TeamLevel.Custom;
+        // One kept from before its built-in had another name is that built-in still.
+        profile = TeamProfiles.Renamed(profile);
         if (!BuiltIns.TryGetValue(profile.Id, out var known) || known.Agent != profile.OwnAgent || known.Name != profile.Name || known.PermissionMode != profile.PermissionMode
             || !known.Arguments.SequenceEqual(profile.Arguments)) return TeamLevel.Custom;
         return profile.Id switch

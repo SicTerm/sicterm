@@ -309,6 +309,8 @@ internal sealed partial class MainWindow : Window
                 if (WelcomeDue) _ = ShowWelcomeAsync();
                 await Task.WhenAll(DetectToolsAsync(), RefreshHistoryAsync());
                 SendWelcomeContext();
+                // A setup guide that gave way to an install and was not finished is offered first (MainWindow.SetupGuide.cs).
+                ShowContinueNoticeAtLaunch();
                 // No PowerShell 7 or no agent: said once detection has answered, after the welcome (MainWindow.Setup.cs).
                 ShowSetupNoticeAtLaunch();
                 StartUpdateChecks();
@@ -1410,6 +1412,7 @@ internal sealed partial class MainWindow : Window
         // The setup notice pushed aside comes back when this one goes (MainWindow.Setup.cs): "Agent turned on" had taken its
         // place for good in a Windows Sandbox run (November 27, 2026).
         if (SetupNoticeShown) _setupNoticeDue = true;
+        if (ContinueNoticeShown) _continueNoticeDue = true;
         var generation = ++_noticeGeneration;
         StopNoticeMotion();
         // A notice already up changes its text where it is; one on its way down comes back up from where it got to.

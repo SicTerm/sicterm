@@ -229,7 +229,7 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Settings → SicTeams for this run alone, in memory: Let agents direct other panes on (or off with <c>allow_agent_teams: false</c>),
-    /// and either a Mode (<c>mode</c>: safe-ask, safe-auto or auto), the default ceiling with every built-in SicTerm vouches for on and no other
+    /// and either a Mode (<c>mode</c>: read-only, ask, auto-edit or auto, or a word of before, safe-ask or safe-auto), the default ceiling with every built-in SicTerm vouches for on and no other
     /// profile, or an explicit list of the profiles agents may start (<c>allow_profiles</c>) with the default ceiling at Ask, and, with <c>auto_approve_first_spawn</c> (read-only, ask, auto-edit or auto), the consent question answered
     /// Allow at that ceiling. Later questions use <c>spawn_answer</c> (allow, deny, rest), defaulting to allow with an automatic
     /// first answer. With <c>tool_allowlist</c>, the delegation tools agents may call, every other one refused at the pipe
@@ -243,7 +243,8 @@ internal sealed partial class MainWindow
         var mode = Text(parameters, "mode");
         var listed = parameters["allow_profiles"];
         if (mode is not null && listed is not null) throw new RigError("bad_request", "Give mode or allow_profiles, not both.");
-        if (mode is not null && !TeamModes.Presets.Contains(mode)) throw new RigError("bad_request", "mode is one of " + string.Join(", ", TeamModes.Presets) + ".");
+        var modes = TeamTiers.Choices.Union(TeamModes.Presets).ToList();
+        if (mode is not null && !modes.Contains(mode)) throw new RigError("bad_request", "mode is one of " + string.Join(", ", modes) + ".");
         List<string>? ids = null;
         if (listed is not null)
         {
