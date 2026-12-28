@@ -155,6 +155,7 @@ public sealed class ProcessJobTests
             var (command, encoding) = (Command("echo said"), new Counted());
             (command.StandardOutputEncoding, command.StandardErrorEncoding) = (encoding, encoding);
             var job = ProcessJob.Start(command);
+            ProcessJob.Making = null;
             using var stop = new CancellationTokenSource();
             var read = job.ReadToEndAsync(stop.Token);
             Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
