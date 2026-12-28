@@ -43,7 +43,8 @@ public static class AgyHistoryReader
     /// <paramref name="known"/>'s. A conversation agy titled is listed under that title; one it has not titled yet, under its
     /// first request (Conversation.TitleFromPrompt). A transcript over
     /// <paramref name="fullTextLimit"/> gives its first request alone, as a large Claude Code transcript does. IDs that are not
-    /// agy's GUIDs are left out and named in <see cref="ImportedSessions.Unlisted"/>.
+    /// agy's GUIDs are left out and named in <see cref="ImportedSessions.Unlisted"/>, and transcripts that could not be read in
+    /// <see cref="ImportedSessions.Failed"/>; a transcript's damaged lines are passed over.
     /// </summary>
     public static ImportedSessions Read(AgentDefinition agent, Func<string, string?> known, long fullTextLimit = HistoryIndexer.DefaultFullTextLimit)
     {
@@ -52,6 +53,7 @@ public static class AgyHistoryReader
         if (!File.Exists(history)) return new([], 0);
         var imported = new List<(Conversation, string)>();
         var unlisted = new List<string>();
+        var failed = new List<(string, Exception)>();
         var unchanged = 0;
         var summaries = ReadSummaryTitles(agent);
         foreach (var lines in ReadHistory(ReadAllShared(history)).GroupBy(entry => entry.ConversationId, StringComparer.OrdinalIgnoreCase))
@@ -68,9 +70,11 @@ public static class AgyHistoryReader
             var note = transcript.Length > fullTextLimit
                 ? $"Transcript is {transcript.Length / 1048576.0:N1} MiB, above the {fullTextLimit / 1048576.0:N0} MiB full-text limit. Identity, timing and the first message were imported; its text is not searchable."
                 : null;
-            imported.Add((ReadConversation(agent, id, entries, transcript.FullName, includeText: note is null, note, summary), fingerprint));
+            // One transcript that cannot be read keeps none of the others from being listed.
+            try { imported.Add((ReadConversation(agent, id, entries, transcript.FullName, includeText: note is null, note, summary), fingerprint)); }
+            catch (Exception exception) when (HistoryReader.IsSourceError(exception)) { failed.Add((transcript.FullName, exception)); }
         }
-        return new(imported, unchanged, unlisted);
+        return new(imported, unchanged, unlisted, failed);
     }
 
     /// <summary>
@@ -402,18 +406,19 @@ public static class AgyHistoryReader
             if (updated is null || at > updated) updated = at;
         }
         var messages = new List<string>();
+        bool valid = false, damaged = false;
         using (var stream = new FileStream(transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var reader = new StreamReader(stream))
         {
             while (reader.ReadLine() is { } line)
             {
                 if (string.IsNullOrWhiteSpace(line)) continue;
-                JsonDocument document;
-                // agy may be writing the last record as it is read.
-                try { document = JsonDocument.Parse(line); }
-                catch (JsonException) when (reader.EndOfStream) { break; }
+                // A damaged line is passed over; agy may be writing the last one as it is read.
+                var document = TranscriptReader.ParseLine(line);
+                if (document is null) { damaged |= !TranscriptReader.IsUnfinished(line, reader.EndOfStream); continue; }
                 using (document)
                 {
+                    valid = true;
                     var row = document.RootElement;
                     if (DateTimeOffset.TryParse(TranscriptReader.Text(row, "created_at"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)) Seen(at);
                     var type = TranscriptReader.Text(row, "type");
@@ -431,6 +436,8 @@ public static class AgyHistoryReader
                 }
             }
         }
+        // One with nothing in it yet is a conversation just begun.
+        if (damaged && !valid) throw new DamagedTranscriptException("The transcript holds no record that can be read.");
         foreach (var entry in entries) Seen(entry.At);
         // A transcript without its request yet (agy writes the history line first) is titled from the line as typed.
         var typed = entries.FirstOrDefault(entry => !entry.SlashCommand && entry.Display.Trim().Length > 0)?.Display.Trim();

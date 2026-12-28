@@ -80,7 +80,10 @@ internal sealed partial class MainWindow
                 await CloseTabAsync(host.Item);
             }
         }
-        var (healthy, asked, reported, deaf) = (await RunAsync("ends", elsewhere: false), await RunAsync("asks", elsewhere: false), await RunAsync("reports", elsewhere: false), await RunAsync("deaf", elsewhere: true));
+        // By itself, since it holds this thread up, which the others' exits run on too. Those have a pane and a file of keys each, and spend their time waiting, so they go side by side.
+        var reported = await RunAsync("reports", elsewhere: false);
+        var beside = await Task.WhenAll(RunAsync("ends", elsewhere: false), RunAsync("asks", elsewhere: false), RunAsync("deaf", elsewhere: true));
+        var (healthy, asked, deaf) = (beside[0], beside[1], beside[2]);
         var told = $"healthy: {healthy}; asked: {asked}; reported: {reported}; ended by its host: {deaf}";
         Diagnostics.Log("smoke: exits in tabs never shown: " + told);
         if (healthy != "ended=True itself=True host=False unseen=True keys=ENTER:/exit;" || asked != "ended=False itself=False host=False unseen=True keys=none" || reported != asked

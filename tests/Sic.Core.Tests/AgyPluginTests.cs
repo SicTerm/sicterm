@@ -145,6 +145,49 @@ public sealed class AgyPluginTests : IDisposable
         Assert.Equal(AgyPluginState.Outdated, AgyPlugin.State(profile, sic));
     }
 
+    /// <summary>A file that is not there says nothing; one that cannot be read, or not understood, may turn the plugin off.</summary>
+    [Fact]
+    public void Enablement_IsUnknownWhereWhatDecidesItCannotBeRead()
+    {
+        var profile = Path.Combine(_root, "home");
+        const string sic = @"C:\Apps\SicTerm\cli\sic.exe";
+        var installed = AgyPlugin.InstalledFolder(profile);
+        AgyPlugin.WriteBundle(installed, sic, "0.9.67");
+        var agyConfig = Path.Combine(profile, ".gemini", "config", "config.json");
+        var manifest = Path.Combine(installed, "plugin.json");
+        Assert.Equal(AgyPluginEnablement.On, AgyPlugin.Enablement(profile));
+        foreach (var silent in new[] { "{}", """{"plugins":{}}""", """{"plugins":{"other":{"enabled":false}}}""", """{"plugins":{"sicterm":{}}}""" })
+        {
+            File.WriteAllText(agyConfig, silent);
+            Assert.Equal(AgyPluginEnablement.On, AgyPlugin.Enablement(profile));
+        }
+        foreach (var unclear in new[] { "", "{ not json", "[]", """{"plugins":[]}""", """{"plugins":{"sicterm":false}}""", """{"plugins":{"sicterm":{"enabled":"false"}}}""" })
+        {
+            File.WriteAllText(agyConfig, unclear);
+            Assert.Equal(AgyPluginEnablement.Unknown, AgyPlugin.Enablement(profile));
+        }
+        File.WriteAllText(agyConfig, """{"plugins":{"sicterm":{"enabled":false}}}""");
+        Assert.Equal(AgyPluginEnablement.Off, AgyPlugin.Enablement(profile));
+        // Held by another program, what it says is not known, and the outdated plugin is not updated by itself.
+        File.WriteAllText(AgyPlugin.RulesPath(installed), "# older rules\n");
+        using (new FileStream(agyConfig, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            Assert.Equal((AgyPluginState.Outdated, AgyPluginEnablement.Unknown), (AgyPlugin.State(profile, sic), AgyPlugin.Enablement(profile)));
+            var facts = new Sic.Core.Shell.UpgradeFacts(false, false, true, true, AgyPlugin.State(profile, sic), AgyPlugin.Enablement(profile));
+            Assert.Equal(Sic.Core.Shell.UpgradeActionState.NeedsClick, Assert.Single(Sic.Core.Shell.UpgradeGate.Detect(facts)).State);
+        }
+        // agy's config, where it decides, does so whatever the manifest; where it says nothing, a manifest that cannot be read leaves it open.
+        File.WriteAllText(manifest, "{ broken");
+        File.WriteAllText(agyConfig, """{"plugins":{"sicterm":{"enabled":true}}}""");
+        Assert.Equal(AgyPluginEnablement.On, AgyPlugin.Enablement(profile));
+        File.Delete(agyConfig);
+        Assert.Equal(AgyPluginEnablement.Unknown, AgyPlugin.Enablement(profile));
+        // Turned off by the manifest, no config that cannot be read makes it less so.
+        File.WriteAllText(manifest, """{"name":"sicterm","disabled":true}""");
+        File.WriteAllText(agyConfig, "{ not json");
+        Assert.Equal(AgyPluginEnablement.Off, AgyPlugin.Enablement(profile));
+    }
+
     // agy 1.5.31's words when an open session held the plugin (sic.log, December 16, 2026), colors and all.
     private const string HeldOpen = "\u001b[31;1mError: failed to copy plugin: moving the installed plugin C:\\Users\\Alex\\.gemini\\config\\plugins\\sicterm aside: rename C:\\Users\\Alex\\.gemini\\config\\plugins\\sicterm C:\\Users\\Alex\\.gemini\\config\\plugins\\.install-2307835776\\previous: The process cannot access the file because it is being used by another process.\u001b[0m";
 

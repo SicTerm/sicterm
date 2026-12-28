@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sic.Core.Agents;
 using Sic.Core.Limits;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
 
@@ -21,18 +22,21 @@ internal sealed partial class MainWindow
         var host = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "SicTeams smoke · no launch", [saved]), select: false);
         var pane = host.Panes[0];
         var (sheet, seat) = (StandbyFiles.Sheet(_options.DataDirectory, saved.Id), StandbyFiles.Seat(_options.DataDirectory, saved.Id));
-        void Prepare() => Leads(saved.Id, new PaneTeam { Token = TeamIds.NewToken(), Tool = "agy", Equipped = true, LaunchedAt = DateTimeOffset.UtcNow, Carrier = WakeCarrierOf(pane, "agy") });
+        void Prepare() => Leads(saved.Id, new PaneTeam { Run = pane.ReserveRun(), Token = TeamIds.NewToken(), Tool = "agy", Equipped = true, LaunchedAt = DateTimeOffset.UtcNow, Carrier = WakeCarrierOf(pane, "agy") });
         bool There() => File.Exists(sheet) && File.Exists(seat) && StandbyFiles.Held(StandbyFiles.Host(_options.DataDirectory), saved.Id) == true;
         bool Gone() => !File.Exists(sheet) && !File.Exists(seat) && StandbyFiles.Held(StandbyFiles.Host(_options.DataDirectory), saved.Id) != true;
         try
         {
+            var before = pane.CurrentRunKey;
             Prepare();
             check(There(), "a launch is prepared");
+            // The exit of the program before, come through only now, is not the end of what was made for the next one (TeamEndedWith).
+            check(TeamEndedWith(pane, before) is null && TeamEndedWith(pane, pane.CurrentRunKey)?.Carrier is not null, "an exit ends the launch it is of alone");
             string? told = null;
             check(!await StartPaneAsync(pane, SmokeStart, text => told = text) && told is not null && Gone(), "a start that fails leaves nothing");
             Prepare();
             var again = There();
-            LeadArguments(pane, _preferences.Agents.Single(agent => agent.Id == "claude"));
+            LeadArguments(pane, _preferences.Agents.Single(agent => agent.Id == "claude"), out _);
             check(again && Gone(), "another launch in the pane leaves nothing of the one before");
             Prepare();
             again = There();
@@ -162,7 +166,7 @@ internal sealed partial class MainWindow
             using (new FileStream(sheet, FileMode.Open, FileAccess.Read, FileShare.Read))
             {
                 End(second, "Built again.");
-                Check(!await EventuallyAsync(() => command.IsCompleted, 9000) && leadTeam.WakeLedger.Charges.Count == charges && leadTeam.Wake.InFlight is null, "with the file held nothing is sent or charged");
+                Check(await SmokeWait.StaysPendingAsync(command, TimeSpan.FromMilliseconds(9000)) && leadTeam.WakeLedger.Charges.Count == charges && leadTeam.Wake.InFlight is null, "with the file held nothing is sent or charged");
             }
             Check(await EventuallyAsync(() => command.IsCompleted, 8000) && leadTeam.WakeLedger.Charges.Count == charges + 1, "let go of, it is sent");
             Ended(2, (await command).Output);
@@ -184,13 +188,13 @@ internal sealed partial class MainWindow
             In(session);
             command = await Standby(session);
             await Ls();
-            Check(!await EventuallyAsync(() => command.IsCompleted, 2000) && StandbySheet.Read(sheet)?.Work == StandbyWork.Ready, "back in the first its command waits, and the result not collected there is ready again");
+            Check(await SmokeWait.StaysPendingAsync(command, TimeSpan.FromMilliseconds(2000)) && StandbySheet.Read(sheet)?.Work == StandbyWork.Ready, "back in the first its command waits, and the result not collected there is ready again");
 
             // After Esc agy keeps a wake back: nothing goes, and the note asks for a message.
             User("more");
             Reply("half", "CANCELED");
             End(third, "Built once more.");
-            Check(await EventuallyAsync(() => leadTeam.CarrierHold is { Reason: WakeReason.Stopped, Caution: false }, 15000) && !await EventuallyAsync(() => command.IsCompleted, 5000) && leadTeam.Wake.InFlight is null, "after Esc nothing goes");
+            Check(await EventuallyAsync(() => leadTeam.CarrierHold is { Reason: WakeReason.Stopped, Caution: false }, 15000) && await SmokeWait.StaysPendingAsync(command, TimeSpan.FromMilliseconds(5000)) && leadTeam.Wake.InFlight is null, "after Esc nothing goes");
             // Stopped before it wrote anything, its transcript has nothing of it: the Esc in its pane and its own report tell.
             User("and more");
             await lead.Terminal.WriteAsync("STATUS:state=working\r");
@@ -213,7 +217,7 @@ internal sealed partial class MainWindow
             // Asked to exit, its command goes on, as its end would begin a turn; the launch ends, and the command with it.
             command = await Standby(session);
             RetireWake(lead);
-            Check(!await EventuallyAsync(() => command.IsCompleted, 1500), "asked to exit, its command goes on");
+            Check(await SmokeWait.StaysPendingAsync(command, TimeSpan.FromMilliseconds(1500)), "asked to exit, its command goes on");
             leadTeam.Carrier!.End();
             Check(await EventuallyAsync(() => command.IsCompleted, 5000) && (await command).Output.Trim() == new StandbyEnded(StandbyEnd.Closed).Words, "the command ends with the launch");
             await CheckLaunchThatEndsAsync(data, Check);

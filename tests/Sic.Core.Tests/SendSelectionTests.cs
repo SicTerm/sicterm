@@ -365,7 +365,7 @@ public sealed class SendSelectionTests
         var (said, windowAllowed, counted) = (false, false, 0);
         bool Still() => window.Reported != ProgramState.Blocked;
         Task<GuardedWrite> Insert(Func<Task> before) => echo.Session.WriteInputClaimedAsync(new WriteClaim(), () => Task.FromResult(true),
-            async () => { await before(); return (windowAllowed = Still()) ? "picked\r" : null; }, () => !watch.Waits && watch.StillTakes(watch.PasteModeChanges), () => counted++);
+            async () => { await before(); return (windowAllowed = Still()) ? "picked\r" : null; }, () => watch.Standing(watch.PasteModeChanges, () => true) == PasteStanding.Stands, () => counted++);
         await echo.WriteLaterAsync("]7501;state=blocked\u0007");
         var early = await Insert(async () =>
         {

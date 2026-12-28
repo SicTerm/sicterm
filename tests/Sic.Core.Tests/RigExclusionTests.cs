@@ -878,7 +878,7 @@ public sealed class RigExclusionTests
     [Fact]
     public void TheRigBuildOpensPanesInTheWorkspaceOnlyOnceItsLaunchCheckPassed()
     {
-        var app = File.ReadAllText(Repo("src", "Sic.App", "Program.cs")).ReplaceLineEndings("\n");
+        var app = File.ReadAllText(Repo("src", "Sic.App", "StartupOptions.cs")).ReplaceLineEndings("\n");
         Assert.Contains("if (!rigPipe || !explicitDirectory) throw new ArgumentException(\"--rig-workspace needs --rig-pipe and --data-dir.\");", app);
         Assert.Contains("requireMarker: true, out var resolved", app);
         Assert.Contains("(\"the data folder\", dataDirectory), (\"the run's scratch folder\", scratch), (\"SicTerm's own folder\", AppContext.BaseDirectory)", app);
@@ -1772,7 +1772,7 @@ public sealed class RigExclusionTests
         finally { File.Delete(file); }
     }
 
-    private static (int Exit, string Output) RunPowerShell(string script, string[] arguments, string? rigVariable = null)
+    internal static (int Exit, string Output) RunPowerShell(string script, string[] arguments, string? rigVariable = null)
     {
         var pwsh = PowerShellLocator.FindPowerShell7() ?? throw new InvalidOperationException("PowerShell 7 is needed to run scripts\\" + script + ", as Build-Release.ps1 does.");
         var start = new ProcessStartInfo(pwsh) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };

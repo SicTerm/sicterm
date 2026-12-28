@@ -206,24 +206,136 @@ public sealed class PaneLayoutTests
         Assert.Equal(0.1, PaneLayout.ClampRatio(0.05, 200, 160), 6);
     }
 
-    [Fact]
-    public void EvenGivesEveryPaneTheSameShareWhateverTheTreesShape()
+    /// <summary>The evened tree laid out on the unit square, with no dividers and no minimums: each pane's share of the tab.</summary>
+    private static PaneArrangement EvenShares(PaneNode tree) => PaneLayout.Arrange(PaneLayout.Even(tree), 1, 1, divider: 0, minWidth: 0, minHeight: 0);
+
+    private static void AssertRect(PaneArrangement arrangement, string pane, double x, double y, double width, double height)
     {
-        // A pane beside a column of two: a third for the pane, two thirds for the column, halved.
-        var chain = Cols(0.5, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c")));
-        var even = PaneLayout.Even(chain);
-        Assert.Equal(Cols(1.0 / 3, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c"))), even);
-        var thirds = PaneLayout.Arrange(even, 1, 1, divider: 0, minWidth: 0, minHeight: 0).Panes;
-        Assert.All(thirds, placement => Assert.Equal(1.0 / 3, placement.Rect.Width * placement.Rect.Height, 9));
-        // Six panes in an uneven tree: each a sixth of the area, the leaves in the same order.
+        var rect = RectOf(arrangement, pane);
+        Assert.Equal(x, rect.X, 9);
+        Assert.Equal(y, rect.Y, 9);
+        Assert.Equal(width, rect.Width, 9);
+        Assert.Equal(height, rect.Height, 9);
+    }
+
+    [Fact]
+    public void EvenHalvesTheTabBetweenAFullHeightPaneAndAStackedColumn()
+    {
+        // Two columns: a half each, however many panes the second stacks, and whichever side it is on.
+        var even = PaneLayout.Even(Cols(0.3, Leaf("lead"), Rows(0.7, Leaf("b"), Leaf("c"))));
+        Assert.Equal(Cols(0.5, Leaf("lead"), Rows(0.5, Leaf("b"), Leaf("c"))), even);
+        Assert.Equal(0.5, PaneLayout.Even(Cols(0.3, Rows(0.5, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c"))), Leaf("d"))).Ratio);
+        // The same turned on its side: a full-width pane over a row of three keeps half the height.
+        var shares = EvenShares(Rows(0.3, Leaf("a"), Cols(0.5, Leaf("b"), Cols(0.5, Leaf("c"), Leaf("d")))));
+        AssertRect(shares, "a", 0, 0, 1, 0.5);
+        AssertRect(shares, "b", 0, 0.5, 1.0 / 3, 0.5);
+        AssertRect(shares, "c", 1.0 / 3, 0.5, 1.0 / 3, 0.5);
+        AssertRect(shares, "d", 2.0 / 3, 0.5, 1.0 / 3, 0.5);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EvenGivesFourColumnsAQuarterEachWhateverTheyStackAndHoweverTheyNest(bool balanced)
+    {
+        // Six panes in columns of one, two, one and two: a lead and five sub-agents.
+        var (second, fourth) = (Rows(0.5, Leaf("a"), Leaf("b")), Rows(0.5, Leaf("d"), Leaf("e")));
+        var tree = balanced ? Cols(0.5, Cols(0.5, Leaf("lead"), second), Cols(0.5, Leaf("c"), fourth))
+            : Cols(0.5, Leaf("lead"), Cols(0.5, second, Cols(0.5, Leaf("c"), fourth)));
+        var shares = EvenShares(tree);
+        AssertRect(shares, "lead", 0, 0, 0.25, 1);
+        AssertRect(shares, "a", 0.25, 0, 0.25, 0.5);
+        AssertRect(shares, "b", 0.25, 0.5, 0.25, 0.5);
+        AssertRect(shares, "c", 0.5, 0, 0.25, 1);
+        AssertRect(shares, "d", 0.75, 0, 0.25, 0.5);
+        AssertRect(shares, "e", 0.75, 0.5, 0.25, 0.5);
+    }
+
+    [Fact]
+    public void EvenCountsAGridsColumnsAndRowsOnce()
+    {
+        // A lead beside a grid of two rows of two: three columns, a third each, and not the lead's fifth of five panes.
+        var beside = EvenShares(Cols(0.5, Leaf("lead"), Rows(0.5, Cols(0.5, Leaf("a"), Leaf("b")), Cols(0.5, Leaf("c"), Leaf("d")))));
+        AssertRect(beside, "lead", 0, 0, 1.0 / 3, 1);
+        AssertRect(beside, "a", 1.0 / 3, 0, 1.0 / 3, 0.5);
+        AssertRect(beside, "d", 2.0 / 3, 0.5, 1.0 / 3, 0.5);
+        // Two columns of three rows, split into columns first or into rows first: the same grid.
+        var columnsFirst = EvenShares(Cols(0.4, Rows(0.5, Leaf("a"), Rows(0.5, Leaf("c"), Leaf("e"))), Rows(0.5, Rows(0.5, Leaf("b"), Leaf("d")), Leaf("f"))));
+        var rowsFirst = EvenShares(Rows(0.4, Cols(0.5, Leaf("a"), Leaf("b")), Rows(0.5, Cols(0.5, Leaf("c"), Leaf("d")), Cols(0.5, Leaf("e"), Leaf("f")))));
+        foreach (var grid in new[] { columnsFirst, rowsFirst })
+            for (var index = 0; index < 6; index++)
+                AssertRect(grid, "abcdef"[index].ToString(), index % 2 * 0.5, index / 2 / 3.0, 0.5, 1.0 / 3);
+        // Two rows of unlike lengths: equal heights, and equal widths within each row.
+        var rows = EvenShares(Rows(0.7, Cols(0.2, Leaf("a"), Leaf("b")), Cols(0.5, Leaf("c"), Cols(0.5, Leaf("d"), Leaf("e")))));
+        AssertRect(rows, "a", 0, 0, 0.5, 0.5);
+        AssertRect(rows, "b", 0.5, 0, 0.5, 0.5);
+        AssertRect(rows, "c", 0, 0.5, 1.0 / 3, 0.5);
+        AssertRect(rows, "e", 2.0 / 3, 0.5, 1.0 / 3, 0.5);
+    }
+
+    [Fact]
+    public void EvenKeepsTheOrderOfAnUnevenTreeAndADividersLeast()
+    {
+        // a over d and e beside b over c over f: three columns, a across two of them, and the third in three rows.
         var tree = Cols(0.3, Rows(0.7, Leaf("a"), Cols(0.35, Leaf("d"), Leaf("e"))), Rows(0.45, Leaf("b"), Rows(0.85, Leaf("c"), Leaf("f"))));
-        var sixths = PaneLayout.Arrange(PaneLayout.Even(tree), 1, 1, divider: 0, minWidth: 0, minHeight: 0).Panes;
-        Assert.All(sixths, placement => Assert.Equal(1.0 / 6, placement.Rect.Width * placement.Rect.Height, 9));
+        var shares = EvenShares(tree);
+        AssertRect(shares, "a", 0, 0, 2.0 / 3, 0.5);
+        AssertRect(shares, "e", 1.0 / 3, 0.5, 1.0 / 3, 0.5);
+        AssertRect(shares, "f", 2.0 / 3, 2.0 / 3, 1.0 / 3, 1.0 / 3);
         Assert.Equal(PaneLayout.Leaves(tree), PaneLayout.Leaves(PaneLayout.Even(tree)));
-        // A leaf is its own even tree; a pane beside eleven is held at the least a divider allows.
+        // Evened again it is the same, and a leaf is its own even tree.
+        Assert.Equal(PaneLayout.Even(tree), PaneLayout.Even(PaneLayout.Even(tree)));
         Assert.Equal(Leaf("a"), PaneLayout.Even(Leaf("a")));
-        var eleven = Enumerable.Range(1, 11).Select(index => Leaf(index.ToString())).Aggregate((first, second) => Cols(0.5, first, second));
-        Assert.Equal(PaneLayout.MinRatio, PaneLayout.Even(Cols(0.5, Leaf("z"), eleven)).Ratio);
+        // A column beside eleven is held at the least a divider allows; beside a column of eleven rows it has its half.
+        PaneNode Eleven(PaneSplit direction) => Enumerable.Range(1, 11).Select(index => Leaf(index.ToString())).Aggregate((first, second) => PaneLayout.SplitNode(direction, 0.5, first, second));
+        Assert.Equal(PaneLayout.MinRatio, PaneLayout.Even(Cols(0.5, Leaf("z"), Eleven(PaneSplit.Columns))).Ratio);
+        Assert.Equal(0.5, PaneLayout.Even(Cols(0.5, Leaf("z"), Eleven(PaneSplit.Rows))).Ratio);
+    }
+
+    [Theory]
+    [InlineData(1600, 900)]
+    [InlineData(1200, 700)]
+    [InlineData(900, 600)]
+    public void ATabKeptEvenHoldsItsMinimumsAndItsLeadsColumnAsSubAgentsJoinAndLeave(double width, double height)
+    {
+        // As the window does it: each sub-agent where SubAgentSplit puts it, the tab evened after every one.
+        var tree = Leaf("lead");
+        var children = new List<string>();
+        void AssertEven()
+        {
+            var arrangement = PaneLayout.Arrange(tree, width, height, Divider);
+            AssertTiled(arrangement, width, height);
+            Assert.All(arrangement.Panes, placement => Assert.True(placement.Rect.Width >= PaneLayout.MinPaneWidth && placement.Rect.Height >= PaneLayout.MinPaneHeight, $"{placement} is under the minimum."));
+            // The lead is never narrower than every sub-agent, as it was when a stack of panes counted as so many columns.
+            var others = arrangement.Panes.Where(placement => placement.Pane != "lead").Select(placement => placement.Rect.Width).ToList();
+            if (others.Count > 0) Assert.True(RectOf(arrangement, "lead").Width >= others.Min() - 1e-6, "The lead is the narrowest pane.");
+        }
+        while (PaneLayout.SubAgentSplit(PaneLayout.Arrange(tree, width, height, Divider), "lead", children, Divider) is { } spot)
+        {
+            var id = "c" + children.Count;
+            tree = PaneLayout.Even(PaneLayout.Split(tree, spot.Pane, spot.Direction, id));
+            children.Add(id);
+            AssertEven();
+            if (children.Count == 2) Assert.Equal(0.5, tree.Ratio);
+            if (children.Count == 4) Assert.Equal(1.0 / 3, tree.Ratio!.Value, 9);
+        }
+        Assert.True(children.Count >= 5);
+        foreach (var id in children)
+        {
+            tree = PaneLayout.Even(PaneLayout.Remove(tree, id)!);
+            AssertEven();
+        }
+        Assert.Equal(Leaf("lead"), tree);
+    }
+
+    [Fact]
+    public void WithoutEvenDraggedRatiosOutliveASplitACloseAndADrop()
+    {
+        var tree = PaneLayout.WithRatio(PaneLayout.WithRatio(Cols(0.5, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c"))), "", 0.7), "1", 0.35);
+        var split = PaneLayout.Split(tree, "c", PaneSplit.Columns, "d");
+        Assert.Equal(Cols(0.7, Leaf("a"), Rows(0.35, Leaf("b"), Cols(0.5, Leaf("c"), Leaf("d")))), split);
+        Assert.Equal(tree, PaneLayout.Remove(split, "d"));
+        Assert.Equal(Cols(0.7, Rows(0.5, Leaf("e"), Leaf("a")), Rows(0.35, Leaf("b"), Leaf("c"))), PaneLayout.Insert(tree, "a", PaneDirection.Up, Leaf("e")));
     }
 
     [Fact]
@@ -234,7 +346,9 @@ public sealed class PaneLayoutTests
         // A missing ratio reads as the half.
         Assert.True(PaneLayout.Untouched(new PaneNode(Split: "columns", First: Leaf("a"), Second: Leaf("b"))));
         Assert.False(PaneLayout.Untouched(Cols(0.5, Leaf("a"), Rows(0.7, Leaf("b"), Leaf("c")))));
-        Assert.False(PaneLayout.Untouched(PaneLayout.Even(Cols(0.5, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c"))))));
+        // Evened, two columns are still halves; three are thirds.
+        Assert.True(PaneLayout.Untouched(PaneLayout.Even(Cols(0.5, Leaf("a"), Rows(0.5, Leaf("b"), Leaf("c"))))));
+        Assert.False(PaneLayout.Untouched(PaneLayout.Even(Cols(0.5, Leaf("a"), Cols(0.5, Leaf("b"), Leaf("c"))))));
     }
 
     [Theory]

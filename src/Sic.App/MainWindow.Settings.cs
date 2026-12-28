@@ -921,6 +921,7 @@ internal sealed partial class MainWindow
         page.Children.Add(consoleHost);
         AddUpdatesSettings(page);
         RegisterSetting(SettingsTabs.About, "Check for updates", _checkUpdates, "SicTerm's releases on GitHub; a newer one installs when SicTerm quits", "update version release download upgrade");
+        RegisterSetting(SettingsTabs.About, "What's new", _whatsNewHere, "What changed in this version of SicTerm", "release notes changelog changes version upgrade");
         page.Children.Add(InfoSection("Local data", "Local data", () =>
             "SicTerm keeps its settings, layout, search index and log in this folder.\n\nThe agents' own histories stay in the agents' folders. SicTerm reads them and never changes them."));
         var dataPath = _theme.MonoText(_options.DataDirectory); dataPath.TextWrapping = TextWrapping.Wrap; dataPath.TextTrimming = TextTrimming.None;

@@ -72,6 +72,7 @@ declare global {
       options(): Options;
       cursor(): CursorCheck;
       render(data: string): void;
+      rendered(): boolean;
       selectAndRelease(text: string, keep?: boolean): string;
       programCopied(): boolean;
       forgetGesture(): void;
@@ -86,6 +87,8 @@ const post = (message: unknown): void => {
   bridge?.postMessage(message);
 };
 const activity = reportActivity(post);
+// What the verification hook render has given xterm and xterm has not read yet.
+let rendering = 0;
 window.addEventListener('error', event => post({ type: 'renderer-error', message: event.message }));
 window.addEventListener('unhandledrejection', event => post({ type: 'renderer-error', message: String(event.reason) }));
 
@@ -856,7 +859,12 @@ window.sic = {
     };
   },
   // Verification hook: renders text as if the program had printed it, for control sequences the fixture cannot send.
-  render: data => terminal.write(data),
+  render: data => {
+    rendering++;
+    terminal.write(data, () => { rendering--; });
+  },
+  // Verification hook: whether all of that has been read by now, and what it made the terminal answer has been sent.
+  rendered: () => rendering === 0,
   // Verification hook: whether the program has copied (OSC 52) since the last press of the left button.
   programCopied: () => programCopied,
   // Verification hook: as if the user had not pressed a key or a button in this pane, so a copy that follows is one nobody asked for.

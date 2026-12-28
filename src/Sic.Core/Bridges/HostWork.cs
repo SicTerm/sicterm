@@ -272,7 +272,7 @@ internal static class HostWork
     /// <summary>The worktrees' place on this host: in the user's state folder, which outlives a restart, on storage of the host's own.</summary>
     private static TeamWorktrees.Place Place(string home, IHostSide side, HostFiles files) => new(files.Local(StateOf(home) + "/" + WorktreesFolder), files.Local(StateOf(home)))
     {
-        Git = side.Git ?? throw new TeamRefusal(TeamRefusal.Unavailable, "Git was not found in the distribution."), WithoutInheritedSettings = true, NeedsFolder = true,
+        Git = side.Git ?? throw new TeamRefusal(TeamRefusal.Unavailable, "Git was not found in the distribution."), WithoutInheritedSettings = true, NeedsFolder = true, OnAnotherHost = true,
         StorageProblem = (path, destination) => side.StorageProblem(files.Host(path), destination)
     };
 

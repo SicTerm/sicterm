@@ -55,6 +55,11 @@ public sealed record HistoryRecord(string Type)
     public int? Count { get; init; }
     public int? Unchanged { get; init; }
     public string? Message { get; init; }
+    /// <summary>With <see cref="Written"/>, of a <see cref="Failed"/> that is one conversation's file: its size, and its last write in UTC ticks.</summary>
+    public long? Length { get; init; }
+    public long? Written { get; init; }
+    /// <summary>With <see cref="Length"/>: the file was read and is damaged, rather than not readable now.</summary>
+    public bool? Damaged { get; init; }
     public string? Completeness { get; init; }
     public bool? Empty { get; init; }
     public IReadOnlyList<string>? Sessions { get; init; }
@@ -287,6 +292,7 @@ internal static class AgentRequests
 
         public void Unchanged(int count) => _unchanged += count;
         public void Failed(string source, Exception exception) => Send(new(HistoryRecord.Failed) { Source = _files.Host(source), Message = Cut(exception.Message) });
+        public void Skipped(HistoryFileStamp file, Exception exception) => Send(new(HistoryRecord.Failed) { Source = _files.Host(file.Path), Message = Cut(exception.Message), Length = file.Length, Written = file.Written, Damaged = exception is DamagedTranscriptException ? true : null });
         public void Warn(string warning) => Send(new(HistoryRecord.Warning) { Message = Cut(warning) });
         public void Unlisted(string sessionId) => Send(new(HistoryRecord.Unlisted) { Message = Cut(sessionId) });
 

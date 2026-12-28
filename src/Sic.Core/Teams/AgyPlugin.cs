@@ -24,12 +24,21 @@ public enum AgyPluginState
     Disabled
 }
 
+/// <summary>Whether Antigravity loads an installed plugin, as its files say it.</summary>
+public enum AgyPluginEnablement
+{
+    On,
+    Off,
+    /// <summary>A file that may turn it off cannot be read.</summary>
+    Unknown
+}
+
 /// <summary>
 /// SicTerm's plugin for Antigravity (agy), the one way an agy pane leads: agy takes no MCP server for one session, only from its
 /// plugins and its own config, and its shell runs at Low integrity, which cannot open SicTerm's pipe. A plugin's MCP server runs
 /// at Medium integrity, as the user, with the variables of the pane agy started in (probed December 16, 2026, agy 1.5.31), so
 /// <c>sic mcp --plugin</c> reaches the pipe as the pane. The plugin is a few files, written to a folder of SicTerm's and installed
-/// with agy's own <c>agy plugin install</c>, only when the user asks in Settings; <c>agy plugin uninstall</c> removes it. Every
+/// with agy's own <c>agy plugin install</c>, when the user asks in Settings, and by itself only to update an older SicTerm's (<see cref="Shell.UpgradeGate"/>); <c>agy plugin uninstall</c> removes it. Every
 /// agy session loads it, so outside a pane SicTerm equipped, <c>--plugin</c> offers no tools (<see cref="TeamMcpServer"/>).
 /// </summary>
 public static class AgyPlugin
@@ -102,7 +111,7 @@ public static class AgyPlugin
 
     /// <summary>
     /// The installed plugin's state for <paramref name="sicPath"/>, from the files agy keeps: Disabled when it starts this sic.exe
-    /// but agy has it turned off (<see cref="IsDisabled"/>); Outdated when it starts this sic.exe but its rules are missing or
+    /// but agy has it turned off (<see cref="Enablement"/>); Outdated when it starts this sic.exe but its rules are missing or
     /// not <see cref="Rules"/> (line endings aside), or its hooks are missing or not <see cref="Hooks"/>.
     /// </summary>
     public static AgyPluginState State(string userProfile, string sicPath)
@@ -114,7 +123,7 @@ public static class AgyPlugin
             if (!File.Exists(config)) return AgyPluginState.Absent;
             var command = JsonNode.Parse(File.ReadAllText(config))?["mcpServers"]?[Name]?["command"]?.GetValue<string>();
             if (command is null || !string.Equals(Path.GetFullPath(command), Path.GetFullPath(sicPath), StringComparison.OrdinalIgnoreCase)) return AgyPluginState.Elsewhere;
-            if (IsDisabled(userProfile, folder)) return AgyPluginState.Disabled;
+            if (Enablement(userProfile) == AgyPluginEnablement.Off) return AgyPluginState.Disabled;
             var rules = RulesPath(folder);
             return File.Exists(rules) && File.ReadAllText(rules).ReplaceLineEndings("\n") == Rules && JsonNode.DeepEquals(ReadJson(HooksPath(folder)), Hooks(command)) ? AgyPluginState.Installed : AgyPluginState.Outdated;
         }
@@ -125,19 +134,45 @@ public static class AgyPlugin
     }
 
     /// <summary>
-    /// Whether agy has the installed plugin turned off (<c>agy plugin disable sicterm</c>): agy's own config,
+    /// Whether agy has the installed plugin turned on or off (<c>agy plugin disable sicterm</c>): agy's own config,
     /// <c>~/.gemini/config/config.json</c>, decides when it sets <c>plugins.sicterm.enabled</c> to a boolean; without one there,
-    /// the plugin's own <c>plugin.json</c> with <c>"disabled": true</c> does. A file that is missing, cannot be read or is not
-    /// JSON says nothing, so the plugin counts as on.
+    /// the plugin's own <c>plugin.json</c> with <c>"disabled": true</c> does. A file that is not there says nothing. One that is there but cannot be read, or
+    /// says it in a way not known here, may have it turned off: unless the other settles it, that is <see cref="AgyPluginEnablement.Unknown"/>, which
+    /// <see cref="State"/> takes for on, and an update nobody asked for (<see cref="Shell.UpgradeGate"/>) does not.
     /// </summary>
-    internal static bool IsDisabled(string userProfile, string folder)
+    public static AgyPluginEnablement Enablement(string userProfile)
     {
-        if (ReadJson(Path.Combine(userProfile, ".gemini", "config", "config.json")) is JsonObject agyConfig
-            && agyConfig["plugins"] is JsonObject plugins && plugins[Name] is JsonObject entry
-            && entry["enabled"] is JsonValue enabled && enabled.GetValueKind() is JsonValueKind.True or JsonValueKind.False)
-            return enabled.GetValueKind() == JsonValueKind.False;
-        return ReadJson(Path.Combine(folder, "plugin.json")) is JsonObject manifest
-            && manifest["disabled"] is JsonValue disabled && disabled.GetValueKind() == JsonValueKind.True;
+        var byConfig = Switch(Path.Combine(userProfile, ".gemini", "config", "config.json"), ["plugins", Name], "enabled", on: true);
+        if (byConfig is AgyPluginEnablement.On or AgyPluginEnablement.Off) return byConfig.Value;
+        var byManifest = Switch(Path.Combine(InstalledFolder(userProfile), "plugin.json"), [], "disabled", on: false);
+        return byManifest == AgyPluginEnablement.Off ? AgyPluginEnablement.Off
+            : byConfig is AgyPluginEnablement.Unknown || byManifest is AgyPluginEnablement.Unknown ? AgyPluginEnablement.Unknown : AgyPluginEnablement.On;
+    }
+
+    /// <summary>What the boolean <paramref name="key"/>, inside <paramref name="path"/> of a JSON file, says, <paramref name="on"/> being its value for on; null when the file or the key is not there.</summary>
+    private static AgyPluginEnablement? Switch(string file, string[] path, string key, bool on)
+    {
+        try
+        {
+            // Opened without asking whether it is there, which is "no" for a file that may not be looked at too.
+            var node = JsonNode.Parse(File.ReadAllText(file));
+            foreach (var step in path)
+            {
+                if (node is not JsonObject inner) return AgyPluginEnablement.Unknown;
+                if (inner[step] is not { } next) return null;
+                node = next;
+            }
+            if (node is not JsonObject last) return AgyPluginEnablement.Unknown;
+            return last[key]?.GetValueKind() switch
+            {
+                null => null,
+                JsonValueKind.True => on ? AgyPluginEnablement.On : AgyPluginEnablement.Off,
+                JsonValueKind.False => on ? AgyPluginEnablement.Off : AgyPluginEnablement.On,
+                _ => AgyPluginEnablement.Unknown
+            };
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return null; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or NotSupportedException) { return AgyPluginEnablement.Unknown; }
     }
 
     /// <summary>A JSON file's contents; null when it is missing, cannot be read or is not JSON.</summary>

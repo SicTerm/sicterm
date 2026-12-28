@@ -27,6 +27,9 @@ public sealed class HistoryIndexerTests : IDisposable
         Assert.Equal(1, first.Failed);
         Assert.Equal(0, first.MetadataOnly);
         Assert.Single(first.Warnings);
+        var skipped = Assert.Single(first.Skipped!);
+        Assert.Equal(("claude", Path.Combine(project, "invalid.jsonl"), 8L), (skipped.Agent.Id, skipped.File.Path, skipped.File.Length));
+        Assert.True(skipped.Damaged);
         Assert.Single(catalog.Search("cobalt"));
         var second = indexer.Refresh(agents);
         Assert.Equal(0, second.Imported);

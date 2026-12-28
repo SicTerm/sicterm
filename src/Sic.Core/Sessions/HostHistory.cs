@@ -223,7 +223,13 @@ public sealed class HostHistory(IHostStreams hosts)
                         else if (after.Count < MostDeferred) after.Add((whole, record.Fingerprint));
                         else answer.Doubt("it names too many sources");
                         break;
-                    case HistoryRecord.Failed: sink.Failed(HostPath.KeyOf(agent.Host, AgentRequests.Cut(record.Source)) is { Length: > 0 } failed ? failed : agent.HistoryKey, new InvalidDataException(HostText.Line(record.Message, HostText.LogLength) ?? "It could not be read.")); break;
+                    case HistoryRecord.Failed:
+                        var said = HostText.Line(record.Message, HostText.LogLength) ?? "It could not be read.";
+                        Exception why = record.Damaged == true ? new DamagedTranscriptException(said) : new InvalidDataException(said);
+                        var failed = HostPath.KeyOf(agent.Host, AgentRequests.Cut(record.Source));
+                        if (failed.Length > 0 && record is { Length: >= 0 and var length, Written: >= 0 and var written }) sink.Skipped(new(failed, length, written), why);
+                        else sink.Failed(failed.Length > 0 ? failed : agent.HistoryKey, why);
+                        break;
                     case HistoryRecord.Warning:
                         if (HostText.Line(record.Message, HostText.LogLength) is { } warning) sink.Warn(agent.Host + ": " + warning);
                         else answer.Doubt("a line in it is not whole");

@@ -1,3 +1,6 @@
+using Sic.Core.Hosts;
+using Sic.Core.State;
+
 namespace Sic.Core.Teams;
 
 /// <summary>What a transcript says of one of the lead's requests (<see cref="TranscriptTail.Rejoin"/>).</summary>
@@ -31,6 +34,19 @@ public sealed record RejoinPane(string PaneId, SavedConversation Conversation, b
 
     /// <summary>The conversation it is in; null while that is not known.</summary>
     internal SavedConversation? Now => !Tells ? Conversation : Session is { } session ? Conversation with { SessionId = session } : null;
+}
+
+/// <summary>
+/// What of a sub-agent's saved pane its join rests on: when any of it changes while something is waited for, what was found is looked for anew. Named one by
+/// one, so that what a pane only looks like (its name, its notes, how it is shown) never has a sub-agent looked at again.
+/// </summary>
+public sealed record RejoinEvidence(string PaneId, string AgentId, string WorkingDirectory, string HistoryDirectory, string? SessionId, bool Unsaved, HostTarget? Host, SavedTeam? Team)
+{
+    public static RejoinEvidence Of(SavedPane pane)
+    {
+        ArgumentNullException.ThrowIfNull(pane);
+        return new(pane.Id, pane.AgentId, pane.WorkingDirectory, pane.HistoryDirectory, pane.SessionId, pane.Unsaved, pane.Host, pane.Team);
+    }
 }
 
 public enum RejoinVerdict { Join, Wait, Not }

@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Sic.Core.Limits;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.State;
 using Sic.Core.Teams;
 
@@ -19,8 +20,8 @@ internal sealed partial class MainWindow
         if (method == OpenCodeWake.State)
         {
             if (process is not { } from || OpenCodeWake.Read(parameters, from) is not { } report) return new JsonObject { ["held"] = false };
-            await ProveOpenCodeAsync(paneId, report).ConfigureAwait(false);
-            return new JsonObject { ["held"] = await OnUi(() => OpenCodeReported(paneId, report)).ConfigureAwait(false) };
+            var run = await ProveOpenCodeAsync(paneId, report).ConfigureAwait(false);
+            return new JsonObject { ["held"] = await OnUi(() => OpenCodeReported(paneId, report, run)).ConfigureAwait(false) };
         }
         if (method == OpenCodeWake.Send)
             return new JsonObject
@@ -51,14 +52,22 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>At a link's first report: whether its process is of the OpenCode the pane runs, and not of one that a command of the lead's started.</summary>
-    private async Task ProveOpenCodeAsync(string paneId, OpenCodeReport report)
+    /// <returns>The run the pane was in as the report came.</returns>
+    private async Task<RunKey?> ProveOpenCodeAsync(string paneId, OpenCodeReport report)
     {
-        var (link, shell) = await OnUi(() => (OpenCodeLinkOf(paneId), PaneById(paneId)?.Terminal?.ProcessId)).ConfigureAwait(false);
-        if (link is null || shell is not { } pane || await OnUi(() => link.Owns(report.Link, report.Process)).ConfigureAwait(false) is not null) return;
+        var (link, shell, run) = await OnUi(() => (OpenCodeLinkOf(paneId), PaneById(paneId)?.Terminal?.ProcessId, RunOf(paneId))).ConfigureAwait(false);
+        if (link is null || shell is not { } pane || await OnUi(() => link.Owns(report.Link, report.Process)).ConfigureAwait(false) is not null) return run;
         // Asked off the window's thread: it goes through every process.
-        if (PaneOrigin.RunsIn(pane, report.Process) is not { } own) return;
-        await OnUi(() => { link.Prove(report.Link, report.Process, own); return own; }).ConfigureAwait(false);
-        if (!own) Diagnostics.Log($"teams: OpenCode process {report.Process} has SicTerm's plugin and the variables of {paneId}, but is not the one the pane runs");
+        if (PaneOrigin.RunsIn(pane, report.Process) is not { } own) return run;
+        // Started again while they were gone through: the answer is of the shell before.
+        var proved = await OnUi(() =>
+        {
+            if (Restarted(paneId, run)) return false;
+            link.Prove(report.Link, report.Process, own);
+            return true;
+        }).ConfigureAwait(false);
+        if (proved && !own) Diagnostics.Log($"teams: OpenCode process {report.Process} has SicTerm's plugin and the variables of {paneId}, but is not the one the pane runs");
+        return run;
     }
 
     /// <summary>The carrier of an OpenCode lead started now. Its plan is that of its session's provider, which OpenCode's database names.</summary>
@@ -77,10 +86,10 @@ internal sealed partial class MainWindow
     private OpenCodeLink? OpenCodeLinkOf(string paneId) =>
         !_closing && _paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Safety.Retired: false } team && PaneById(paneId) is { Closing: false } ? team.OpenCode : null;
 
-    /// <summary>A report of the plugin's: kept, and the lead looked at with it. False when it is not the lead's.</summary>
-    private bool OpenCodeReported(string paneId, OpenCodeReport report)
+    /// <summary>A report of the plugin's: kept, and the lead looked at with it. False when it is not the lead's, or came from a run before <paramref name="run"/> ended.</summary>
+    private bool OpenCodeReported(string paneId, OpenCodeReport report, RunKey? run)
     {
-        if (OpenCodeLinkOf(paneId) is not { } link) return false;
+        if (Restarted(paneId, run) || OpenCodeLinkOf(paneId) is not { } link) return false;
         var before = (link.Session, link.Holds());
         if (!link.Report(report)) return false;
         var team = _paneTeams[paneId];

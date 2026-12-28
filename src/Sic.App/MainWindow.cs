@@ -149,10 +149,14 @@ internal sealed partial class MainWindow : Window
         _preferencesStore = new(Path.Combine(options.DataDirectory, "settings.json"));
         _layoutStore = new(Path.Combine(options.DataDirectory, "layout.json"));
         StartDeferredSaves();
+        // Whether there was one before this launch, whose first save makes one: a fresh install has nothing new to be shown.
+        var existing = File.Exists(_preferencesStore.FilePath);
         _preferences = _preferencesStore.Load(CreateDefaults);
         if (_preferences.Version != 1 || _preferences.Agents is null || _preferences.ConversationNames is null
             || _preferences.ConversationColors is null || _preferences.ConversationFolders is null || _preferences.RecentTabColors is null)
             throw new StateFileException(_preferencesStore.FilePath, "It is not a settings file this version of SicTerm reads.");
+        _whatsNewDue = Sic.Core.Shell.WhatsNew.DueAtLaunch(_preferences, existing, TeamVersion);
+        if (!existing) SavePreferences();
         // A settings file saved before an agent was built in lists only the agents of its day; the new ones are offered too.
         _preferences.Agents = BuiltInAgents.Merge(_preferences.Agents, CreateDefaults().Agents);
         // Until October 19, 2026 detection switched off an agent it did not find, which kept it off once installed; such an
@@ -299,8 +303,9 @@ internal sealed partial class MainWindow : Window
                 // when the day's transcripts have grown.
                 _ = SearchAsync();
                 // The restored placeholders, resumed at once when Settings says so. A resume that needs the history refreshed
-                // waits for the one under way below, so this runs alongside it rather than after it.
-                ResumeRestoredSessions();
+                // waits for the one under way below, so this runs alongside it rather than after it. After an upgrade, what it left out of
+                // date is updated first (MainWindow.UpgradeGate.cs).
+                _ = StartRestoredSessionsAsync();
                 // A terminal view made ahead of the next new tab or split (TerminalViewPool); the verification turns it on where it tests it.
                 if (!_options.SmokeTest && _terminalPool is not null) _terminalPool.Enabled = true;
                 // A first run: the film plays over the tab area while detection and the refresh run; its card waits for their facts.
@@ -319,6 +324,7 @@ internal sealed partial class MainWindow : Window
                 // Once on an upgrade, when nothing above has a notice up (MainWindow.SetupGuide.cs).
                 ShowSicTeamsNoticeAtLaunch();
                 // Started by Open in SIC: the dialog, or the session, once detection has said which agents are here and the layout is back.
+                // It does not wait for the update above: only a session of Antigravity's does (AgyStartTurnAsync).
                 if (_options.Open is { } open) await OpenRequestedAsync(open);
                 if (_options.SmokeTest) await RunSmokeTestAsync();
             }
@@ -1406,13 +1412,17 @@ internal sealed partial class MainWindow : Window
 
     private void ShowError(string text) => Notify(InfoBarSeverity.Error, "That did not work", text);
 
-    /// <summary><paramref name="content"/> goes under the message (the setup notice's links); every other notice takes it away.</summary>
-    private void ShowNotice(InfoBarSeverity severity, string title, string message, Microsoft.UI.Xaml.Controls.Primitives.ButtonBase? action, bool brief, UIElement? content = null)
+    /// <summary>
+    /// <paramref name="content"/> goes under the message (the setup notice's links); every other notice takes it away. A brief one stays up for
+    /// <paramref name="holds"/> times <see cref="BriefNoticeHold"/>.
+    /// </summary>
+    private void ShowNotice(InfoBarSeverity severity, string title, string message, Microsoft.UI.Xaml.Controls.Primitives.ButtonBase? action, bool brief, UIElement? content = null, int holds = 1)
     {
         // The setup notice pushed aside comes back when this one goes (MainWindow.Setup.cs): "Agent turned on" had taken its
         // place for good in a Windows Sandbox run (November 27, 2026).
         if (SetupNoticeShown) _setupNoticeDue = true;
         if (ContinueNoticeShown) _continueNoticeDue = true;
+        if (UpgradeNoticeShown) _upgradeNoticeDue = true;
         var generation = ++_noticeGeneration;
         StopNoticeMotion();
         // A notice already up changes its text where it is; one on its way down comes back up from where it got to.
@@ -1421,32 +1431,32 @@ internal sealed partial class MainWindow : Window
         LastNotice = (severity, title, message, brief);
         _notice.IsOpen = true;
         PlaceNotice();
-        _ = SlideNoticeAsync(generation, brief, resting);
+        _ = SlideNoticeAsync(generation, brief ? holds : 0, resting);
     }
 
     /// <summary>
     /// The slide, in the notice's own height so its top edge rises from the terminals' foot. Held notices slide up and stay; a
     /// brief one slides down again after its hold. Any newer notice, or a close, ends this one's motion where it is.
     /// </summary>
-    private async Task SlideNoticeAsync(int generation, bool brief, double? resting)
+    private async Task SlideNoticeAsync(int generation, int holds, double? resting)
     {
         _notice.UpdateLayout();
         var height = _noticeCard.ActualHeight + _noticeCard.Margin.Bottom;
         var from = resting ?? height;
         if (from > 0) await RunNoticeMotionAsync(generation, from, to: 0, NoticeInDuration, EasingMode.EaseOut);
         else _noticeSlide.Y = 0;
-        if (generation != _noticeGeneration || !brief) return;
-        if (!await HoldNoticeAsync(generation)) return;
+        if (generation != _noticeGeneration || holds == 0) return;
+        if (!await HoldNoticeAsync(generation, holds)) return;
         if (height > 0) await RunNoticeMotionAsync(generation, from: 0, to: height, NoticeOutDuration, EasingMode.EaseIn);
         if (generation != _noticeGeneration) return;
         _notice.IsOpen = false;
     }
 
-    private Task<bool> HoldNoticeAsync(int generation)
+    private Task<bool> HoldNoticeAsync(int generation, int holds)
     {
         var held = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var timer = _noticeTimer = DispatcherQueue.CreateTimer();
-        timer.Interval = BriefNoticeHold;
+        timer.Interval = BriefNoticeHold * holds;
         timer.IsRepeating = false;
         timer.Tick += (_, _) => { if (ReferenceEquals(_noticeTimer, timer)) _noticeTimer = null; held.TrySetResult(generation == _noticeGeneration); };
         timer.Start();

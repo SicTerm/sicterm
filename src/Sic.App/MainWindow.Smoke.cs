@@ -266,6 +266,9 @@ internal sealed partial class MainWindow
         try
         {
             var data = _options.DataDirectory;
+            _smokeTimings = new SmokeTimings();
+            // Only the sections asked for (--smoke-section), each in a window made ready for it (MainWindow.Smoke.Sections.cs).
+            if (_options.SmokeSections is not null) { await RunSmokeSectionsAsync(_options.SmokeSections, data); return; }
             // The checks read the Workspaces panel's rows under other panels; the rows' waiting is checked on its own below.
             WorkspaceRowsAlwaysFresh = true;
             RefreshWorkspacePanel();
@@ -1303,9 +1306,10 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Closed back to one pane, the first terminal was {whole.Columns}×{whole.Rows}, not the {single.Columns}×{single.Rows} it had before the splits (scaling {_root.XamlRoot?.RasterizationScale}).");
             if (!splitCreated || !splitSaved || !splitTiled || shellHost.Panes.Count != 1 || !pane.IsRunning || shellHost.Content.Dividers.Count != 0)
                 throw new InvalidOperationException($"Splitting the tab to six panes, tiling them, saving the tree, and closing back to one did not preserve the first terminal: created={splitCreated} saved={splitSaved} tiled={splitTiled} panes={shellHost.Panes.Count}.");
-            // Keep panes even (docs/decisions/keep-panes-even.md): on, a third pane makes thirds where a split alone leaves a half and
-            // two quarters; a divider drag turns it off and the dragged ratio outlives the next split; ticked again it evens the tab,
-            // and the choice is saved with the tab. The panes are placeholders: the tiling is the tree's, started or not.
+            // Keep panes even (docs/decisions/keep-panes-even.md): on, a third column makes thirds where a split alone leaves a half
+            // and two quarters; a divider drag turns it off and the dragged ratio outlives the next split; ticked again it evens the
+            // tab, its three columns thirds though the last now stacks two panes, and the choice is saved with the tab.
+            // The panes are placeholders: the tiling is the tree's, started or not.
             SetKeepEven(shellHost, true);
             SavedPane EvenPane(int number) => new(Guid.NewGuid().ToString("N"), "shell", "PowerShell · even " + number, data, "");
             var evenB = AddPane(shellHost, EvenPane(2), pane, PaneSplit.Columns);
@@ -1318,9 +1322,9 @@ internal sealed partial class MainWindow
             var evenKept = shellHost.Saved.Layout is { Ratio: 0.6, Second: { Ratio: 0.5, Second.Ratio: 0.5 } } && PanesTiled(shellHost);
             SetKeepEven(shellHost, true);
             SaveLayout();
-            var evenAgain = shellHost.Saved.Layout is { Ratio: { } quarter, Second: { Ratio: { } inner, Second.Ratio: 0.5 } } && Math.Abs(quarter - 0.25) < 1e-9 && Math.Abs(inner - 1.0 / 3) < 1e-9
+            var evenAgain = shellHost.Saved.Layout is { Ratio: { } columnShare, Second: { Ratio: 0.5, Second.Ratio: 0.5 } } && Math.Abs(columnShare - 1.0 / 3) < 1e-9
                 && PanesTiled(shellHost) && shellHost.Panes.All(item => item.KeepEven)
-                && SavedLayout(() => new WorkspaceLayout()).Tabs.Any(tab => tab.Id == shellHost.Saved.Id && tab.KeepEven == true && tab.Layout?.Ratio == quarter);
+                && SavedLayout(() => new WorkspaceLayout()).Tabs.Any(tab => tab.Id == shellHost.Saved.Id && tab.KeepEven == true && tab.Layout?.Ratio == columnShare);
             foreach (var extra in new[] { evenB, evenC, evenD }) await ClosePaneAsync(shellHost, extra);
             var panesEven = evenThirds && evenDragged && evenKept && evenAgain && shellHost.Panes.Count == 1 && pane.IsRunning && shellHost.Content.Dividers.Count == 0;
             if (!panesEven)
@@ -2227,14 +2231,14 @@ internal sealed partial class MainWindow
                     && lostPane.HistoryMissing is null && lostPane.Descriptor.WorkingDirectory == data && lostHost.Saved.Title == "Claude Code · " + Paths.Leaf(data);
                 await lostPane.Terminal.StopAsync();
                 await CloseTabAsync(lostHost.Item);
-                await CheckYoloSessionAsync(data);
+                await _smokeTimings.SectionAsync("yolo", () => CheckYoloSessionAsync(data));
             }
             finally { _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "claude" ? claudeAsSet : agent).ToList(); }
             _tabs.SelectedItem = shellHost.Item;
             if (!unsavedStarted || !unsavedOffered || !unsavedInLayout || !lostRefused || !lostOffered || !newHere)
                 throw new InvalidOperationException($"A new session closed before its first message did not start again, or a lost conversation did not offer Start new session here: unsaved started={unsavedStarted} offered={unsavedOffered} inLayout={unsavedInLayout} screen='{unsavedScreen}'; lost refused={lostRefused} offered={lostOffered} failure='{lostFailure}' newHere={newHere} screen='{hereScreen}'.");
 
-            await CheckUnseenExitAsync(data);
+            await _smokeTimings.SectionAsync("exit", () => CheckUnseenExitAsync(data));
 
             // Grok, with a stand-in that prints what it was started with and the variables SicTerm sets, then reads keys and ends on
             // the second Ctrl+Q: the smoke launches no real Grok. New session starts it under a new canonical id with the folder, the
@@ -2248,10 +2252,7 @@ internal sealed partial class MainWindow
             var grokKeys = Path.Combine(data, "stand-in-grok-keys.txt");
             File.WriteAllText(grokStandIn, "@echo off\r\necho STAND-IN-GROK %*\r\necho HOME=%GROK_HOME%\r\necho SHARED=%GROK_SHARED_DAEMON% CUT=%GROK_RESUME_CUT_OFF_TURN%\r\n"
                 + "if defined GROK_CODEX_SESSIONS_ENABLED (echo DISCOVERY=off) else (echo DISCOVERY=on)\r\n"
-                + "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in-grok.ps1\"\r\n");
-            File.WriteAllText(Path.Combine(data, "stand-in-grok.ps1"), "$codes = @(); Write-Host 'KEYS-READY'\r\n"
-                + "while ($true) { $key = [Console]::ReadKey($true); $codes += [int]$key.KeyChar; Set-Content -LiteralPath '" + grokKeys.Replace("'", "''") + "' -Value ($codes -join ',')\r\n"
-                + "  if (@($codes | Where-Object { $_ -eq 17 }).Count -ge 2) { exit 0 } }\r\n");
+                + KeysUntilQuit(data, "stand-in-grok", "KEYS-READY", grokKeys));
             var grokAsSet = _preferences.Agents.Single(agent => agent.Id == "grok");
             var grokHome = Path.Combine(data, "grok-home");
             bool grokLaunch = false, grokExit = false, grokResumeRefused = false, grokStartNewHere = false, grokResumed = false, grokEmptyRenewed = false;
@@ -2381,7 +2382,7 @@ internal sealed partial class MainWindow
             }
             finally { _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "grok" ? grokAsSet : agent).ToList(); }
             // Light terminals beside dark ones (MainWindow.Smoke.Light.cs).
-            await SmokeLightTerminalsAsync(data);
+            await _smokeTimings.SectionAsync("light", () => SmokeLightTerminalsAsync(data));
             _tabs.SelectedItem = shellHost.Item;
             grokLaunch &= grokResumeRefused && grokStartNewHere && grokResumed && grokEmptyRenewed;
             if (!grokLaunch || !grokExit)
@@ -2861,7 +2862,7 @@ internal sealed partial class MainWindow
             await WaitForAsync(() => Task.FromResult(!agentPane.Presence.Reporting));
             var caughtUp = _open.Values.All(host => host.Presence is PaneState.Idle or PaneState.Working) && !_statusCompact
                 ? await EventuallyAsync(() => _statusText.Text.EndsWith(" · " + StatusMarks.AllCaughtUp, StringComparison.Ordinal)) : (bool?)null;
-            if (await WrongUnseenEndAsync(data) is { } unseenEnd) throw new InvalidOperationException("A session that finished and ended unseen: " + unseenEnd + ".");
+            await _smokeTimings.SectionAsync("calm", async () => { if (await WrongUnseenEndAsync(data) is { } unseenEnd) throw new InvalidOperationException("A session that finished and ended unseen: " + unseenEnd + "."); });
             if (pulsesWatched != pulsesBefore || pulsesAfterBell == (-1, -1) || pulsesDone != (pulsesBefore.Tab + 2, pulsesBefore.Rows + 2) || pulsesStill != pulsesDone || !iconsStill || !dotsSteady || caughtUpWhileDone || caughtUp == false)
                 throw new InvalidOperationException($"A finished session's pulse, Steady dots or All caught up was not as expected: pulses before={pulsesBefore}, watched={pulsesWatched}, out of view={pulsesDone}, animations off={pulsesStill}, icons still={iconsStill}, steady={dotsSteady}, caught up with a result unseen={caughtUpWhileDone}, after={caughtUp} ('{_statusText.Text}').");
             var presenceReport = reportHoldsWorking && blockedShown && blockedInView && doneInViewSeen && doneShown && errorShown && claudeHost.Presence == PaneState.Idle;
@@ -2893,7 +2894,7 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Ctrl+Shift+J did not take the keyboard to the pane that wanted it, or with nothing wanted moved it or said nothing: taken={wantedTaken} reached={wantedReached} (on {_activePane?.NameText}) nothing-wanted={nothingWanted}.");
 
             // Ctrl+Shift+B and Ctrl+Shift+P (MainWindow.PaneSwitcher.cs): to and fro between panes, and picked from the list.
-            if (await WrongPaneSwitchAsync(wantedFromPane, agentPane, data) is { } switchMiss) throw new InvalidOperationException("Ctrl+Shift+B or Ctrl+Shift+P went wrong: " + switchMiss + ".");
+            await _smokeTimings.SectionAsync("pane-switcher", async () => { if (await WrongPaneSwitchAsync(wantedFromPane, agentPane, data) is { } switchMiss) throw new InvalidOperationException("Ctrl+Shift+B or Ctrl+Shift+P went wrong: " + switchMiss + "."); });
 
             // The ready chime, turned on through the Settings code path. With the window counted as inactive, a turn typed into the
             // selected Claude Code pane that works on past the minimum after the keystroke rings it once and asks for attention,
@@ -3052,7 +3053,7 @@ internal sealed partial class MainWindow
             finally { Directory.Delete(commonFolder); }
             // Deleted Sessions (December 21, 2026): conversations removed in their agent, kept, marked and removed from SicTerm
             // (MainWindow.Smoke.RemovedSessions.cs). Before the context fixtures below, which the catalog keeps out of any agent home.
-            var removedSessions = await CheckRemovedSessionsAsync(data);
+            var removedSessions = await _smokeTimings.SectionAsync("removed-sessions", () => CheckRemovedSessionsAsync(data), held => held);
             // Usage limits (docs/decisions/usage-limits.md). First SicTermStatusLine.exe, Claude Code's status line, started as Claude
             // Code starts it, with the session's JSON on standard input: it keeps the reading in the data folder and exits. Then the
             // status bar's groups, drawn from that reading and a ChatGPT one: Claude's 5-hour window on pace and its week near the
@@ -3783,7 +3784,7 @@ internal sealed partial class MainWindow
             if (!modes.SequenceEqual(modeExpected)) throw new InvalidOperationException("SicTeams → Mode and the profiles' switches were not kept apart: " + string.Join("; ", modes) + ".");
             var modeNames = modeBox.Items.OfType<ComboBoxItem>().Select(item => item.Content as string).ToList();
             if (!modeNames.SequenceEqual(["Read-only", "Ask", "Auto-edit", "Auto"])) throw new InvalidOperationException("SicTeams → Mode has other names than the consent question: " + string.Join(", ", modeNames) + ".");
-            await CheckYoloSettingAsync(modeBox);
+            await _smokeTimings.SectionAsync("yolo", () => CheckYoloSettingAsync(modeBox));
             // Ask before each sub-agent starts: three choices, each saved at once, with the older switch beside it for an earlier SicTerm.
             var askBox = Logical(teamsPage).OfType<ComboBox>().Single(box => box.Header as string == "Ask before each sub-agent starts");
             var asks = new List<string> { string.Join(",", askBox.Items.OfType<ComboBoxItem>().Select(item => item.Content)) };
@@ -3841,7 +3842,7 @@ internal sealed partial class MainWindow
             if (!(leadsInView && modeLine && cardsCompact && topInView && profilesCompact && nothingDimmed && budgetsBranded && iconsUncovered))
                 throw new InvalidOperationException($"Settings → SicTeams was not the compact branded page: leads={leadsInView} ({string.Join(", ", leadFacts.Select(fact => fact.Id + " " + fact.Status + " " + fact.Action))}) modeLine={modeLine} cards={cardsCompact} top={topInView} profiles={profilesCompact} undimmed={nothingDimmed} budgets={budgetsBranded}"
                     + $" outlined={iconTargetsOutlined} over Grok's budget logo: {string.Join(", ", grokBudgetCovers)}; over the lead icons: {string.Join(", ", leadCovers)}.");
-            await CheckSettingsInfoAsync();
+            await _smokeTimings.SectionAsync("settings-info", () => CheckSettingsInfoAsync());
             // An agent's switch, as the card's toggle sets it: saved at once, and the card follows.
             bool? SavedSwitch(string id) => SavedPreferences(() => new AppPreferences()).Agents.Single(agent => agent.Id == id).Enabled;
             SetAgentEnabled("opencode", false);
@@ -4009,11 +4010,11 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"The Agent Workspaces View menu and Layout's switches did not keep in step: {string.Join("; ", viewSync)}.");
             ApplyDensity();
             ShowSettingsTab(SettingsTabs.Appearance);
-            await CheckInterfaceAsync();
-            await CheckCalmLooksAsync(data);
-            await CheckSendSelectionAsync(data);
-            await CheckNoticesAsync(data);
-            await CheckNoticePressAsync(data);
+            await _smokeTimings.SectionAsync("interface", () => CheckInterfaceAsync());
+            await _smokeTimings.SectionAsync("calm", () => CheckCalmLooksAsync(data));
+            await _smokeTimings.SectionAsync("send-selection", () => CheckSendSelectionAsync(data));
+            await _smokeTimings.SectionAsync("notices", () => SmokeNoticesAsync(data));
+            await _smokeTimings.SectionAsync("views", () => CheckViewFlipsAsync(data));
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not
@@ -4170,7 +4171,7 @@ internal sealed partial class MainWindow
                 ShowSettingsTab(SettingsTabs.Appearance);
                 await Task.Delay(150);
             }
-            await SmokeSetupGuideAsync(data);
+            await _smokeTimings.SectionAsync("setup-guide", () => SmokeSetupGuideAsync(data));
             // Add folders (MainWindow.FolderWizard.cs; November 27, 2026): the popup lists folders with a tick, a color and an emoji,
             // its button counts the ticked ones, and closing it with that button adds the ticked folders with their color and
             // emoji, and not the unticked ones. The history's suggestions here are the fixtures', unticked so nothing else is added.
@@ -4277,7 +4278,7 @@ internal sealed partial class MainWindow
             var chooserGrokLogo = _newSessionTiles?.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>().FirstOrDefault(button => (string)button.Tag == "grok")
                 is { Content: StackPanel chosen } && chosen.Children.Count > 0 && chosen.Children[0] is Border { Background: null, Child: Image { Source: BitmapImage } };
             await Task.Delay(400);
-            var launchLineWrong = await WrongLaunchLineAsync(data);
+            var launchLineWrong = await _smokeTimings.SectionAsync("calm", () => WrongLaunchLineAsync(data), wrong => wrong is null);
             if (_newSessionDialog is { } chooser)
                 try { await CaptureAsync(chooser, Path.Combine(data, "new-session-chooser-native.png")); }
                 catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("smoke chooser capture: " + exception.Message); }
@@ -5520,8 +5521,8 @@ internal sealed partial class MainWindow
             await WaitForAsync(() => Task.FromResult((openPane = AllPanes.FirstOrDefault(pane => pane.Descriptor.AgentId == "shell" && pane.Descriptor.WorkingDirectory == openFolder)) is { IsRunning: true }));
             var openAgentStarted = openAgentExit == 0 && openPane is { IsRunning: true } && _dialogsOpen == 0 && ReferenceEquals(_activePane, openPane);
             if (!openAgentStarted) throw new InvalidOperationException($"A second SicTerm.exe --open --agent shell did not start a PowerShell pane in its folder: exit={openAgentExit} running={openPane?.IsRunning} active={ReferenceEquals(_activePane, openPane)}.");
-            if (await WrongStartsAsync(openFolder) is { } wrongStart) throw new InvalidOperationException("Start in a folder that answers late: " + wrongStart + ".");
-            if (await WrongSecondDialogAsync(openFolder) is { } secondDialog) throw new InvalidOperationException("A New session dialog opened while the last one's session started: " + secondDialog + ".");
+            await _smokeTimings.SectionAsync("calm", async () => { if (await WrongStartsAsync(openFolder) is { } wrongStart) throw new InvalidOperationException("Start in a folder that answers late: " + wrongStart + "."); });
+            await _smokeTimings.SectionAsync("calm", async () => { if (await WrongSecondDialogAsync(openFolder) is { } secondDialog) throw new InvalidOperationException("A New session dialog opened while the last one's session started: " + secondDialog + "."); });
             var openMissingFolder = Path.Combine(data, "open-in-sic-missing");
             var openMissingExit = await OpenFromSecondProcessAsync("--open", openMissingFolder);
             var openMissingNoticed = await EventuallyAsync(() => LastNotice is { Title: OpenTitle, Brief: false, Severity: InfoBarSeverity.Warning } notice && notice.Message.Contains(openMissingFolder, StringComparison.Ordinal));
@@ -5532,7 +5533,7 @@ internal sealed partial class MainWindow
             // SicTeams end to end, in a section of its own (MainWindow.Smoke.Teams.cs): fixture panes made a team, no agent and no
             // model, driven over this window's control pipe by the published sic.exe. Everything it opens is closed again, and the
             // settings it changes are put back, before the checks below.
-            var teams = await RunTeamSmokeAsync(data);
+            var teams = await _smokeTimings.SectionAsync("teams", () => RunTeamSmokeAsync(data), result => result.Held);
 
             // Windows 11's own menu: the command DLL and the signed identity package were published beside the exe, and the DLL,
             // loaded here as Explorer would load it and pointed at a scratch menu key, lists the menu SIC lays out: Open in SicTerm
@@ -5613,8 +5614,10 @@ internal sealed partial class MainWindow
             var keptHost = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "PowerShell · kept", [new SavedPane(Guid.NewGuid().ToString("N"), "shell", "PowerShell · kept", keptFolder, "")]), select: false);
             PlaceTab(keptHost, follow: false);
             SaveLayout();
+            _smokeTimings.Mark("after the last section");
             _options.WriteReport(new
             {
+                phases = _smokeTimings.Phases, smokeMs = _smokeTimings.TotalMilliseconds,
                 success = true, terminalReady = true, inputEchoed = true, resized = true,
                 welcomeSkipped, welcomeOpened, welcomeCard, welcomeImage, welcomePlaying, welcomeEarlySkip, welcomeReplayed, welcomePaused, welcomeSpeed,
                 welcomeChapter, welcomeSeek, welcomeSilentSeek, welcomeChime, welcomeReturned, welcomeNoErrors, welcomeClosed,
@@ -5646,7 +5649,9 @@ internal sealed partial class MainWindow
             var terminal = _activePane?.Terminal;
             var screen = terminal is not null && terminal.Ready.IsCompletedSuccessfully ? await terminal.ReadScreenAsync() : "";
             var dimensions = terminal is not null && terminal.Ready.IsCompletedSuccessfully ? await terminal.GetDimensionsAsync() : default;
-            _options.WriteReport(new { success = false, error = exception.ToString(), screen, columns = dimensions.Columns, rows = dimensions.Rows,
+            _smokeTimings.Mark("until it failed");
+            _options.WriteReport(new { success = false, error = exception.ToString(), phases = _smokeTimings.Phases, smokeMs = _smokeTimings.TotalMilliseconds,
+                scoped = _options.SmokeSections is not null, sections = _options.SmokeSections, sectionResults = _smokeTimings.Outcomes(_options.SmokeSections ?? []), screen, columns = dimensions.Columns, rows = dimensions.Rows,
                 rootWidth = _root.ActualWidth, terminalWidth = terminal?.ActualWidth, requestedWidth = terminal is { } current && double.IsFinite(current.Width) ? current.Width : (double?)null });
         }
         finally { await CloseAsync(force: true); }

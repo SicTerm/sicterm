@@ -129,8 +129,10 @@ internal sealed partial class MainWindow
     private async Task SeeConversationAsync(string leadId, bool always = false)
     {
         if (_paneTeams.GetValueOrDefault(leadId) is not { LeadId: null, Carrier: not null } team || !always && !_paneTeams.Values.Any(child => child.LeadId == leadId)) return;
+        var run = RunOf(leadId);
         await AskCarrierAsync(team);
-        LearnConversation(leadId, team);
+        // What the carrier of the run before says is not where the pane is now.
+        if (!Restarted(leadId, run)) LearnConversation(leadId, team);
     }
 
     /// <summary>Where a lead's pane is by what is known now; null when it is not.</summary>
@@ -202,9 +204,10 @@ internal sealed partial class MainWindow
         if (team.WakeScanning) return;
         team.WakeScanning = true;
         var stale = 0;
+        var run = lead.CurrentRunKey;
         try
         {
-            while (team.WakeRescan && WakeTeamLive(leadId, team, lead))
+            while (team.WakeRescan && lead.IsCurrentRun(run) && WakeTeamLive(leadId, team, lead))
             {
                 (team.WakeRescan, pressed, team.WakePressed) = (false, team.WakePressed, false);
                 // Taken before anything is asked or read: what changes meanwhile sets it aside, and stops a wake about to go.
@@ -212,7 +215,11 @@ internal sealed partial class MainWindow
                 var stamp = WakeStamp.Take(safety, _wakeWaits, children, leadId);
                 team.Carrier?.Tell(LeadWorkOf(leadId, team, lead));
                 if (PendingOf(leadId).Any(pending => pending != ChildPending.None)) await AskCarrierAsync(team, budget: !pressed && _preferences.TeamAutoWake, team.LeadRestedAt);
-                if (!WakeTeamLive(leadId, team, lead)) return;
+                if (!lead.IsCurrentRun(run) || !WakeTeamLive(leadId, team, lead))
+                {
+                    team.WakePressed |= pressed;
+                    return;
+                }
                 if (!stamp.Holds(safety, _wakeWaits, WakeChildrenOf(leadId)))
                 {
                     // At once a few times, then after a pause, so that a lead or sub-agent that keeps changing never spins this.
@@ -222,6 +229,8 @@ internal sealed partial class MainWindow
                     continue;
                 }
                 var now = DateTimeOffset.UtcNow;
+                // Only here: the answers above may be what links the pane to the conversation it is in.
+                var place = lead.CurrentStamp;
                 var facts = WakeFactsOf(leadId, team, lead);
                 UpdateWatchBar();
                 if (facts.Ready.Count > 0) LookWhileReady(leadId, team);
@@ -229,12 +238,17 @@ internal sealed partial class MainWindow
                 var decision = team.Wake.Evaluate(facts, now, pressed);
                 if (pressed && decision.Hold is { } hold) Diagnostics.Log($"teams: Resume lead for {leadId} held: {hold.Words}");
                 if (decision.DueAt is { } due) QueueWakeScan(leadId, due - now + TimeSpan.FromMilliseconds(1));
-                if (decision.Wake is { } wake) await SendWakeAsync(leadId, team, wake, () => !safety.Retired && !team.TokenLifetime.IsCancellationRequested
+                if (decision.Wake is { } wake) await SendWakeAsync(leadId, team, wake, () => lead.IsCurrentStamp(place) && !safety.Retired && !team.TokenLifetime.IsCancellationRequested
                     && TeamWake.SameConversation(team.Carrier?.Conversation, wake.Conversation) && stamp.Holds(safety, _wakeWaits, children));
             }
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log($"teams: wake scan for {leadId} failed: " + exception.Message); }
-        finally { team.WakeScanning = false; }
+        finally
+        {
+            team.WakeScanning = false;
+            // A launch makes the team's record before its process: a look begun in between is of the run before, and one is taken of this.
+            if (!lead.IsCurrentRun(run) && WakeTeamLive(leadId, team, lead)) QueueWakeScan(leadId);
+        }
     }
 
     /// <summary>While results are ready, what holds them may go without an event to say so: looked at again, one look at a time.</summary>
@@ -302,8 +316,9 @@ internal sealed partial class MainWindow
     {
         if (!team.StatusLineAtLaunch || team.Tool is not ("claude" or "agy") || lead.Descriptor.SessionId is not { } session) return;
         var data = _options.DataDirectory;
+        var stamp = lead.CurrentStamp;
         var reading = await Task.Run(() => ClaudeStatusLine.ReadContext(data, session));
-        LearnLeadProcess(lead, team, reading);
+        if (lead.IsCurrentStamp(stamp)) LearnLeadProcess(lead, team, reading);
     }
 
     /// <summary>

@@ -35,6 +35,8 @@ internal sealed partial class MainWindow
     {
         public required string Token { get; init; }
         public required string Tool { get; init; }
+        /// <summary>The run of its pane it was made for or in: the end of an earlier one, which may come later than this was made, is not its own (<see cref="TeamEndedWith"/>). Null when it goes by the pane alone.</summary>
+        public Sic.Core.Sessions.Runtime.RunKey? Run { get; init; }
         /// <summary>For a sub-agent, where SicTerm started it, kept while its pane is gone or not made yet (<see cref="OwnChild"/>).</summary>
         public HostTarget? RunsOn { get; init; }
         /// <summary>Started with SicTerm's tools, so it may direct sub-agents once Direct is on.</summary>
@@ -764,9 +766,11 @@ internal sealed partial class MainWindow
     {
         // A session linked by a guess is not known to be this pane's: neither consent nor a wake rests on it.
         if (team.LinkGuessed) return false;
+        var run = lead.CurrentRunKey;
         // Known before anything is answered: without it a Claude Code lead's conversation is not (LeadSession.Current).
         await LearnLeadProcessAsync(lead, team);
         stop.ThrowIfCancellationRequested();
+        if (!lead.IsCurrentRun(run)) return false;
         var pane = lead.Descriptor;
         var process = lead.AgentProcess;
         var data = _options.DataDirectory;
@@ -778,6 +782,8 @@ internal sealed partial class MainWindow
         var mark = team.LeadMark;
         var id = await Task.Run(() => LeadSession.Current(bound, team.Tool, data, team.LaunchedAt, process, others, mark), stop);
         stop.ThrowIfCancellationRequested();
+        // Looked for by the process of the run before: it says nothing of the one there now.
+        if (!lead.IsCurrentRun(run)) return false;
         if (team.Conversation != before || lead.Descriptor.SessionId != pane.SessionId)
             return id is not null && team.Conversation.SessionId == id;
         if (id is null) return false;
@@ -791,6 +797,7 @@ internal sealed partial class MainWindow
         var paneId = call.Lead;
         var lead = PaneById(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
         var team = _paneTeams[paneId];
+        var run = lead.CurrentRunKey;
         var role = TeamText.OneLine(Text(parameters, "role"), 60);
         var task = TeamText.Clean(Text(parameters, "task"));
         if (role.Length == 0 || task.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "spawn needs a role and a task.");
@@ -842,7 +849,7 @@ internal sealed partial class MainWindow
         {
             stop.ThrowIfCancellationRequested();
             if (RecordsHeld) throw Quitting();
-            if (!ReferenceEquals(team.Conversation, conversation) || _paneTeams.GetValueOrDefault(paneId) != team || !lead.IsRunning)
+            if (!ReferenceEquals(team.Conversation, conversation) || _paneTeams.GetValueOrDefault(paneId) != team || !lead.IsRunning || !lead.IsCurrentRun(run))
                 throw ConversationEnded();
             // The approvals are those of the conversation the pane is in.
             if (LeftBehind(call)) throw InAnother();
@@ -1064,7 +1071,7 @@ internal sealed partial class MainWindow
         TeamRefusal? launchRefused = null;
         bool LaunchStillAllowed()
         {
-            if (stop.IsCancellationRequested || !lead.IsRunning || !ReferenceEquals(team.Conversation, conversation)) return false;
+            if (stop.IsCancellationRequested || !lead.IsRunning || !lead.IsCurrentRun(run) || !ReferenceEquals(team.Conversation, conversation)) return false;
             try { CheckLaunch(); return true; }
             catch (TeamRefusal refusal) { launchRefused = refusal; return false; }
             catch (OperationCanceledException) { return false; }
@@ -1103,6 +1110,8 @@ internal sealed partial class MainWindow
         // The start's own hold on another host's bridge, which a hold of the pane's follows.
         HostBridgeLease? bridge = null;
         HostSpawn? hosted = null;
+        // On a worktree of this PC's, until the sub-agent's pane is in it or the start came to nothing.
+        IDisposable? starting = null;
         try
         {
             if (options is not null)
@@ -1125,7 +1134,7 @@ internal sealed partial class MainWindow
                 // A linked worktree is made of its main checkout's repository, which has to be a folder the sub-agent may work in as well.
                 var roots = AllowedFolders();
                 worktree = await Task.Run(() => MakeWorktree(folder, role, summary, paneId, childId, main => TeamPolicy.CheckFolder(main, roots).Allowed,
-                    (tree, reason) => DispatcherQueue.TryEnqueue(() => NoteWorktreeKept(paneId, childId, role, target, tree, reason))));
+                    (tree, reason) => DispatcherQueue.TryEnqueue(() => NoteWorktreeKept(paneId, childId, role, target, tree, reason)), claim => starting = claim));
             }
             if (worktree is not null) { targetFolder = worktree.WorkingDirectory; SeparateCopies.Remember(worktree, target); }
             // Where the folder leads, links followed, is kept with the pane: a resume starts nothing once it leads elsewhere.
@@ -1144,13 +1153,14 @@ internal sealed partial class MainWindow
         }
         catch (Exception error)
         {
+            starting?.Dispose();
             // Only a start that never made its process gets here: once it runs, the worktree is the sub-agent's (StartChildAsync).
             if (worktree is not null) _ = DropUnusedWorktreeAsync(paneId, childId, role, target, worktree);
             // A refusal of the final check reaches StartChildAsync as a terminal closed before it started.
             if (launchRefused is { } refusal && error is OperationCanceledException or TeamRefusal { Reason: TeamRefusal.Unavailable }) throw refusal;
             throw;
         }
-        finally { PassReservation(); bridge?.Dispose(); }
+        finally { PassReservation(); bridge?.Dispose(); starting?.Dispose(); }
         Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile.Id}, {role}" + (worktree is null ? "" : $", worktree {worktree.Branch}") + ")");
         _commsAgents[paneId] = lead.Descriptor.AgentId;
         _commsAgents[pane.Descriptor.Id] = definition.Id;
@@ -1305,6 +1315,9 @@ internal sealed partial class MainWindow
                     catch (Exception exception) when (pane.IsRunning) { Diagnostics.Log($"teams: warning: {saved.Id} started, but its session was not linked: {exception.Message}"); }
                     return;
                 }
+                using var plugin = await AgyStartTurnAsync(definition.Id, definition.Host, quiet: true, stop: stop);
+                // By this its session is found: not what began while the plugin was being changed.
+                var begun = plugin is null ? now : DateTimeOffset.UtcNow;
                 var file = TaskFiles.Write(child.BriefFolder!, from, role, task, nonce: nonce, voice: voice, summary: summary);
                 child.Nonce = file.Nonce;
                 var arguments = new List<string>(profile.Arguments);
@@ -1337,7 +1350,7 @@ internal sealed partial class MainWindow
                     if (await OpenCodeStart.HeldAsync(startWord, () => pane.IsRunning, stop) is { } held) throw new TeamRefusal(TeamRefusal.Unavailable, held);
                     unsent = false;
                 }
-                try { BindCreated(pane, definition, now); }
+                try { BindCreated(pane, definition, begun); }
                 catch (Exception exception) when (pane.IsRunning) { Diagnostics.Log($"teams: warning: {saved.Id} started, but its session was not linked: {exception.Message}"); }
             }
             // A refusal, of this PC's or another host's, leaves no pane behind either, nor does an OpenCode whose first prompt was not sent.
@@ -1399,7 +1412,7 @@ internal sealed partial class MainWindow
         var child = new PaneTeam
         {
             Token = TeamIds.NewToken(), Tool = tool, LeadId = leadId, LeadConversation = calledIn ?? LeadIsIn(leadId), Profile = profile, Role = role, Turns = turns, LaunchedAt = now, Worktree = worktree, Effort = effort,
-            RunsOn = PaneById(paneId)?.Descriptor.RunsOn,
+            RunsOn = PaneById(paneId)?.Descriptor.RunsOn, Run = PaneById(paneId)?.CurrentRunKey,
             // One on another host has its briefs there, in the folder of its pane (TeamHost.WriteBriefAsync).
             BriefFolder = PaneById(paneId) is { Descriptor.RunsOn.IsLocal: false } ? null : briefs ?? TaskFiles.NewChildFolder(AgentAdapters.Of(tool), _options.DataDirectory, Path.GetTempPath())
         };
@@ -1439,20 +1452,27 @@ internal sealed partial class MainWindow
     /// The options and variables that give a lead its tools, for a pane of an agent that can lead started while the setting is on; none
     /// otherwise, and none for a sub-agent, which directs nothing, its lead open or not. Called as the pane's launch is built.
     /// </summary>
-    private string[]? LeadArguments(SessionPane? pane, AgentDefinition definition, bool resume = false, bool statusLine = false)
+    /// <param name="run">The run its record was made for, which the launch is to begin (<see cref="TerminalLaunchRequest.Run"/>); null when none was made.</param>
+    private string[]? LeadArguments(SessionPane? pane, AgentDefinition definition, out Sic.Core.Sessions.Runtime.RunKey? run, bool resume = false, bool statusLine = false)
     {
+        run = null;
         if (pane is null) return null;
         var existing = _paneTeams.GetValueOrDefault(pane.Descriptor.Id);
         if (existing?.LeadId is not null || pane.Descriptor.Team is not null) return null;
         // An agent asked for a second opinion directs nothing, and is told nothing of teams.
         if (pane.Descriptor.Consult is not null) { pane.TeamEnvironment = Sic.Core.Consult.ConsultProfiles.Environment(pane.Descriptor.Id, definition.ToolId); return null; }
+        // Before a run is reserved and the record there is put aside: the pane would refuse the start too (SessionPane.FolderProblem), but only after both.
+        if (WorktreeGoing(pane.Descriptor) is { } going) throw new InvalidOperationException(going);
         existing?.TokenLifetime.Cancel();
         pane.TeamEnvironment = null;
         var adapter = AgentAdapters.Of(definition);
         var equipped = EquipsLead(pane, definition);
         if (!equipped && existing is null) return null;
+        // Before there is a record: the exit of the program before may be on its way still, and is not this launch's.
+        run = pane.ReserveRun();
         var team = new PaneTeam
         {
+            Run = run,
             Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = equipped, DirectOn = existing?.DirectOn ?? false,
             Tools = equipped ? TeamToolsCheck.For(definition.ToolId) : null,
             LaunchedAt = DateTimeOffset.UtcNow, Spawns = existing?.Spawns ?? [], Sends = existing?.Sends ?? [], SendCapShown = existing?.SendCapShown ?? false,
@@ -1503,6 +1523,7 @@ internal sealed partial class MainWindow
             throw new TeamRefusal(TeamRefusal.Busy, "Another message to this sub-agent is being sent; this one was not sent.");
         try
         {
+            var run = RunOf(reservedId);
             var descriptor = PaneById(reservedId)?.Descriptor;
             string? provider = null;
             // Readings of the plans a budget is set for, loaded if no pane of their agent has run yet; for this PC's leads and sub-agents alone.
@@ -1510,6 +1531,9 @@ internal sealed partial class MainWindow
             {
                 await LoadBudgetReadingsAsync();
                 provider = await BudgetProviderAsync(AgentInPane(descriptor), reserved.Profile, reserved.Effort?.BudgetModel, descriptor.SessionId);
+                // The one reserved is the one it is sent to: started again meanwhile, it is another, which another send may have reserved.
+                if (!ReferenceEquals(OwnChild(call, Text(parameters, "pane"), TeamPolicy.Send).Child, reserved) || Restarted(reservedId, run))
+                    throw new TeamRefusal(TeamRefusal.Exited, "The sub-agent's process ended or was replaced before the message was sent; nothing was sent.");
             }
             return await SendReservedAsync(call, parameters, cancellationToken, provider, DateTimeOffset.UtcNow + TeamPolicy.LongestClickWait);
         }
@@ -1547,6 +1571,8 @@ internal sealed partial class MainWindow
         var paneId = call.Lead;
         var (_, childId, child) = OwnChild(call, Text(parameters, "pane"), TeamPolicy.Send);
         var pane = PaneById(childId)!;
+        // The run alone, not its conversation: the look for the transcript below may be what links the pane to its own.
+        var run = pane.CurrentRunKey;
         var message = TeamText.Clean(Text(parameters, "message"));
         if (message.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "send needs a message.");
         var listed = TaskNamed(call, parameters);
@@ -1592,7 +1618,7 @@ internal sealed partial class MainWindow
         var (_, againId, again) = OwnChild(call, Text(parameters, "pane"), TeamPolicy.Send);
         if (againId != childId || !ReferenceEquals(again, child) || !ReferenceEquals(again.Turns, child.Turns) || again.LeadId != paneId)
             throw new TeamRefusal(TeamRefusal.Exited, "The sub-agent changed while its session was read; nothing was sent.");
-        if (!ReferenceEquals(PaneById(childId), pane) || !ReferenceEquals(pane.Terminal, terminal) || !pane.IsRunning)
+        if (!ReferenceEquals(PaneById(childId), pane) || !ReferenceEquals(pane.Terminal, terminal) || !pane.IsRunning || !pane.IsCurrentRun(run))
             throw new TeamRefusal(TeamRefusal.Exited, "The sub-agent's process ended or was replaced while its session was read; nothing was sent.");
         // Clicked during the read: from the start again, once that rests too.
         if (ClickHeld(child) > TimeSpan.Zero) return await SendReservedAsync(call, parameters, cancellationToken, provider, clicksUntil);
@@ -1645,6 +1671,8 @@ internal sealed partial class MainWindow
             TeamRefusal? refused = null;
             if (_paneTeams.GetValueOrDefault(childId) != child || child.LeadId != paneId || PaneById(paneId) is null)
                 refused = new TeamRefusal(TeamRefusal.Exited, "The sub-agent is no longer this lead's; the message was not sent.");
+            else if (!pane.IsCurrentRun(run))
+                refused = new TeamRefusal(TeamRefusal.Exited, "The sub-agent's process was replaced before the message was sent; it was not sent.");
             else if (child.Turns!.State is not ChildState.Idle || cancellationToken.IsCancellationRequested || child.Turns.Control != ChildControl.Lead || !pane.IsRunning)
                 refused = new TeamRefusal(child.Turns.Control == ChildControl.User ? TeamRefusal.TakenOver : child.Turns.State == ChildState.Blocked ? TeamRefusal.Blocked : TeamRefusal.Busy,
                     "The sub-agent's state changed before the message was sent; it was not sent.");
@@ -1661,7 +1689,7 @@ internal sealed partial class MainWindow
             {
                 // Withdrawn with the agent's own line-clearing keys, never its exit: where none is known (Grok), the line stays typed.
                 var clear = AgentInput.ClearDraft(child.Tool, pane.Descriptor.Host);
-                if (pane.IsRunning && clear is not null) await terminal.WriteAsync(clear);
+                if (pane.IsRunning && pane.IsCurrentRun(run) && clear is not null) await terminal.WriteAsync(clear);
                 throw new TeamRefusal(refused.Reason, refused.Message + (clear is null ? " The typed line was left in its input box." : ""));
             }
         }
@@ -1710,13 +1738,13 @@ internal sealed partial class MainWindow
             for (var retry = 1; retry <= SendEnterRetries; retry++)
             {
                 await Task.Delay(AgentExit.EnterRetry, cancellationToken);
-                if (child.Turns.State != ChildState.Starting || child.Turns.Control != ChildControl.Lead || !pane.IsRunning || SendCalledOff(freezes)) break;
+                if (child.Turns.State != ChildState.Starting || child.Turns.Control != ChildControl.Lead || !pane.IsRunning || !pane.IsCurrentRun(run) || SendCalledOff(freezes)) break;
                 await terminal.WriteAsync("\r");
                 Diagnostics.Log($"teams: {childId} had not begun {turn}; Enter pressed again ({retry} of {SendEnterRetries})");
             }
         }
         // It has them now, whole; with none to give, what it is to be told of later counts from here.
-        if (due != RulesDue.None) ChildHasRules(childId, child, voice);
+        if (due != RulesDue.None && pane.IsCurrentRun(run)) ChildHasRules(childId, child, voice);
         PutOnTask(call, listed, childId, child.Role);
         Diagnostics.Log($"teams: {paneId} sent {childId} {turn} ({message.Length} characters)");
         _comms.Add(paneId, CommsKind.Message, childId, child.Role ?? "", message, profile: child.Profile?.Id, turn: turn, via: !grok && inline ? "typed line" : "task file");
@@ -1859,6 +1887,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private void CaptureSelfStart(string childId, PaneTeam child, string turnId)
     {
+        var run = RunOf(childId);
         _ = Capture();
 
         async Task Capture()
@@ -1866,7 +1895,7 @@ internal sealed partial class MainWindow
             try
             {
                 if (await ReadsOfAsync(childId, child) is not { } source || child.Turns is not { } turns) return;
-                if (await Task.Run(() => source.StandsAsync()) is { Position: { } position } stand && turns.SelfStarted(turnId, position, stand.Stamp))
+                if (await Task.Run(() => source.StandsAsync()) is { Position: { } position } stand && !Restarted(childId, run) && turns.SelfStarted(turnId, position, stand.Stamp))
                     Diagnostics.Log($"teams: {childId} began {turnId} on its own; its transcript stood at {position}");
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
@@ -1915,11 +1944,11 @@ internal sealed partial class MainWindow
         if (turns.Turns.All(turn => turn.Id != turnId)) throw new TeamRefusal(TeamRefusal.UnknownTurn, "This sub-agent has no turn " + turnId + ".");
         // A question of the agent's own that only its transcript shows (Codex's request_user_input) is the user's to answer, as a
         // reported prompt is. The count is taken before that read, so a turn that changed meanwhile is not ended.
-        var generation = turns.EndGeneration;
+        var (generation, run) = (turns.EndGeneration, RunOf(childId));
         if (turns.Current is { Status: TurnStatus.Working } open && open.Id == turnId && await QuestionOpenAsync(childId, child, open, cancellationToken))
             throw new TeamRefusal(TeamRefusal.Blocked, "This sub-agent is waiting on the user, who alone answers it.");
         // That took a while: it must still be this lead's.
-        if (!ReferenceEquals(OwnChild(call, Text(parameters, "pane"), TeamPolicy.EndTurn).Child, child))
+        if (!ReferenceEquals(OwnChild(call, Text(parameters, "pane"), TeamPolicy.EndTurn).Child, child) || Restarted(childId, run))
             throw new TeamRefusal(TeamRefusal.Exited, "The sub-agent changed during the check; nothing was ended.");
         switch (turns.End(turnId, byUser: false, generation))
         {
@@ -2002,9 +2031,15 @@ internal sealed partial class MainWindow
             Diagnostics.Log($"teams: {paneId} reported a Stop, which its agent does not send; ignored");
             return new JsonObject { ["noted"] = false };
         }
+        var run = RunOf(paneId);
         if (await HookFiredAsync(paneId, child, parameters) is not { } firedAt)
         {
             Diagnostics.Log($"teams: {paneId} reported a Stop without a time that can be told; ignored");
+            return new JsonObject { ["noted"] = false };
+        }
+        if (Restarted(paneId, run))
+        {
+            Diagnostics.Log($"teams: {paneId} reported a Stop of the run before; ignored");
             return new JsonObject { ["noted"] = false };
         }
         if (!QuotaSignals.StopHookSession(Text(parameters, "session_id"), PaneById(paneId)?.Descriptor.SessionId))
@@ -2045,7 +2080,8 @@ internal sealed partial class MainWindow
             return new JsonObject { ["noted"] = false };
         }
         var error = QuotaSignals.ClaudeError(Text(parameters, "error"));
-        if (error is null || await HookFiredAsync(paneId, child, parameters) is not { } firedAt || turns.Current is not { } turn) return new JsonObject { ["noted"] = false };
+        var run = RunOf(paneId);
+        if (error is null || await HookFiredAsync(paneId, child, parameters) is not { } firedAt || Restarted(paneId, run) || turns.Current is not { } turn) return new JsonObject { ["noted"] = false };
         if (!QuotaSignals.SameSession(Text(parameters, "session_id"), PaneById(paneId)?.Descriptor.SessionId))
         {
             Diagnostics.Log($"teams: {paneId} reported a StopFailure from another session; {turn.Id} left open");
@@ -2099,10 +2135,11 @@ internal sealed partial class MainWindow
         async Task<TranscriptSource?> SearchAsync()
         {
             if (PaneById(childId)?.Descriptor is not { HistoryDirectory: { Length: > 0 } home } saved) return null;
+            var run = RunOf(childId);
             var (tool, folder, nonce, since) = (child.Tool, Path.GetFileName(child.BriefFolder ?? ""), child.Nonce ?? "", child.LaunchedAt);
             var found = await Task.Run(() => tool != "claude" ? TranscriptTail.FindChildSession(tool, home, folder, nonce, since)
                 : TranscriptTail.FindClaudeSession(home, saved.SessionId) is { } file ? new(ChildFound.One, saved.SessionId, new(file)) : default);
-            if (found.Source is not { } source || _closing || child.Transcript is not null || _paneTeams.GetValueOrDefault(childId) != child
+            if (found.Source is not { } source || _closing || child.Transcript is not null || _paneTeams.GetValueOrDefault(childId) != child || Restarted(childId, run)
                 || PaneById(childId)?.Descriptor is not { } now || now.HistoryDirectory != home || tool == "claude" && now.SessionId != saved.SessionId) return null;
             child.Transcript = source;
             if (tool != "claude" && found.Session is { } session) LinkVerified(childId, child, session);
@@ -2584,8 +2621,8 @@ internal sealed partial class MainWindow
             _submittedAt[id] = (at, source.Submissions?.EnteredFrom);
             QueueJoins();
         };
-        pane.ProcessExited += _ => QueueJoins();
-        pane.ProcessExited += source => _paneTeams.GetValueOrDefault(source.Descriptor.Id)?.Carrier?.End();
+        pane.ProcessExited += (_, _) => QueueJoins();
+        pane.ProcessExited += (source, run) => TeamEndedWith(source, run)?.Carrier?.End();
         pane.TitleReported += (source, title) =>
         {
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id)?.OpenCode is not { } link) return;
@@ -2595,15 +2632,15 @@ internal sealed partial class MainWindow
             _paneTeams[source.Descriptor.Id].Safety.Bump();
             QueueWakeScan(source.Descriptor.Id);
         };
-        pane.ProcessExited += source =>
+        pane.ProcessExited += (source, _) =>
         {
             if (RecordsHeld || source.Descriptor.Team is not { Again.Until: null } record) return;
             source.KeepTeam(record.AgainUntil(DateTimeOffset.UtcNow));
             SaveLayout();
         };
-        pane.ProcessExited += source => 
+        pane.ProcessExited += (source, run) =>
         {
-            if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
+            if (TeamEndedWith(source, run) is not { Turns: { } turns } child) return;
             turns.Exited();
             // A sub-agent its lead closed has its line already.
             if (child.LeadId is { } lead && !CloseDecided(source)) _comms.ObserveExit(lead, source.Descriptor.Id, child.Role ?? "");
@@ -2708,9 +2745,14 @@ internal sealed partial class MainWindow
     /// Makes a worktree on this PC, where they are kept (<see cref="TeamWorktrees.Place.Durable"/>), and saves its record before anything is started in it.
     /// Not on the window's thread.
     /// </summary>
-    private TeamWorktree MakeWorktree(string folder, string role, string? summary, string leadId, string childId, Func<string, bool> allowed, Action<TeamWorktree, string>? kept = null) =>
+    /// <param name="claimed">Given the claim on it, before its record is saved: until then nothing can remove it, and from then on the user could, being clean and with no pane in it.</param>
+    private TeamWorktree MakeWorktree(string folder, string role, string? summary, string leadId, string childId, Func<string, bool> allowed, Action<TeamWorktree, string>? kept = null, Action<IDisposable>? claimed = null) =>
         TeamWorktrees.Create(folder, role, TeamWorktrees.Place.Durable(_options.DataDirectory) with { Allowed = allowed }, summary: summary, kept: kept,
-            record: made => new WorktreeRecords(_options.DataDirectory).Keep(made, role, DateTimeOffset.UtcNow, leadId, childId));
+            record: made =>
+            {
+                claimed?.Invoke(_worktreeClaims.Start(made.Worktree.WorktreePath) ?? throw new IOException("The new worktree is claimed already."));
+                return new WorktreeRecords(_options.DataDirectory).Keep(made, role, DateTimeOffset.UtcNow, leadId, childId);
+            });
 
     /// <summary>A start that failed before its sub-agent ran: its worktree goes, and Team Comms says so when it does not.</summary>
     private async Task DropUnusedWorktreeAsync(string leadId, string childId, string role, HostTarget host, TeamWorktree worktree)
@@ -2849,8 +2891,23 @@ internal sealed partial class MainWindow
             : "Not installed. Antigravity takes SicTerm's tools only through a plugin, which Antigravity loads in every session; outside a directing SicTerm pane it offers nothing."
     };
 
+    /// <summary>The turns of the plugin's changes and of Antigravity's starts, one of the two at a time.</summary>
+    private readonly AgyPluginTurns _agyPluginTurns = new();
+
     /// <summary>An Antigravity plugin install or remove is running: one at a time, its buttons off in Settings and the setup guide alike.</summary>
-    private bool _agyPluginBusy;
+    private bool _agyPluginBusy => _agyPluginTurns.Changing;
+
+    /// <summary>
+    /// The turn of a session's start, for as long as it takes to run (<see cref="AgyPluginTurns"/>): one of Antigravity's on this PC waits for a change of its plugin that is under
+    /// way, a minute at most. Null, at once, for any other agent and for a shell. Every way SicTerm starts Antigravity asks for it.
+    /// </summary>
+    /// <param name="quiet">Nothing is said of the wait: one of several, or not started from the window.</param>
+    private async Task<IDisposable?> AgyStartTurnAsync(string agentId, HostTarget? host, bool quiet = false, CancellationToken stop = default)
+    {
+        if (host is not null || ToolOfAgent(agentId) != "agy") return null;
+        if (_agyPluginTurns.Changing && !quiet) NotifyBriefly("Antigravity's plugin is being updated", "Antigravity starts once that is done.");
+        return await _agyPluginTurns.StartAsync(stop);
+    }
 
     /// <summary>Settings → SicTeams' lead agents and the setup guide's, whichever are built, brought up to date.</summary>
     private void RefreshAgyPluginViews()
@@ -2860,15 +2917,29 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The Antigravity plugin's Install (or Update) and Remove, from Settings → SicTeams' lead agents and the setup guide's step 2.
-    /// Installed only when the user clicks, by agy's own <c>agy plugin install</c>; nothing of agy's is written otherwise.
+    /// The Antigravity plugin's Install (or Update) and Remove, from Settings → SicTeams' lead agents and the setup guide's step 2, with a notice of how it went.
     /// </summary>
     private async Task RunAgyPluginAsync(bool installing)
     {
-        if (_agyPluginBusy || AgyAgentOn is not { } agy) return;
+        if (await ChangeAgyPluginAsync(installing) is not { } run) return;
+        if (run.Problem is { } problem) ShowError(problem);
+        else NotifyBriefly(installing ? "Antigravity plugin installed" : "Antigravity plugin removed", installing ? "Antigravity panes started from now on may lead." : "Antigravity panes no longer lead.");
+    }
+
+    /// <summary>How an install or a remove of the plugin went: what kept it from being done, or null; and whether that was an open Antigravity session.</summary>
+    private sealed record AgyPluginRun(string? Problem, bool InUse = false);
+
+    /// <summary>
+    /// Installs or removes the plugin by agy's own <c>agy plugin</c>; nothing of agy's is written otherwise. It runs for a click, and by itself only to update an older SicTerm's
+    /// plugin at a launch (<see cref="Sic.Core.Shell.UpgradeGate"/>). Null when one runs already, or there is no agy to run. No Antigravity session of SicTerm's starts meanwhile, and with
+    /// one starting it is in use.
+    /// </summary>
+    private async Task<AgyPluginRun?> ChangeAgyPluginAsync(bool installing)
+    {
+        if (_agyPluginBusy || AgyAgentOn is not { } agy) return null;
+        if (_agyPluginTurns.TryChange() is not { } turn) return new(AgyPlugin.InUseMessage(installing), InUse: true);
         try
         {
-            _agyPluginBusy = true;
             RefreshAgyPluginViews();
             var bundle = AgyPlugin.BundleFolder(_options.DataDirectory);
             if (installing) await Task.Run(() => AgyPlugin.WriteBundle(bundle, CliPath, TeamVersion));
@@ -2876,22 +2947,25 @@ internal sealed partial class MainWindow
             Diagnostics.Log($"teams: agy plugin {(installing ? "install" : "uninstall")} exited {exit}: {output.ReplaceLineEndings(" ").Trim()}");
             var state = AgyPluginHere;
             if (installing ? state == AgyPluginState.Installed : state == AgyPluginState.Absent)
-                NotifyBriefly(installing ? "Antigravity plugin installed" : "Antigravity plugin removed", installing ? "Antigravity panes started from now on may lead." : "Antigravity panes no longer lead.");
+            {
+                if (installing) NoteAgyPluginInstalled();
+                return new(null);
+            }
             // An open agy session holding the plugin's folder gets words of its own; the raw output is in the log above.
-            else if (exit != 0 && AgyPlugin.FailedInUse(output)) ShowError(AgyPlugin.InUseMessage(installing));
+            if (exit != 0 && AgyPlugin.FailedInUse(output)) return new(AgyPlugin.InUseMessage(installing), InUse: true);
             // agy took the plugin but not its rules folder or its hooks: it leads, without them.
-            else if (installing && exit == 0 && state == AgyPluginState.Disabled) ShowError("Antigravity plugin installed but disabled in Antigravity: agy plugin enable sicterm turns it on. Antigravity panes do not lead while it is off.");
-            else if (installing && exit == 0 && state == AgyPluginState.Outdated) ShowError("Antigravity plugin installed, but agy did not copy its rules (" + AgyPlugin.RulesPath(AgyPlugin.Name) + ") or its hook (" + AgyPlugin.HooksPath(AgyPlugin.Name) + ") as SicTerm wrote them. Antigravity panes still lead, but may end a turn without being ready to be woken.");
-            else ShowError("agy plugin " + (installing ? "install" : "uninstall") + " did not take (exit code " + exit + "): " + output.Trim());
+            if (installing && exit == 0 && state == AgyPluginState.Disabled) return new("Antigravity plugin installed but disabled in Antigravity: agy plugin enable sicterm turns it on. Antigravity panes do not lead while it is off.");
+            if (installing && exit == 0 && state == AgyPluginState.Outdated) return new("Antigravity plugin installed, but agy did not copy its rules (" + AgyPlugin.RulesPath(AgyPlugin.Name) + ") or its hook (" + AgyPlugin.HooksPath(AgyPlugin.Name) + ") as SicTerm wrote them. Antigravity panes still lead, but may end a turn without being ready to be woken.");
+            return new("agy plugin " + (installing ? "install" : "uninstall") + " did not take (exit code " + exit + "): " + output.Trim());
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
         {
-            ShowError("agy plugin " + (installing ? "install" : "uninstall") + " failed: " + exception.Message);
+            return new("agy plugin " + (installing ? "install" : "uninstall") + " failed: " + exception.Message);
         }
         finally
         {
-            _agyPluginBusy = false;
-            RefreshAgyPluginViews();
+            turn.Dispose();
+            if (!_closing) RefreshAgyPluginViews();
         }
     }
 

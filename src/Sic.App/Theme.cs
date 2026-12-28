@@ -48,6 +48,11 @@ internal sealed class Theme
     internal SolidColorBrush AccentSoft { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush AccentHover { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush AccentPressed { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>Hand back in a sub-agent's pane header: its fill, at rest, under the pointer and pressed, and its words (<see cref="HandBackColors"/>).</summary>
+    internal SolidColorBrush HandBack { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush HandBackHover { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush HandBackPressed { get; } = new(Microsoft.UI.Colors.Transparent);
+    internal SolidColorBrush HandBackText { get; } = new(Microsoft.UI.Colors.Transparent);
     /// <summary>
     /// An accent for ink on the rail: of the family's two accents (the darker one its light theme uses, the lighter one its
     /// dark theme uses), whichever stands out more against the rail. Decided by the rail's color, not the theme's mode, since
@@ -188,6 +193,8 @@ internal sealed class Theme
         Accent.Color = Parse(accent); AccentText.Color = Parse(definition.AccentText); AccentSoft.Color = Parse(accentSoft);
         AccentHover.Color = Blend(Accent.Color, definition.Light ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black, 0.1);
         AccentPressed.Color = Blend(Accent.Color, definition.Light ? Microsoft.UI.Colors.White : Microsoft.UI.Colors.Black, 0.2);
+        var handBack = HandBackColors.For(accent, definition.AccentText, ContrastNeeds.Of(definition));
+        HandBack.Color = Parse(handBack.Fill); HandBackHover.Color = Parse(handBack.Hover); HandBackPressed.Color = Parse(handBack.Pressed); HandBackText.Color = Parse(handBack.Ink);
         Success.Color = Parse(definition.Success); Warning.Color = Parse(definition.Warning);
         Danger.Color = Parse(definition.Danger); Neutral.Color = Parse(definition.Neutral);
         Terminal.Color = Parse(definition.Terminal.Background);
@@ -279,6 +286,17 @@ internal sealed class Theme
             ["SystemControlHighlightAccentBrush"] = Accent, ["AccentTextFillColorPrimaryBrush"] = Accent, ["TextOnAccentFillColorPrimaryBrush"] = AccentText
         };
         foreach (var (key, brush) in map) Override(resources, key, brush);
+    }
+
+    /// <summary>Gives a button of the accent style Hand back's colors (<see cref="HandBack"/>), by its own resources; without that style it is as any other.</summary>
+    internal void PaintHandBack(ResourceDictionary resources)
+    {
+        foreach (var (state, fill) in new[] { ("", HandBack), ("PointerOver", HandBackHover), ("Pressed", HandBackPressed) })
+        {
+            Override(resources, "AccentButtonBackground" + state, fill);
+            Override(resources, "AccentButtonBorderBrush" + state, Transparent);
+            Override(resources, "AccentButtonForeground" + state, HandBackText);
+        }
     }
 
     /// <summary>Writes one resource as a plain entry and into the Default, Dark and Light theme dictionaries so every lookup path finds it.</summary>
@@ -673,7 +691,7 @@ internal sealed class Theme
     /// <summary>The unpin glyph beside every Unpin item.</summary>
     internal const string UnpinGlyph = "";
     /// <summary>The tooltip of every Keep panes even item (docs/decisions/keep-panes-even.md).</summary>
-    internal const string KeepEvenTip = "Every pane the same share of the tab, kept so through splits and closes; dragging a divider turns it off";
+    internal const string KeepEvenTip = "Columns equally wide and rows equally high, kept so through splits and closes; dragging a divider turns it off";
 
     /// <summary>
     /// A "Split right" or "Split down" menu item with the direction's shortcut, for a tab's menu and a pane's: one glyph for both

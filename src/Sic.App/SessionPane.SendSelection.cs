@@ -1,10 +1,11 @@
 using Microsoft.UI.Xaml.Controls;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Terminals;
 
 namespace Sic.App;
 
-/// <summary>A pane offered for picked text, with the terminal it had then: started again, it has another, and its agent is not the one that was chosen.</summary>
-internal sealed record SendPlace(SessionPane Pane, TerminalView? Terminal);
+/// <summary>A pane offered for picked text, with the terminal and the run it had then: started again, it has others, and its agent is not the one that was chosen.</summary>
+internal sealed record SendPlace(SessionPane Pane, TerminalView? Terminal, RunKey Run);
 
 /// <summary>What Insert selection into lists as its menu opens, and the panes by their ids.</summary>
 internal sealed record SendOffer(SendMenu Menu, IReadOnlyDictionary<string, SendPlace> Places);

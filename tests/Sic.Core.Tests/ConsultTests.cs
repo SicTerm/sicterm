@@ -1933,6 +1933,33 @@ public sealed class ConsultTests : IDisposable
         Assert.Null(SavedTeam.Kept(pane, pane with { Consult = null }).Consult);
     }
 
+    /// <summary>The app's part, which only its window shows: what was picked or read before the pane was started again, or went to another conversation, is neither shared nor taken as proof of where it is.</summary>
+    [Fact]
+    public void WhatWasReadOfAPaneIsHeldToTheRunAndConversationItWasReadIn()
+    {
+        var consult = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Consult.cs")).ReplaceLineEndings("\n");
+        string Body(string signature)
+        {
+            var from = consult[consult.IndexOf(signature, StringComparison.Ordinal)..];
+            return from[..from.IndexOf("\n    }\n", StringComparison.Ordinal)];
+        }
+        void InOrder(string body, params string[] parts)
+        {
+            var at = 0;
+            foreach (var part in parts)
+            {
+                var next = body.IndexOf(part, at, StringComparison.Ordinal);
+                Assert.True(next >= 0, part + " is not there, or not in its place");
+                at = next + part.Length;
+            }
+        }
+        InOrder(Body("private async Task<ConsultSnapshot> ConsultSnapshotAsync("), "stamp) = (source.Descriptor, source.CurrentStamp);", "await source.PickedTextAsync();", "if (!source.IsCurrentStamp(stamp)) return found with { Uncertain = true };",
+            "Selection = selected", "await PaneMessagesAsync(", "ConfirmAsync(source, saved, session, messages, stamp)");
+        // The check comes before anything is held against the proof, which that can change.
+        InOrder(Body("private async Task<bool> ConfirmAsync(SessionPane pane"), "if (!pane.IsCurrentStamp(stamp)) return false;", "pane.Proof.Holds(session)", "await Task.Run(", "return pane.IsCurrentStamp(stamp) && pane.Proof.Holds(session, messages");
+        Assert.DoesNotContain("CurrentStamp;", Body("private async Task<bool> ConfirmAsync(SessionPane pane"));
+    }
+
     [Fact]
     public void PinnedGroup_KeepsTheLimits_ButAnswersNobody()
     {

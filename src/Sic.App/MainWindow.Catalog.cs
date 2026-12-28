@@ -841,11 +841,7 @@ internal sealed partial class MainWindow
                 + (RemovedInAgents(result) is > 0 and var gone ? $" · {gone} removed in {(gone == 1 ? "its agent" : "their agents")}" : "")
                 + (result.Failed > 0 ? $" · {result.Failed} source issues" : ""));
             // A distribution that is not connected is no skipped file: what was read of it before stays listed, and nothing is said of it here.
-            var unread = (result.Incomplete ?? []).Select(item => item.Agent.HistoryKey + ": not read this time: " + item.Reason).ToHashSet(StringComparer.Ordinal);
-            if (result.Failed > 0)
-                Notify(InfoBarSeverity.Warning, result.Failed == 1 ? "One history file was skipped" : result.Failed + " history files were skipped",
-                    string.Join("\n", result.Warnings.Where(warning => !unread.Contains(warning)).Take(8).Select(ShortenWarning)) + (result.Failed > 8 ? "\n" + (result.Failed - 8) + " more not shown." : "") + "\nThe original files were not changed.");
-            NoteUnlistedSessions(result.Unlisted ?? [], noticed: result.Failed == 0);
+            NoteUnlistedSessions(result.Unlisted ?? [], noticed: !NoteUnreadHistory(result));
             // The home screen's Folders card waits for a refresh that read an agent: on a first run the agents are undecided until
             // detection answers, so the refresh started beside it reads none and imports nothing, and the one detection then
             // starts has them. The welcome's card learns the facts the same way (MainWindow.Welcome.cs). Until November 27, 2026
@@ -1318,7 +1314,6 @@ internal sealed partial class MainWindow
         return collapsed.Length > 360 ? collapsed[..360] + "…" : collapsed;
     }
 
-    /// <summary>"C:\…\project\file.jsonl: message" instead of the full source path in an import notice.</summary>
     /// <summary>
     /// Logs each session a refresh left out for an id in a form SicTerm does not resume, and says so once a run in an
     /// informational notice, unless <paramref name="noticed"/> is false because a skipped file's warning has the notice. The
@@ -1337,12 +1332,6 @@ internal sealed partial class MainWindow
             (one ? "Its session ID is" : "Their session IDs are") + " in a form SicTerm does not read yet, which usually follows "
             + (names.Count == 1 ? "a " + names[0] : "an agent") + " update. The other sessions are listed, "
             + (one ? "the ID is" : "the IDs are") + " in sic.log, and no files were changed.");
-    }
-
-    private static string ShortenWarning(string warning)
-    {
-        var separator = warning.IndexOf(": ", StringComparison.Ordinal);
-        return separator > 0 ? Paths.Shorten(warning[..separator]) + ": " + warning[(separator + 2)..] : warning;
     }
     /// <summary>
     /// Windows' folder picker over this window: the folder's path, or null when cancelled. The Windows App SDK picker, not

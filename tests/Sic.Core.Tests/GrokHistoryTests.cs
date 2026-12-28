@@ -886,6 +886,36 @@ public sealed class GrokHistoryTests : IDisposable
         Assert.Equal((3, 1), (reads, most));
     }
 
+    [Theory]
+    [InlineData(true, new[] { 2, 4, 8, 16, 30, 30, 30, 5 })]
+    [InlineData(false, new[] { 2, 4, 8, 16, 30, 30, 30, 30 })]
+    public async Task Watch_GoesBackToASilentSessionByItself_UntilALateReplyIsThere(bool folderShowsIt, int[] apart)
+    {
+        // Nobody asks for a read, and nothing is written for two minutes: a second of the watch's own clock goes by at each look at the folder.
+        var asks = new LookSignal();
+        var second = 0;
+        var reads = new List<int>();
+        var retries = new List<int>();
+        bool Published() => second >= 126;
+        var run = new TranscriptWatch(() => second * 1000L, TimeSpan.FromMilliseconds(1)).RunAsync(asks, () => second < 600,
+            () => { second++; return (folderShowsIt && Published() ? 2 : 1, 10); },
+            () => { reads.Add(second); retries.Add(asks.Retries); return Task.FromResult(Published()); });
+        // Published 5 s after the read before, it is found at once where the folder shows it, and by the next retry where it does not.
+        Assert.True(await run.WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.Equal(apart, reads.Zip(reads.Skip(1), (one, next) => next - one));
+        // As the live smoke sees them come, each told once it has left the turn open.
+        Assert.Equal([0, 0, 1, 2, 3, 4, 5, 6, 7], retries);
+    }
+
+    [Fact]
+    public void Watch_CountsOnlyTheReadsOfItsOwn()
+    {
+        long now = 0;
+        var watch = new TranscriptWatch(() => now);
+        int After(double seconds, long written, bool asked = false) { now = (long)(seconds * 1000); Assert.True(watch.Due((written, 10), asked)); return watch.Retries; }
+        Assert.Equal([0, 1, 2, 0, 1, 0, 1], new[] { After(0, 1), After(2, 1), After(6, 1), After(7, 1, asked: true), After(9, 1), After(11, 2), After(13, 2) });
+    }
+
     [Fact]
     public async Task Watch_EndsWithItsTurnOrItsTeam_AndOutlivesAFailedRead()
     {

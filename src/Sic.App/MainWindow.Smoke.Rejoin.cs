@@ -10,6 +10,14 @@ namespace Sic.App;
 
 internal sealed partial class MainWindow
 {
+    /// <summary>The rejoin section: a team after a restart, one whose lead's conversation was not known at first, and the tasks of a lead that moved.</summary>
+    private async Task CheckRejoinAsync(string data)
+    {
+        await CheckTeamRejoinAsync(data);
+        await CheckOwnerAfterARestartAsync(data);
+        await CheckTasksOfAMovedLeadAsync(data);
+    }
+
     /// <summary>
     /// A Codex lead with tasks and no sub-agent goes on to another conversation in its pane, as with /new, which only the history it leaves tells: the
     /// next call finds it, a spawn for a task of the one before is refused, ls has none of them, and the first task noted there has an id of its own.

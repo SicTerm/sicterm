@@ -592,6 +592,21 @@ public sealed class BridgeHistoryTests : IAsyncLifetime
         Assert.Equal((3, 0), (result.Imported, result.Incomplete!.Count));
     }
 
+    /// <summary>A damaged transcript on a host is named with its size and time as there, so that it too is told of once.</summary>
+    [Fact]
+    public void ADamagedTranscriptOnAHost_IsNamedAsItIsThere()
+    {
+        WriteClaude(One, "cobalt");
+        _far.Write(PathOf(Two), "\0\0\0\0\n");
+        var result = Refresh();
+        Assert.Equal((1, 1), (result.Imported, result.Failed));
+        var (agent, file, damaged) = Assert.Single(result.Skipped!);
+        Assert.True(damaged);
+        Assert.Equal((Claude.Id, HostPath.KeyOf(Claude.Host, PathOf(Two)), 5L), (agent.Id, file.Path, file.Length));
+        Assert.True(file.Written > 0);
+        Assert.Equal(file, Assert.Single(Refresh().Skipped!).File);
+    }
+
     private sealed class Streams(Func<string, HostStream> open) : IHostStreams { public HostStream? TryOpen(HostTarget host, string kind) => open(kind); }
 
     /// <summary>Why a history or a transcript was not read, in the host's words, is one line without control characters.</summary>

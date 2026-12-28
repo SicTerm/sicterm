@@ -10,6 +10,8 @@
     <DefineConstants>$(DefineConstants);SIC_RIG_SHARED</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <!-- The app's command line, compiled in here for StartupOptionsTests. -->
+    <Compile Include="../../src/Sic.App/StartupOptions.cs" Link="App/StartupOptions.cs" />
     <Compile Include="../../src/Sic.App/Rig/RigRules.cs" Link="Rig/RigRules.cs" />
     <Compile Include="../../tests/Sic.RigDriver/RigDriverRules.cs" Link="Rig/RigDriverRules.cs" />
     <Compile Include="../../tests/Sic.RigDriver/RigWorkspace.cs" Link="Rig/RigWorkspace.cs" />

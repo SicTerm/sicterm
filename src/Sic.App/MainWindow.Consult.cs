@@ -8,6 +8,7 @@ using Sic.Core.Appearance;
 using Sic.Core.Consult;
 using Sic.Core.Hosts;
 using Sic.Core.Sessions;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
@@ -587,17 +588,21 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task<ConsultSnapshot> ConsultSnapshotAsync(SessionPane source)
     {
-        var saved = source.Descriptor;
+        var (saved, stamp) = (source.Descriptor, source.CurrentStamp);
         var found = new ConsultSnapshot(AgentName(saved.AgentId), saved.WorkingDirectory, [], Session: saved.SessionId, Consult: saved.Consult);
-        if (await source.PickedTextAsync() is { } selected && !string.IsNullOrWhiteSpace(selected)) return found with { Selection = selected };
+        var selected = await source.PickedTextAsync();
+        // Each time something was waited for, before it is used: what was picked or read is of the pane as it was.
+        if (!source.IsCurrentStamp(stamp)) return found with { Uncertain = true };
+        if (!string.IsNullOrWhiteSpace(selected)) return found with { Selection = selected };
         if (saved.SessionId is not { } session || _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId) is not { } agent) return found;
         if (!source.Proof.Names(session)) return found with { Uncertain = true };
         agent = agent with { HistoryDirectory = saved.HistoryDirectory };
         var key = TabLabels.Key(saved.AgentId, session);
         var messages = await PaneMessagesAsync(agent, saved, session);
-        if (!await ConfirmAsync(source, saved, session, messages) || !PaneProof.Same(source.Descriptor.SessionId, session) || !source.Proof.Holds(session)) return found with { Uncertain = true };
+        if (!await ConfirmAsync(source, saved, session, messages, stamp) || !source.IsCurrentStamp(stamp) || !source.Proof.Holds(session)) return found with { Uncertain = true };
         // The first request may be long gone from the end of the transcript; the catalog keeps the beginning.
         var first = await Task.Run(() => _catalog.GetBodyStart(key, 8000) is { } start ? ConsultPacket.FirstOf(start.Text, agent.Name, cut: start.Truncated) : null);
+        if (!source.IsCurrentStamp(stamp)) return found with { Uncertain = true };
         return found with { Messages = messages, First = ConversationTitles.IsMeaningful(first) ? first : null };
     }
 
@@ -607,13 +612,16 @@ internal sealed partial class MainWindow
         : await HostMessagesAsync(agent, saved, session);
 
     /// <summary>Whether the pane is in <paramref name="session"/> for certain, by what is known of it or by the conversation's <paramref name="messages"/> (<see cref="PaneProof"/>).</summary>
-    private async Task<bool> ConfirmAsync(SessionPane pane, SavedPane saved, string session, IReadOnlyList<TranscriptMessage> messages)
+    /// <param name="stamp">The pane as it was when <paramref name="messages"/> were asked for. In another run or conversation since, they prove nothing, and its proof is left as it is.</param>
+    private async Task<bool> ConfirmAsync(SessionPane pane, SavedPane saved, string session, IReadOnlyList<TranscriptMessage> messages, SessionStamp stamp)
     {
+        if (!pane.IsCurrentStamp(stamp)) return false;
         if (pane.Proof.Holds(session)) return true;
         if (saved.Host is { } host) return pane.Proof.Holds(session, messages, _bridges.ClockOf(host)?.Best is { } clock ? TimeSpan.FromMicroseconds(clock.Uncertainty) : null);
         // Its times are of whole seconds, so where its requests stand is asked for as well.
         if (ToolOfAgent(saved.AgentId) == "agy") messages = [.. messages, .. await Task.Run(() => TranscriptTail.OfSession("agy", saved.HistoryDirectory, session) is { } transcript ? TranscriptTail.AgyPrompts(transcript) : [])];
-        return pane.Proof.Holds(session, messages, TimeSpan.Zero);
+        // What it finds is kept with the proof, which a start begins anew.
+        return pane.IsCurrentStamp(stamp) && pane.Proof.Holds(session, messages, TimeSpan.Zero);
     }
 
     /// <summary>The newest messages of a conversation in a distribution; none when they could not be read.</summary>
@@ -645,6 +653,8 @@ internal sealed partial class MainWindow
             if (!Still()) throw new ConsultRefusal("The pane is in another conversation now. Nothing was started.");
             if (!ConsultUsable(agent)) throw new ConsultRefusal(agent.Name + " is not available. Nothing was started.");
             if (LiveOrStarting() >= ResumeAll.LiveLimit) throw new ConsultRefusal($"The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs. Nothing was started.");
+            // The run alone: a new session may be named by its agent meanwhile, and is still the one that asks (Still).
+            var asking = source.CurrentRunKey;
             var asker = source.Descriptor;
             var folder = asker.WorkingDirectory;
             if (asker.Host is null)
@@ -662,6 +672,7 @@ internal sealed partial class MainWindow
             var (packet, kept, title) = await Task.Run(() => (ConsultPacket.Create(snapshot, question), ConsultPacket.Saved(question), ConsultPacket.Title(question)));
             if (HostOf(source) != host || Leaving(source) || CloseDecided(source)) return;
             asker = source.Descriptor;
+            if (!source.IsCurrentRun(asking)) throw new ConsultRefusal("The pane was started again meanwhile. Nothing was started.");
             if (!Still()) throw new ConsultRefusal("The pane is in another conversation now. Nothing was started.");
 
             var (now, nonce) = (DateTimeOffset.UtcNow, TeamIds.NewNonce());
@@ -749,6 +760,7 @@ internal sealed partial class MainWindow
             ShowConsultOf(pane);
             return;
         }
+        using var plugin = await AgyStartTurnAsync(agent.Id, agent.Host, quiet: true, stop: _lifetime.Token);
         var limited = ConsultProfiles.Limited(agent, read: ConsultFiles.ReadOptions(tool, briefs!));
         var file = await Task.Run(() => ConsultFiles.Write(briefs!, packet, question, nonce));
         var settings = await Task.Run(() => LaunchSettings(limited, saved.WorkingDirectory));
@@ -810,7 +822,7 @@ internal sealed partial class MainWindow
 
     private async Task LookAsync(SessionPane pane, ConsultRun run, bool atRest)
     {
-        var saved = pane.Descriptor;
+        var (saved, stamp) = (pane.Descriptor, pane.CurrentStamp);
         if (_preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId) is not { } agent) return;
         // The pane has gone on to another conversation, whose replies answer nobody here.
         if (run.Watch.Session is { } own && saved.SessionId is { } linked && !PaneProof.Same(own, linked)) { run.Seen = null; return; }
@@ -825,18 +837,20 @@ internal sealed partial class MainWindow
                 : await Task.Run(() => ReadConsult(agent.ToolId, saved, record, search ? null : known ?? saved.SessionId, marking, seen));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TeamRefusal) { return; }
-        // What was read is of the pane as it was before.
-        if (!Consults(pane, run) || !PaneProof.Same(pane.Descriptor.SessionId, saved.SessionId) || pane.Descriptor.HistoryDirectory != saved.HistoryDirectory) return;
+        // What was read is of the pane as it was before. Started again, it is looked at anew (WatchConsultAsync).
+        if (!Consults(pane, run) || !pane.IsCurrentStamp(stamp) || pane.Descriptor.HistoryDirectory != saved.HistoryDirectory) return;
         if (read is not { Session: { } session, Messages: { } messages }) return;
         if (run.Watch.Session is null && read.Marked is not null)
         {
             // It holds the question, so it is the one this process began, and the pane is linked to it in place of a guess or of none.
             if (run.Asked) pane.Proof.ProvedFromStart(session);
             if (pane.Proof.Names(session) && !PaneProof.Same(saved.SessionId, session) && !HeldFor(pane, session)) LinkInPlace(pane, session);
+            // That link is this look's own.
+            stamp = pane.CurrentStamp;
         }
         // After a line that may have moved the pane on, nothing counts until the conversation is known to hold what was submitted.
-        if (!await ConfirmAsync(pane, saved, session, messages)) { run.Seen = null; return; }
-        if (!Consults(pane, run) || !pane.Proof.Holds(session)) { run.Seen = null; return; }
+        if (!await ConfirmAsync(pane, saved, session, messages, stamp)) { run.Seen = null; return; }
+        if (!Consults(pane, run) || !pane.IsCurrentStamp(stamp) || !pane.Proof.Holds(session)) { run.Seen = null; return; }
         var answer = run.Watch.Look(session, read.Marked, messages, atRest);
         // A look that was still at the first answer says nothing of the turns after it, which are read from the same file next.
         run.Seen = atRest && !marking ? read.Seen : null;
@@ -918,19 +932,19 @@ internal sealed partial class MainWindow
     private async Task LookAtSourceAsync(string id, ConsultRun run)
     {
         if (PaneById(run.Record.SourcePane) is not { } pane) return;
-        var saved = pane.Descriptor;
+        var (saved, stamp) = (pane.Descriptor, pane.CurrentStamp);
         var tool = ToolOfAgent(saved.AgentId);
         var (found, shown) = (false, (bool?)null);
         try
         {
             if (saved.SessionId is { } session && pane.Proof.Names(session) && _preferences.Agents.FirstOrDefault(agent => agent.Id == saved.AgentId) is { } agent)
             {
-                if (!pane.Proof.Holds(session)) await ConfirmAsync(pane, saved, session, await PaneMessagesAsync(agent with { HistoryDirectory = saved.HistoryDirectory }, saved, session));
+                if (!pane.Proof.Holds(session)) await ConfirmAsync(pane, saved, session, await PaneMessagesAsync(agent with { HistoryDirectory = saved.HistoryDirectory }, saved, session), stamp);
                 if (TranscriptTail.Asks(tool)) (found, shown) = await QuestionOpenAsync(tool, saved, session);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TeamRefusal) { (found, shown) = (true, null); }
-        var same = PaneById(run.Record.SourcePane) == pane && PaneProof.Same(pane.Descriptor.SessionId, saved.SessionId);
+        var same = PaneById(run.Record.SourcePane) == pane && pane.IsCurrentStamp(stamp);
         run.SourceAsks = same ? ConsultInsert.Asks(tool, found, shown, pane.Presence.Reporting, pane.Proof.IsEmpty) : null;
         RefreshAnswer(id, run);
     }
@@ -976,11 +990,13 @@ internal sealed partial class MainWindow
                 case SessionPane.AnswerAction.View: if (PaneById(from) is { } pane) GoToPane(pane); return;
                 case SessionPane.AnswerAction.Insert:
                     // As things are at the click: a question may have come since the last look, and while it is looked for the pane may have gone on.
-                    var (terminal, entered) = (source.Terminal, source.UserInput.Count);
+                    var (terminal, entered, into) = (source.Terminal, source.UserInput.Count, source.CurrentRunKey);
                     await LookAtSourceAsync(from, run);
-                    if (run.Offered != answer || PaneById(run.Record.SourcePane) != source || source.Terminal != terminal || source.UserInput.Count != entered || InsertOff(source, run) is not null) { RefreshAnswer(from, run); return; }
+                    if (run.Offered != answer || PaneById(run.Record.SourcePane) != source || source.Terminal != terminal || !source.IsCurrentRun(into) || source.UserInput.Count != entered || InsertOff(source, run) is not null) { RefreshAnswer(from, run); return; }
                     // What is typed after it is a paragraph of its own.
                     if (!await source.InsertTextAsync(answer.For(run.Agent) + "\n\n", takeKeyboard: true)) return;
+                    // It went with the prompt of the run before: it stays on offer.
+                    if (!source.IsCurrentRun(into)) { RefreshAnswer(from, run); return; }
                     break;
             }
             // Put in the prompt or dismissed: a later answer brings the row back, and this one does not, after a restart either.
@@ -997,6 +1013,7 @@ internal sealed partial class MainWindow
     {
         try
         {
+            var into = pane.CurrentRunKey;
             // With the terminal ready it goes in at once, into the one the user looks at.
             var takes = ConsultInsert.TakesQuestion(Consults(pane, run), pane is { IsRunning: true, Terminal.Ready.IsCompletedSuccessfully: true }, pane.PresenceState == PaneState.Blocked || pane.Presence.Reported == ProgramState.Blocked);
             if (!takes || !await pane.InsertTextAsync(run.Pointer!, takeKeyboard: true, onOwnScreen: true))
@@ -1004,7 +1021,7 @@ internal sealed partial class MainWindow
                 NotifyBriefly("Question not inserted", run.Agent + " takes no text in its prompt now.");
                 return;
             }
-            if (!Consults(pane, run)) return;
+            if (!Consults(pane, run) || !pane.IsCurrentRun(into)) return;
             if (run.Question == QuestionPlace.ByHand) run.Question = QuestionPlace.InPrompt;
             ShowConsultOf(pane);
         }

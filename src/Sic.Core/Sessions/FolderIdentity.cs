@@ -30,6 +30,7 @@ public static class FolderIdentity
     /// </summary>
     public static string? Resolved(string path)
     {
+        Looked?.Invoke(path);
         if (OperatingSystem.IsLinux()) return Bridges.LinuxNative.StatPath(path).Resolved;
         if (!OperatingSystem.IsWindows()) return null;
         try
@@ -51,6 +52,35 @@ public static class FolderIdentity
         }
         catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException) { return null; }
     }
+
+    /// <summary>A test's own ear for each path that is looked at on disk (<see cref="Resolved"/>).</summary>
+    internal static Action<string>? Looked { get => s_looked.Value; set => s_looked.Value = value; }
+    private static readonly AsyncLocal<Action<string>?> s_looked = new();
+
+    /// <summary>
+    /// Where a folder of this machine's leads (<see cref="Resolved"/>), one that is not there told by the nearest folder above it that is, and by where
+    /// a link to nothing pointed. Null for a path that is no full one, and for one on a network or in a distribution, which is not looked at: that could hold the caller, or start it.
+    /// </summary>
+    internal static string? Followed(string? path) => Followed(path, 0);
+
+    private static string? Followed(string? path, int links)
+    {
+        // Windows' own way to write a path of a drive outright (\\?\C:\).
+        if (path is ['\\' or '/', '\\' or '/', '?' or '.', '\\' or '/', var letter, ':', '\\' or '/', ..] && char.IsAsciiLetter(letter)) path = path[4..];
+        if (links > MostLinks || !WindowsFolders.CanProbe(path) || WindowsFolders.IsNetwork(path) || !Path.IsPathFullyQualified(path)) return null;
+        var rest = "";
+        for (var at = Normalize(path); at is not null; at = Path.GetDirectoryName(at))
+        {
+            if (Resolved(at) is { } found) return Path.Join(found, rest).TrimEnd(Path.DirectorySeparatorChar) is var whole && whole.EndsWith(':') ? whole + Path.DirectorySeparatorChar : whole;
+            try { if (new DirectoryInfo(at).LinkTarget is { } target && Path.GetDirectoryName(at) is { } parent) return Followed(Path.Join(Path.Combine(parent, target), rest), links + 1); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            rest = Path.Join(Path.GetFileName(at), rest);
+        }
+        return null;
+    }
+
+    /// <summary>How many links to nothing are gone after, one leading to the next.</summary>
+    private const int MostLinks = 8;
 
     private const uint ReadAttributes = 0x80, ShareAll = 0x7, OpenExisting = 3, BackupSemantics = 0x02000000;
 

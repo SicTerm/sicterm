@@ -90,7 +90,7 @@ public sealed class WorktreeInventoryTests : IDisposable
     {
         var repo = Repo();
         var durable = Make(repo);
-        var legacy = TeamWorktrees.Create(repo, "Reviewer", _temp, Data);
+        var legacy = TeamWorktrees.Create(repo, "Reviewer", _temp, Data, recorded: false);
         Assert.Equal((WorktreeLocation.Durable, WorktreeLocation.LegacyTemp), (EntryOf(durable).Location, EntryOf(legacy).Location));
         var entry = EntryOf(legacy);
         Assert.Equal(("site", null, null), (entry.Repository, entry.Record, entry.Note));
@@ -265,8 +265,10 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.Contains(first.Branch, Git(repo, "branch", "--list", first.Branch).Out);
         Assert.True(File.Exists(FileOf(first)));
 
-        // One without a record is told by its path, branch and commit alone, as before there were any.
-        Assert.True(TeamWorktrees.TryRemoveIfClean(first with { RecordId = null }, _temp, Data).Removed);
+        // Its path, branch and commit alone say nothing: one without a record stays.
+        Assert.Equal(new(false, "Kept worktree: SicTerm has no record of it."), TeamWorktrees.TryRemoveIfClean(first with { RecordId = null }, _temp, Data));
+        Ok(repo, "worktree", "remove", "--", first.WorktreePath);
+        Ok(repo, "branch", "-D", first.Branch);
         var second = TeamWorktrees.Create(repo, "Builder", TeamWorktrees.Place.Durable(Data), first.WorktreePath[^6..], "some work", record: made => Records.Keep(made, "Builder", Now));
         Assert.Equal((first.WorktreePath, first.Branch, first.BaseCommit), (second.WorktreePath, second.Branch, second.BaseCommit));
         Assert.False(TeamWorktrees.TryRemoveIfClean(first, _temp, Data).Removed);

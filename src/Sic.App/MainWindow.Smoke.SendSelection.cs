@@ -280,7 +280,7 @@ internal sealed partial class MainWindow
             await PickAsync(taken);
             await RefusedAsync("lead's control", "a sub-agent handed back since the menu opened");
             var budget = TimeSpan.FromSeconds(5);
-            var late = await led.Terminal.InsertExactAsync("late", () => Task.FromResult(turns.Control == ChildControl.User), () => true, budget);
+            var late = await led.Terminal.InsertExactAsync("late", () => Task.FromResult(turns.Control == ChildControl.User), () => true, () => true, budget);
             Must(late == ExactInsert.Refused && sent.Count == 0 && turns.Control == ChildControl.Lead, $"text for a sub-agent its lead has was not refused as it was to be written: {late}, {turns.Control}, {SentWords()}");
             Must(await led.Terminal.ProbeInsertAsync("probe", budget) == ExactInsert.Ready && sent.Count == 0, "a probe put text in");
             // Handed back while another write holds the terminal, with the text waiting behind it.
@@ -290,7 +290,7 @@ internal sealed partial class MainWindow
                 var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var first = led.Terminal.WriteGuardedAsync("", () => { held.TrySetResult(); hold.Wait(TimeSpan.FromSeconds(5)); return true; });
                 await held.Task;
-                var waiting = led.Terminal.InsertExactAsync("waiting", () => Task.FromResult(turns.Control == ChildControl.User), () => true, budget);
+                var waiting = led.Terminal.InsertExactAsync("waiting", () => Task.FromResult(turns.Control == ChildControl.User), () => true, () => true, budget);
                 await Task.Delay(300);
                 Must(!waiting.IsCompleted, "text did not wait for a write before it");
                 turns.HandBack();
@@ -300,19 +300,20 @@ internal sealed partial class MainWindow
             }
             // Handed back while the page makes the paste.
             turns.TakeOver();
-            Must(await led.Terminal.InsertExactAsync("between", () => Task.FromResult(true), () => { turns.HandBack(); return turns.Control == ChildControl.User; }, budget) == ExactInsert.Refused && sent.Count == 0, "text went to a sub-agent handed back as its paste was made");
+            Must(await led.Terminal.InsertExactAsync("between", () => Task.FromResult(true), () => { turns.HandBack(); return turns.Control == ChildControl.User; }, () => true, budget) == ExactInsert.Refused && sent.Count == 0, "text went to a sub-agent handed back as its paste was made");
+            Must(await led.Terminal.InsertExactAsync("moved", () => Task.FromResult(true), () => true, () => false, budget) == ExactInsert.Changed && sent.Count == 0, "text went to a pane that was in another run or conversation by the time it was written");
             // The program stops taking pastes, or leaves its own screen, while what allows the text is still looked at: the paste is judged after that, not before.
             foreach (var (mode, onOwnScreen, expected) in new[] { ("\u001b[?2004l", false, ExactInsert.NoPaste), ("\u001b[?1049l", true, ExactInsert.NoScreen) })
             {
                 await led.Terminal.RenderAsync("\u001b[?1049h\u001b[?2004h");
                 await WaitForAsync(async () => await led.Terminal.ProbeInsertAsync("one\ntwo", budget, onOwnScreen: true) == ExactInsert.Ready);
-                var gone = await led.Terminal.InsertExactAsync("one\ntwo", async () => { await led.Terminal.RenderAsync(mode); await Task.Delay(100); return true; }, () => true, budget, onOwnScreen);
+                var gone = await led.Terminal.InsertExactAsync("one\ntwo", async () => { await led.Terminal.RenderAsync(mode); await Task.Delay(100); return true; }, () => true, () => true, budget, onOwnScreen);
                 Must(gone == expected && sent.Count == 0, $"a paste made for a program that takes none any more was not refused: {gone}, {SentWords()}");
             }
             await led.Terminal.RenderAsync("\u001b[?1049l\u001b[?2004l");
             // Its program ended: nothing is written, and that is no success.
             await led.Terminal.StopAsync();
-            Must(await led.Terminal.InsertExactAsync("ended", () => Task.FromResult(true), () => true, budget) == ExactInsert.NotWritten && sent.Count == 0, "text for a program that has ended was said to be in");
+            Must(await led.Terminal.InsertExactAsync("ended", () => Task.FromResult(true), () => true, () => true, budget) == ExactInsert.NotWritten && sent.Count == 0, "text for a program that has ended was said to be in");
         }
         finally
         {

@@ -41,9 +41,17 @@ internal interface IHistorySink
 
     void Unchanged(int count);
     void Failed(string source, Exception exception);
+    /// <summary>A conversation's file that could not be opened, or is damaged past telling whose it is: a failure that is that file's alone. Damage is a <see cref="DamagedTranscriptException"/>.</summary>
+    void Skipped(HistoryFileStamp file, Exception exception) => Failed(file.Path, exception);
     void Warn(string warning);
     void Unlisted(string sessionId);
 }
+
+/// <summary>A conversation's file as it was when it could not be read.</summary>
+/// <param name="Path">Where it is, as sources are written.</param>
+/// <param name="Length">Its size in bytes.</param>
+/// <param name="Written">Its last write, in UTC ticks.</param>
+public sealed record HistoryFileStamp(string Path, long Length, long Written);
 
 /// <summary>
 /// Reads one agent's history home into an <see cref="IHistorySink"/>: the whole of a refresh but for the catalog, so that the same code, with
@@ -101,6 +109,8 @@ internal static class HistoryReader
             }
             sink.Unchanged(conversations.Unchanged);
             foreach (var id in conversations.Unlisted ?? []) sink.Unlisted(id);
+            // The scan asks whether each transcript is there, not what it holds, so one that could not be read is held all the same.
+            foreach (var (path, error) in conversations.Failed ?? []) Fail(sink, path, error);
             sink.Commit(Settled(AgyHistoryReader.Scan(agent)));
             return;
         }
@@ -174,7 +184,7 @@ internal static class HistoryReader
             switch (result)
             {
                 case TranscriptParser.Unchanged known: sink.Unchanged(1); established[known.Path] = SessionOf(known.Owner); break;
-                case TranscriptParser.Failed failedFile: sink.Failed(failedFile.Path, failedFile.Error); unread++; break;
+                case TranscriptParser.Failed failedFile: Fail(sink, failedFile.Path, failedFile.Error); unread++; break;
                 case TranscriptParser.Stopped stop: stopped = stop.Error; break;
                 case TranscriptParser.Parsed parsed:
                     sink.Write(parsed.Conversation, parsed.Source, parsed.Fingerprint);
@@ -385,6 +395,24 @@ internal static class HistoryReader
             if (conversation.TitleFromPrompt && ConversationTitles.IsPromptEcho(name, conversation.Title)) return conversation;
             return conversation with { Title = ConversationTitles.Resolve(name, null), TitleFromPrompt = false };
         }
+    }
+
+    /// <summary>
+    /// Tells the sink of a transcript that was not read: skipped, when it could not be opened or is damaged, and a failure like any other when it is
+    /// whole but not one SicTerm lists (no conversation ID, or two), or is gone since it was listed.
+    /// </summary>
+    private static void Fail(IHistorySink sink, string path, Exception error)
+    {
+        if (error is UnauthorizedAccessException or IOException and not (FileNotFoundException or DirectoryNotFoundException))
+        {
+            try
+            {
+                var file = new FileInfo(path);
+                if (file.Exists) { sink.Skipped(new(path, file.Length, file.LastWriteTimeUtc.Ticks), error); return; }
+            }
+            catch (Exception exception) when (IsSourceError(exception)) { }
+        }
+        sink.Failed(path, error);
     }
 
     /// <summary>The fingerprint a session of a whole-folder or database source was last imported under, when it was by this <see cref="ImportVersion"/>.</summary>

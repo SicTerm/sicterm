@@ -2,6 +2,7 @@ using System.Text.Json.Serialization;
 using Sic.Core.Agents;
 using Sic.Core.Appearance;
 using Sic.Core.Hosts;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Terminals;
 
 namespace Sic.Core.State;
@@ -64,6 +65,13 @@ public sealed record SavedPane(string Id, string AgentId, string Title, string W
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull), JsonConverter(typeof(Consult.SavedConsult.Converter))]
     public Consult.SavedConsult? Consult { get; init; }
 
+    /// <summary>
+    /// How the pane shows its session: a terminal for a shell, whatever was saved, and for any word this SicTerm does not know. Written only when it is another
+    /// than that. The agent id stands for the tool: an agent the user defined is no shell.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault), JsonConverter(typeof(ViewModeConverter))]
+    public ViewMode ViewMode { get => ViewModes.Normalize(field, AgentId); init => field = ViewModes.Normalize(value, AgentId); }
+
     /// <summary><see cref="Host"/>, this PC's Windows said outright.</summary>
     [JsonIgnore] public HostTarget RunsOn => Host ?? HostTarget.Local;
 
@@ -79,7 +87,7 @@ public sealed record SavedPane(string Id, string AgentId, string Title, string W
 /// were trees recorded its one column and one row divider; they are read when <see cref="Layout"/> is missing and no longer
 /// written. <see cref="CustomTitle"/> is the tab's own name; without one the tab shows its first pane's name
 /// (<see cref="Appearance.TabLabels.TabTitle"/>). <see cref="Color"/> is a <see cref="Appearance.TabColors"/> preset id or
-/// custom RRGGBB, or null for none. <see cref="KeepEven"/> is whether the tab keeps every pane the same share of its room
+/// custom RRGGBB, or null for none. <see cref="KeepEven"/> is whether the tab keeps its columns equally wide and its rows equally high
 /// (<see cref="PaneLayout.Even"/>) through splits and closes: on for a new tab, off once a divider is dragged, and either way
 /// from the tab's menu. A tab saved before the choice existed (null) keeps even when none of its dividers has been dragged
 /// (<see cref="PaneLayout.Untouched"/>), and keeps its own ratios otherwise; the answer is written from then on.
@@ -460,6 +468,13 @@ public sealed class AppPreferences : IJsonStateMigration
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] public bool SicTeamsNoticeDue { get; set; }
     /// <summary>
+    /// The version of SicTerm whose What's new was last shown on this PC, or that was installed new (<see cref="Shell.WhatsNew.DueAtLaunch"/>); null in a file from
+    /// 0.9.82 or earlier.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? LastSeenVersion { get; set; }
+    /// <summary>The conversation files that could not be read and were told of, as they were then (<see cref="Sessions.SkippedHistory"/>); null for none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public List<Sessions.HistoryFileStamp>? SkippedHistoryTold { get; set; }
+    /// <summary>
     /// The setup notice's gaps (<see cref="Shell.SetupAdvisor"/>) closed at launch: a launch shows only the others, so a closed
     /// notice never comes back at launch, and one left open shows again at the next.
     /// </summary>
@@ -576,6 +591,12 @@ public sealed class AppPreferences : IJsonStateMigration
     /// sub-agent on it are refused (<see cref="Teams.TeamBudget"/>). None set, every plan off, by default; cleaned on load.
     /// </summary>
     public Dictionary<string, int> TeamBudgets { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>
+    /// The view a new agent session, or a conversation opened, starts in (<see cref="SavedPane.ViewMode"/>): a terminal by default, and for any word this SicTerm
+    /// does not know. Not in Settings; written only when it is another.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault), JsonConverter(typeof(ViewModeConverter))]
+    public ViewMode DefaultPaneView { get; set => field = value == ViewMode.App ? ViewMode.App : ViewMode.Terminal; }
     /// <summary>The agent last asked for a second opinion, per host (<see cref="HostTarget"/> as written): it is offered first there (<see cref="Consult.ConsultProfiles.Offered"/>).</summary>
     public Dictionary<string, string> ConsultLast { get; set => field = value ?? new(StringComparer.Ordinal); } = new(StringComparer.Ordinal);
     /// <summary>The effort last picked for a second opinion (<see cref="Teams.SpawnEffort.Levels"/>); null, and not written, for the agent's default, which any other word becomes.</summary>

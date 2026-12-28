@@ -206,8 +206,8 @@ public sealed class TeamPolicyTests
         // On this PC, and on another host.
         Assert.Equal(2, calls.Length);
         Assert.All(calls, call => Assert.EndsWith("takeKeyboard: false", call[..call.IndexOf(");", StringComparison.Ordinal)]));
-        // The pane gives it, by what it is then, and a terminal never takes it of itself.
-        Assert.Contains("else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await view.FocusInputAsync();", Source("SessionPane.cs"));
+        // The pane gives it, by what it is then, to the view that lies uppermost, and a terminal never takes it of itself.
+        Assert.Contains("else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await _views.FocusInputAsync();", Source("SessionPane.cs"));
         var terminal = Source("TerminalView.cs");
         var body = terminal[terminal.IndexOf("internal async Task StartAsync(", StringComparison.Ordinal)..];
         body = body[..body.IndexOf("\n    }\n", StringComparison.Ordinal)];
@@ -222,7 +222,7 @@ public sealed class TeamPolicyTests
         while (!File.Exists(Path.Combine(root!.FullName, "src", "Sic.App", "MainWindow.Teams.cs"))) root = root.Parent;
         string Source(string file) => File.ReadAllText(Path.Combine(root.FullName, "src", "Sic.App", file));
         Assert.False(new StartRequest("the pane's Resume conversation button", DateTimeOffset.UnixEpoch).Together);
-        Assert.Contains("StartTogetherAsync(() => ResumeAllOnceAsync(request with { Together = true }, only))", Source("MainWindow.ResumeAll.cs"));
+        Assert.Contains("StartTogetherAsync(() => ResumeAllOnceAsync(request with { Together = true }, only, among))", Source("MainWindow.ResumeAll.cs"));
         Assert.Contains("if (host.Panes.Count > 1) request = request with { Together = true };", Source("MainWindow.Groups.cs"));
         // A resume, of an agent or a shell, on this PC or on another host, starts its terminal in one place.
         var start = Source("MainWindow.Start.cs");

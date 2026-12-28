@@ -128,11 +128,11 @@ internal sealed partial class MainWindow
         RegisterSetting(SettingsTabs.Teams, "Open setup guide", guide, "The two-step Get set up guide: agents, then lead agents and SicTeams", "setup guide wizard onboarding get set up");
         page.Children.Add(guide);
 
-        // The worktrees SicTerm has made, there to be looked at with SicTeams off too (MainWindow.Worktrees.cs).
-        var worktrees = Theme.TextButton("Manage worktrees", "The git worktrees made for sub-agents: where they are, their changes and commits");
+        // The worktrees SicTerm has made, there to be looked at and removed with SicTeams off too (MainWindow.Worktrees.cs).
+        var worktrees = Theme.TextButton("Manage worktrees", "The git worktrees made for sub-agents: where they are, their changes and commits, and removing them");
         worktrees.HorizontalAlignment = HorizontalAlignment.Left;
         worktrees.Click += async (_, _) => await ShowWorktreesAsync();
-        RegisterSetting(SettingsTabs.Teams, "Manage worktrees", worktrees, "The git worktrees made for sub-agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp");
+        RegisterSetting(SettingsTabs.Teams, "Manage worktrees", worktrees, "The git worktrees made for sub-agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp remove delete clean up forget record");
         page.Children.Add(worktrees);
 
         // 2. Sub-agent profiles, folded: under each agent's icon and name, one line a profile with its switch.

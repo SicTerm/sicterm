@@ -28,14 +28,43 @@ internal sealed partial class MainWindow
     private const int ResumeAllParallel = 6;
 
     /// <summary>
+    /// Whether the launch has a placeholder to resume by itself. A pane of a distribution, or of this PC with a folder in one, stays a placeholder: starting it would
+    /// start the distribution, which only the user does.
+    /// </summary>
+    private bool ResumesOnLaunch => RestoredPanes().Count > 0;
+
+    /// <summary>The placeholders the launch resumes by itself, none with the setting off.</summary>
+    private HashSet<SessionPane> RestoredPanes() =>
+        _preferences.ResumeAllOnLaunch ? AllPanes.Where(pane => !pane.IsRunning && ResumeAll.MayStartUnasked(pane.Descriptor)).ToHashSet() : [];
+
+    /// <summary>Of the placeholders there were at the launch, those still as they were: neither started since, however that went, nor closed. None once the setting is off.</summary>
+    private HashSet<SessionPane> StillWaiting(IReadOnlySet<SessionPane> restored) =>
+        RestoredPanes().Where(pane => restored.Contains(pane) && pane.Status == PaneStatus.Idle && !pane.Resuming).ToHashSet();
+
+    /// <summary>
     /// What a launch does with the placeholders it restored: resumes them when Settings → Resume all sessions on launch is on.
     /// Otherwise they wait, and the rail's Resume all button is lit for as long as any does.
     /// </summary>
     private void ResumeRestoredSessions()
     {
-        // A pane of a distribution, or of this PC with a folder in one, stays a placeholder: starting it would start the distribution, which only the user does.
-        if (_preferences.ResumeAllOnLaunch && AllPanes.Any(pane => !pane.IsRunning && ResumeAll.MayStartUnasked(pane.Descriptor)))
+        if (ResumesOnLaunch)
             _ = ResumeAllAsync(new("Resume all sessions on launch, in Settings", DateTimeOffset.UtcNow, Unasked: true));
+    }
+
+    /// <summary>
+    /// The same after a wait, for the placeholders there were at the launch (<paramref name="restored"/>): the window was in use meanwhile, and what the user opened, started or
+    /// stopped in it is theirs. A run the user asked for goes first, since joining it would leave out what it does not take.
+    /// </summary>
+    private async Task ResumeRestoredSessionsAsync(IReadOnlySet<SessionPane> restored)
+    {
+        if (_resumeAll.Current is { } run)
+        {
+            // Its failures are its own notice's.
+            try { await run; } catch (Exception exception) when (exception is not OutOfMemoryException) { }
+            await Task.Yield();
+        }
+        if (!_closing && StillWaiting(restored) is { Count: > 0 } waiting)
+            await ResumeAllAsync(new("Resume all sessions on launch, in Settings", DateTimeOffset.UtcNow, Unasked: true), among: waiting);
     }
 
     /// <summary>
@@ -68,16 +97,17 @@ internal sealed partial class MainWindow
     /// rail button is greyed for the run and re-read after it.
     /// </summary>
     /// <param name="request">One that nobody asked for passes over the panes that would start a distribution (<see cref="ResumeAll.MayStartUnasked"/>).</param>
-    internal async Task<bool> ResumeAllAsync(StartRequest request, Workspace? only = null)
+    /// <param name="among">The panes it is for, when not all.</param>
+    internal async Task<bool> ResumeAllAsync(StartRequest request, Workspace? only = null, IReadOnlySet<SessionPane>? among = null)
     {
-        var run = _resumeAll.RunAsync(() => StartTogetherAsync(() => ResumeAllOnceAsync(request with { Together = true }, only)));
+        var run = _resumeAll.RunAsync(() => StartTogetherAsync(() => ResumeAllOnceAsync(request with { Together = true }, only, among)));
         UpdateStatus();
         try { return await run; }
         finally { if (!_closing) UpdateStatus(); }
     }
 
     /// <summary>Returns whether everything asked for started; a run cut short by a Quit, or with any failure, returns false.</summary>
-    private async Task<bool> ResumeAllOnceAsync(StartRequest request, Workspace? only)
+    private async Task<bool> ResumeAllOnceAsync(StartRequest request, Workspace? only, IReadOnlySet<SessionPane>? among)
     {
         if (_closing || _quitting) return false;
         var taken = only is null ? _workspaces.ToList() : _workspaces.Where(workspace => ReferenceEquals(workspace, only)).ToList();
@@ -100,7 +130,7 @@ internal sealed partial class MainWindow
         foreach (var workspace in taken.OrderBy(workspace => ReferenceEquals(workspace, home) ? 0 : 1))
         {
             var hosts = HostsOf(workspace).ToList();
-            var panesOf = hosts.Select(host => host.Panes.Where(pane => !request.Unasked || ResumeAll.MayStartUnasked(pane.Descriptor)).ToList()).ToList();
+            var panesOf = hosts.Select(host => host.Panes.Where(pane => (!request.Unasked || ResumeAll.MayStartUnasked(pane.Descriptor)) && among?.Contains(pane) != false).ToList()).ToList();
             var selectedId = ReferenceEquals(workspace, home) ? (origin is not null && _open.TryGetValue(origin, out var shown) ? shown.Saved.Id : null) : workspace.SelectedTabId;
             var live = hosts.SelectMany(host => host.Panes).Count(pane => pane.IsRunning || pane.Status == PaneStatus.Starting || pane.Resuming);
             var plan = ResumeAll.Plan(hosts.Select((host, index) => (IReadOnlyList<PaneStartState>)panesOf[index].Select(pane => StateOf(host, pane, removed)).ToList()).ToList(),
@@ -116,6 +146,8 @@ internal sealed partial class MainWindow
         using var slots = new SemaphoreSlim(ResumeAllParallel);
         async Task ResumeOneAsync(TabHost host, SessionPane pane)
         {
+            // Antigravity's wait for a change of its plugin before they take a place, which the other agents then have.
+            if (LocalToolOf(pane.Descriptor) == "agy") await _agyPluginTurns.SettledAsync();
             await slots.WaitAsync();
             try
             {

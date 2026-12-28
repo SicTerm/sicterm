@@ -115,6 +115,26 @@ public sealed class AgyHistoryReaderTests : IDisposable
         Assert.True(AgyHistoryReader.Exists(_agent, First));
     }
 
+    /// <summary>A damaged line costs itself, and a transcript that is nothing but damage costs only its own conversation, never the agent's others.</summary>
+    [Fact]
+    public void DamagedTranscripts_CostNoOtherConversation()
+    {
+        WriteHistory("\0\0\0\0", Line("kept", _start, _folder, First), Line("lost", _start, _folder, Second));
+        var kept = WriteTranscript(First, User(0, "kept", _start), Reply(1, "ANSWER", _start));
+        var lines = File.ReadAllLines(kept);
+        File.WriteAllText(kept, lines[0] + "\n\0\0\0\0\n{\"cut\n" + lines[1] + "\n");
+        var lost = WriteTranscript(Second, User(0, "lost", _start));
+        File.WriteAllText(lost, new string('\0', 512));
+        var result = AgyHistoryReader.Read(_agent, _ => null);
+        Assert.Equal("You\nkept\n\nAntigravity\nANSWER", Assert.Single(result.Imported).Conversation.Body);
+        var (path, error) = Assert.Single(result.Failed!);
+        Assert.Equal(lost, path);
+        Assert.IsType<DamagedTranscriptException>(error);
+        // A conversation just begun, its transcript still empty, is listed.
+        File.WriteAllText(lost, "");
+        Assert.Equal(2, AgyHistoryReader.Read(_agent, _ => null).Imported.Count);
+    }
+
     [Fact]
     public void AboveTheFullTextLimitOnlyTheFirstRequestIsKept()
     {

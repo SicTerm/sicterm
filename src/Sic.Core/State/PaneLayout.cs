@@ -54,7 +54,7 @@ public static class PaneLayout
     public const int MaxPanes = 16;
     /// <summary>
     /// The least and the most a split's first side may take: what a divider may be dragged to, and what a saved ratio is clamped
-    /// to. A tenth, so a tab kept even (<see cref="Even"/>) can give one pane a tenth beside nine; it was 0.15 until October 21, 2026.
+    /// to. A tenth, so a tab kept even (<see cref="Even"/>) can give one column a tenth beside nine; it was 0.15 until October 21, 2026.
     /// </summary>
     public const double MinRatio = 0.1, MaxRatio = 0.9;
     /// <summary>The narrowest and the shortest a pane is laid out at while its split has the room, and the least it may be split down to.</summary>
@@ -215,16 +215,30 @@ public static class PaneLayout
     }
 
     /// <summary>
-    /// The tree with every pane given the same share of the tab: each split's ratio is the share of the tree's panes on its first
-    /// side, so a pane beside a column of two takes a third and the column two thirds, and every pane an equal area (the dividers
-    /// aside). What a tab that keeps its panes even (<see cref="SavedTab.KeepEven"/>) is retiled to after a split or a close.
+    /// The tree with its columns given equal widths and its rows equal heights (the dividers aside): each split's ratio is its
+    /// first side's share of the columns, or of the rows, that the two sides hold along it (<see cref="Span"/>). How many panes
+    /// a column stacks does not widen it, so a lead beside a column of two keeps half the tab, and beside two such columns a
+    /// third. What a tab that keeps its panes even (<see cref="SavedTab.KeepEven"/>) is retiled to after a split or a close.
     /// </summary>
     public static PaneNode Even(PaneNode tree)
     {
         if (tree.IsLeaf) return tree;
-        var first = Leaves(tree.First!).Count;
-        var second = Leaves(tree.Second!).Count;
+        var direction = DirectionOf(tree) ?? throw new InvalidDataException("A split in the layout has no known direction.");
+        var first = Span(tree.First!, direction);
+        var second = Span(tree.Second!, direction);
         return tree with { Ratio = ClampRatio((double)first / (first + second)), First = Even(tree.First!), Second = Even(tree.Second!) };
+    }
+
+    /// <summary>
+    /// How many columns a tree holds side by side, or rows one above another: one for a pane; for a split that way, its two
+    /// sides' together; for a split the other way, whose sides share the same extent, the more of the two.
+    /// </summary>
+    private static int Span(PaneNode node, PaneSplit direction)
+    {
+        if (node.IsLeaf) return 1;
+        var first = Span(node.First!, direction);
+        var second = Span(node.Second!, direction);
+        return DirectionOf(node) == direction ? first + second : Math.Max(first, second);
     }
 
     /// <summary>

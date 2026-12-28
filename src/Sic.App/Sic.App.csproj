@@ -53,6 +53,8 @@
     <Content Update="Assets/opencode/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- The plugin that sends the first prompt of an OpenCode sub-agent, once its model is certain (Sic.Core.Teams.OpenCodeStart). -->
     <Content Update="Assets/opencode-start/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- The release notes What's new shows, read from beside SicTerm.exe (MainWindow.WhatsNew.cs). -->
+    <Content Update="Assets/whats-new.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets/icons/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Update="Assets/brand/**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <!-- Sora and Azeret Mono (SIL Open Font License, each with its OFL.txt): the headings, the wordmark and the welcome page, the same on a PC that has neither installed. -->

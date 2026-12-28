@@ -13,10 +13,13 @@ namespace Sic.Core.Sessions;
 /// catalog (Deleted Sessions, option 1); and <see cref="Restored"/> counts those a scan found back still marked, their mark cleared
 /// (<see cref="HistoryScan"/>). One whose source is imported again has its mark cleared as it is written, and is counted imported. <see cref="Incomplete"/> names the agents on
 /// another host, or with their history in a WSL distribution, whose history was not read, or not to its end, with why: what the catalog holds of them stands.
+/// <see cref="Skipped"/> names, of the failures, the conversations' files that could not be opened or are damaged, the first <see cref="SkippedHistory.MostTold"/> of them, and which of the two it was;
+/// <see cref="HomesFailed"/> the agents on this PC whose history as a whole could not be read, or not to its end.
 /// </summary>
 public sealed record IndexResult(int Imported, int Unchanged, int Failed, IReadOnlyList<string> Warnings, int MetadataOnly = 0,
     IReadOnlyList<(AgentDefinition Agent, string SessionId)>? Unlisted = null, int MarkedRemoved = 0, int Restored = 0, IReadOnlyList<string>? Dropped = null,
-    IReadOnlyList<(AgentDefinition Agent, string Reason)>? Incomplete = null);
+    IReadOnlyList<(AgentDefinition Agent, string Reason)>? Incomplete = null, IReadOnlyList<(AgentDefinition Agent, HistoryFileStamp File, bool Damaged)>? Skipped = null,
+    IReadOnlyList<(AgentDefinition Agent, string Reason)>? HomesFailed = null);
 
 /// <summary>
 /// Imports agent histories into the rebuildable catalog. A transcript above <see cref="DefaultFullTextLimit"/> is not
@@ -139,10 +142,10 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
             catch (Exception exception) when (HistoryReader.IsSourceError(exception))
             {
                 tally.Failed(agent.Host is null ? agent.HistoryDirectory : agent.HistoryKey, exception);
-                if (agent.Host is not null) tally.Incomplete.Add((agent, exception.Message));
+                (agent.Host is null ? tally.HomesFailed : tally.Incomplete).Add((agent, exception.Message));
             }
         }
-        return new IndexResult(tally.Imported, tally.Unchanged, tally.FailedCount, tally.Warnings, tally.MetadataOnly, tally.Unlisted, tally.MarkedRemoved, tally.Restored, tally.Dropped, tally.Incomplete);
+        return new IndexResult(tally.Imported, tally.Unchanged, tally.FailedCount, tally.Warnings, tally.MetadataOnly, tally.Unlisted, tally.MarkedRemoved, tally.Restored, tally.Dropped, tally.Incomplete, tally.Skipped, tally.HomesFailed);
 
         // Every host's agent whose history was not read to its end is told the same way, whatever kept it from being.
         void NotRead(AgentDefinition agent, string reason)
@@ -157,7 +160,8 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
     {
         public int Imported, Unchanged, FailedCount, MetadataOnly, MarkedRemoved, Restored;
         public readonly List<string> Warnings = [], Dropped = [];
-        public readonly List<(AgentDefinition, string)> Unlisted = [], Incomplete = [];
+        public readonly List<(AgentDefinition, string)> Unlisted = [], Incomplete = [], HomesFailed = [];
+        public readonly List<(AgentDefinition, HistoryFileStamp, bool)> Skipped = [];
 
         public void Warn(string warning) { if (Warnings.Count < 100) Warnings.Add(warning); }
 
@@ -253,6 +257,11 @@ public sealed class HistoryIndexer(ConversationCatalog catalog, long fullTextLim
         public void NotJudged(HistoryScan scan) { }
         public void Unchanged(int count) => tally.Unchanged += count;
         public void Failed(string source, Exception exception) => tally.Failed(source, exception);
+        public void Skipped(HistoryFileStamp file, Exception exception)
+        {
+            tally.Failed(file.Path, exception);
+            if (tally.Skipped.Count < SkippedHistory.MostTold) tally.Skipped.Add((agent, file, exception is DamagedTranscriptException));
+        }
         public void Warn(string warning) => tally.Warn(warning);
         public void Unlisted(string sessionId) => tally.Unlisted.Add((agent, sessionId));
         public void Dispose() => _batch.Dispose();

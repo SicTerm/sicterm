@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Media;
 using Sic.Core.Appearance;
 using Sic.Core.Hosts;
 using Sic.Core.Limits;
+using Sic.Core.Sessions.Runtime;
 
 namespace Sic.App;
 
@@ -643,13 +644,15 @@ internal sealed partial class MainWindow
     {
         if (_closing) return;
         var data = _options.DataDirectory;
+        // Whose reading it is, is known only once it is read: a pane started again meanwhile does not learn the process it had before from it.
+        var runs = AllPanes.Select(pane => pane.CurrentRunKey).ToHashSet();
         var reading = await Task.Run(() => ClaudeStatusLine.ReadContext(data, session));
         if (_closing) return;
         // This PC's panes alone: a distribution's are told of by its own status line (TakeHostReading), and its processes are not this PC's.
         // A lead started with the status line learns its process whether or not the meter shows now (joining its sub-agents again needs it).
         if ((_preferences.ShowUsageLimits || (reading?.Pane is { } leadPane && _paneTeams.GetValueOrDefault(leadPane) is { LeadId: null, StatusLineAtLaunch: true }))
             && reading is { Pane: { } paneId, AgentProcess: { } process }
-            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.Host is null && ToolOfAgent(pane.Descriptor.AgentId) is "claude" or "agy" && pane.IsRunning) is { } pane)
+            && AllPanes.FirstOrDefault(pane => pane.Descriptor.Id == paneId && pane.Descriptor.Host is null && ToolOfAgent(pane.Descriptor.AgentId) is "claude" or "agy" && pane.IsRunning && runs.Contains(pane.CurrentRunKey)) is { } pane)
         {
             if (string.Equals(pane.Descriptor.SessionId, reading.SessionId, StringComparison.OrdinalIgnoreCase))
             {
@@ -669,9 +672,12 @@ internal sealed partial class MainWindow
             else if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" })
             {
                 // Which process is the lead's is told by its own session's reading alone, which may be there before it is looked at here.
+                var stamp = pane.CurrentStamp;
                 var own = pane.AgentProcess is null && pane.Descriptor.SessionId is { } bound ? await Task.Run(() => ClaudeStatusLine.ReadContext(data, bound)) : null;
                 if (_closing) return;
-                if (pane.IsRunning && _paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" } lead)
+                // Linked to another conversation meanwhile: its own reading is that one's, and all of it is looked at again.
+                if (pane.IsCurrentRun(stamp.Run) && !pane.IsCurrentStamp(stamp)) { await ContextWrittenAsync(session); return; }
+                if (pane.IsRunning && pane.IsCurrentRun(stamp.Run) && _paneTeams.GetValueOrDefault(paneId) is { LeadId: null, Tool: "claude" } lead)
                 {
                     (pane.AgentProcess, lead.ProcessReadAt, var moves) = PaneOrigin.LeadMoves(paneId, pane.Descriptor.SessionId, pane.AgentProcess, reading, own, lead.LaunchedAt, lead.ProcessReadAt);
                     if (moves) { pane.Proof.Proved(reading.SessionId, reading.ReadAt); FollowSession(pane, reading.SessionId); }
@@ -736,6 +742,7 @@ internal sealed partial class MainWindow
             && (sessionId is null || string.Equals(pane.Descriptor.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))).ToArray())
         {
             if (!_preferences.ShowUsageLimits || !pane.IsRunning || pane.Descriptor.SessionId is not { } id) { pane.ShowContext(null); continue; }
+            var stamp = pane.CurrentStamp;
             var paneAgent = pane.Descriptor.AgentId;
             // As the pane runs it, its own home included. None on another host, whose status line's last word is kept here by itself, or
             // whose helper is asked; its paths name nothing here.
@@ -747,8 +754,8 @@ internal sealed partial class MainWindow
             if (paneHost is not null && HostUsage.ReadsContext(paneTool)) { _ = RefreshHostContextAsync(pane); continue; }
             var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id), cancellationToken);
             if (_closing) return;
-            // The pane may have exited, or its session changed, while the reading was made.
-            if (pane.IsRunning && string.Equals(pane.Descriptor.SessionId, id, StringComparison.OrdinalIgnoreCase)) pane.ShowContext(reading);
+            // The pane may have exited, been started again, or gone on to another session, while the reading was made.
+            if (pane.IsRunning && pane.IsCurrentStamp(stamp)) pane.ShowContext(reading);
         }
     }
 

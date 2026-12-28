@@ -21,6 +21,9 @@ public sealed class TranscriptWatch(Func<long>? milliseconds = null, TimeSpan? t
     private long? _readAt;
     private TimeSpan _retry = FirstRetry;
 
+    /// <summary>How many reads in a row have been the watch's own: none asked for, and nothing written since the one before.</summary>
+    public int Retries { get; private set; }
+
     /// <summary>
     /// Reads (<paramref name="look"/>) as they fall due, one at a time, until one settles the turn (true) or the turn is no longer
     /// <paramref name="open"/> (false). <paramref name="asks"/> ends the wait between two reads at once; one asked for while a read runs
@@ -34,7 +37,11 @@ public sealed class TranscriptWatch(Func<long>? milliseconds = null, TimeSpan? t
             var asked = await asks.WaitAsync(first && FirstRead < step ? FirstRead : step, cancellationToken).ConfigureAwait(false);
             if (!open()) return false;
             if (!Due(stamp(), asked)) continue;
-            try { if (await look().ConfigureAwait(false)) return true; }
+            try
+            {
+                if (await look().ConfigureAwait(false)) return true;
+                asks.Retries = Retries;
+            }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         }
     }
@@ -46,6 +53,7 @@ public sealed class TranscriptWatch(Func<long>? milliseconds = null, TimeSpan? t
         var changed = stamp != _stamp;
         if (!asked && _readAt is { } last && now - last < (changed ? ChangeGap : _retry).TotalMilliseconds) return false;
         _retry = asked || changed || _readAt is null ? FirstRetry : _retry * 2 < LongestRetry ? _retry * 2 : LongestRetry;
+        Retries = asked || changed || _readAt is null ? 0 : Retries + 1;
         _stamp = stamp;
         _readAt = now;
         return true;
@@ -57,6 +65,13 @@ public sealed class LookSignal
 {
     private readonly SemaphoreSlim _asked = new(0, 1);
     private readonly object _gate = new();
+    private volatile int _retries;
+
+    /// <summary>
+    /// <see cref="TranscriptWatch.Retries"/> as of the last read that left the turn open. The live smoke watches it, and asks for nothing, to know that the watch goes back
+    /// to a silent session by itself, ever further apart.
+    /// </summary>
+    public int Retries { get => _retries; internal set => _retries = value; }
 
     public void Ask()
     {

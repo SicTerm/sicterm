@@ -4,7 +4,11 @@ param(
     [Parameter(Mandatory)] [string]$ScratchRoot,
     # The build left out SicExplorerCommand.dll and SicTerm.Identity.msix on purpose (Publish-App.ps1 -SkipIdentity): the app is told,
     # skips the Windows 11 menu's checks, and reports identitySkipped, which this script then requires in place of them.
-    [switch]$SkipIdentity
+    [switch]$SkipIdentity,
+    # A dev-loop run of only these smoke sections, comma-separated (SicTerm.exe --smoke-section): the names are checked before
+    # anything starts, and a typo is refused with the valid ones. The restore and --quit stages need the full suite's first stage, so a
+    # scoped run skips them. Left out, the full suite runs as always.
+    [string]$SmokeSection
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +19,11 @@ if (-not (Test-Path -LiteralPath $ApplicationPath -PathType Leaf)) {
     exit 1
 }
 
+# Given with nothing in it, it is a mistake, not the full suite.
+. (Join-Path $PSScriptRoot 'SmokeSections.ps1')
+$scoped = $PSBoundParameters.ContainsKey('SmokeSection')
+$asked = @(if ($scoped) { Resolve-SmokeSection $SmokeSection })
+
 $runDirectory = Join-Path $ScratchRoot ('sic-ui-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $runDirectory -Force
 $reportPath = Join-Path $runDirectory 'terminal-smoke.json'
@@ -23,7 +32,8 @@ $start = [Diagnostics.ProcessStartInfo]::new()
 $start.FileName = (Resolve-Path -LiteralPath $ApplicationPath).Path
 $start.WorkingDirectory = Split-Path $start.FileName -Parent
 $start.UseShellExecute = $false
-foreach ($argument in @('--terminal-smoke-test', '--data-dir', $runDirectory, '--report', $reportPath) + @(if ($SkipIdentity) { '--without-identity' })) {
+if ($scoped) { Write-Host "Scoped smoke: only the section(s) $($asked -join ', '); the restore and --quit stages are skipped." }
+foreach ($argument in @('--terminal-smoke-test', '--data-dir', $runDirectory, '--report', $reportPath) + @(if ($SkipIdentity) { '--without-identity' }) + @(if ($scoped) { '--smoke-section', ($asked -join ',') })) {
     $start.ArgumentList.Add($argument)
 }
 
@@ -40,6 +50,25 @@ try {
         throw "The app exited with code $($process.ExitCode) without producing its test report."
     }
     $report = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+    # How long each section took, and the run's own steps between them, as the app timed them.
+    if ($report.PSObject.Properties.Name -contains 'phases' -and $null -ne $report.phases) {
+        Write-Host "Smoke timeline ($([Math]::Round($report.smokeMs / 1000.0, 1)) s in the app):"
+        foreach ($phase in $report.phases) {
+            Write-Host ('  {0,8:N1} s  {1,-8} {2}{3}' -f ($phase.Milliseconds / 1000.0), $phase.Kind, $phase.Name, $(if ($phase.Passed) { '' } else { '  (failed)' }))
+        }
+    }
+    # A run that failed says why in its report; a section name the app does not know is refused there, with the valid names.
+    if ($report.PSObject.Properties.Name -contains 'success' -and $report.success -ne $true -and $report.PSObject.Properties.Name -contains 'error') {
+        throw "The smoke failed: $($report.error) Report: $reportPath"
+    }
+    if ($scoped) {
+        Assert-ScopedSmoke $report $asked $reportPath
+        if ($process.ExitCode -ne 0) { throw "Application returned exit code $($process.ExitCode). Report: $reportPath" }
+        Write-Host "PASS: Scoped smoke section(s) $($asked -join ', '). The full suite, with the restore and --quit stages, runs without -SmokeSection."
+        Write-Host "Report: $reportPath"
+        $report | ConvertTo-Json -Depth 8
+        return
+    }
     $required = @(
         'success', 'terminalReady', 'inputEchoed', 'resized', 'workspaceShell', 'brandMark', 'historySearch', 'previewShown', 'renamedSearch',
         'placeholderRestored', 'reopenedNamed', 'inlineRename', 'f2Rename', 'f2FromTerminal', 'tabColored', 'reopenedColored', 'tabStripLegible', 'activeTabJoinsPane', 'harnessNameDropped', 'panePathFits', 'closeToTray', 'minimizeToTray', 'closeAndMinimize', 'paneBorderPreview', 'findMatched', 'dropPastesQuotedPath', 'splitCreated', 'splitRefused', 'splitTiled', 'splitSaved', 'paneFocusMoved', 'paneRenamed', 'tabDuplicated', 'resumeJoined', 'failedStartRecovered', 'backgroundStartHeadless', 'resumeAll', 'resumeAllButton', 'noticeToasted', 'f5ResumesAll', 'keyboardHelp', 'resumeAllOnLaunch', 'hiddenWindowStart', 'dragRegions', 'sidebarRight', 'presenceHeuristic', 'presenceTitle', 'readyChime', 'activeTabColored', 'panelCollapsed', 'panelExpanded', 'panelSlid', 'panelResized',

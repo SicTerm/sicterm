@@ -81,7 +81,7 @@ internal sealed partial class MainWindow
         // listed in its order from here on, and the ratios of the old grid are not written again.
         var tree = PaneLayout.TreeOf(descriptor);
         // Whether the tab keeps its panes even: as saved, or, for a tab saved before there was the choice, when none of its
-        // dividers has been dragged (docs/decisions/keep-panes-even.md). One that does is evened now: its halves become thirds.
+        // dividers has been dragged (docs/decisions/keep-panes-even.md). One that does is evened now: three columns become thirds.
         var keepEven = descriptor.KeepEven ?? PaneLayout.Untouched(tree);
         if (keepEven) tree = PaneLayout.Even(tree);
         var byId = descriptor.Panes.ToDictionary(pane => pane.Id, StringComparer.Ordinal);
@@ -283,7 +283,7 @@ internal sealed partial class MainWindow
         SeparateCopies.Remember(saved.Team?.Worktree);
         var pane = new SessionPane(saved, Path.Combine(_options.DataDirectory, "WebView2"), _preferences, _theme, host.Paint,
             started => ResumePaneAsync(started, new(started.Descriptor.AgentId == "shell" ? "the pane's Start terminal button" : "the pane's Resume conversation button", DateTimeOffset.UtcNow)),
-            LinkPaneAsync, RenamePaneAsync, static _ => null, ConfirmPasteAsync, candidate => PinnableKey(candidate) is not null) { HeaderAtBottom = TabsBottom, RingWidth = _preferences.PaneBorderWidth, RingColor = PaneBorderColor };
+            LinkPaneAsync, RenamePaneAsync, static _ => null, ConfirmPasteAsync, candidate => PinnableKey(candidate) is not null) { FolderProblem = WorktreeGoing, HeaderAtBottom = TabsBottom, RingWidth = _preferences.PaneBorderWidth, RingColor = PaneBorderColor };
         // A click in a pane lets go of a folder chosen in the Folders panel: the next New session starts in this pane's folder.
         pane.Selected += (selected, byUser) =>
         {

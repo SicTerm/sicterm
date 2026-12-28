@@ -301,6 +301,39 @@ public sealed class TeamWorktreesTests : IDisposable
         Assert.False(TeamWorktrees.IsOpenIn(tree, HostTarget.Local, [In("/mnt" + mounted + "2", ubuntu), In("/mnt/d/Temp", ubuntu), In("/mnt" + mounted, debian), In("/mnt" + mounted, HostTarget.Wsl("Other")), In("/home/me", ubuntu)], Known));
     }
 
+    /// <summary>By where the folders lead: another way to the worktree, to a folder of it, or to one it is in below.</summary>
+    [Fact]
+    public void AWorktreeAnotherPaneIsOpenIn_ByAnotherPath_IsKnown()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        SavedPane In(string folder, HostTarget? host = null) => new("p2", "claude", "", folder, "", Host: host);
+        var root = Directory.CreateDirectory(Path.Combine(_temp, "alias-root")).FullName;
+        var top = Path.Combine(root, "tree");
+        Directory.CreateDirectory(Path.Combine(top, "src", "deep"));
+        Directory.CreateDirectory(Path.Combine(root, "tree2"));
+        var tree = new TeamWorktree(@"C:\repo", top, top, "sicterm/builder-ab12cd", "abc");
+        var links = new[] { "to-tree", "to-src", "to-root", "to-other" }.Select(name => Path.Combine(_temp, name)).ToArray();
+        foreach (var (link, target) in links.Zip([top, Path.Combine(top, "src"), root, Path.Combine(root, "tree2")])) Link(link, target);
+        var ubuntu = HostTarget.Wsl("Ubuntu");
+        var drives = new WslCapabilities(1000, "/home/me", Drives: "/mnt");
+        WslCapabilities? Known(HostTarget host) => host == ubuntu ? drives : null;
+        try
+        {
+            string[] inside = [links[0], links[0] + @"\src\deep", links[0] + @"\not-there\yet", links[1], links[1] + @"\deep", links[2] + @"\tree", links[2] + @"\TREE\src", @"\\?\" + top, @"\\?\" + links[1]];
+            string[] outside = [links[2], links[3], links[2] + @"\tree2", links[2] + @"\tree3", _temp];
+            foreach (var folder in inside) Assert.True(TeamWorktrees.IsOpenIn(tree, null, [In(folder)]), folder);
+            foreach (var folder in outside) Assert.False(TeamWorktrees.IsOpenIn(tree, null, [In(folder)]), folder);
+            // A distribution's pane goes by the same links, on the drives it has.
+            foreach (var folder in inside[..7]) Assert.True(TeamWorktrees.IsOpenIn(tree, HostTarget.Local, [In(drives.FromWindows(folder)!, ubuntu)], Known), folder);
+            foreach (var folder in outside) Assert.False(TeamWorktrees.IsOpenIn(tree, null, [In(drives.FromWindows(folder)!, ubuntu)], Known), folder);
+            // The worktree itself may be the one that is named another way.
+            Assert.True(TeamWorktrees.IsOpenIn(tree with { WorktreePath = links[2] + @"\tree" }, null, [In(top)]));
+            // Nothing is looked at on a network or in a distribution's own files.
+            Assert.False(TeamWorktrees.IsOpenIn(tree, null, [In(@"\\wsl.localhost\Ubuntu\home\me"), In(@"\\no-such-server\share"), In("")]));
+        }
+        finally { foreach (var link in links) Directory.Delete(link); }
+    }
+
     [Theory]
     [InlineData("artifacts/new.md", "new", "Kept worktree: an ignored file would be lost: artifacts/new.md.")]
     [InlineData("artifacts/same.md", "changed", "Kept worktree: an ignored file would be lost: artifacts/same.md.")]
@@ -797,6 +830,9 @@ public sealed class TeamWorktreesTests : IDisposable
         Assert.True(TeamWorktrees.TryRemoveIfClean(TeamWorktrees.Create(repo, "Reviewer", _temp, DataDirectory), _temp, DataDirectory).Removed);
     }
 
+    /// <summary>What saves a new worktree's record, without which nothing removes it.</summary>
+    private static Func<MadeWorktree, string> Recorded(string data) => made => new WorktreeRecords(data).Keep(made, "Reviewer", DateTimeOffset.UtcNow);
+
     /// <summary>The folder git keeps for a worktree in its repository.</summary>
     private static string Kept(string repo, TeamWorktree tree) => Path.Combine(repo, ".git", "worktrees", Path.GetFileName(tree.WorktreePath));
 
@@ -834,9 +870,9 @@ public sealed class TeamWorktreesTests : IDisposable
         Assert.Contains(tree.Branch, Heads(repo));
     }
 
-    /// <summary>Git goes by a file in the worktree's own folder for what its repository is, unless it is told.</summary>
+    /// <summary>Git goes by a file in the worktree's own folder for what its repository is: one that names another keeps the worktree, and none of that one's filters runs.</summary>
     [Fact]
-    public void Git_IsToldTheRepository_AndGoesByNoFileThatNamesAnother()
+    public void Cleanup_KeepsAWorktree_WhoseFilesNameAnotherRepository_AndRunsNothingOfThatOnes()
     {
         var (repo, other) = (Filtered("told-repo"), Filtered("other-repo"));
         var marker = Path.Combine(_temp, "other-ran");
@@ -855,14 +891,16 @@ public sealed class TeamWorktreesTests : IDisposable
                 File.Delete(marker);
                 File.SetLastWriteTimeUtc(Path.Combine(tree.WorktreePath, "a.txt"), DateTime.UtcNow.AddMinutes(-9));
             };
-            Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, _temp, DataDirectory));
+            Assert.Equal(new(false, "Kept worktree: Its repository does not name this folder as its worktree."), TeamWorktrees.TryRemoveIfClean(tree, _temp, DataDirectory));
         }
         finally { TeamWorktrees.Checked = null; }
         Assert.False(File.Exists(marker));
-        Assert.False(Directory.Exists(Kept(repo, tree)));
-        Assert.Equal("refs/heads/main", Heads(repo));
-        // The other repository has its own branches still.
-        Assert.Contains(tree.Branch, Heads(other));
+        // So it is when they did before anything was asked.
+        Assert.False(TeamWorktrees.TryRemoveIfClean(tree, _temp, DataDirectory).Removed);
+        Assert.False(File.Exists(marker));
+        Assert.True(File.Exists(Path.Combine(tree.WorktreePath, "a.txt")));
+        Assert.True(Directory.Exists(Kept(repo, tree)));
+        foreach (var one in new[] { repo, other }) Assert.Contains(tree.Branch, Heads(one));
     }
 
     [Fact]
@@ -873,7 +911,7 @@ public sealed class TeamWorktreesTests : IDisposable
         var (seen, git) = (Path.Combine(_temp, "given.txt"), Path.Combine(_temp, "git-given.cmd"));
         File.WriteAllText(git, "@>>\"" + seen + "\" echo %GIT_COMMON_DIR%^|%*\r\n@git %*\r\n");
         var place = TeamWorktrees.Place.Local(_temp, DataDirectory) with { Git = git };
-        var tree = TeamWorktrees.Create(repo, "Reviewer", place);
+        var tree = TeamWorktrees.Create(repo, "Reviewer", place, record: Recorded(DataDirectory));
         // The commit the worktree is made of, and the making of it.
         foreach (var asked in new[] { " rev-parse HEAD", " worktree add " })
         {
@@ -1033,7 +1071,7 @@ public sealed class TeamWorktreesTests : IDisposable
         var (seen, git) = (Path.Combine(_temp, "seen.txt"), Path.Combine(_temp, "git-seen.cmd"));
         File.WriteAllText(git, "@>>\"" + seen + "\" echo %GIT_NO_LAZY_FETCH%\r\n@git %*\r\n");
         var place = TeamWorktrees.Place.Local(_temp, DataDirectory) with { Git = git };
-        var tree = TeamWorktrees.Create(repo, "Reviewer", place);
+        var tree = TeamWorktrees.Create(repo, "Reviewer", place, record: Recorded(DataDirectory));
         Assert.True(TeamWorktrees.TryRemoveIfClean(tree, place).Removed);
         Assert.Equal(["1"], File.ReadAllLines(seen).Select(line => line.Trim()).Distinct());
     }
@@ -1195,7 +1233,7 @@ public sealed class TeamWorktreesTests : IDisposable
         var repo = Committed(Path.Combine(_temp, "two-roots"));
         var place = TeamWorktrees.Place.Durable(DataDirectory);
         Assert.Equal((Path.Combine(DataDirectory, "worktrees"), Path.GetPathRoot(DataDirectory)), (place.Root, place.LinkFreeFrom));
-        var durable = TeamWorktrees.Create(repo, "Builder", place, nonce: "aa11bb", summary: "Audit leader screens");
+        var durable = TeamWorktrees.Create(repo, "Builder", place, nonce: "aa11bb", summary: "Audit leader screens", record: made => new WorktreeRecords(DataDirectory).Keep(made, "Builder", DateTimeOffset.UtcNow));
         var legacy = TeamWorktrees.Create(repo, "Builder", _temp, DataDirectory, nonce: "cc22dd");
         Assert.True(TeamWorktrees.IsUnderRoot(durable.WorktreePath, TeamWorktrees.DurableRoot(DataDirectory)));
         Assert.True(TeamWorktrees.IsUnderRoot(legacy.WorktreePath, TeamWorktrees.Root(_temp)));
@@ -1266,7 +1304,7 @@ public sealed class TeamWorktreesTests : IDisposable
         var repo = Committed(Path.Combine(_temp, "r"));
         string Data(int root) => Path.Combine(_temp, new string('d', root - _temp.Length - 2 - TeamWorktrees.FolderName.Length));
         var tight = TeamWorktrees.Place.Durable(Data(TeamWorktrees.MostWorktreePath - 30));
-        var made = TeamWorktrees.Create(repo, "Worktrees Builder", tight, nonce: "ab12cd", summary: "Implement readable names");
+        var made = TeamWorktrees.Create(repo, "Worktrees Builder", tight, nonce: "ab12cd", summary: "Implement readable names", record: Recorded(tight.DataDirectory));
         Assert.True(made.WorktreePath.Length <= TeamWorktrees.MostWorktreePath, made.WorktreePath);
         Assert.EndsWith("-ab12cd", made.WorktreePath);
         // The branch is no path, and keeps its words.

@@ -2,6 +2,12 @@ using Sic.Core.Agents;
 
 namespace Sic.Core.Sessions;
 
+/// <summary>
+/// A transcript that lost what says whose it is: it holds no record that can be read, or lost some and has no conversation ID among the rest. One
+/// with damaged lines and an ID is read without those lines.
+/// </summary>
+public sealed class DamagedTranscriptException(string message) : IOException(message);
+
 public static class TranscriptReader
 {
     /// <summary>Longest first-message excerpt kept when a transcript's full text is not imported.</summary>
@@ -25,19 +31,21 @@ public static class TranscriptReader
     /// The transcript's own session ID, read from the first record that carries one (Claude Code writes it on every record,
     /// Codex on its first, the session_meta) and no further: what an exact resume checks the saved ID against. On a 35 MB
     /// transcript this is a fraction of a millisecond where <see cref="ReadMetadata"/>, which scans every record, took 270 ms
-    /// (measured October 16, 2026). A record that is not valid JSON, or a transcript with no usable ID before its end, is
-    /// refused as the import refuses it; the import's scan of the whole file still catches a later record naming another session.
+    /// (measured October 16, 2026). A line that is not valid JSON is passed over, and a transcript with no usable ID
+    /// before its end refused, as the import does; the import's scan of the whole file still catches a later record naming another session.
     /// </summary>
     public static string? ReadSessionId(AgentDefinition agent, string path)
     {
         if (agent.Host is not null) return null;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
+        bool valid = false, damaged = false;
         while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            using var document = ParseLine(line, reader.EndOfStream);
-            if (document is null) break;
+            using var document = ParseLine(line);
+            if (document is null) { damaged |= !IsUnfinished(line, reader.EndOfStream); continue; }
+            valid = true;
             var row = document.RootElement;
             if (Property(row, "isSidechain").ValueKind == System.Text.Json.JsonValueKind.True ||
                 Property(row, "isMeta").ValueKind == System.Text.Json.JsonValueKind.True) continue;
@@ -52,7 +60,7 @@ public static class TranscriptReader
             if (!AgentLaunchBuilder.IsExactSessionId(agent.ToolId, id)) break;
             return id;
         }
-        throw new InvalidDataException("The transcript has no supported authoritative conversation ID.");
+        throw NoId(valid, damaged);
     }
 
     private static Conversation? Read(AgentDefinition agent, string path, bool includeText, string? note)
@@ -63,11 +71,13 @@ public static class TranscriptReader
         var messages = new List<string>();
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
+        bool valid = false, damaged = false;
         while (reader.ReadLine() is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
-            using var document = ParseLine(line, reader.EndOfStream);
-            if (document is null) break;
+            using var document = ParseLine(line);
+            if (document is null) { damaged |= !IsUnfinished(line, reader.EndOfStream); continue; }
+            valid = true;
             var row = document.RootElement;
             if (Property(row, "isSidechain").ValueKind == System.Text.Json.JsonValueKind.True ||
                 Property(row, "isMeta").ValueKind == System.Text.Json.JsonValueKind.True) continue;
@@ -120,7 +130,7 @@ public static class TranscriptReader
             if (includeText) messages.Add((role == "user" ? "You" : agent.Name) + "\n" + text);
         }
         if (id is null || !AgentLaunchBuilder.IsExactSessionId(agent.ToolId, id))
-            throw new InvalidDataException("The transcript has no supported authoritative conversation ID.");
+            throw NoId(valid, damaged);
         // A transcript that opens with /clear is titled after the request that follows it, not "<command-name>/clear</command-name>".
         // Claude Code's ai-title and custom-title are its own; a Codex rollout carries none (its thread names are in session_index.jsonl, HistoryIndexer).
         (title, var fromPrompt) = ConversationTitles.FromSource(title, firstUser, firstMeaningful);
@@ -131,11 +141,25 @@ public static class TranscriptReader
             Path.GetFullPath(path), agent.HistoryDirectory, body, TextIndexed: includeText, TextNote: includeText ? null : note, TitleFromPrompt: fromPrompt);
     }
 
-    private static System.Text.Json.JsonDocument? ParseLine(string line, bool atEnd)
+    /// <summary>
+    /// A line's record, or null for one that is none. A PC that stops while an agent writes leaves lines cut short, and stretches of null
+    /// characters where the text never reached the disk, sometimes with the next record right after them; those round a record are not part of it.
+    /// </summary>
+    internal static System.Text.Json.JsonDocument? ParseLine(string line)
     {
-        try { return System.Text.Json.JsonDocument.Parse(line); }
-        catch (System.Text.Json.JsonException) when (atEnd) { return null; }
+        var record = line.AsMemory().Trim("\0 \t\uFEFF");
+        if (record.IsEmpty || record.Span[0] != '{') return null;
+        try { return System.Text.Json.JsonDocument.Parse(record); }
+        catch (System.Text.Json.JsonException) { return null; }
     }
+
+    /// <summary>Whether a line that is no record is the file's last, which its agent may be writing now: no damage.</summary>
+    internal static bool IsUnfinished(string line, bool atEnd) => atEnd && !line.Contains('\0');
+
+    /// <summary>Why a transcript names no conversation: it is damaged, when it holds no record at all or lost some; otherwise it is whole, and none of its records has an ID.</summary>
+    private static Exception NoId(bool valid, bool damaged) => valid && !damaged
+        ? new InvalidDataException("The transcript has no supported authoritative conversation ID.")
+        : new DamagedTranscriptException(valid ? "The transcript has damaged lines and no supported authoritative conversation ID." : "The transcript holds no record that can be read.");
 
     internal static System.Text.Json.JsonElement Property(System.Text.Json.JsonElement value, string key) =>
         value.ValueKind == System.Text.Json.JsonValueKind.Object && value.TryGetProperty(key, out var found) ? found : default;
@@ -143,12 +167,19 @@ public static class TranscriptReader
     internal static string? Text(System.Text.Json.JsonElement value, string key)
     {
         var found = Property(value, key);
-        return found.ValueKind == System.Text.Json.JsonValueKind.String ? found.GetString() : null;
+        return found.ValueKind == System.Text.Json.JsonValueKind.String ? String(found) : null;
+    }
+
+    /// <summary>A string's text; null for one that is no text, as one cut through the middle of a character is, which is no reason to refuse the rest.</summary>
+    private static string? String(System.Text.Json.JsonElement text)
+    {
+        try { return text.GetString(); }
+        catch (InvalidOperationException) { return null; }
     }
 
     internal static string ReadText(System.Text.Json.JsonElement content)
     {
-        if (content.ValueKind == System.Text.Json.JsonValueKind.String) return content.GetString() ?? "";
+        if (content.ValueKind == System.Text.Json.JsonValueKind.String) return String(content) ?? "";
         if (content.ValueKind != System.Text.Json.JsonValueKind.Array) return "";
         return string.Join("\n", content.EnumerateArray()
             .Where(block => Text(block, "type") is "text" or "input_text" or "output_text")

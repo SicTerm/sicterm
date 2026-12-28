@@ -11,7 +11,10 @@ param(
     [switch]$SkipIdentity,
     # Restore strictly from the committed lock files (RestoreLockedMode), failing on any difference: Build-Release.ps1 passes it.
     # Not the default, so that a local publish of a branch that is changing its packages restores them.
-    [switch]$LockedRestore
+    [switch]$LockedRestore,
+    # With -Smoke: run only these smoke sections, comma-separated (Test-AppSmoke.ps1 -SmokeSection), for a quick dev loop. Left out,
+    # -Smoke runs the full suite.
+    [string]$SmokeSection
 )
 <#
 Publishes SIC to the one place it runs from, and optionally smoke-tests that build.
@@ -31,6 +34,13 @@ needs the Azure CLI signed in as an account that may sign: docs/decisions/code-s
 #>
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$smokeArguments = @{}
+if ($PSBoundParameters.ContainsKey('SmokeSection')) {
+    if (-not $Smoke) { throw '-SmokeSection chooses smoke sections to run, so it needs -Smoke.' }
+    # Before anything is built: a wrong name, or none.
+    . (Join-Path $PSScriptRoot 'SmokeSections.ps1')
+    $smokeArguments.SmokeSection = @(Resolve-SmokeSection $SmokeSection) -join ','
+}
 $default = Join-Path $repo 'artifacts\SicTerm'
 $next = Join-Path $repo 'artifacts\SicTerm-next'
 
@@ -113,7 +123,7 @@ if ($target -eq $default -and (Test-Path -LiteralPath $next)) {
 
 if ($Smoke) {
     # The smoke script throws on any failed check.
-    & (Join-Path $PSScriptRoot 'Test-AppSmoke.ps1') -ApplicationPath (Join-Path $target 'SicTerm.exe') -ScratchRoot $ScratchRoot -SkipIdentity:$SkipIdentity
+    & (Join-Path $PSScriptRoot 'Test-AppSmoke.ps1') -ApplicationPath (Join-Path $target 'SicTerm.exe') -ScratchRoot $ScratchRoot -SkipIdentity:$SkipIdentity @smokeArguments
 }
 
 if ($target -eq $next) { "Published to $target, because SIC is running from $default. Quit SIC and start $target\SicTerm.exe to use this build." }

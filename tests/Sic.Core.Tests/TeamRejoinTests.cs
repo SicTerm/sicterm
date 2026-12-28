@@ -1411,4 +1411,25 @@ public sealed class TeamRejoinTests : IDisposable
         Assert.Null(json["user_messages"]);
         Assert.Contains("in its transcript", (string?)json["next"]);
     }
+
+    // ---- what a join rests on ----
+
+    /// <summary>What a pane only looks like has no sub-agent looked at again; where it is, and in which conversation, has.</summary>
+    [Fact]
+    public void AJoinRestsOnTheConversationAndNotOnWhatThePaneLooksLike()
+    {
+        var team = Team();
+        var pane = Opened(team) with { Team = team };
+        var evidence = RejoinEvidence.Of(pane);
+        Assert.Equal(evidence, RejoinEvidence.Of(pane with { Title = "Another", CustomTitle = "A name", TitleFromPrompt = true, RemovedFromSicTerm = true, ViewMode = Sessions.Runtime.ViewMode.App }));
+        SavedPane[] moved =
+        [
+            pane with { Id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" }, pane with { AgentId = "another" }, pane with { WorkingDirectory = @"C:\another" },
+            pane with { HistoryDirectory = @"C:\h\another" }, pane with { SessionId = Other }, pane with { SessionId = null }, pane with { Unsaved = !pane.Unsaved },
+            pane with { Host = HostTarget.Parse("wsl:Ubuntu") }, pane with { Team = null }, pane with { Team = team with { LastTurn = team.LastTurn + 1 } }
+        ];
+        Assert.All(moved, other => Assert.NotEqual(evidence, RejoinEvidence.Of(other)));
+        // Every part of it was changed above: one added later is to be told of here.
+        Assert.Equal(8, typeof(RejoinEvidence).GetProperties().Length);
+    }
 }

@@ -126,7 +126,71 @@ public sealed class TranscriptReaderTests : IDisposable
         File.WriteAllText(path, JsonSerializer.Serialize(new { type = "summary", summary = "nothing else" }) + "\n");
         Assert.Throws<InvalidDataException>(() => TranscriptReader.ReadSessionId(claude, path));
         File.WriteAllText(path, "{broken\n" + JsonSerializer.Serialize(new { type = "user", sessionId = Id }) + "\n");
-        Assert.ThrowsAny<JsonException>(() => TranscriptReader.ReadSessionId(claude, path));
+        Assert.Equal(Id, TranscriptReader.ReadSessionId(claude, path));
+    }
+
+    /// <summary>
+    /// What a PC that stopped while an agent wrote leaves in a transcript: null characters for a line, or round one, and lines cut short. The records
+    /// between them are read as ever, and by both reads.
+    /// </summary>
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    public void DamagedLines_ArePassedOver_AndTheRestRead(string tool)
+    {
+        var agent = new AgentDefinition(tool, "Agent", tool, [], _root);
+        var path = Path.Combine(_root, "damaged.jsonl");
+        string Message(string role, string text) => tool == "claude"
+            ? JsonSerializer.Serialize(new { type = role, sessionId = Id, cwd = _root, timestamp = "2026-12-28T10:00:00Z", message = new { role, content = text } })
+            : JsonSerializer.Serialize(new { type = "response_item", timestamp = "2026-12-28T10:00:00Z", payload = new { type = "message", role, content = new[] { new { type = "input_text", text } } } });
+        var nulls = new string('\0', 4096);
+        string[] lines = [nulls, .. tool == "codex" ? [JsonSerializer.Serialize(new { type = "session_meta", payload = new { id = Id, cwd = _root } })] : Array.Empty<string>(),
+            Message("user", "first question"), nulls, "{\"type\":\"user\",\"sess", "not json", "[1]", nulls + Message("assistant", "an answer") + nulls, "{\"a\":\"\0\"}", Message("user", "last question")];
+        File.WriteAllText(path, string.Join("\n", lines) + "\n" + nulls);
+        var conversation = TranscriptReader.ReadJsonLines(agent, path)!;
+        Assert.Equal(Id, conversation.SessionId);
+        Assert.Equal("You\nfirst question\n\nAgent\nan answer\n\nYou\nlast question", conversation.Body);
+        Assert.Equal(Id, TranscriptReader.ReadMetadata(agent, path)!.SessionId);
+        Assert.Equal(Id, TranscriptReader.ReadSessionId(agent, path));
+    }
+
+    /// <summary>Damage does not hide that a transcript names two conversations.</summary>
+    [Fact]
+    public void DamagedLines_LeaveAConflictRefused()
+    {
+        var path = Path.Combine(_root, "conflict.jsonl");
+        static string Row(string id) => JsonSerializer.Serialize(new { type = "user", sessionId = id, message = new { role = "user", content = "x" } });
+        File.WriteAllText(path, Row(Id) + "\n\0\0\0\n" + Row("abcdef01-2345-4678-9012-3456789abcde") + "\n");
+        var refused = Assert.Throws<InvalidDataException>(() => TranscriptReader.ReadJsonLines(new("claude", "Claude", "claude", [], _root), path));
+        Assert.Contains("conflicting", refused.Message);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("\0\0\0\0", true)]
+    [InlineData("\0\0\n{\"half\":", true)]
+    [InlineData("{\"half\":", true)]
+    [InlineData("\0\0\n{\"type\":\"summary\"}\n", true)]
+    // Whole, but none of SicTerm's to list, and one whose last line is being written.
+    [InlineData("{\"type\":\"summary\"}\n", false)]
+    [InlineData("{\"type\":\"summary\"}\n{\"half\":", false)]
+    public void WithoutAnId_ATranscriptIsDamagedOnlyWhereItLostSomething(string text, bool damaged)
+    {
+        var path = Path.Combine(_root, "none.jsonl");
+        File.WriteAllText(path, text);
+        var claude = new AgentDefinition("claude", "Claude", "claude", [], _root);
+        foreach (var read in new Action[] { () => TranscriptReader.ReadJsonLines(claude, path), () => TranscriptReader.ReadSessionId(claude, path) })
+            Assert.Equal(damaged, Record.Exception(read) is DamagedTranscriptException);
+    }
+
+    /// <summary>A text cut through the middle of a character by the agent itself is that text's loss alone.</summary>
+    [Fact]
+    public void ATextThatIsNoText_IsPassedOver()
+    {
+        var path = Path.Combine(_root, "half.jsonl");
+        File.WriteAllText(path, "{\"type\":\"user\",\"sessionId\":\"" + Id + "\",\"message\":{\"role\":\"user\",\"content\":\"cut \\ud83d\"}}\n"
+            + JsonSerializer.Serialize(new { type = "user", sessionId = Id, message = new { role = "user", content = "whole" } }) + "\n");
+        Assert.Equal("You\nwhole", TranscriptReader.ReadJsonLines(new("claude", "Claude", "claude", [], _root), path)!.Body);
     }
 
     [Fact]

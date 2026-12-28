@@ -136,6 +136,10 @@ if (-not $published) { throw 'Publish-App.ps1 did not say where it published.' }
 # Before vpk packs it, on every release (-SkipSmoke too): no test rig driver in the publish, and no rig marker in SicTerm.dll,
 # SicTerm.exe or either sic (scripts\Test-RigExclusion.ps1).
 & (Join-Path $PSScriptRoot 'Test-RigExclusion.ps1') -Published $published
+# The notes a running SicTerm shows before it installs this release (What's new beside Restart now): the ones this release shows after.
+$notes = Join-Path $published 'Assets\whats-new.md'
+if (-not (Test-Path -LiteralPath $notes -PathType Leaf)) { throw "The release notes are not in the publish: $notes." }
+if ([string]::IsNullOrWhiteSpace((Get-Content -LiteralPath $notes -Raw))) { throw "The release notes are empty: $notes." }
 
 Push-Location $repo
 try {
@@ -146,7 +150,7 @@ try {
     $msiArguments = if ($Msi) { @('--msi', '--instLocation', 'PerMachine') } else { @() }
     $signArguments = if ($signing) { @('--azureTrustedSignFile', $signing.Metadata) } else { @() }
     dotnet vpk pack --packId $packageId --packVersion $Version --packDir $published --mainExe SicTerm.exe --runtime win-x64 `
-        --packTitle SicTerm --packAuthors 'Christopher Luton' --icon (Join-Path $repo 'src\Sic.App\Assets\brand\sic.ico') --outputDir $OutputDir @msiArguments @signArguments | Out-Host
+        --packTitle SicTerm --packAuthors 'Christopher Luton' --icon (Join-Path $repo 'src\Sic.App\Assets\brand\sic.ico') --releaseNotes $notes --outputDir $OutputDir @msiArguments @signArguments | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "vpk pack failed (exit code $LASTEXITCODE)." }
     # What people download and what an installed SicTerm updates from both carry the Linux sic that was published, and its digest.
     & (Join-Path $PSScriptRoot 'Test-LinuxHelper.ps1') -Published $published -Package (Join-Path $OutputDir "$packageId-win-Portable.zip"), (Join-Path $OutputDir "$packageId-$Version-full.nupkg")

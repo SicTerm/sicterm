@@ -68,13 +68,14 @@ internal sealed partial class MainWindow
     {
         if (pane.Descriptor is not { SessionId: { } session } saved || HostAgentInPane(saved) is not { } agent) { pane.ShowContext(null); return; }
         if (!_hostContextAsking.Add(saved.Id)) return;
+        var stamp = pane.CurrentStamp;
         try
         {
             var answer = await Task.Run(async () => await _hostUsage.ContextAsync(agent, session, HostSource(agent.Id, session), _lifetime.Token));
             if (_closing) return;
             if (answer is not null) KeepHostProvider(agent, session, answer.Provider);
-            // The pane may have exited, or its session changed, while the reading was made.
-            if (pane.IsRunning && _preferences.ShowUsageLimits && string.Equals(pane.Descriptor.SessionId, session, StringComparison.OrdinalIgnoreCase)) pane.ShowContext(answer?.Reading);
+            // The pane may have exited, been started again, or gone to another session while the reading was made, and come back to this one too.
+            if (pane.IsRunning && _preferences.ShowUsageLimits && pane.IsCurrentStamp(stamp)) pane.ShowContext(answer?.Reading);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { Diagnostics.Log("context window: " + agent.Id + " " + session + ": " + exception.GetType().Name + ": " + exception.Message); }

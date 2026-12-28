@@ -70,7 +70,8 @@ internal sealed partial class MainWindow
         _notice.Closed += (_, _) =>
         {
             if (_welcomeFilm is not null) return;
-            if (_continueNoticeDue) DispatcherQueue.TryEnqueue(ShowContinueNotice);
+            if (_upgradeNoticeDue) DispatcherQueue.TryEnqueue(ShowUpgradeNotice);
+            else if (_continueNoticeDue) DispatcherQueue.TryEnqueue(ShowContinueNotice);
             else if (_setupNoticeDue) DispatcherQueue.TryEnqueue(ShowSetupNotice);
         };
     }

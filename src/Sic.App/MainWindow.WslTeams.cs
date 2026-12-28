@@ -77,17 +77,24 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Removes a worktree, on whichever host it is, when nothing in it would be lost. No distribution is started for it.</summary>
-    private Task<WorktreeCleanupResult> DropWorktreeAsync(HostTarget host, TeamWorktree worktree, string childId) =>
-        TeamWorktrees.IsOpenIn(worktree, host, AllPanes.Select(pane => pane.Descriptor).Where(pane => pane.Id != childId), there => WslHostOf(there)?.Installation.User)
-        ? Task.FromResult(new WorktreeCleanupResult(false, "Kept worktree: another pane is open in it.")) : host.IsLocal
-        ? Task.Run(() =>
+    private async Task<WorktreeCleanupResult> DropWorktreeAsync(HostTarget host, TeamWorktree worktree, string childId)
+    {
+        // This PC's is claimed first, so that no pane starts in it, and the user does not remove it, from the look at the panes until git has ended.
+        using var claim = host.IsLocal ? _worktreeClaims.Remove(worktree.WorktreePath) : null;
+        if (host.IsLocal && claim is null) return new(false, TeamWorktrees.KeptPrefix + WorktreeTaken);
+        if (TeamWorktrees.IsOpenIn(worktree, host, AllPanes.Select(pane => pane.Descriptor).Where(pane => pane.Id != childId), there => WslHostOf(there)?.Installation.User))
+            return new(false, "Kept worktree: another pane is open in it.");
+        var cleanup = host.IsLocal ? await Task.Run(() =>
         {
             // In the root it was made in: one of an earlier version is still under %TEMP%.
-            var cleanup = TeamWorktrees.TryRemoveIfClean(worktree, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory);
-            if (cleanup.Removed) new WorktreeRecords(_options.DataDirectory).Forget(worktree);
-            return cleanup;
-        })
-        : TeamHostOf(host).DropWorktreeAsync(worktree);
+            var local = TeamWorktrees.TryRemoveIfClean(worktree, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory);
+            if (local.Removed) new WorktreeRecords(_options.DataDirectory).Forget(worktree);
+            return local;
+        }) : await TeamHostOf(host).DropWorktreeAsync(worktree);
+        // The worktree is gone, so nothing else says it where a start came to nothing.
+        if (cleanup.BranchKept) Diagnostics.Log($"teams: warning: the branch {worktree.Branch} of {childId} was kept: {TeamWorktrees.LogWords(cleanup.Reason)}");
+        return cleanup;
+    }
 
     // ---- its transcript and its hooks ----
 

@@ -27,6 +27,9 @@ public sealed record TerminalLaunchRequest(
     string? Tool = null,
     bool Light = false)
 {
+    /// <summary>The run the start was prepared as (<see cref="Sessions.Runtime.SessionRunTracker.ReserveRun"/>), where something was made for it ahead of its process; null when nothing was.</summary>
+    public Sessions.Runtime.RunKey? Run { get; init; }
+
     /// <summary>The terminal's one palette.</summary>
     public Appearance.TerminalPalette Palette => Light ? Appearance.ThemeCatalog.LightTerminal : Appearance.ThemeCatalog.Terminal;
 }

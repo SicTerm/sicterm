@@ -27,7 +27,13 @@ public sealed record TeamWorktree(string RepoRoot, string WorktreePath, string W
 public sealed record MadeWorktree(TeamWorktree Worktree, string CommonDir, string? GitDir, string? SourceBranch);
 
 /// <summary>What happened when SicTerm tried to clean up a closed sub-agent's worktree.</summary>
-public sealed record WorktreeCleanupResult(bool Removed, string Reason);
+/// <param name="Removed">Whether the worktree is gone; its branch may stay all the same (<see cref="BranchKept"/>).</param>
+public sealed record WorktreeCleanupResult(bool Removed, string Reason)
+{
+    /// <summary>Whether the worktree went and its branch did not, which <see cref="Reason"/> says too.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool BranchKept { get; init; }
+}
 
 /// <summary>
 /// Safe git worktree lifecycle for opt-in <c>spawn(worktree: true)</c>. This PC's worktrees are made in a folder of their own
@@ -79,6 +85,8 @@ public static class TeamWorktrees
         /// </summary>
         internal string? CommonDir { get; init; }
 
+        /// <summary>Whether this is another host's place, asked of by SicTerm's bridge there: no records are kept on one, so a worktree goes without. One of this PC's never does.</summary>
+        internal bool OnAnotherHost { get; init; }
         /// <summary>Whether a new worktree's name is shortened to the room its root leaves (<see cref="MostWorktreePath"/>).</summary>
         internal bool Shortens { get; init; }
         /// <summary>Whether git is kept from writing anything by the way, as the index it brings up to date for a status (<c>GIT_OPTIONAL_LOCKS</c>).</summary>
@@ -237,11 +245,18 @@ public static class TeamWorktrees
     }
 
     /// <summary>Whether one of <paramref name="panes"/> was opened in <paramref name="worktree"/>, on <paramref name="host"/>, or in a folder of it: its agent, or the conversation it holds, needs the folder.</summary>
+    /// <remarks>On this PC by where the folders lead too: a pane opened by a junction, a substituted drive or a short name is in the same folder (<see cref="FolderIdentity.Followed"/>).</remarks>
     /// <param name="known">What is known of a distribution: a pane of its may be in a worktree on a Windows drive, by the path the drive has there.</param>
-    public static bool IsOpenIn(TeamWorktree worktree, HostTarget? host, IEnumerable<SavedPane> panes, Func<HostTarget, WslCapabilities?>? known = null)
+    /// <param name="follow">Whether the folders may be looked at for where they lead. Without it the paths are compared as they are written, and nothing is looked at on disk.</param>
+    public static bool IsOpenIn(TeamWorktree worktree, HostTarget? host, IEnumerable<SavedPane> panes, Func<HostTarget, WslCapabilities?>? known = null, bool follow = true)
     {
+        var leadsTo = !follow || host is { IsLocal: false } ? null : FolderIdentity.Followed(worktree.WorktreePath);
         return HostPath.TryCreate(host, worktree.WorktreePath, out var top)
-            && panes.Any(pane => HostPath.TryCreate(pane.Host, pane.WorkingDirectory, out var folder) && (top.Holds(folder) || IsMountedIn(pane.Host, pane.WorkingDirectory)));
+            && panes.Any(pane => HostPath.TryCreate(pane.Host, pane.WorkingDirectory, out var folder) && (top.Holds(folder) || IsMountedIn(pane.Host, pane.WorkingDirectory)) || LeadsInto(pane));
+
+        // A distribution follows the links on a Windows drive as Windows does.
+        bool LeadsInto(SavedPane pane) => leadsTo is not null && FolderIdentity.Followed(pane.Host is { IsLocal: false } there ? known?.Invoke(there)?.ToWindows(pane.WorkingDirectory) : pane.WorkingDirectory) is { } folder
+            && (SamePath(folder, leadsTo) || IsUnderRoot(folder, leadsTo));
 
         // Names on a Windows drive are the same in either case there too.
         bool IsMountedIn(HostTarget? there, string folder) => host is not { IsLocal: false } && there is { IsLocal: false } && known?.Invoke(there)?.FromWindows(worktree.WorktreePath) is { } mounted
@@ -305,8 +320,9 @@ public static class TeamWorktrees
     /// <summary>Creates a new isolated git worktree branched from HEAD of <paramref name="folder"/>'s repository, where earlier versions made them (<see cref="Root"/>): a test's own way to one there.</summary>
     /// <param name="summary">The task's short summary: its topic slug goes into the branch and the folder's name (<see cref="TopicSlug"/>).</param>
     /// <param name="allowed">Whether a folder is one a sub-agent may work in (<see cref="Place.Allowed"/>).</param>
-    internal static TeamWorktree Create(string folder, string role, string tempDirectory, string dataDirectory, string? nonce = null, string? summary = null, Func<string, bool>? allowed = null) =>
-        Create(folder, role, Place.Local(tempDirectory, dataDirectory) with { Allowed = allowed }, nonce, summary);
+    /// <param name="recorded">Whether its record is saved, without which it is one of an earlier version's.</param>
+    internal static TeamWorktree Create(string folder, string role, string tempDirectory, string dataDirectory, string? nonce = null, string? summary = null, Func<string, bool>? allowed = null, bool recorded = true) =>
+        Create(folder, role, Place.Local(tempDirectory, dataDirectory) with { Allowed = allowed }, nonce, summary, record: recorded ? made => new WorktreeRecords(dataDirectory).Keep(made, role, DateTimeOffset.UtcNow) : null);
 
     /// <summary>Creates a new isolated git worktree in <paramref name="place"/>, branched from HEAD of <paramref name="folder"/>'s repository.</summary>
     /// <param name="summary">The task's short summary: its topic slug goes into the branch and the folder's name (<see cref="TopicSlug"/>).</param>
@@ -330,6 +346,8 @@ public static class TeamWorktrees
         // Where git keeps the repository: the checkout's own .git folder, or for a linked worktree the main checkout's, which has to be allowed itself.
         // What git only reads so far, and runs nothing for.
         var (gitDir, commonDir) = GitFolders(place, folder) ?? throw new TeamRefusal(TeamRefusal.Unavailable, "The repository's own folder could not be told.");
+        // None is made while another of the repository is made or removed: each writes to the settings the other holds.
+        using var turn = RepositoryTurn.Take(commonDir) ?? throw new TeamRefusal(TeamRefusal.Unavailable, "Another worktree of the repository is still being made or removed.");
         // Before anything else of the repository is run, its own settings are read, and none that has git start a command is taken. They are
         // held as they were read until the worktree is made: one written in between would run as its files are checked out.
         using var held = HeldSettings.Hold(commonDir) ?? throw new TeamRefusal(TeamRefusal.Unavailable, SettingsUnread);
@@ -433,6 +451,53 @@ public static class TeamWorktrees
         }
 
         public void Dispose() => file?.Dispose();
+    }
+
+    /// <summary>
+    /// One repository's turn to have a worktree made or removed, of all that ask in this process: git's own locks keep the repository whole, and
+    /// this keeps one's checks from being undone by another's git. The thread that has it may take it again.
+    /// </summary>
+    internal sealed class RepositoryTurn : IDisposable
+    {
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, object> Gates = new(LocalPaths.Comparer);
+        /// <summary>How long a turn is waited for: longer than a checkout takes.</summary>
+        internal static readonly TimeSpan MostWaited = TimeSpan.FromMinutes(1);
+        private readonly object _gate;
+        private RepositoryTurn(object gate) => _gate = gate;
+
+        /// <summary>Waits for the turn; null when it did not come in time. It is given back on the same thread.</summary>
+        public static RepositoryTurn? Take(string commonDir, TimeSpan? patience = null)
+        {
+            var gate = Gates.GetOrAdd(Path.TrimEndingDirectorySeparator(Path.GetFullPath(commonDir)), static _ => new object());
+            return Monitor.TryEnter(gate, patience ?? MostWaited) ? new(gate) : null;
+        }
+
+        public void Dispose() => Monitor.Exit(_gate);
+    }
+
+    /// <summary>
+    /// Whether another program is writing the repository's settings, by the lock git puts beside them. It is waited for, since git has it for a
+    /// moment only, and one that stays is left alone: nothing here can tell whose it is.
+    /// </summary>
+    internal static bool SettingsLocked(string commonDir)
+    {
+        for (var looked = 0; IsThere(Path.Combine(commonDir, "config.lock")); looked++)
+        {
+            if (looked == MostAsked) return true;
+            Thread.Sleep(AskedAgainAfter);
+        }
+        return false;
+    }
+
+    /// <summary>Whether a worktree is locked (<c>git worktree lock</c>), by git's own folder for it.</summary>
+    internal static bool IsLocked(string gitDir) => IsThere(Path.Combine(gitDir, "locked"));
+
+    /// <summary>Whether something is at a path, or cannot be told not to be.</summary>
+    private static bool IsThere(string path)
+    {
+        try { File.GetAttributes(path); return true; }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return false; }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
     }
 
     /// <summary>Whether two paths name the same folder by their full names.</summary>
@@ -571,9 +636,12 @@ public static class TeamWorktrees
     /// escape), has a clean working tree, is still on <see cref="TeamWorktree.Branch"/>, <c>HEAD</c> still equals
     /// <see cref="TeamWorktree.BaseCommit"/>, and no ignored file in it would be a loss (<see cref="WorktreeIgnored"/>). One made with a record
     /// has to be that very worktree still, by the mark git's own folder for it holds (<see cref="WorktreeRecords.MarkIn"/>): another made since at the same
-    /// path is not this one's to remove. Never uses <c>--force</c> or <c>-D</c>.
+    /// path is not this one's to remove. One of this PC's has to have its record, and be shown to be that worktree by its files, as the list does it
+    /// (<see cref="WorktreeInventory.Verify(string, Place)"/>); only another host's goes without (<see cref="Place.OnAnotherHost"/>). Never uses <c>--force</c> or <c>-D</c>.
     /// </summary>
-    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, string tempDirectory, string dataDirectory) => TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, tempDirectory, dataDirectory));
+    /// <remarks>Ignored build leftovers do not keep it, as a sub-agent that built leaves them; the user's own Remove is stricter (<see cref="WorktreeCleanup"/>).</remarks>
+    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, string tempDirectory, string dataDirectory) =>
+        TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, tempDirectory, dataDirectory));
 
     /// <inheritdoc cref="TryRemoveIfClean(TeamWorktree, string, string)"/>
     public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, Place place)
@@ -585,6 +653,7 @@ public static class TeamWorktrees
     private static WorktreeCleanupResult RemoveIfClean(TeamWorktree worktree, Place place)
     {
         var root = place.Root;
+        const string another = "Kept worktree: it is not the one SicTerm made there, or its mark is gone.";
         if (!IsUnderRoot(worktree.WorktreePath, root) || !IsSafeBranchName(worktree.Branch))
             return new(false, "Kept worktree: path or branch failed safety check.");
         // Looked for on the whole way before anything is, as when it was made: one could lead to another worktree of the same names, or to a share.
@@ -599,22 +668,46 @@ public static class TeamWorktrees
             || !string.Equals(commonDir, Path.GetFullPath(PathOf(repoCommon.Stdout)), LocalPaths.Comparison))
             return new(false, "Kept worktree: git repository does not match the worktree's parent repository.");
         place = place with { CommonDir = commonDir };
-        const string another = "Kept worktree: it is not the one SicTerm made there, or its mark is gone.";
-        bool IsTheOneMade() => worktree.RecordId is not { } id || OwnGitDir(place, worktree.WorktreePath, commonDir) is { } own && WorktreeRecords.MarkIn(own) == id;
-        if (!IsTheOneMade()) return new(false, another);
+        using var turn = RepositoryTurn.Take(commonDir);
+        if (turn is null) return new(false, "Kept worktree: another worktree of its repository is still being made or removed.");
+        // The one before may have removed it.
+        if (!Directory.Exists(worktree.WorktreePath)) return new(true, "Worktree directory was already gone.");
+        const string locked = "Kept worktree: it is locked.";
+        // Git's own folder for it, as it was last told.
+        string? own = null;
+        string? Identity()
+        {
+            if (place.OnAnotherHost)
+            {
+                own = OwnGitDir(place, worktree.WorktreePath, commonDir);
+                // Without the record's name a mark there names a record nobody asked by.
+                if (worktree.RecordId is { } asked ? own is null || WorktreeRecords.MarkIn(own) != asked : own is not null && IsThere(Path.Combine(own, WorktreeRecords.MarkName))) return another;
+                return own is not null && IsLocked(own) ? locked : null;
+            }
+            if (worktree.RecordId is not { } id) return "Kept worktree: SicTerm has no record of it.";
+            // By its files, with no git run: git is told the repository, and would not say that a file there names another by now.
+            var (found, unproven) = WorktreeInventory.Verify(worktree.WorktreePath, place);
+            if (found is null) return KeptPrefix + unproven;
+            own = found.GitDir;
+            if (found.Mark != id) return another;
+            if (IsLocked(own)) return locked;
+            return new WorktreeRecords(place.DataDirectory).Find(id) is { } record && found.IsOf(record) && SamePath(found.CommonDir, commonDir) && SamePath(record.Path, worktree.WorktreePath)
+                && record.Branch == worktree.Branch && string.Equals(record.BaseCommit, worktree.BaseCommit, StringComparison.OrdinalIgnoreCase) ? null : "Kept worktree: SicTerm's record of it is gone, or does not match it.";
+        }
+        if (Identity() is { } notIt) return new(false, notIt);
         // Git's status may run a filter's driver to compare a file, so the settings are read first here too, and held while it runs.
         using var held = HeldSettings.Hold(commonDir);
         if (Unsettled(held) is { } unsafeSettings) return new(false, unsafeSettings);
         // The branch and HEAD first: the files are what changes last, and they are asked for again right before the worktree goes.
         var branch = RunGit(place, worktree.WorktreePath, "symbolic-ref", "--short", "HEAD");
         var head = RunGit(place, worktree.WorktreePath, "rev-parse", "HEAD");
-        // Each as "mode object stage<tab>path"; a submodule's mode is 160000.
-        var listed = RunGit(place, worktree.WorktreePath, "ls-files", "--stage", "-z");
-        if (listed.ExitCode != 0) return new(false, "Kept worktree: git ls-files failed.");
-        var tracked = listed.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(item => (IsSubmodule: item.StartsWith("160000 ", StringComparison.Ordinal), Path: item[(item.IndexOf('\t') + 1)..])).ToList();
+        if (IndexIn(place, worktree.WorktreePath) is not { } index) return new(false, "Kept worktree: git ls-files failed.");
         // Before git looks at the files: in a submodule's folder that is a repository, that one's settings would count, and its filters run.
-        string? Submodules() => WorktreeIgnored.SubmoduleHoldsFiles(tracked.Where(item => item.IsSubmodule).Select(item => item.Path), worktree.WorktreePath) ? "Kept worktree: a submodule's folder in it is not empty." : null;
-        if (Submodules() is { } filled) return new(false, filled);
+        static string? Unlookable(IndexFiles files, string top) => files.Overlooked ? KeptPrefix + Overlooked : WorktreeIgnored.SubmoduleHoldsFiles(files.Submodules, top) ? "Kept worktree: a submodule's folder in it is not empty." : null;
+        if (Unlookable(index, worktree.WorktreePath) is { } filled) return new(false, filled);
+        // Those git keeps for this worktree alone would go with it, commits and all.
+        string? Repositories() => own is not null && WorktreeInventory.HoldsSubmoduleRepositories(own) ? "Kept worktree: git keeps a submodule's repository for it." : null;
+        if (Repositories() is { } kept) return new(false, kept);
         var (status, unlisted, _) = StatusOf(worktree.WorktreePath, place);
         if (status is null) return new(false, unlisted!);
         const string ignoredMark = "!! ";
@@ -622,31 +715,87 @@ public static class TeamWorktrees
         var (safe, reason) = EvaluateCleanup(string.Join('\n', entries[false]), branch.ExitCode == 0 ? branch.Stdout : null, worktree.Branch, head.ExitCode == 0 ? head.Stdout : null, worktree.BaseCommit);
         if (!safe) return new(false, reason);
         var ignored = entries[true].Select(entry => entry[ignoredMark.Length..]).ToList();
-        var work = ignored.Any(WorktreeIgnored.InLeftoverFolder) ? WorktreeIgnored.WorkFolders(tracked.Select(item => item.Path)) : null;
-        string? Unseen() => Submodules() ?? (WorktreeIgnored.Problem(ignored, worktree.WorktreePath, worktree.RepoRoot, work: work) is { } loss ? KeptPrefix + loss : null);
+        var work = ignored.Any(WorktreeIgnored.InLeftoverFolder) ? WorktreeIgnored.WorkFolders(index.Paths) : null;
+        string? Unseen() => WorktreeIgnored.Problem(ignored, worktree.WorktreePath, worktree.RepoRoot, work: work) is { } loss ? KeptPrefix + loss : null;
         // Going through the ignored files may take a while, and runs no git: the settings are anyone's to write meanwhile, and read again after.
         held?.Dispose();
         if (Unseen() is { } problem) return new(false, problem);
         Checked?.Invoke();
         if (place.Linked(worktree.WorktreePath)) return new(false, linked);
+        // Before git is run there again: its files may name another repository by now.
+        if (Identity() is { } notItSince) return new(false, notItSince);
         using var heldAgain = HeldSettings.Hold(commonDir);
         if (Unsettled(heldAgain) is { } unsafeNow) return new(false, unsafeNow);
-        if (Submodules() is { } filledSince) return new(false, filledSince);
-        var (again, unlistedNow, _) = StatusOf(worktree.WorktreePath, place);
-        if (again != status) return new(false, unlistedNow ?? "Kept worktree: its files changed while they were checked.");
         // An ignored folder is one entry however its files change, so they are gone through again too, and compared again with the main checkout's.
         if (Unseen() is { } since) return new(false, since);
-        if (!IsTheOneMade()) return new(false, another);
-        var remove = RunGit(place, worktree.RepoRoot, "worktree", "remove", "--", worktree.WorktreePath);
-        if (remove.ExitCode != 0) return new(false, "Kept worktree: git worktree remove did not succeed.");
-        // Git writes the settings anew as it removes a branch, and looks at no file for it.
-        heldAgain?.Dispose();
-        RunGit(place, worktree.RepoRoot, "branch", "-d", "--", worktree.Branch);
-        // Git for Windows takes no junction away (pnpm's node_modules is full of them) and says it succeeded: what is left is those, and no file.
-        return new(true, Directory.Exists(worktree.WorktreePath) ? "Removed clean worktree and branch. Git left links behind in its folder." : "Removed clean worktree and branch.");
+        if (SettingsLocked(commonDir)) return new(false, KeptPrefix + SettingsBusy);
+        // A commit or another branch leaves the files as clean as they were.
+        var (branchNow, headNow) = HeadOf(place, worktree.WorktreePath);
+        var (still, moved) = EvaluateCleanup("", branchNow, worktree.Branch, headNow, worktree.BaseCommit);
+        if (!still) return new(false, moved);
+        if (Identity() is { } notItNow) return new(false, notItNow);
+        // The files at the very last, with nothing between them and the removal: whatever was written while all else was looked at is in this list.
+        if (IndexIn(place, worktree.WorktreePath) is not { } indexNow) return new(false, "Kept worktree: git ls-files failed.");
+        if (Unlookable(indexNow, worktree.WorktreePath) is { } filledSince) return new(false, filledSince);
+        var (again, unlistedNow, _) = StatusOf(worktree.WorktreePath, place);
+        if (again != status) return new(false, unlistedNow ?? "Kept worktree: its files changed while they were checked.");
+        if ((Unlookable(indexNow, worktree.WorktreePath) ?? Repositories()) is { } filledNow) return new(false, filledNow);
+        return TakeAway(place, worktree.RepoRoot, worktree, own, worktree.BaseCommit, force: false, keepBranch: false, heldAgain);
 
         // Why its settings are not taken as they are held now.
         string? Unsettled(HeldSettings? now) => (now is null ? SettingsUnread : SettingsProblem(place, worktree.WorktreePath)) is { } unsettled ? KeptPrefix + unsettled : null;
+    }
+
+    /// <summary>Why nothing is removed while <see cref="SettingsLocked"/>.</summary>
+    internal const string SettingsBusy = "another program is writing the repository's git settings, or left its lock on them (config.lock).";
+
+    /// <summary>The branch a worktree is on and the commit it is at, each null when git does not say; no branch too for a detached HEAD.</summary>
+    internal static (string? Branch, string? Head) HeadOf(Place place, string worktreePath)
+    {
+        var branch = RunGit(place, worktreePath, "symbolic-ref", "--short", "-q", "HEAD");
+        var head = RunGit(place, worktreePath, "rev-parse", "--verify", "HEAD");
+        return (branch.ExitCode == 0 ? PathOf(branch.Stdout) : null, head.ExitCode == 0 ? head.Stdout.Trim() : null);
+    }
+
+    /// <summary>How long a git that deletes a worktree's files may take: one that is stopped leaves half of them.</summary>
+    private static readonly TimeSpan MostRemoving = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// Has git remove a worktree everything was checked of just now, and then its branch, unless that is to stay. With <paramref name="force"/>
+    /// git is told so once, which takes changed files along; a locked worktree would need it twice, and stays. The branch goes by <c>-d</c>
+    /// alone, which keeps one with commits that are nowhere else, and only from <paramref name="tip"/>.
+    /// </summary>
+    /// <param name="from">A checkout of the repository that stays, where git is run.</param>
+    /// <param name="own">Git's own folder for the worktree, as it was verified. It is not asked for here: nothing comes between the last look at the files and the removal.</param>
+    /// <param name="held">The settings as they were checked, let go once the worktree is gone: git writes them anew as it removes a branch.</param>
+    internal static WorktreeCleanupResult TakeAway(Place place, string from, TeamWorktree worktree, string? own, string tip, bool force, bool keepBranch, HeldSettings? held)
+    {
+        // Neither a time limit made for questions nor a stop ends it halfway.
+        place = place with { Patience = MostRemoving, Stop = CancellationToken.None, ReadsOnly = false };
+        var remove = force ? RunGit(place, from, "worktree", "remove", "--force", "--", worktree.WorktreePath) : RunGit(place, from, "worktree", "remove", "--", worktree.WorktreePath);
+        if (remove.ExitCode != 0)
+            // Git goes on past a file it cannot delete, and forgets the worktree all the same.
+            return new(false, own is null || Directory.Exists(own) ? "Kept worktree: git worktree remove did not succeed."
+                : "Kept worktree: git took it out of its repository, but could not delete all of its files. What is left is in its folder, and its branch stays.");
+        held?.Dispose();
+        var kept = keepBranch ? "stays." : BranchProblem(place, from, worktree.Branch, tip) is { } problem ? "was kept: " + problem : null;
+        var words = (force ? "Removed worktree" : "Removed clean worktree") + (kept is null ? " and branch." : ". Its branch " + worktree.Branch + " " + kept);
+        // Git for Windows takes no junction away (pnpm's node_modules is full of them) and says it succeeded: what is left is those, and no file.
+        if (Directory.Exists(worktree.WorktreePath)) words += " Git left links behind in its folder.";
+        return new(true, words) { BranchKept = kept is not null };
+    }
+
+    /// <summary>Removes the branch of a worktree that is gone, by <c>-d</c> and from <paramref name="tip"/> alone; why it stays, or null when it is gone. Git keeps one that is checked out elsewhere.</summary>
+    private static string? BranchProblem(Place place, string from, string branch, string tip)
+    {
+        (int ExitCode, string Stdout, string Stderr) Tip() => RunGit(place, from, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch);
+        var at = Tip();
+        // 1 is git's answer for one that is not there.
+        if (at.ExitCode == 1) return null;
+        if (at.ExitCode != 0) return "git did not say where it is.";
+        if (!string.Equals(at.Stdout.Trim(), tip, StringComparison.OrdinalIgnoreCase)) return "it has moved since.";
+        if (place.CommonDir is { } commonDir && SettingsLocked(commonDir)) return SettingsBusy;
+        return RunGit(place, from, "branch", "-d", "--", branch).ExitCode == 0 || Tip().ExitCode == 1 ? null : "git branch -d did not delete it.";
     }
 
     /// <summary>A test's own act once the settings were read for a new worktree, as another program would write to them.</summary>
@@ -656,6 +805,33 @@ public static class TeamWorktrees
     /// <summary>A test's own act between the checks and the removal, as a process still writing there would be.</summary>
     internal static Action? Checked { get => s_checked.Value; set => s_checked.Value = value; }
     private static readonly AsyncLocal<Action?> s_checked = new();
+
+    /// <summary>The files of a worktree that git keeps, by its index.</summary>
+    /// <param name="Submodules">Those of <paramref name="Paths"/> that are submodules' folders.</param>
+    /// <param name="Overlooked">Whether git is told to take any of them for unchanged without a look, so that no status says what became of it.</param>
+    internal sealed record IndexFiles(IReadOnlyList<string> Paths, IReadOnlyList<string> Submodules, bool Overlooked);
+
+    /// <summary>Why a worktree is kept, or its files not compared, where some are <see cref="IndexFiles.Overlooked"/>.</summary>
+    internal const string Overlooked = "git is told to overlook changes to files in it (assume-unchanged or skip-worktree).";
+
+    /// <summary>The files git keeps in a worktree; null when it does not say. No file is looked at.</summary>
+    internal static IndexFiles? IndexIn(Place place, string worktreePath)
+    {
+        // Each as "tag mode object stage<tab>path". The tag is lowercase for assume-unchanged and an S for skip-worktree; a submodule's mode is 160000.
+        var listed = RunGit(place, worktreePath, "ls-files", "-v", "--stage", "-z");
+        if (listed.ExitCode != 0) return null;
+        List<string> paths = [], submodules = [];
+        var overlooked = false;
+        foreach (var item in listed.Stdout.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (item is not [var tag, ' ', ..] || item.IndexOf('\t') is not (> 0 and var tab)) return null;
+            overlooked |= tag == 'S' || char.IsAsciiLetterLower(tag);
+            var path = item[(tab + 1)..];
+            paths.Add(path);
+            if (item.AsSpan(2).StartsWith("160000 ", StringComparison.Ordinal)) submodules.Add(path);
+        }
+        return new(paths, submodules, overlooked);
+    }
 
     /// <summary>
     /// What git lists of the worktree's changed, untracked and ignored files; without it, why the worktree is kept, and whether git could not open its

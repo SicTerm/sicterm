@@ -9,6 +9,7 @@ using Sic.Core.Agents;
 using Sic.Core.Hosts;
 using Sic.Core.Limits;
 using Sic.Core.Sessions;
+using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
@@ -25,7 +26,11 @@ namespace Sic.App;
 internal sealed partial class MainWindow
 {
     /// <summary>The team checks' results, and how long they took with their teardown.</summary>
-    private sealed record TeamSmokeResult(bool PipeAndMcp, bool PolicyRefusals, bool QuotaEndToEnd, bool LifecycleAndWorktree, bool AgyFollowerIsolation, bool GrokLeadershipRefused, bool GrokFollowerIsolation, bool GrokFollowerTurn, long Milliseconds, bool HostAutoWake = false, bool RecordKept = false);
+    private sealed record TeamSmokeResult(bool PipeAndMcp, bool PolicyRefusals, bool QuotaEndToEnd, bool LifecycleAndWorktree, bool AgyFollowerIsolation, bool GrokLeadershipRefused, bool GrokFollowerIsolation, bool GrokFollowerTurn, long Milliseconds, bool HostAutoWake = false, bool RecordKept = false)
+    {
+        /// <summary>Whether every one of its checks held.</summary>
+        public bool Held => PipeAndMcp && PolicyRefusals && QuotaEndToEnd && LifecycleAndWorktree && AgyFollowerIsolation && GrokLeadershipRefused && GrokFollowerIsolation && GrokFollowerTurn && HostAutoWake && RecordKept;
+    }
 
     /// <summary>Words a hook's input carries that must never reach the lead, Team Comms or a header.</summary>
     private const string TeamSmokeInjected = "INJECTED_PROSE_DO_NOT_LEAK";
@@ -214,7 +219,7 @@ internal sealed partial class MainWindow
 
             // ---- teamGrokFollowerIsolation ----
             // A Grok sub-agent as a real spawn builds it, run in the same fixture pane (no seventh split) with a stand-in for Grok
-            // that prints what it was started with and what it sees from inside its own process. SicTerm's own process carries the
+            // that prints what it was started with and what it sees from inside its own process, then ends on Grok's own quit keys. SicTerm's own process carries the
             // legacy SIC_PIPE and SIC_TOKEN, and the process starts with Grok's variables changed, as a PowerShell profile might
             // leave them: inside, no team variable of either name is left, Grok's discovery of other harnesses is off, there is no
             // shared agent host, and the brief is the last word. No repeated Enter, and no line clear that could quit Grok.
@@ -222,7 +227,7 @@ internal sealed partial class MainWindow
             var grokStandIn = Path.Combine(data, "team-smoke-grok.cmd");
             var leakNames = TeamVariables.Inherited.Concat(GrokLaunch.LegacyTeamVariables).ToArray();
             File.WriteAllText(grokStandIn, "@echo off\r\necho FOLLOWER %*\r\n" + string.Concat(leakNames.Select(name => "if defined " + name + " echo LEAK-" + name + "\r\n"))
-                + "echo SHARED=%GROK_SHARED_DAEMON% CUT=%GROK_RESUME_CUT_OFF_TURN% CODEX=%GROK_CODEX_SESSIONS_ENABLED% SKILLS=%GROK_CLAUDE_SKILLS_ENABLED%\r\necho FOLLOWER-END\r\npause >nul\r\n");
+                + "echo SHARED=%GROK_SHARED_DAEMON% CUT=%GROK_RESUME_CUT_OFF_TURN% CODEX=%GROK_CODEX_SESSIONS_ENABLED% SKILLS=%GROK_CLAUDE_SKILLS_ENABLED%\r\n" + KeysUntilQuit(data, "team-smoke-grok", "FOLLOWER-END"));
             var grokDefinition = _preferences.Agents.Single(agent => agent.Id == "grok") with { Executable = grokStandIn };
             var grokProfile = Profiles.Single(profile => profile.Id == "grok-default");
             var grokSession = Sic.Core.Agents.CanonicalGuid.New();
@@ -388,12 +393,15 @@ internal sealed partial class MainWindow
             var grokSecondRequest = "[From Claude Code (lead) -> Grok follower] Follow-up - full message at " + Path.Combine(data, "grok-follower-followup-" + grokSecondMarker + ".md") + "; read it and follow its instructions.";
             await grokPane.Terminal.WriteAsync("STATUS:state=working\r");
             var grokSecondWorked = await EventuallyAsync(() => grokFollower.Turns.State == ChildState.Working);
-            // Its end reported, a wait begun, and the reply written only after every one of the first looks has passed: the looks go on
-            // while the wait is in flight, so the late reply still ends the turn.
+            // Its end reported, a wait begun, and the reply written only once the watch (TranscriptWatch) has gone back to the silent session three times by itself, 2, 4 and
+            // 8 s apart: the reads go on while the wait is in flight, so the late reply still ends the turn. Nothing here asks for one; the wait does once, as it begins.
             await grokPane.Terminal.WriteAsync("STATUS:state=idle\r");
             var grokSecondWait = grokSecondTurn is null ? null : RunSicWithinAsync(TimeSpan.FromSeconds(60), leadEnvironment, null, "wait", PaneName(grokPane), grokSecondTurn, "--timeout", "45");
-            await Task.Delay(16_500);
-            var grokOldNotTaken = grokFollower.Turns.Current is { Status: TurnStatus.Working } open && open.Id == grokSecondTurn;
+            var grokWaitedOn = await EventuallyAsync(() => grokPane.Presence.Reported == ProgramState.Idle && grokFollower.Waiters > 0, 10_000);
+            // The time too, so that retries from before the wait's own read do not count for these.
+            var grokSilence = Stopwatch.StartNew();
+            var grokRetried = grokWaitedOn && await EventuallyAsync(() => grokSilence.Elapsed >= TimeSpan.FromSeconds(14) && grokFollower.Looks.Retries >= 3, 30_000);
+            var grokOldNotTaken = grokRetried && grokFollower.Turns.Current is { Status: TurnStatus.Working } open && open.Id == grokSecondTurn;
             // The rules change while it waits: the answer says so, though it counts as given before that is asked.
             JsonObject? grokSecondAnswer;
             _preferences.TeamLeadCustomRules = smokeLeadRule;
@@ -411,7 +419,7 @@ internal sealed partial class MainWindow
             if (!teamGrokFollowerTurn)
                 throw new InvalidOperationException($"A Grok sub-agent's turns did not end on its session's own record: worked={grokWorked} held before its end={grokReplyBeforeEnd} first done={grokFirstDone} "
                     + $"('{grokFirstAnswer?.ToJsonString()}') unreadable send refused={grokUnreadRefused} baseline={grokBaselineTaken} ({grokSecondExpect}) enter waited for the save={grokEnterWaited} called off by a quit={grokCalledOff} second worked={grokSecondWorked} "
-                    + $"old not taken={grokOldNotTaken} second='{grokSecondAnswer?.ToJsonString()}' sent='{grokSent?.ToJsonString()}' nothing hidden={grokNothingHidden}.");
+                    + $"old not taken={grokOldNotTaken} (waited on={grokWaitedOn} retries by itself={grokFollower.Looks.Retries} after {grokSilence.Elapsed.TotalSeconds:0.0} s) second='{grokSecondAnswer?.ToJsonString()}' sent='{grokSent?.ToJsonString()}' nothing hidden={grokNothingHidden}.");
 
             // ---- teamQuotaEndToEnd ----
             // Claude Code: sic hook stop-failure, as the sub-agent's hook runs it, with a rate_limit and its session, and prose in every
@@ -596,8 +604,7 @@ internal sealed partial class MainWindow
             var clickLeft = await EventuallyAsync(() => lifeTeam.ClickedAt is not null) && lifeTeam.Turns.Control == ChildControl.Lead;
             var turnsBefore = lifeTeam.Turns.Turns.Count;
             var waiting = RunSicWithinAsync(TeamPolicy.LongestClickWait + TimeSpan.FromSeconds(10), leadEnvironment, null, "send", PaneName(lifePane), "A second fixture task.");
-            await Task.Delay(3000);
-            var sendHeld = !waiting.IsCompleted && lifeTeam.Sending == 1 && lifeTeam.SendStep == SendStep.None && lifeTeam.Turns.Turns.Count == turnsBefore;
+            var sendHeld = await SmokeWait.StaysPendingAsync(waiting, TimeSpan.FromSeconds(3)) && lifeTeam.Sending == 1 && lifeTeam.SendStep == SendStep.None && lifeTeam.Turns.Turns.Count == turnsBefore;
             var sent = Json((await waiting).Output);
             await lifePane.Terminal.RenderAsync("\u001b[?1002l\u001b[?1006l");
             if (focusHeld || !clickTook || !clickLeft || !sendHeld)
@@ -751,7 +758,7 @@ internal sealed partial class MainWindow
                 && _comms.Of(leadId).All(entry => entry.Kind != CommsKind.Worktree || entry.Detail != cleanTree.WorktreePath) && _comms.Of(leadId).Any(entry => entry.Kind == CommsKind.Worktree && entry.Detail == dirtyTree.WorktreePath);
             // Rebuild the lead launch for a new session in the same fixture pane.
             if (!leadTeam.Confirmed || !leadTeam.Conversation.AllowRest) throw new InvalidOperationException("The fixture lost consent before relaunch.");
-            LeadArguments(lead, claude);
+            LeadArguments(lead, claude, out _);
             if (_paneTeams[leadId] is not { Confirmed: false, ApprovedTier: null, Conversation.AllowRest: false }
                 || !leadTeam.TokenLifetime.IsCancellationRequested || TeamCallerOf(leadId, leadTeam.Token) is not null)
                 throw new InvalidOperationException("A new conversation kept consent or accepted its previous token.");
@@ -787,7 +794,7 @@ internal sealed partial class MainWindow
             if (!teamAgyFollowerIsolation)
                 throw new InvalidOperationException($"An Antigravity sub-agent was not kept from the team's tools: variables={agyVariables} plugin={pluginEmpty} ('{plugin.Output.Trim()}' '{plugin.Error.Trim()}').");
             // ---- teamHostAutoWake ----
-            var teamHostAutoWake = await CheckHostAutoWakeAsync(data) && await CheckAgyAutoWakeAsync(data);
+            var teamHostAutoWake = await CheckHostAutoWakeAsync(data) && await _smokeTimings.SectionAsync("agy-standby", () => CheckAgyAutoWakeAsync(data), held => held);
             return new TeamSmokeResult(teamPipeAndMcp, teamPolicyRefusals, teamQuotaEndToEnd, teamLifecycleAndWorktree, teamAgyFollowerIsolation, teamGrokLeadershipRefused, teamGrokFollowerIsolation, teamGrokFollowerTurn, clock.ElapsedMilliseconds, teamHostAutoWake, teamRecordKept);
         }
         catch (Exception exception) when (Record(exception)) { throw; }
@@ -908,7 +915,7 @@ internal sealed partial class MainWindow
             End(child.Turns!.Begin(), "Built.");
             await lead.Terminal!.WriteAsync("STATUS:state=idle\r");
             var first = await Hook("Stop");
-            var quietWhileOff = !await EventuallyAsync(() => first.IsCompleted, 3500);
+            var quietWhileOff = await SmokeWait.StaysPendingAsync(first, TimeSpan.FromMilliseconds(3500));
             var lsOff = await AutoWake();
             var offSaid = lsOff is not null && Bool(lsOff, "on") == false && Bool(lsOff, "available") == false && Str(lsOff, "why_not") == WakeReason.Words(WakeReason.Disabled)
                 && lsOff["per_hour"]?.GetValue<int>() == TeamWake.MaxPerHour && lsOff["left_this_hour"]?.GetValue<int>() == TeamWake.MaxPerHour;
@@ -923,7 +930,7 @@ internal sealed partial class MainWindow
             Turn();
             var lsOn = await AutoWake();
             var onSaid = lsOn is not null && Bool(lsOn, "available") == true && lsOn["why_not"] is null && lsOn["left_this_hour"]?.GetValue<int>() == TeamWake.MaxPerHour - 1;
-            var noRepeat = !await EventuallyAsync(() => second.IsCompleted, 3500) && child.Turns.Uncollected.Count == 1 && leadTeam.WakeLedger.Charges.Count == 1;
+            var noRepeat = await SmokeWait.StaysPendingAsync(second, TimeSpan.FromMilliseconds(3500)) && child.Turns.Uncollected.Count == 1 && leadTeam.WakeLedger.Charges.Count == 1;
 
             // The status bar, the drawer open on this lead's tab, the lead at rest and its sub-agent at work again: a quiet line, with no button.
             _tabs.SelectedItem = host.Item;
@@ -941,7 +948,7 @@ internal sealed partial class MainWindow
             // After Esc: a new result, and nothing by itself.
             Turn(stopped: true);
             End(working, "Built again.");
-            var stopped = !await EventuallyAsync(() => second.IsCompleted, 3500) && leadTeam.CarrierHold is { Reason: WakeReason.Stopped, Caution: true };
+            var stopped = await SmokeWait.StaysPendingAsync(second, TimeSpan.FromMilliseconds(3500)) && leadTeam.CarrierHold is { Reason: WakeReason.Stopped, Caution: true };
             await CheckHeldResultsAsync(lead, leadTeam, second);
             var third = await Hook("UserPromptSubmit");
             var untouched = await Untouched() && Wakes(WakeDetail.NotTaken) == 0;
@@ -1020,7 +1027,7 @@ internal sealed partial class MainWindow
         var away = await EventuallyAsync(() => _activePane == beside && beside.HoldsFocus() && !lead.Terminal!.HasFocus) && ShownLead() == id && _watchButton.Visibility == Microsoft.UI.Xaml.Visibility.Visible;
         new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_watchButton).Invoke();
         var went = await EventuallyAsync(() => SelectedHost == HostOf(lead) && _activePane == lead && lead.Terminal!.HasFocus);
-        var toLead = !await EventuallyAsync(() => hook.IsCompleted, 700) && off == (words + "Direct is off", (string?)null) && inComms == HeldNotice.ShowLead && away && went;
+        var toLead = await SmokeWait.StaysPendingAsync(hook, TimeSpan.FromMilliseconds(700)) && off == (words + "Direct is off", (string?)null) && inComms == HeldNotice.ShowLead && away && went;
         lead.ClickDirect();
         LookAtHeldResults(id);
         lead.ClickHeld();
@@ -1087,7 +1094,7 @@ internal sealed partial class MainWindow
         team.Held.Look(ReadyResultsOf(id).Keys, busy: false, now.AddMinutes(-3));
         LookAtHeldResults(id);
         var row = lead.HeldRow;
-        var quiet = !await EventuallyAsync(() => hook.IsCompleted, 1500) && ReadyResultsOf(id).Count == ready;
+        var quiet = await SmokeWait.StaysPendingAsync(hook, TimeSpan.FromMilliseconds(1500)) && ReadyResultsOf(id).Count == ready;
         if (ready == 0 || !quiet || row is not { } shown || !shown.Item1.EndsWith(WakeReason.Words(WakeReason.OtherConversation), StringComparison.Ordinal) || shown.Item2 is not null)
             throw new InvalidOperationException($"Results of an earlier conversation were not held as expected: ready={ready} quiet={quiet} row={row} hold={team.CarrierHold}.");
         var pane = TeamPaneName(childId);
@@ -1433,9 +1440,7 @@ internal sealed partial class MainWindow
             finally { await RunSicAsync(environment, null, "close", pane); }
             await CheckTaskOfAClosedAgentAsync(leadId, environment);
             var kept = await CheckTeamRecordAsync(leadId, environment, id, data);
-            await CheckTeamRejoinAsync(data);
-            await CheckOwnerAfterARestartAsync(data);
-            await CheckTasksOfAMovedLeadAsync(data);
+            await _smokeTimings.SectionAsync("rejoin", () => CheckRejoinAsync(data));
             return kept;
         }
         finally
@@ -2158,7 +2163,7 @@ internal sealed partial class MainWindow
                 lead.Spawns.Clear();
                 lead.Spawns.AddRange(chargedBefore);
             }
-            await CheckYoloSubAgentAsync(lead, Spawn, () => Question(dialog), Close);
+            await _smokeTimings.SectionAsync("yolo", () => CheckYoloSubAgentAsync(lead, Spawn, () => Question(dialog), Close));
 
             var changing = Spawn(customId, "Settings change");
             var updating = await Question(dialog);
@@ -2549,6 +2554,25 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
+    /// Has the page of <paramref name="terminal"/> report its focus from now on, and returns once it is ready for that to be watched: the page's focus is as the
+    /// window has it, and the report it sends of itself as it is asked for them has come.
+    /// </summary>
+    private static async Task FocusReportsOnAsync(TerminalView terminal)
+    {
+        // A focus or blur still on its way to the page would be taken for one that came of what is watched. Where the two do not agree, as in a window that is not in front, it has had its time.
+        for (var waited = 0; waited < 200 && (await terminal.ReadCursorAsync()).Focused != terminal.HasFocus; waited += 20) await Task.Delay(20);
+        var reported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void First(TerminalInput input) { if (input.Data is "\u001b[I" or "\u001b[O") reported.TrySetResult(); }
+        terminal.Input += First;
+        try
+        {
+            await terminal.RenderToEndAsync("\u001b[?1004h");
+            if (!await SmokeWait.FinishesWithinAsync(reported.Task, TimeSpan.FromSeconds(3))) throw new InvalidOperationException("A terminal's page did not report its focus when it was asked to.");
+        }
+        finally { terminal.Input -= First; }
+    }
+
+    /// <summary>
     /// Every move of the keyboard while <paramref name="act"/> runs and a little after it, and every focus and blur the page of
     /// <paramref name="pane"/> reports meanwhile: none, when each key typed in it arrives there. One taken and given back is seen too.
     /// </summary>
@@ -2565,8 +2589,7 @@ internal sealed partial class MainWindow
         var terminal = pane.Terminal is { IsRunning: true } running ? running : null;
         if (terminal is not null)
         {
-            await terminal.RenderAsync("\u001b[?1004h");
-            await Task.Delay(200);
+            await FocusReportsOnAsync(terminal);
             terminal.Input += Report;
         }
         Microsoft.UI.Xaml.Input.FocusManager.GettingFocus += Moving;

@@ -42,7 +42,7 @@ internal sealed partial class MainWindow
         };
         pane.ProgramReported += (source, status) => { if (status is { Id: null, State: ProgramState.Working }) CodexSeenOf(source.Descriptor.Id)?.Title.TurnBegan(); };
         // A wake left in the queue would begin a turn wherever the session is resumed next.
-        pane.ProcessExited += source => CodexSeenOf(source.Descriptor.Id)?.Ends.Cancel();
+        pane.ProcessExited += (source, run) => { if (TeamEndedWith(source, run) is { Tool: "codex", LeadId: null, Equipped: true } team) CodexSeenBy(team).Ends.Cancel(); };
     }
 
     /// <summary>Takes what Codex said of itself out of a call's parameters, before any tool reads them; kept for a lead, as far as it tells of the pane. On any thread.</summary>
@@ -64,8 +64,9 @@ internal sealed partial class MainWindow
     {
         CodexLead? carrier = null;
         return carrier = new(CodexCarrierNow, () => _paneTeams.GetValueOrDefault(lead.Descriptor.Id) is { } team && ReferenceEquals(team.Carrier, carrier)
-            && lead is { IsRunning: true, Terminal.ProcessId: { } shell } && AgentInPane(lead.Descriptor) is { } agent && CodexPaneOf(team, lead) is { } pane
-            ? new(pane, () => CodexProgram.Of(shell, agent), CodexSeenBy(team).Ends.Token) : null, () => _closing, words => Diagnostics.Log("teams: " + words));
+            && lead is { IsRunning: true, Terminal.ProcessId: { } shell } && AgentInPane(lead.Descriptor) is { } agent && CodexPaneOf(team, lead) is { } pane && lead.CurrentRunKey is var run
+            // Looked for off the window's thread: in the shell of that run, never by a process id that another has by then.
+            ? new(pane, () => lead.IsCurrentRun(run) ? CodexProgram.Of(shell, agent) : null, CodexSeenBy(team).Ends.Token) : null, () => _closing, words => Diagnostics.Log("teams: " + words));
     }
 
     /// <summary>

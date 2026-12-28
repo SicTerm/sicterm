@@ -63,9 +63,12 @@ public sealed class ResumeSourceTests : IDisposable
         File.AppendAllText(path, JsonSerializer.Serialize(new { type = "user", sessionId = OtherId, message = new { role = "user", content = "x" } }) + "\n");
         Assert.Equal(ResumeVerdict.Ready, ResumeSource.Check(Claude, Entry("claude", Id, path), Id));
         Assert.Throws<InvalidDataException>(() => TranscriptReader.ReadMetadata(Claude, path));
-        var unreadable = Path.Combine(_root, "unreadable.jsonl");
-        File.WriteAllText(unreadable, "{broken\n" + JsonSerializer.Serialize(new { type = "user", sessionId = Id }) + "\n");
-        Assert.ThrowsAny<JsonException>(() => ResumeSource.Check(Claude, Entry("claude", Id, unreadable), Id));
+        // A damaged line before it is passed over; a transcript that is nothing but damage is refused.
+        var damaged = Path.Combine(_root, "damaged.jsonl");
+        File.WriteAllText(damaged, "\0\0\0\n{broken\n" + JsonSerializer.Serialize(new { type = "user", sessionId = Id }) + "\n");
+        Assert.Equal(ResumeVerdict.Ready, ResumeSource.Check(Claude, Entry("claude", Id, damaged), Id));
+        File.WriteAllText(damaged, "\0\0\0\n{broken\n");
+        Assert.Throws<DamagedTranscriptException>(() => ResumeSource.Check(Claude, Entry("claude", Id, damaged), Id));
     }
 
     [Fact]

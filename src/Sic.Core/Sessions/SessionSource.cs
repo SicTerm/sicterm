@@ -6,9 +6,10 @@ namespace Sic.Core.Sessions;
 /// What an import of an agent's own database produced: the sessions whose messages were read, each with the fingerprint of
 /// what was read, and how many were left unread because the fingerprint given for them was the one the database shows now.
 /// <see cref="Unlisted"/> holds the ids of the sessions left out because their id is in a form SicTerm does not resume
-/// (docs/decisions/unlisted-sessions.md).
+/// (docs/decisions/unlisted-sessions.md), and <see cref="Failed"/> the files of sessions that could not be read, where each has one of its own.
 /// </summary>
-public sealed record ImportedSessions(IReadOnlyList<(Conversation Conversation, string Fingerprint)> Imported, int Unchanged, IReadOnlyList<string>? Unlisted = null);
+public sealed record ImportedSessions(IReadOnlyList<(Conversation Conversation, string Fingerprint)> Imported, int Unchanged, IReadOnlyList<string>? Unlisted = null,
+    IReadOnlyList<(string Path, Exception Error)>? Failed = null);
 
 /// <summary>
 /// A read of a private copy of an agent's database (<see cref="SqliteHistory.ReadPrivateCopy{T}"/>): its value, or why there is

@@ -36,7 +36,7 @@ internal sealed partial class MainWindow
             // The catalog keeps the paths as keys; a pane has its host, and the paths as that host writes them.
             if (!HostPath.TrySplit(conversation.HistoryDirectory, out var runsOn, out var home)) throw new InvalidOperationException("The conversation's history folder cannot be read: " + conversation.HistoryDirectory);
             var pane = new SavedPane(Guid.NewGuid().ToString("N"), conversation.AgentId, conversation.Title,
-                FolderOn(runsOn, FolderOf(conversation)), home, conversation.SessionId, Host: runsOn);
+                FolderOn(runsOn, FolderOf(conversation)), home, conversation.SessionId, Host: runsOn) { ViewMode = _preferences.DefaultPaneView };
             SessionPane created;
             if (split && SelectedHost is { Closing: false } target && target.Panes.Count < PaneLayout.MaxPanes && FocusedPane(target) is { } source && SplitThatFits(source) is { } direction)
                 created = AddPane(target, pane, source, direction);
@@ -101,8 +101,12 @@ internal sealed partial class MainWindow
         var launched = false;
         // Set once the pane has its distribution connected for the checks: a start that comes to nothing lets go of it.
         var connected = false;
+        // Held until the session runs: whether it may lead is read from the plugin below, and it loads the plugin as it starts.
+        IDisposable? plugin = null;
         try
         {
+            if (!pane.IsRunning && !Leaving(pane)) plugin = await AgyStartTurnAsync(pane.Descriptor.AgentId, pane.Descriptor.Host, quiet: request.Together);
+            if (_closing) return false;
             if (pane.IsRunning) { if (StartTakesKeyboard(pane, request)) await ReturnKeyboardToAsync(pane, request.Together); return true; }
             // A pane or tab on its way out takes no new agent: its teardown would stop the agent without asking it to exit.
             if (Leaving(pane)) { UpdateStatus("That pane is closing"); return false; }
@@ -287,7 +291,11 @@ internal sealed partial class MainWindow
             {
                 if (team is not null) await StartTeamPaneAsync(pane, team, id, launch => StartTerminalAsync(pane, launch, request, Refusal));
                 else if (elsewhere) await StartInWslAsync(pane, launch => StartTerminalAsync(pane, launch, request, Refusal), on => WslPlan(definition, on, pane, resumeId: id, effort: chosen));
-                else await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, resume: true, statusLine: settings.StatusLine)), effort: chosen, light: settings.Light, yolo: saved.Yolo), request, Refusal);
+                else
+                {
+                    var leads = LeadArguments(pane, definition, out var run, resume: true, statusLine: settings.StatusLine);
+                    await StartTerminalAsync(pane, AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory, resumeId: id, extraArguments: Joined(settings.Arguments, leads), effort: chosen, light: settings.Light, yolo: saved.Yolo) with { Run = run }, request, Refusal);
+                }
             }
             catch (InvalidOperationException exception) when (exception.InnerException is StartRefusedException refused)
             {
@@ -319,9 +327,10 @@ internal sealed partial class MainWindow
         catch (Exception exception) { Report(exception.Message); RefreshConversationRows(); }
         finally
         {
+            plugin?.Dispose();
             if (connected && !pane.IsRunning && !pane.HostStart.Running) ReleaseWslPane(pane);
             // A lead that did not start, or whose start was called off, exits at no time: what its launch made to wake it goes now. Another start's stays.
-            if (!launched && !pane.IsRunning) _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Carrier?.End();
+            if (!launched && !pane.IsRunning) EndUnstarted(pane);
         }
         return pane.IsRunning;
     }
@@ -476,11 +485,14 @@ internal sealed partial class MainWindow
             if (found != LaunchFolder.Stands) throw new DirectoryNotFoundException("The working folder must be an existing full path.");
         }
         if (definition is null && agentId != "shell") throw new InvalidOperationException(AgentName(agentId) + " is not set up in Settings.");
+        // Before the pane is made, so that none stands there empty for as long as the plugin takes; what the wait may have changed is asked below.
+        using var plugin = await AgyStartTurnAsync(agentId, definition?.Host);
+        if (_closing) return null;
         if (!AgentOn(agentId)) throw new InvalidOperationException(AgentName(agentId) + " is off in Settings → Agents.");
         if (definition is { Host: null }) RequireHome(agentId, definition.HistoryDirectory);
         if (LiveOrStarting() >= ResumeAll.LiveLimit) throw new InvalidOperationException($"The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");
         var id = FreshStart.NewIdentity(definition?.ToolId ?? agentId, DateTimeOffset.UtcNow);
-        var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? (agentId == "shell" && elsewhere is { IsLocal: false } ? elsewhere.Name + " · " + Paths.Leaf(directory) : NewTitle(agentId, directory)), directory, definition?.HistoryDirectory ?? "", id, Unsaved: agentId != "shell", Host: elsewhere ?? definition?.Host) { Yolo = yolo };
+        var saved = new SavedPane(Guid.NewGuid().ToString("N"), agentId, title ?? (agentId == "shell" && elsewhere is { IsLocal: false } ? elsewhere.Name + " · " + Paths.Leaf(directory) : NewTitle(agentId, directory)), directory, definition?.HistoryDirectory ?? "", id, Unsaved: agentId != "shell", Host: elsewhere ?? definition?.Host) { Yolo = yolo, ViewMode = _preferences.DefaultPaneView };
         var tabTitle = saved.Title;
         SessionPane pane;
         // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
@@ -499,7 +511,6 @@ internal sealed partial class MainWindow
         }
         SetActivePane(pane);
         SaveLayout();
-        var request = RunsInWsl(saved) ? null : agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) with { Light = LightTerminals } : await NewSessionLaunchAsync(definition!, saved, pane);
         var launchedAt = DateTimeOffset.UtcNow;
         // Begun when it is, not when its distribution was asked for, which may have had to start and is asked about its theme: its session is found by the time.
         Task StartAsync(TerminalLaunchRequest launch)
@@ -507,7 +518,12 @@ internal sealed partial class MainWindow
             launchedAt = DateTimeOffset.UtcNow;
             return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light), refusal: () => BeginPane(pane, YoloLaunch.OffText));
         }
-        try { await (request is not null ? StartAsync(request) : StartInWslAsync(pane, StartAsync, definition is null ? null : on => WslPlan(definition, on, pane))); }
+        try
+        {
+            // Its launch too is refused in a folder that is being removed (LeadArguments), and leaves no pane behind.
+            var request = RunsInWsl(saved) ? null : agentId == "shell" ? CreateShellRequest(NewShellArguments, directory) with { Light = LightTerminals } : await NewSessionLaunchAsync(definition!, saved, pane);
+            await (request is not null ? StartAsync(request) : StartInWslAsync(pane, StartAsync, definition is null ? null : on => WslPlan(definition, on, pane)));
+        }
         // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.
         catch (OperationCanceledException) when (Leaving(pane) || CloseDecided(pane)) { return null; }
         // Nothing began, so there is no conversation to come back to: a placeholder left behind would offer a Resume that
@@ -532,8 +548,9 @@ internal sealed partial class MainWindow
         if (pane is not null) GiveCliPath(pane);
         var lead = pane is not null && EquipsLead(pane, definition);
         var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
+        var leads = LeadArguments(pane, definition, out var run, statusLine: settings.StatusLine);
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, LeadArguments(pane, definition, statusLine: settings.StatusLine)), effort: effort, light: settings.Light, yolo: saved.Yolo);
+            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, leads), effort: effort, light: settings.Light, yolo: saved.Yolo) with { Run = run };
     }
 
     /// <summary>Two lists of launch options as one; null when both are.</summary>

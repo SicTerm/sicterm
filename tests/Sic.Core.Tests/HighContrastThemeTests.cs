@@ -22,6 +22,26 @@ public sealed class HighContrastThemeTests
         Assert.All(ThemeCatalog.BuiltIn.Where(theme => !theme.HighContrast), theme => Assert.Same(ContrastNeeds.Usual, ContrastNeeds.Of(theme)));
     }
 
+    /// <summary>Hand back in a sub-agent's pane header reads at rest, under the pointer and pressed: in every theme that ships, and with any accent the user chooses.</summary>
+    [Fact]
+    public void HandBackReadsInEveryThemeAndAccent()
+    {
+        var random = new Random(983);
+        foreach (var theme in ThemeCatalog.BuiltIn)
+        {
+            var needs = ContrastNeeds.Of(theme);
+            foreach (var accent in Enumerable.Range(0, 200).Select(_ => random.Next(0x1000000).ToString("X6")).Prepend("808080").Prepend(theme.Accent))
+            {
+                var colors = HandBackColors.For(accent, theme.AccentText, needs);
+                foreach (var fill in new[] { colors.Fill, colors.Hover, colors.Pressed }) Reads(theme.Id + " Hand back with " + accent, colors.Ink, fill, needs.Text);
+            }
+            // Each theme's own accent is the fill as it is, in the theme's own words for it where they read.
+            var own = HandBackColors.For(theme.Accent, theme.AccentText, needs);
+            Assert.Equal((theme.Accent, PanelColors.Worst(theme.AccentText, [theme.Accent]) >= needs.Text ? theme.AccentText : "000000"), (own.Fill, own.Ink));
+            Assert.Equal(4, new HashSet<string> { own.Fill, own.Hover, own.Pressed, own.Ink }.Count);
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Both))]
     public void InTheSidebar(string id)

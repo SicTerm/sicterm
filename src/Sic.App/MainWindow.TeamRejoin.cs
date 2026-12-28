@@ -2,6 +2,7 @@ using Sic.Core.Agents;
 using Sic.Core.Bridges;
 using Sic.Core.Hosts;
 using Sic.Core.Sessions;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.State;
 using Sic.Core.Teams;
 
@@ -104,8 +105,8 @@ internal sealed partial class MainWindow
         var start = pane.IsRunning ? _teamStarts.GetValueOrDefault(id) : null;
         var leadTeam = lead is { IsRunning: true } && _paneTeams.GetValueOrDefault(lead.Descriptor.Id) is { LeadId: null } its ? its : null;
         // What the answers below are of; whatever changed while one was waited for is looked at anew.
-        (SavedPane, TeamStart?, bool, PaneTeam?, TeamConversation?, string?, bool, DateTimeOffset?, DateTimeOffset?) Facts() =>
-            (pane.Descriptor with { Title = "" }, start, pane.IsRunning && (start is null || ReferenceEquals(_teamStarts.GetValueOrDefault(id), start)), leadTeam, leadTeam?.Conversation, lead?.Descriptor.SessionId,
+        (RejoinEvidence, SessionStamp, TeamStart?, bool, PaneTeam?, TeamConversation?, SessionStamp?, bool, DateTimeOffset?, DateTimeOffset?) Facts() =>
+            (RejoinEvidence.Of(pane.Descriptor), pane.CurrentStamp, start, pane.IsRunning && (start is null || ReferenceEquals(_teamStarts.GetValueOrDefault(id), start)), leadTeam, leadTeam?.Conversation, lead?.CurrentStamp,
                 lead is { IsRunning: true } && PaneById(lead.Descriptor.Id) == lead && (leadTeam is null || _paneTeams.GetValueOrDefault(lead.Descriptor.Id) == leadTeam),
                 lead is null ? null : SubmittedSince(lead.Descriptor.Id, DateTimeOffset.MinValue), SubmittedSince(id, DateTimeOffset.MinValue));
         var facts = Facts();
@@ -394,7 +395,7 @@ internal sealed partial class MainWindow
         var turns = ChildTurns.Restore(adapter.TurnSignal, team, read, byHand);
         var child = new PaneTeam
         {
-            Token = start.Token, Tool = tool, LeadId = leadId, LeadConversation = team.Lead.SessionId, Profile = start.With.Profile, Effort = start.With.Effort, Role = team.Role, Turns = turns, LaunchedAt = start.At, RunsOn = saved.RunsOn,
+            Token = start.Token, Tool = tool, LeadId = leadId, LeadConversation = team.Lead.SessionId, Profile = start.With.Profile, Effort = start.With.Effort, Role = team.Role, Turns = turns, LaunchedAt = start.At, RunsOn = saved.RunsOn, Run = pane.CurrentRunKey,
             // One in a distribution has its briefs there (TeamHost.WriteBriefAsync).
             BriefFolder = RunsInWsl(saved) ? null : team.BriefFolder is { } briefs ? TaskFiles.ChildFolder(adapter, _options.DataDirectory, System.IO.Path.GetTempPath(), briefs)
                 : TaskFiles.NewChildFolder(adapter, _options.DataDirectory, System.IO.Path.GetTempPath()),
@@ -522,10 +523,11 @@ internal sealed partial class MainWindow
         // Which conversation a lead on another host is in is not found here (LeadSession.Current): no call waits on that for the tasks alone.
         var tasks = team.LeadId is null && lead.Descriptor.Host is null && (notes || lead.Descriptor.Tasks is { Tasks.Count: > 0 });
         if (joined.Length == 0 && !tasks) return true;
+        var run = lead.CurrentRunKey;
         bool Named(string childId) => TeamIds.TryParsePane(target, lead.Descriptor.RunsOn, out _, out var named) && named == childId;
         if (team.Tool is "codex" or "agy")
         {
-            LeadPlace? Unchecked() => _paneTeams.GetValueOrDefault(leadId) == team && SubmittedSince(leadId, team.LaunchedAt) is { } submitted && team.JoinCheckedAt != submitted
+            LeadPlace? Unchecked() => _paneTeams.GetValueOrDefault(leadId) == team && lead.IsCurrentRun(run) && SubmittedSince(leadId, team.LaunchedAt) is { } submitted && team.JoinCheckedAt != submitted
                 ? new(submitted, team.Conversation, team.Conversation.SessionId, lead.Descriptor.SessionId) : null;
             var known = await team.LeadLook.AskAsync(Unchecked, () => LeadConversationAsync(lead, team), (place, now) =>
             {
@@ -535,7 +537,7 @@ internal sealed partial class MainWindow
                 LeadSessionChanged(leadId);
                 QueueTeamNote(leadId);
             }, tasksOnly: joined.Length == 0).WaitAsync(stop);
-            if (_paneTeams.GetValueOrDefault(leadId) != team) return true;
+            if (_paneTeams.GetValueOrDefault(leadId) != team || !lead.IsCurrentRun(run)) return true;
             if (!known && joined.Any(entry => Named(entry.Key))) throw LeadUnknown();
         }
         else if (joined.Any(entry => Named(entry.Key)) && team.OpenCode is { Tells: true } link)
@@ -543,20 +545,23 @@ internal sealed partial class MainWindow
             // SicTerm's plugin says it, after each line the user submitted and after a connection that ended anew.
             bool Known() => link.SessionSince(SubmittedSince(leadId, team.LaunchedAt)) is not null;
             for (var looks = 1; looks < LeadLook.Tries && !Known(); looks++) await Task.Delay(LeadLook.Between, stop);
-            if (_paneTeams.GetValueOrDefault(leadId) != team) return true;
+            if (_paneTeams.GetValueOrDefault(leadId) != team || !lead.IsCurrentRun(run)) return true;
             if (!Known()) throw LeadUnknown();
         }
         foreach (var (childId, child) in joined)
         {
             var its = child.Joined!.Value.Child;
             if (PaneById(childId) is not { } pane || SubmittedSince(childId, child.LaunchedAt) is not { } at || child.JoinCheckedAt == at) continue;
+            var stamp = pane.CurrentStamp;
             string? now = null;
             for (var looks = 0; looks < (Named(childId) ? 6 : 1) && now is null; looks++)
             {
                 if (looks > 0) await Task.Delay(500, stop);
                 now = await ChildConversationAsync(pane, its, child.LaunchedAt);
             }
-            if (_paneTeams.GetValueOrDefault(childId) != child) continue;
+            if (_paneTeams.GetValueOrDefault(childId) != child || !pane.IsCurrentRun(stamp.Run)) continue;
+            // Linked to another conversation meanwhile: what was read may be of the one before, and says nothing of this.
+            if (!pane.IsCurrentStamp(stamp)) now = null;
             // It is in that conversation until the user submits something else there.
             if (string.Equals(now, its.SessionId, StringComparison.OrdinalIgnoreCase)) child.JoinCheckedAt = at;
             else if (now is not null) EndJoin(childId, child, "it is in another conversation");

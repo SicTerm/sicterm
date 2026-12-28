@@ -1,11 +1,13 @@
-using System.Buffers;
 using System.Diagnostics;
 using System.Text.Json;
 using Sic.Core.Appearance;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
@@ -43,8 +45,8 @@ internal enum ExactInsert
     Unconfirmed
 }
 
-/// <summary>One xterm.js renderer in a WebView2 bound to one ConPTY session. The host draws every piece of chrome; the page draws only cells.</summary>
-internal sealed class TerminalView : Grid, IAsyncDisposable
+/// <summary>One xterm.js renderer in a WebView2 bound to one run of a program (<see cref="ConPtyBackend"/>). The host draws every piece of chrome; the page draws only cells.</summary>
+internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
 {
     private const string Host = "appassets.sic.local";
     private const string PageBase = "https://appassets.sic.local/terminal.html";
@@ -57,9 +59,8 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     // Set when the view first joins the window, cancelled if it is disposed before then; see WaitForPageAsync.
     private readonly TaskCompletionSource _loaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private ConPtySession? _session;
+    private ConPtyBackend? _run;
     private Task? _initialization;
-    private Task? _outputPump;
     private int _columns = 120, _rows = 30;
     private bool _disposed;
     private Task? _disposal;
@@ -71,10 +72,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal Task Ready => _ready.Task;
     /// <summary>How long the terminal page may take to load once the view is in the window. Verification shortens it.</summary>
     internal static TimeSpan LoadBudget { get; set; } = TimeSpan.FromSeconds(25);
-    internal bool IsRunning => _session is { Completion.IsCompleted: false };
+    internal bool IsRunning => _run is { IsRunning: true };
+    /// <summary>The run the terminal shows, or showed last; null until it has started.</summary>
+    internal ConPtyBackend? Run => _run;
     /// <summary>The process the terminal runs and when it started; null until it has started.</summary>
-    internal int? ProcessId => _session?.ProcessId;
-    internal DateTimeOffset? ProcessStartedAt { get; private set; }
+    internal int? ProcessId => _run?.ProcessId;
+    internal DateTimeOffset? ProcessStartedAt => _run?.Identity.Process.StartedAt;
     internal event Action<Exception>? Failed;
     internal event Action<int>? Exited;
     /// <summary>The terminal showed output, the latest that long ago: the page posts at most one report a burst, at its start and once at its end;
@@ -395,15 +398,17 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             using var document = JsonDocument.Parse(json);
             var message = document.RootElement;
             var type = message.GetProperty("type").GetString();
+            // Under another view the user does nothing here: what they did as it was covered may come only now (CoveredInput).
+            if (_covered && !CoveredInput.Counts(type, fromUser: !message.TryGetProperty("insert", out _) && FromUser(message))) return;
             switch (type)
             {
                 case "ready":
                     _columns = message.GetProperty("columns").GetInt32();
                     _rows = message.GetProperty("rows").GetInt32();
                     _pageHidden = message.TryGetProperty("hidden", out var readyHidden) && readyHidden.ValueKind == JsonValueKind.True;
-                    ResetOutputCredits();
+                    _credits.Reset();
                     // A terminal started before its page (StartAsync's headless start) hands its output over now.
-                    if (_session is { } started && _headless is { } held) AttachHeadless(started, held);
+                    if (_run is { } started && _headless is { } held) AttachHeadless(started, held);
                     _webView.Opacity = 1;
                     _ready.TrySetResult();
                     SendNeighbors();
@@ -444,27 +449,27 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
                 case "input" when IsRunning:
                     var clicked = message.TryGetProperty("button", out var button) && button.ValueKind == JsonValueKind.True;
                     var input = new TerminalInput(message.GetProperty("data").GetString() ?? "",
-                        !message.TryGetProperty("fromUser", out var user) || user.ValueKind != JsonValueKind.False,
+                        FromUser(message),
                         message.TryGetProperty("wheel", out var wheel) && wheel.ValueKind == JsonValueKind.True,
                         message.TryGetProperty("enter", out var enter) && enter.ValueKind == JsonValueKind.True,
                         clicked ? InputSource.Click : !message.TryGetProperty("source", out var source) ? InputSource.Typing : source.GetString() == "drop" ? InputSource.Drop : InputSource.Paste)
                     { FromKey = message.TryGetProperty("key", out var key) && key.ValueKind == JsonValueKind.True };
                     if (_focusOnlyPress && input.FromUser && clicked) break;
                     Input?.Invoke(input);
-                    await _session!.WriteInputAsync(input.Data);
+                    await _run!.WriteAsync(input.Data);
                     break;
                 case "output-ack":
-                    OutputAcknowledged();
+                    _credits.Acknowledge();
                     break;
                 case "visibility":
                     _pageHidden = message.TryGetProperty("hidden", out var hidden) && hidden.ValueKind == JsonValueKind.True;
                     // Shown again: whatever it had not acknowledged while hidden no longer holds its output back.
-                    if (!_pageHidden) ResetOutputCredits();
+                    if (!_pageHidden) _credits.Reset();
                     break;
                 case "resize":
                     _columns = message.GetProperty("columns").GetInt32();
                     _rows = message.GetProperty("rows").GetInt32();
-                    if (IsRunning && _columns > 0 && _rows > 0) ResizePty(_session!, _columns, _rows);
+                    if (IsRunning && _columns > 0 && _rows > 0) ResizePty(_run!, _columns, _rows);
                     _measured?.TrySetResult();
                     break;
                 case "link" when !_focusOnlyPress:
@@ -518,6 +523,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         catch (ObjectDisposedException) when (!IsRunning) { }
         catch (Exception exception) { Failed?.Invoke(exception); }
     }
+
+    /// <summary>Whether the page says the user made an input message, and not the terminal: one that does not say counts as theirs.</summary>
+    private static bool FromUser(JsonElement message) => !message.TryGetProperty("fromUser", out var user) || user.ValueKind != JsonValueKind.False;
 
     /// <summary>
     /// Tells the page a zoom's motion, a pane divider's drag or the window's sizing by an edge has begun or ended (PaneCanvas,
@@ -585,23 +593,35 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         // SicTerm's variables, brought in line first with any an installer changed (read once for a burst of starts).
         _starting = true;
         var (columns, rows) = (_columns, _rows);
-        ConPtySession session;
-        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtySession.Start(request with { Columns = columns, Rows = rows }); }); }
+        ConPtyBackend run;
+        try { run = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtyBackend.Start(request with { Columns = columns, Rows = rows }, new PageOutput(this)); }); }
         finally { _starting = false; }
-        // A close decided while it started ends it here, as one decided before would have kept it from starting.
-        if (_disposal is not null || mayStart?.Invoke() == false || _webView.CoreWebView2 is null)
+        await OpenAsync(run, () =>
         {
-            await session.DisposeAsync();
-            throw new OperationCanceledException("The terminal was closed while it started.");
+            // A close decided while it started ends it here, as one decided before would have kept it from starting.
+            if (_disposal is not null || mayStart?.Invoke() == false || _webView.CoreWebView2 is null) throw new OperationCanceledException("The terminal was closed while it started.");
+            _run = run;
+            // The page can have changed size while the console host started: the pseudoconsole takes the page's size now, never the
+            // one it was started with.
+            if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) ResizePty(run, _columns, _rows);
+            SendPty(run.Host);
+        });
+    }
+
+    /// <summary>
+    /// Has <paramref name="prepare"/> make <paramref name="run"/>, just started, the terminal's, and then lets its output come: what it wrote meanwhile first, and its
+    /// exit after that should it have ended. Whatever goes wrong before that ends the run and leaves the terminal without one, so the start fails as one
+    /// whose process was never made (SessionPane.StartAsync).
+    /// </summary>
+    private async Task OpenAsync(ConPtyBackend run, Action prepare)
+    {
+        _pasteModeChangesGiven = 0;
+        try { await run.OpenAsync(prepare); }
+        catch
+        {
+            if (ReferenceEquals(_run, run)) (_run, _headless) = (null, null);
+            throw;
         }
-        _session = session;
-        // The page can have changed size while the console host started: the pseudoconsole takes the page's size now, never the
-        // one it was started with.
-        _ptySize = (columns, rows);
-        if ((_columns, _rows) != (columns, rows) && _columns > 0 && _rows > 0) ResizePty(session, _columns, _rows);
-        ProcessStartedAt = DateTimeOffset.UtcNow;
-        SendPty(_session.Host);
-        _outputPump = PumpOutputAsync(_session);
     }
 
     /// <summary>
@@ -626,21 +646,17 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed before it started.");
         if (IsRunning || _starting) throw new InvalidOperationException("This pane already owns a running terminal.");
         _starting = true;
-        ConPtySession session;
-        try { session = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtySession.Start(request with { Columns = grid.Columns, Rows = grid.Rows }); }); }
+        ConPtyBackend run;
+        try { run = await Task.Run(() => { EnvironmentRefresh.ApplyIfStale(); Authorize(refusal); return ConPtyBackend.Start(request with { Columns = grid.Columns, Rows = grid.Rows }, new PageOutput(this)); }); }
         finally { _starting = false; }
-        if (_disposal is not null || mayStart?.Invoke() == false)
+        await OpenAsync(run, () =>
         {
-            await session.DisposeAsync();
-            throw new OperationCanceledException("The terminal was closed while it started.");
-        }
-        _session = session;
-        _ptySize = grid;
-        ProcessStartedAt = DateTimeOffset.UtcNow;
-        // The page may have loaded while the console host started (its tab shown meanwhile): it takes the output as a page would.
-        if (Ready.IsCompletedSuccessfully && _webView.CoreWebView2 is not null) AttachHeadless(session, null);
-        else _headless = new HeadlessOutputBuffer();
-        _outputPump = PumpOutputAsync(session);
+            if (_disposal is not null || mayStart?.Invoke() == false) throw new OperationCanceledException("The terminal was closed while it started.");
+            _run = run;
+            // The page may have loaded while the console host started (its tab shown meanwhile): it takes the output as a page would.
+            if (Ready.IsCompletedSuccessfully && _webView.CoreWebView2 is not null) AttachHeadless(run, null);
+            else _headless = new HeadlessOutputBuffer();
+        });
     }
 
     /// <summary>
@@ -648,19 +664,19 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// meanwhile, then the pseudoconsole takes the page's grid if it was started at another. On the UI thread, as the pump's
     /// hand-overs are, so nothing kept arrives after newer output.
     /// </summary>
-    private void AttachHeadless(ConPtySession session, HeadlessOutputBuffer? held)
+    private void AttachHeadless(ConPtyBackend run, HeadlessOutputBuffer? held)
     {
         var core = _webView.CoreWebView2;
-        SendPty(session.Host);
+        SendPty(run.Host);
         if (held is not null)
         {
             var (chunks, dropped) = held.Drain();
             foreach (var chunk in chunks) core.PostWebMessageAsJson(HeadlessOutputBuffer.AsReplay(chunk));
-            if (dropped > 0) Diagnostics.Log($"terminal: {dropped} characters of output kept before the page loaded were let go (process {session.ProcessId})");
+            if (dropped > 0) Diagnostics.Log($"terminal: {dropped} characters of output kept before the page loaded were let go (process {run.ProcessId})");
             HeadlessFlushed = chunks.Count;
         }
         _headless = null;
-        if (!session.Completion.IsCompleted && _columns > 0 && _rows > 0 && (_columns, _rows) != _ptySize) ResizePty(session, _columns, _rows);
+        if (run.IsRunning && _columns > 0 && _rows > 0 && (_columns, _rows) != run.PtySize) ResizePty(run, _columns, _rows);
     }
 
     // Set while a spare's start waits for its page to measure the pane it has joined (RemeasureAsync).
@@ -683,31 +699,30 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         finally { _measured = null; }
     }
 
-    private void ResizePty(ConPtySession session, int columns, int rows)
+    private void ResizePty(ConPtyBackend run, int columns, int rows)
     {
-        if ((columns, rows) != _ptySize) Resizing?.Invoke();
-        session.Resize(columns, rows);
-        _ptySize = (columns, rows);
+        if ((columns, rows) == run.PtySize) return;
+        Resizing?.Invoke();
+        run.Resize(columns, rows);
     }
 
     // Output kept for a page not loaded yet (StartHeadlessAsync); null once the page has it, and for a terminal started with its page.
     private volatile HeadlessOutputBuffer? _headless;
     /// <summary>What the program's output says as soon as it is read, before any page is given it; null before it starts.</summary>
-    internal OutputWatch? Watch => _session?.Watch;
-    private (int Columns, int Rows) _ptySize;
+    internal OutputWatch? Watch => _run?.Watch;
 
     /// <summary>Whether the terminal runs without its page yet: started headless, its tab not shown since.</summary>
     internal bool Headless => _headless is not null;
     /// <summary>Verification: characters of output kept for the page while it has not loaded.</summary>
     internal long HeadlessHeld => _headless?.Length ?? 0;
     /// <summary>The grid the pseudoconsole was last given, and the page's own; for verification.</summary>
-    internal (int Columns, int Rows) PtySize => _ptySize;
+    internal (int Columns, int Rows) PtySize => _run?.PtySize ?? default;
     internal (int Columns, int Rows) Grid => (_columns, _rows);
     /// <summary>Verification: how many kept messages the page was given when it loaded.</summary>
     internal int HeadlessFlushed { get; private set; }
 
     /// <summary>The console host the terminal's pseudoconsole runs in (<see cref="ConsoleHost"/>), null before it starts.</summary>
-    internal string? PseudoconsoleHost => _session?.Host;
+    internal string? PseudoconsoleHost => _run?.Host;
 
     /// <summary>
     /// Tells the page which console host it draws for, ahead of the host's first output (xterm's windowsPty; see terminal.ts).
@@ -725,85 +740,78 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
 
     /// <summary>
-    /// The most output one hand-over to the page carries. An agent redrawing its whole screen writes hundreds of kilobytes a
-    /// second; each hand-over is a trip through the UI thread and the browser's message channel, so what arrives while the
-    /// page takes one goes in the next as a single message, up to this much, rather than a message per pipe read.
+    /// The page of one run's output. It is given each hand-over on the window's thread, or that is kept for it while it has not loaded.
+    /// A terminal under another view of its pane is given its output as ever.
     /// </summary>
-    private const int OutputBatchLimit = 128 * 1024;
-
-    private async Task PumpOutputAsync(ConPtySession session)
+    private sealed class PageOutput(TerminalView view) : ITerminalOutputSink
     {
-        var text = new ArrayBufferWriter<byte>(16384);
-        // The bell, titles and OSC 7501 (see Bell above), read without changing the stream; the page no longer reports them.
-        var scanner = new TerminalOscScanner();
-        var pasteModes = new PasteModeScanner();
-        var found = new List<TerminalOscEvent>();
-        var droppedLogged = false;
-        _pasteModeChangesGiven = 0;
-        try
+        /// <summary>A shown page is kept a few messages ahead of xterm's parsing at most; a hidden one is never waited for, and output kept for one not loaded yet is not its to acknowledge.</summary>
+        public Task ReadyAsync() => view._headless is not null ? Task.CompletedTask : view._credits.TakeAsync(() => !view._pageHidden && !view._disposed);
+
+        public Task TakeAsync(OutputBatch batch)
         {
-            var output = session.Output;
-            while (await output.WaitToReadAsync().ConfigureAwait(false))
+            // Made on the pump's thread; the bytes are the pump's again once this is done.
+            var message = batch.Bytes.IsEmpty ? null : OutputMessage(batch.Bytes);
+            return view.DispatchAsync(() => view.TakeOutput(message, batch));
+        }
+
+        public Task ExitedAsync(int exitCode) => view.DispatchAsync(() =>
+        {
+            if (view.LostOutputs > 1) Diagnostics.Log($"terminal: {view.LostOutputs} messages, {view.LostOutputBytes} bytes, were dropped for want of a browser");
+            view.Exited?.Invoke(exitCode);
+        });
+
+        public Task FailedAsync(Exception exception)
+        {
+            Diagnostics.Log($"terminal: the output is shown no more (process {view.ProcessId}): {exception.Message}");
+            return view._disposed ? Task.CompletedTask : view.DispatchAsync(() =>
             {
-                while (text.WrittenCount < OutputBatchLimit && output.TryRead(out var chunk))
-                {
-                    scanner.Scan(chunk, found);
-                    pasteModes.Scan(chunk);
-                    text.Write(chunk);
-                }
-                var message = text.WrittenCount > 0 ? OutputMessage(text.WrittenMemory) : null;
-                text.ResetWrittenCount();
-                // A program asking whether the terminal reads OSC 7501 (Claude Code, Antigravity) reports only once answered, and Codex asks
-                // for the terminal's colors as it starts. The session answered as it read the question (OutputWatch), without waiting for
-                // this thread, the window or a page that may be hidden or not loaded; what it answered is only noted here.
-                var answers = new List<string>();
-                while (session.TryTakeAnswer(out var answer)) answers.Add(answer);
-                var events = found.Count == 0 ? Array.Empty<TerminalOscEvent>()
-                    : found.Where(item => item.Kind is not (TerminalOscEventKind.ProgramStatusQuery or TerminalOscEventKind.Colors)).ToArray();
-                found.Clear();
-                if (message is null && events.Length == 0 && answers.Count == 0) continue;
-                // A shown page is kept at most OutputCredits messages ahead of xterm's parsing; a hidden one is never waited for.
-                if (message is not null) await TakeOutputCreditsAsync(1).ConfigureAwait(false);
-                var pasteModeChanges = pasteModes.Changes;
-                // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
-                // October 7, 2026, as a null reference from here); output with nowhere to go is dropped rather than failing the pane,
-                // and the first such drop of a view not being closed is logged, since a tab's output would be lost rather than late.
-                await DispatchAsync(() =>
-                {
-                    _pasteModeChangesGiven = pasteModeChanges;
-                    if (message is null) { }
-                    else if (_headless is { } held)
-                    {
-                        held.Add(message);
-                        // The page reports output as activity once it writes it (activity.ts); with no page yet the
-                        // host does, so a tab not shown still says its agent works.
-                        if (!_disposed) Activity?.Invoke(TimeSpan.Zero, false, []);
-                    }
-                    else if (_webView.CoreWebView2 is { } core) core.PostWebMessageAsJson(message);
-                    else if (!droppedLogged && _disposal is null)
-                    {
-                        droppedLogged = true;
-                        Diagnostics.Log("terminal: output dropped, the view has no browser (process " + session.ProcessId + ")");
-                    }
-                    if (_disposed) return;
-                    // An answer is recorded as sent, like xterm's own, so the redraw it brings is not taken for work.
-                    foreach (var answer in answers) Input?.Invoke(new(answer, FromUser: false));
-                    foreach (var item in events)
-                        switch (item.Kind)
-                        {
-                            case TerminalOscEventKind.Bell: Bell?.Invoke(); break;
-                            case TerminalOscEventKind.TitleChanged: TitleChanged?.Invoke(item.Value); break;
-                            case TerminalOscEventKind.ProgramStatusReport: StatusReported?.Invoke(item.Value); break;
-                        }
-                }).ConfigureAwait(false);
-            }
-            var exitCode = await session.Completion.ConfigureAwait(false);
-            await DispatchAsync(() => Exited?.Invoke(exitCode)).ConfigureAwait(false);
+                view.OutputFailure = exception;
+                view.Failed?.Invoke(exception);
+            });
         }
-        catch (Exception exception) when (!_disposed)
+    }
+
+    private void TakeOutput(string? message, OutputBatch batch)
+    {
+        _pasteModeChangesGiven = batch.PasteModeChanges;
+        // The control gives up its CoreWebView2 when it is closed, or unloaded from the tree, while output is still coming (seen
+        // October 7, 2026, as a null reference from here); output with nowhere to go is dropped rather than failing the pane.
+        if (message is null) { }
+        else if (_headless is { } held)
         {
-            await DispatchAsync(() => Failed?.Invoke(exception)).ConfigureAwait(false);
+            held.Add(message);
+            // The page reports output as activity once it writes it (activity.ts); with no page yet the
+            // host does, so a tab not shown still says its agent works.
+            if (!_disposed) Activity?.Invoke(TimeSpan.Zero, false, []);
         }
+        else if (_webView.CoreWebView2 is { } core) core.PostWebMessageAsJson(message);
+        else if (_disposal is null) LoseOutput(batch.Bytes.Length);
+        if (_disposed) return;
+        // An answer is recorded as sent, like xterm's own, so the redraw it brings is not taken for work.
+        foreach (var answer in batch.Answers) Input?.Invoke(new(answer, FromUser: false));
+        foreach (var item in batch.Events)
+            switch (item.Kind)
+            {
+                case TerminalOscEventKind.Bell: Bell?.Invoke(); break;
+                case TerminalOscEventKind.TitleChanged: TitleChanged?.Invoke(item.Value); break;
+                case TerminalOscEventKind.ProgramStatusReport: StatusReported?.Invoke(item.Value); break;
+            }
+    }
+
+    /// <summary>
+    /// Output that a view not being closed had no browser for, in messages and bytes: lost rather than late. The first is logged as it happens, the count at
+    /// the program's exit. A pane that shows another view must never bring this about (<see cref="Cover"/>).
+    /// </summary>
+    internal int LostOutputs { get; private set; }
+    /// <summary>Why the page is given no more of the program's output, though that may run on; null while it is. Its exit is told all the same.</summary>
+    internal Exception? OutputFailure { get; private set; }
+    internal long LostOutputBytes { get; private set; }
+
+    private void LoseOutput(int bytes)
+    {
+        LostOutputBytes += bytes;
+        if (LostOutputs++ == 0) Diagnostics.Log("terminal: output dropped, the view has no browser (process " + ProcessId + ")");
     }
 
     // OutputWatch.PasteModeChanges of the output the page has been given. On the window's thread.
@@ -811,53 +819,12 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
 
     private const string OutputPrefix = "{\"type\":\"output\",\"data\":\"", OutputSuffix = "\"}";
 
-    /// <summary>
-    /// Output messages a shown page may hold unparsed (December 13, 2026). The page acknowledges each once xterm has parsed it
-    /// (output-ack); while this many are out the pump waits, so a flood fills the pseudoconsole's pipe and slows the program
-    /// rather than queuing seconds of writes in the browser ahead of a Ctrl+C. The wait is bounded: a hidden page (Chromium
-    /// throttles its timers, and xterm parses in them) is never waited for, which is what made the October 16 attempt hold up
-    /// agents in background tabs, and a page that has not acknowledged in <see cref="OutputCreditWait"/> is taken to have
-    /// lost the count, which starts again. The host's OSC scanner reads every chunk before the wait, so a tab's presence never
-    /// waits on its page.
-    /// </summary>
-    private const int OutputCredits = 4;
-    private static readonly TimeSpan OutputCreditWait = TimeSpan.FromMilliseconds(250);
-    private int _outputInFlight;
+    // How far ahead of xterm's parsing the page is given output.
+    private readonly OutputCredits _credits = new();
     private volatile bool _pageHidden;
-    private readonly SemaphoreSlim _outputAcked = new(0);
     /// <summary>Verification: acknowledgements received, and waits that ran out, since the view was made.</summary>
-    internal int OutputAcks, OutputCreditTimeouts;
-
-    private async Task TakeOutputCreditsAsync(int count)
-    {
-        var deadline = System.Diagnostics.Stopwatch.GetTimestamp();
-        // Output kept for a page not loaded yet is not the page's to acknowledge.
-        if (_headless is not null) return;
-        while (!_pageHidden && !_disposed && Volatile.Read(ref _outputInFlight) >= OutputCredits)
-        {
-            var left = OutputCreditWait - System.Diagnostics.Stopwatch.GetElapsedTime(deadline);
-            if (left <= TimeSpan.Zero || !await _outputAcked.WaitAsync(left).ConfigureAwait(false))
-            {
-                Interlocked.Increment(ref OutputCreditTimeouts);
-                ResetOutputCredits();
-                break;
-            }
-        }
-        Interlocked.Add(ref _outputInFlight, count);
-    }
-
-    private void OutputAcknowledged()
-    {
-        Interlocked.Increment(ref OutputAcks);
-        if (Interlocked.Decrement(ref _outputInFlight) < 0) Interlocked.Exchange(ref _outputInFlight, 0);
-        if (_outputAcked.CurrentCount == 0) _outputAcked.Release();
-    }
-
-    private void ResetOutputCredits()
-    {
-        Interlocked.Exchange(ref _outputInFlight, 0);
-        if (_outputAcked.CurrentCount == 0) _outputAcked.Release();
-    }
+    internal int OutputAcks => _credits.Acknowledgements;
+    internal int OutputCreditTimeouts => _credits.Timeouts;
 
     /// <summary>
     /// The page's output message, written by hand into one string of the exact length: base64 needs no escaping, the serializer's
@@ -989,6 +956,13 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     }
     /// <summary>Verification: renders text as if the program had printed it, for control sequences the fixture cannot send.</summary>
     internal async Task RenderAsync(string text) => await ScriptAsync("window.sic.render(" + JsonSerializer.Serialize(text) + ")");
+    /// <summary>Verification: renders text as <see cref="RenderAsync"/> does, and returns once the page has read it to its end.</summary>
+    internal async Task RenderToEndAsync(string text)
+    {
+        await RenderAsync(text);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        while (await ScriptAsync("window.sic.rendered()") != "true") await Task.Delay(10, timeout.Token);
+    }
     /// <summary>
     /// Verification: selects the last screen line containing <paramref name="text"/> and releases the mouse over the terminal,
     /// the way a drag ends. Returns the text the page sent to be copied, empty when it sent nothing. The selection goes again unless
@@ -1035,11 +1009,27 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal bool HasFocus => _webView.FocusState != FocusState.Unfocused;
     /// <summary>What has the window's focus while the terminal has the keyboard.</summary>
     internal WebView2 FocusTarget => _webView;
+
+    // Read off the window's thread too, right before an insert is written.
+    private volatile bool _covered;
+
+    /// <summary>
+    /// Another view of the pane lies over the terminal, or no longer does (<see cref="PaneViewHost"/>). The terminal stays loaded, visible and at its size, so its
+    /// page draws and acknowledges on and nothing is resized; only what the user does no longer reaches it.
+    /// </summary>
+    public void Cover(bool covered)
+    {
+        if (_covered == covered) return;
+        _covered = covered;
+        IsHitTestVisible = AllowDrop = _webView.IsTabStop = !covered;
+        if (covered) { AutomationProperties.SetAccessibilityView(_webView, AccessibilityView.Raw); OutlineDrop(false); }
+        else _webView.ClearValue(AutomationProperties.AccessibilityViewProperty);
+    }
     private static bool Droppable(DataPackageView data) => data.Contains(StandardDataFormats.StorageItems) || data.Contains(StandardDataFormats.Text);
 
     private void OnDragOver(object sender, DragEventArgs args)
     {
-        if (!IsRunning || !Droppable(args.DataView)) { args.AcceptedOperation = DataPackageOperation.None; return; }
+        if (!IsRunning || _covered || !Droppable(args.DataView)) { args.AcceptedOperation = DataPackageOperation.None; return; }
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = args.DataView.Contains(StandardDataFormats.StorageItems) ? FileDropCaption : "Paste";
         OutlineDrop(true);
@@ -1048,7 +1038,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     private async void OnDrop(object sender, DragEventArgs args)
     {
         OutlineDrop(false);
-        if (!IsRunning || !Droppable(args.DataView)) return;
+        if (!IsRunning || _covered || !Droppable(args.DataView)) return;
         var deferral = args.GetDeferral();
         try { await OnDropAsync(args.DataView); }
         catch (Exception exception) { Failed?.Invoke(exception); }
@@ -1073,33 +1063,40 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
         catch (Exception) { }
     }
 
-    /// <summary>Hands dropped paths or text to the pane, which pastes them as it pastes the clipboard (<see cref="Dropped"/>).</summary>
+    /// <summary>
+    /// Hands dropped paths or text to the pane, which pastes them as it pastes the clipboard (<see cref="Dropped"/>). What was dropped can take a while to read:
+    /// a terminal covered meanwhile takes it no more.
+    /// </summary>
     private void PasteDrop(string dropped)
     {
-        if (dropped.Length > 0) Dropped?.Invoke(dropped);
+        if (dropped.Length > 0 && !_covered) Dropped?.Invoke(dropped);
     }
 
     /// <summary>Puts text in the program's prompt for the user to send: a program that does not take bracketed pastes gets it as one line, so no line break in it is an Enter.</summary>
     /// <param name="onOwnScreen">Only while the program shows a screen of its own that takes pastes, which the page looks at in the same step.</param>
-    /// <returns>Whether it went in.</returns>
-    internal async Task<bool> InsertAsync(string text, bool onOwnScreen = false) => await ScriptAsync("window.sic.insert(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (onOwnScreen ? ", true)" : ")")) == "true";
+    /// <returns>Whether it went in. Never under another view of the pane, where the user would not see it.</returns>
+    internal async Task<bool> InsertAsync(string text, bool onOwnScreen = false) => !_covered && await ScriptAsync("window.sic.insert(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (onOwnScreen ? ", true)" : ")")) == "true";
 
     /// <summary>
     /// Puts text in the program's prompt for the user to send, its lines and tabs as they are, or not at all: with a line break or a tab in it a program
     /// that takes no bracketed pastes is given nothing, where <see cref="InsertAsync"/> makes one line of it. The page judges that once it has drawn all
     /// the output it was sent before, and only once <paramref name="allowed"/> has answered. Never tried again. Once this has said that nothing was
-    /// written, nothing is.
+    /// written, nothing is. Nothing goes to a terminal under another view of its pane, where the user would not see it.
     /// </summary>
     /// <param name="allowed">Asked on the window's thread once no other write can come before this one (<see cref="ConPtySession.WriteInputClaimedAsync"/>). It may take its time.</param>
     /// <param name="still">Asked there once the page has judged, for what may have changed since <paramref name="allowed"/>.</param>
+    /// <param name="current">
+    /// Asked last of all, right before the first byte, on no thread in particular: whether the pane is in the run and the conversation still that
+    /// <paramref name="allowed"/> was asked of. It reads only what any thread may, and must not wait.
+    /// </param>
     /// <param name="patience">How long the page may take. Text it hands back after that is dropped.</param>
     /// <param name="onOwnScreen">Only while the program shows a screen of its own that takes pastes.</param>
     /// <param name="onlyPaste">Only as a bracketed paste, one line too.</param>
-    internal async Task<ExactInsert> InsertExactAsync(string text, Func<Task<bool>> allowed, Func<bool> still, TimeSpan patience, bool onOwnScreen = false, bool onlyPaste = false)
+    internal async Task<ExactInsert> InsertExactAsync(string text, Func<Task<bool>> allowed, Func<bool> still, Func<bool> current, TimeSpan patience, bool onOwnScreen = false, bool onlyPaste = false)
     {
-        if (!TakesInsert || _session is not { } session) return ExactInsert.NotWritten;
+        if (!TakesInsert || _run is not { } run) return ExactInsert.NotWritten;
         var claim = new WriteClaim();
-        var write = WriteInsertAsync(session, claim, allowed, still, () => JudgeAsync(text, patience, onOwnScreen, onlyPaste, probe: false));
+        var write = WriteInsertAsync(run, claim, allowed, still, current, () => JudgeAsync(text, patience, onOwnScreen, onlyPaste, probe: false));
         // It waits for the writes before it, for what allowed looks at and for the page; given up in time, it is never written.
         if (await Task.WhenAny(write, Task.Delay(InsertWriteBudget + patience)) == write) return await write;
         if (claim.GiveUp()) return ExactInsert.NotWritten;
@@ -1110,7 +1107,7 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     internal async Task<ExactInsert> ProbeInsertAsync(string text, TimeSpan patience, bool onOwnScreen = false, bool onlyPaste = false) =>
         (await JudgeAsync(text, patience, onOwnScreen, onlyPaste, probe: true)).Outcome;
 
-    private bool TakesInsert => Ready.IsCompletedSuccessfully && _disposal is null && IsRunning && _webView.CoreWebView2 is not null;
+    private bool TakesInsert => !_covered && Ready.IsCompletedSuccessfully && _disposal is null && IsRunning && _webView.CoreWebView2 is not null;
 
     /// <summary>How long an insert may wait to be written, besides the page's part, and then how long its write may take.</summary>
     private static readonly TimeSpan InsertWriteBudget = TimeSpan.FromSeconds(5);
@@ -1148,17 +1145,18 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// <summary>
     /// Writes an insert. All that speaks against it is asked with the session's input gate held, the slow part first and the page after it, so the paste is
     /// never one made for a program as it was before the wait. What has been read of the program since stops it too, ahead of the page and of the window's
-    /// thread, which may both be behind: a change of its modes, or its report that it waits for the user.
+    /// thread, which may both be behind: a change of its modes, or its report that it waits for the user. So does another run or conversation in the pane,
+    /// or another view over the terminal.
     /// It is in the pane's count of input before the gate opens for the next write: the Enter of a message that waits there finds the prompt touched,
     /// however busy the window's thread is. The rest of what input brings follows on that thread. One that is refused or given up is no input at all.
     /// </summary>
-    private async Task<ExactInsert> WriteInsertAsync(ConPtySession session, WriteClaim claim, Func<Task<bool>> allowed, Func<bool> still, Func<Task<(ExactInsert Outcome, string? Data, long PasteModeChanges)>> judge)
+    private async Task<ExactInsert> WriteInsertAsync(ConPtyBackend run, WriteClaim claim, Func<Task<bool>> allowed, Func<bool> still, Func<bool> current, Func<Task<(ExactInsert Outcome, string? Data, long PasteModeChanges)>> judge)
     {
         var why = ExactInsert.NotWritten;
         var given = 0L;
         TerminalInput input = default;
         var count = InputCount;
-        var outcome = await session.WriteInputClaimedAsync(claim,
+        var outcome = await run.WriteClaimedAsync(claim,
             () => DispatchAsync(async () =>
             {
                 if (await allowed()) return true;
@@ -1176,9 +1174,9 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
             }),
             () =>
             {
-                if (!session.Watch.Waits) return session.Watch.StillTakes(given);
-                why = ExactInsert.Waits;
-                return false;
+                var standing = run.Watch?.Standing(given, () => !_covered && current()) ?? PasteStanding.Changed;
+                if (standing == PasteStanding.Waits) why = ExactInsert.Waits;
+                return standing == PasteStanding.Stands;
             },
             () => count?.Record(input));
         if (outcome == GuardedWrite.RejectedBeforeWrite) return why;
@@ -1190,8 +1188,11 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// Types text as a paste. Every paste reaches the page through here, so the filter is applied here whoever calls: control
     /// characters out but the tab, each line break one Enter (<see cref="ClipboardText.ForPaste"/>), as Windows Terminal pastes.
     /// </summary>
-    internal async Task PasteAsync(string text, bool dropped = false) =>
-        await ScriptAsync("window.sic.paste(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (dropped ? ", true)" : ")"));
+    /// <remarks>Nothing under another view of the pane: one asked for as it was covered is no longer for what the user sees.</remarks>
+    internal async Task PasteAsync(string text, bool dropped = false)
+    {
+        if (!_covered) await ScriptAsync("window.sic.paste(" + JsonSerializer.Serialize(ClipboardText.ForPaste(text)) + (dropped ? ", true)" : ")"));
+    }
     /// <summary>
     /// Verification: drops text through the page's own drag listeners, the way a drop from another app arrives. Reports whether
     /// the page took it, whether the outline showed while the drag was over the terminal and in which color, and whether it cleared.
@@ -1258,35 +1259,25 @@ internal sealed class TerminalView : Grid, IAsyncDisposable
     /// Writes straight to the pseudoconsole, for exit commands that must reach the agent even when the renderer has no focus. False
     /// when nothing was written, the session having stopped or never started.
     /// </summary>
-    internal async Task<bool> WriteAsync(string text)
-    {
-        if (_session is null || !IsRunning) return false;
-        await _session.WriteInputAsync(text);
-        return true;
-    }
+    internal Task<bool> WriteAsync(string text) => _run?.WriteAsync(text) ?? Task.FromResult(false);
 
     /// <summary>
     /// Writes straight to the pseudoconsole only if <paramref name="guard"/> still holds once the write owns the session's input
-    /// gate (<see cref="Sic.Core.Terminals.ConPtySession.WriteInputGuardedAsync"/>): checked against the user's keys and every other
+    /// gate (<see cref="ConPtySession.WriteInputGuardedAsync"/>): checked against the user's keys and every other
     /// write at the moment the bytes are committed. Refused before a byte when the session has stopped or never started.
     /// </summary>
-    internal async Task<Sic.Core.Terminals.GuardedWrite> WriteGuardedAsync(string text, Func<bool> guard)
-    {
-        if (_session is not { } session || !IsRunning) return Sic.Core.Terminals.GuardedWrite.RejectedBeforeWrite;
-        return await session.WriteInputGuardedAsync(text, guard);
-    }
+    internal Task<GuardedWrite> WriteGuardedAsync(string text, Func<bool> guard) => _run?.WriteGuardedAsync(text, guard) ?? Task.FromResult(GuardedWrite.RejectedBeforeWrite);
 
     /// <summary>True when the process ended within the budget.</summary>
     internal async Task<bool> WaitForExitAsync(TimeSpan budget)
     {
-        if (_session is null) return true;
-        try { await _session.Completion.WaitAsync(budget); return true; }
+        if (_run is not { } run) return true;
+        try { await run.Completion.WaitAsync(budget); return true; }
         catch (TimeoutException) { return false; }
     }
     internal async Task StopAsync()
     {
-        if (_session is not null) await _session.DisposeAsync();
-        if (_outputPump is not null) await _outputPump;
+        if (_run is { } run) await run.StopAsync();
     }
     /// <summary>Once, however many callers ask: a tab closing while the app quits disposes its panes from both paths.</summary>
     public ValueTask DisposeAsync() => new(_disposal ??= DisposeOnceAsync());

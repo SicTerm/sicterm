@@ -34,7 +34,7 @@ internal sealed partial class MainWindow
         var homes = _workspaces.Select(workspace => workspace.Home).ToList();
         var menu = SendSelection.Menu(source.Descriptor.Id, [.. _workspaces.Select(workspace => new SendWorkspace(WorkspaceName(workspace),
             [.. HostsOf(workspace).Select(host => new SendTab(TabLabels.TruncateWords(HostLabel(host), 28), [.. host.Panes.Select(SendPaneOf)]))], Workspaces.Where(workspace.Home, homes)))]);
-        return new(menu, _workspaces.SelectMany(HostsOf).SelectMany(host => host.Panes).ToDictionary(pane => pane.Descriptor.Id, pane => new SendPlace(pane, pane.Terminal)));
+        return new(menu, _workspaces.SelectMany(HostsOf).SelectMany(host => host.Panes).ToDictionary(pane => pane.Descriptor.Id, pane => new SendPlace(pane, pane.Terminal, pane.CurrentRunKey)));
     }
 
     /// <summary>The pane as it is now.</summary>
@@ -56,12 +56,12 @@ internal sealed partial class MainWindow
     {
         string? refused;
         var shown = false;
-        var (target, terminal) = place;
+        var (target, terminal, run) = place;
         var (sourceId, targetId) = (source.Descriptor.Id, target.Descriptor.Id);
         try
         {
             (var text, refused) = SendSelection.Prepare(await picked);
-            string? Off(bool? asks = false) => SendSelection.Refusal(sourceId, terminal is not null && PaneById(targetId) == target && target.Terminal == terminal ? SendPaneOf(target) : null, asks);
+            string? Off(bool? asks = false) => SendSelection.Refusal(sourceId, terminal is not null && PaneById(targetId) == target && target.Terminal == terminal && target.IsCurrentRun(run) ? SendPaneOf(target) : null, asks);
             refused ??= Off();
             if (refused is null)
             {
@@ -96,17 +96,19 @@ internal sealed partial class MainWindow
         // OpenCode's prompt is on a screen of its own; before it is drawn, text would go to nothing (ConsultInsert.ByHand).
         var onOwnScreen = ToolOfAgent(target.Descriptor.AgentId) == "opencode";
         string? refused = null;
-        string? conversation = null;
+        var asked = target.CurrentStamp;
         // Asked with the text next to be written, and nothing able to come before it. The transcript is read here and not sooner, so its answer is of
         // now and of the conversation the pane is in now, and the rest is looked at after it, in one go with the answer.
         async Task<bool> AllowedAsync()
         {
             refused = off(false) ?? off(await AsksOpenAsync(target));
-            conversation = target.Descriptor.SessionId;
+            asked = target.CurrentStamp;
             return refused is null;
         }
         // And once the page has made the paste. What the transcript said is of that conversation alone.
-        bool Still() => (refused = off(target.Descriptor.SessionId == conversation ? false : null)) is null;
+        bool Still() => (refused = off(target.IsCurrentStamp(asked) ? false : null)) is null;
+        // And right before it is written, off the window's thread: the stamp is safe from any, where the rest is not.
+        bool Current() => target.IsCurrentStamp(asked);
         while (true)
         {
             if (off(false) is { } why) return why;
@@ -115,7 +117,7 @@ internal sealed partial class MainWindow
             TimeSpan Patience() => left() is var rest && rest > PageAnswer ? rest : PageAnswer;
             // Looked at first without holding up the pane's input, which waiting for a prompt otherwise would.
             var came = await terminal.ProbeInsertAsync(text, Patience(), onOwnScreen, onlyPaste: !last);
-            if (came == ExactInsert.Ready) came = await terminal.InsertExactAsync(text, AllowedAsync, Still, Patience(), onOwnScreen, onlyPaste: !last);
+            if (came == ExactInsert.Ready) came = await terminal.InsertExactAsync(text, AllowedAsync, Still, Current, Patience(), onOwnScreen, onlyPaste: !last);
             switch (came)
             {
                 case ExactInsert.Inserted: return null;
@@ -141,7 +143,7 @@ internal sealed partial class MainWindow
         var reading = Stopwatch.StartNew();
         while (true)
         {
-            var saved = pane.Descriptor;
+            var (saved, stamp) = (pane.Descriptor, pane.CurrentStamp);
             var tool = ToolOfAgent(saved.AgentId);
             // A link that is a guess may be of another conversation, whose question is not this pane's.
             if (!TranscriptTail.Asks(tool) || saved.SessionId is not { } session || !pane.Proof.Names(session)) return false;
@@ -153,7 +155,7 @@ internal sealed partial class MainWindow
                 asks = ConsultInsert.Asks(tool, found, shown, pane.Presence.Reporting, pane.Proof.IsEmpty);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or TeamRefusal or TimeoutException) { }
-            var same = (pane.Descriptor.AgentId, pane.Descriptor.SessionId, pane.Descriptor.HistoryDirectory) == (saved.AgentId, saved.SessionId, saved.HistoryDirectory);
+            var same = pane.IsCurrentStamp(stamp) && (pane.Descriptor.AgentId, pane.Descriptor.HistoryDirectory) == (saved.AgentId, saved.HistoryDirectory);
             if (same && asks is not null) return asks;
             // A record still being written tells nothing for a moment, as a busy agent's often are, and another conversation has its own transcript.
             if (reading.Elapsed + TimeSpan.FromMilliseconds(100) >= QuestionRead) return null;

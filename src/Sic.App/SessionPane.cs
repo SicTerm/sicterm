@@ -3,6 +3,7 @@ using Sic.Core.Agents;
 using Sic.Core.Appearance;
 using Sic.Core.Limits;
 using Sic.Core.Sessions;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
@@ -85,7 +86,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private readonly StackPanel _notices = new();
     private readonly ScrollViewer _noticeScroll;
     private readonly ContentControl _hostNotice = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, IsTabStop = false, Visibility = Visibility.Collapsed };
-    private readonly ContentControl _viewport = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
+    private readonly PaneViewHost _views = new();
+    /// <summary>What shows the pane's session: its terminal, an app view over it, or the placeholder.</summary>
+    internal PaneViewHost Views => _views;
     private readonly Border _ringLine = new() { BorderThickness = new Thickness(1), IsHitTestVisible = false };
     private readonly Border _tileHost = new() { VerticalAlignment = VerticalAlignment.Center };
 
@@ -178,7 +181,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         }
     }
     internal PaneStatus Status { get; private set; } = PaneStatus.Idle;
-    internal int? ExitCode { get; private set; }
+    /// <summary>How the run the pane shows ended; null while it has not, and from the moment another takes its place.</summary>
+    internal int? ExitCode => Controller.Exits.Code;
     internal bool IsRunning => Terminal?.IsRunning == true;
     /// <summary>What asked for the terminal the pane holds or is starting, so a request that finds it taken can say which came first.</summary>
     internal StartRequest? CurrentStart { get; private set; }
@@ -294,7 +298,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal bool IsPinned => ConversationKey is { } key && _preferences.PinnedConversations.Contains(key);
     /// <summary>Whether the pane has a conversation to pin, as the window judges it (MainWindow.PinnableKey); the pin items are greyed otherwise.</summary>
     internal bool CanPin => _canPin(this);
-    internal InputOwnership UserInput { get; } = new();
+    internal InputOwnership UserInput => Controller.UserInput;
     internal UserSubmissions? Submissions { get; private set; }
     internal Func<TranscriptSource?>? AgySubmissionSource { get; set; }
     /// <summary>Whether the pane has received typing that makes a new conversation pinnable.</summary>
@@ -510,6 +514,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         Func<SessionPane, Task> resume, Func<SessionPane, Task> link, Func<SessionPane, string, Task> rename, Func<string, string?> folderMark,
         Func<string, string, Task<bool>> confirmPaste, Func<SessionPane, bool> canPin)
     {
+        Controller = new(descriptor.SessionId);
         Descriptor = descriptor; _browserDirectory = browserDirectory; _preferences = preferences; _chrome = chrome;
         _theme = theme; _resume = resume; _link = link; _rename = rename; _folderMark = folderMark; _confirmPaste = confirmPaste; _canPin = canPin;
         Presence = new PresenceTracker(AgentTool, selected: false);
@@ -679,6 +684,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         var controlContent = new Grid();
         controlContent.Children.Add(_teamControlText); controlContent.Children.Add(_teamControlIcon);
         _teamControl.Content = controlContent;
+        // For Hand back, whose style takes these brushes: the theme's own, which follow a change of theme.
+        _theme.PaintHandBack(_teamControl.Resources);
         ShowControl(userHasControl: false);
         _teamControl.Click += (_, _) => RequestTeamControl(takeOver: _teamBadges?.UserHasControl == false);
         _teamControl.Visibility = _direct.Visibility = Visibility.Collapsed;
@@ -765,12 +772,15 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _noticeScroll = NoticeScroll.Around(_notices, () => FocusInput());
         _noticeScroll.VerticalAlignment = VerticalAlignment.Top;
         _noticeScroll.TabIndex = 0;
-        _frame.Children.Add(_viewport);
+        _views.KeyboardLate = () => FocusInput();
+        _views.SurfaceLoaded += FocusWhenLoaded;
+        _views.Show(Descriptor.ViewMode);
+        _frame.Children.Add(_views.Layers);
         _frame.Children.Add(_noticeScroll);
         _frame.Children.Add(_ringLine);
         _frame.SizeChanged += (_, changed) => _noticeScroll.MaxHeight = NoticeLayout.MostOverPane(changed.NewSize.Height);
         // The page of a pane that is not running starts under the rows; a terminal never moves for them.
-        _noticeScroll.SizeChanged += (_, changed) => { if (_viewport.Content is ScrollViewer page) page.Padding = new Thickness(0, changed.NewSize.Height, 0, 0); };
+        _noticeScroll.SizeChanged += (_, changed) => { if (_views.Page is { } page) page.Padding = new Thickness(0, changed.NewSize.Height, 0, 0); };
         SetRow(_frame, 2); Children.Add(_frame);
         // GotFocus is raised asynchronously, after the focus may have moved on: Alt+Arrow pressed twice in quick succession moves
         // it twice before the first pane hears of it, and a pane selected then would take the focused pane back a step. A pane
@@ -824,8 +834,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal event Action<SessionPane, ProgramStatus>? ProgramReported;
     /// <summary>The program gave the terminal a title, each as it came.</summary>
     internal event Action<SessionPane, string>? TitleReported;
-    /// <summary>The pane's process ended.</summary>
-    internal event Action<SessionPane>? ProcessExited;
+    /// <summary>The pane's process ended, that of the run given: something may have been made for the next one already.</summary>
+    internal event Action<SessionPane, Sic.Core.Sessions.Runtime.RunKey>? ProcessExited;
     /// <summary>The pane was disposed: closed, or its tab closed.</summary>
     internal event Action<SessionPane>? Disposed;
 
@@ -906,7 +916,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         held.Row.Visibility = Visibility.Visible;
     }
 
-    /// <summary>Take over, or Hand back: its words, its icon for a narrow header, and its tooltip, which says what it does.</summary>
+    /// <summary>
+    /// Take over, or Hand back: its words, its icon for a narrow header, and its tooltip, which says what it does. Hand back is in the accent (<see cref="Sic.Core.Appearance.HandBackColors"/>): until it is
+    /// clicked the sub-agent's lead is shut out of the pane, which nothing else in the header says as plainly.
+    /// </summary>
     private void ShowControl(bool userHasControl)
     {
         var action = TeamControlAction(userHasControl);
@@ -914,7 +927,16 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _teamControlIcon.Glyph = userHasControl ? HandBackGlyph : TakeOverGlyph;
         AutomationProperties.SetName(_teamControl, action.Text);
         ToolTipService.SetToolTip(_teamControl, action.Text + ". " + action.Tip);
+        if (_controlAccented == userHasControl) return;
+        _controlAccented = userHasControl;
+        // Its style, not its colors: those under the pointer and pressed come from the style alone.
+        if (userHasControl) _teamControl.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        else _teamControl.ClearValue(StyleProperty);
+        _teamControlText.FontWeight = userHasControl ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
     }
+
+    /// <summary>Whether the button is in the accent now.</summary>
+    private bool _controlAccented;
 
     private const string TakeOverGlyph = "\uE77B", HandBackGlyph = "\uE72B";
 
@@ -1546,7 +1568,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             to.FocusInput(named);
             return;
         }
-        _keyboardWait.Ask(waits: !IsLoaded || Terminal is { IsLoaded: false }, named, KeyboardTakes?.Invoke() ?? 0);
+        _keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named, KeyboardTakes?.Invoke() ?? 0);
         if (FocusWanted)
         {
             // Beside a sub-agent it waits here, not on whatever loses it meanwhile, from where it would fall to the next control.
@@ -1555,7 +1577,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         }
         if (hold || _keepsForStart) HoldKeyboard();
         else if (KeyboardStop(hold: false) is not { } stop) return;
-        else if (stop is WebView2) _ = Terminal!.FocusInputAsync();
+        else if (_views.Terminal is not null) _ = _views.FocusInputAsync();
         else stop.Focus(FocusState.Keyboard);
     }
 
@@ -1565,7 +1587,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// </summary>
     internal Task ReturnKeyboardAsync(TerminalView terminal)
     {
-        if ((KeyboardFor?.Invoke(this) ?? (this, false)) == (this, false)) return terminal.FocusInputAsync();
+        if ((KeyboardFor?.Invoke(this) ?? (this, false)) == (this, false)) return ReferenceEquals(_views.Terminal, terminal) ? _views.FocusInputAsync() : terminal.FocusInputAsync();
         FocusInput();
         return Task.CompletedTask;
     }
@@ -1602,7 +1624,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// This open pane, for as long as it is open and in whatever tab. The saved id is not it: a pinned tab opened again after its panes were moved
     /// into another has panes with the ids of those.
     /// </summary>
-    internal string LiveId { get; } = Guid.NewGuid().ToString("N");
+    internal string LiveId => Controller.LiveId;
 
     /// <summary>Whether a start is under way, from the request on (<see cref="ResumeOnceAsync"/>).</summary>
     internal bool Starting => _starting || Resuming;
@@ -1620,12 +1642,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal Func<SessionPane, bool>? IsSubAgent { get; set; }
     internal Func<SessionPane, bool>? BesideSubAgent { get; set; }
 
-    /// <summary>What takes the focus when the pane has the keyboard: its terminal, or the placeholder's first control; the pane itself when it holds it. Null when there is none, or it has yet to load.</summary>
+    /// <summary>What takes the focus when the pane has the keyboard: its terminal, the app view over it, or the placeholder's first control; the pane itself when it holds it. Null when there is none, or it has yet to load.</summary>
     internal UIElement? KeyboardStop(bool hold)
     {
         if (!IsLoaded) return null;
         if (hold) { IsTabStop = true; return this; }
-        return Terminal is { } terminal ? terminal.IsLoaded ? terminal.FocusTarget : null : FocusManager.FindFirstFocusableElement(_viewport) as Control;
+        return _views.KeyboardStop;
     }
 
     /// <summary>Whether <paramref name="part"/> is in the terminal or the placeholder, where a key reaches the pane's program or starts it; not the header, its name box, the find bar or a notice over the terminal.</summary>
@@ -1827,7 +1849,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             page.Children.Add(transcript);
             if (loading) _ = FillTranscriptAsync(conversation!, transcript, loadBody!);
         }
-        _viewport.Content = new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill, Padding = new Thickness(0, _noticeScroll.ActualHeight, 0, 0) };
+        _views.ShowPreview(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill, Padding = new Thickness(0, _noticeScroll.ActualHeight, 0, 0) });
     }
 
     /// <summary>A notice on the placeholder page: an icon in the given ink, the text beside it, and a control after the text when one is given, all inside a bordered band.</summary>
@@ -1885,7 +1907,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (!ReferenceEquals(_previewed, shown)) return;
         _previewed = shown with { Body = body ?? "" };
         // The page may have been rebuilt from the record alone in the meantime (an agent switch at launch); it is built again with the text.
-        if (_viewport.Content is ScrollViewer { Content: StackPanel page } && page.Children.Contains(transcript)) transcript.Text = Bounded(body ?? "");
+        if (_views.Page is { Content: StackPanel page } && page.Children.Contains(transcript)) transcript.Text = Bounded(body ?? "");
         else RefreshPreview();
     }
 
@@ -1896,6 +1918,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// conversation in Sessions) passed the same checks and reached the pane as a second start, refused with a notice.
     /// </summary>
     internal Task<bool> ResumeOnceAsync(Func<Task<bool>> resume) => _resuming.RunAsync(resume);
+
+    /// <summary>Why nothing starts in the pane's folder now, as while it is being removed; null when it may. Every start asks it, whoever's it is.</summary>
+    internal Func<SavedPane, string?>? FolderProblem { get; init; }
 
     /// <summary>
     /// Starts a terminal for <paramref name="origin"/>. A pane that is running, or still starting for an earlier request,
@@ -1913,7 +1938,17 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (IsRunning || _starting)
             throw new PaneStartedException(CurrentStart ?? new StartRequest("an earlier start", DateTimeOffset.UtcNow), IsRunning, Terminal?.ProcessId, Terminal?.ProcessStartedAt);
+        if (FolderProblem?.Invoke(Descriptor) is { } folderProblem)
+        {
+            // Refused before it began: the run it was prepared as is not left reserved.
+            if (request.Run is { } prepared) AbandonRun(prepared);
+            throw new InvalidOperationException(folderProblem);
+        }
         _starting = true;
+        // From here on, before anything is waited for, what was asked of the run before is of that one alone, should this start come to nothing too.
+        // One prepared with something made for it is the run it was made under.
+        var run = Controller.BeginRun(request.Run);
+        var began = false;
         CurrentStart = origin;
         Choice.Start(asked: takeKeyboard);
         // Beside a sub-agent: what has the keyboard here, the placeholder's button or the terminal that exited, is about to go, and the
@@ -1944,6 +1979,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 // The old terminal's teardown can take seconds; the pane may have been closed, or its start called off, meanwhile.
                 if (_disposed || Closing || mayStart?.Invoke() == false) throw new OperationCanceledException("The pane closed before its terminal started.");
             }
+            // Nothing of the run before is said of this one, its exit code included, however late it comes.
+            Controller.Exits.Show();
             // A view made ahead of need (TerminalViewPool) when one is ready, for a pane that is not on a card; its own parts are set here.
             var spare = OnCard ? null : takeSpare?.Invoke();
             if (spare is not null) { spare.Neighbors = _neighbors; spare.FileDropCaption = Descriptor.AgentId == "shell" ? "Paste path" : "Add to prompt"; spare.ProgramOpensLinks = tool == "claude"; }
@@ -1953,9 +1990,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 FontFamily = _preferences.FontFamily, FontSize = _preferences.FontSize, Card = OnCard, ProgramOpensLinks = tool == "claude",
                 BackgroundOpacity = OnCard ? Sic.Core.Appearance.TerminalOpacity.Max : Sic.Core.Appearance.TerminalOpacity.Effective(_preferences.Chrome, _preferences.TerminalOpacity)
             };
+            // What a terminal still says once the pane has another, or is being started again, is of the run before and is dropped: it would land on the new one's record.
+            // A start that is only being prepared leaves the terminal what it was, should nothing come of it.
+            bool Its() => ReferenceEquals(Terminal, view) && Controller.Exits.IsLast(run);
             view.ConsumeFocusingClick = ConsumeFocusingClick;
             view.InputCount = UserInput;
-            view.Pressed += () => { if (!ReferenceEquals(Terminal, view)) return; Chosen = true; TakeKeyboardAfterPress(); };
+            view.Pressed += () => { if (!Its()) return; Chosen = true; TakeKeyboardAfterPress(); };
             view.Loaded += FocusWhenLoaded;
             ExitedOnRequest = EndedByHost = false;
             // A new process starts a new record; whether its tab is selected carries over.
@@ -1971,7 +2011,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             // Record even terminal replies for echo suppression. Only user input affects ownership.
             view.Input += input =>
             {
-                if (!ReferenceEquals(Terminal, view)) return;
+                if (!Its()) return;
                 // Before the agent has it, so that nothing it writes on its account is earlier.
                 var at = DateTimeOffset.UtcNow;
                 if (input.CountsForPresence)
@@ -1986,30 +2026,39 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 if (input.IsUserInput && input.Enter) { Proof.Entered(submitted, Presence.Reported == ProgramState.Blocked, at, submissions.EnteredFrom); UserEntered?.Invoke(this, submitted); }
             };
             // A terminal taken away after a failed start still reports its own closing; the pane has moved on.
-            view.Exited += code => { if (!ReferenceEquals(Terminal, view)) return; ExitCode = code; SetStatus(PaneStatus.Exited, "Exited · " + code); Feed((tracker, now) => tracker.Exited(now)); ProcessExited?.Invoke(this); };
-            view.Failed += exception => { if (ReferenceEquals(Terminal, view)) SetStatus(PaneStatus.Failed, "Error: " + exception.Message); };
-            // Every report of a terminal the pane has since replaced is dropped: it would land on the new process's record.
-            view.Activity += (age, replayed, earlier) => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Output(now, age, replayed, earlier)); };
-            view.Resizing += () => { if (ReferenceEquals(Terminal, view)) Presence.Resized(DateTimeOffset.UtcNow); };
-            view.Bell += () => { if (ReferenceEquals(Terminal, view)) Feed((tracker, now) => tracker.Bell(now)); };
+            view.Exited += code =>
+            {
+                if (!ReferenceEquals(Terminal, view) || Controller.Exits.Ended(run, code) is var exit && exit == Sic.Core.Sessions.Runtime.RunExit.Stale) return;
+                // Why its last output is missing stays said.
+                SetStatus(PaneStatus.Exited, "Exited · " + code + (view.OutputFailure is { } lost ? " · Error: " + lost.Message : "")); Feed((tracker, now) => tracker.Exited(now));
+                // Its last output can take until the pane is being started again to come through. The window goes by the pane, whose team record, turns and
+                // wakes are the next run's by then: it is told only if that start comes to nothing. A record can be made before that start begins too, so
+                // the window is told which run has ended (MainWindow.TeamEndedWith).
+                if (exit == Sic.Core.Sessions.Runtime.RunExit.Told) ProcessExited?.Invoke(this, run);
+            };
+            view.Failed += exception => { if (Its()) SetStatus(PaneStatus.Failed, "Error: " + exception.Message); };
+            view.Activity += (age, replayed, earlier) => { if (Its()) Feed((tracker, now) => tracker.Output(now, age, replayed, earlier)); };
+            view.Resizing += () => { if (Its()) Presence.Resized(DateTimeOffset.UtcNow); };
+            view.Bell += () => { if (Its()) Feed((tracker, now) => tracker.Bell(now)); };
             view.TitleChanged += title =>
             {
-                if (!ReferenceEquals(Terminal, view)) return;
-                TitleReported?.Invoke(this, title);
+                if (!Its()) return;
+                // The window puts it to the pane's team record, which is the next launch's once that is prepared.
+                if (IsCurrentRun(run)) TitleReported?.Invoke(this, title);
                 LiveTitle.Offer(title, DateTimeOffset.UtcNow);
                 Feed((tracker, now) => tracker.Title(title, now));
             };
             view.StatusReported += body =>
             {
-                if (!ReferenceEquals(Terminal, view) || ProgramStatus.Parse(body) is not { } status) return;
+                if (!Its() || ProgramStatus.Parse(body) is not { } status) return;
                 Feed((tracker, now) => tracker.Report(status, now));
-                ProgramReported?.Invoke(this, status);
+                if (IsCurrentRun(run)) ProgramReported?.Invoke(this, status);
             };
-            view.ContextMenuRequested += request => { if (!ReferenceEquals(Terminal, view)) return; Chosen = true; ShowContextMenu(request); };
-            view.Shortcut += (name, text) => { if (ReferenceEquals(Terminal, view)) HandleShortcut(name, text); };
+            view.ContextMenuRequested += request => { if (!Its()) return; Chosen = true; ShowContextMenu(request); };
+            view.Shortcut += (name, text) => { if (Its()) HandleShortcut(name, text); };
             view.ProgramCopied += (text, sinceGesture) =>
             {
-                if (!ReferenceEquals(Terminal, view)) return;
+                if (!Its()) return;
                 // Whatever comes of this one, an earlier copy is no longer what the user picked.
                 _programCopy = null;
                 // One that followed no key or click waits on its notice's Copy, unless Settings → Terminal lets programs copy unasked.
@@ -2023,20 +2072,20 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 _programCopy = PickedText.OfProgram(text, sinceGesture, UserInput.Count);
                 ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
-            view.ProgramCopyRefused += length => { if (!ReferenceEquals(Terminal, view)) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
+            view.ProgramCopyRefused += length => { if (!Its()) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
             // A drop is pasted as the clipboard is, so a PowerShell pane asks before several lines run here too.
             view.Dropped += async dropped =>
             {
-                if (!ReferenceEquals(Terminal, view)) return;
+                if (!Its()) return;
                 Chosen = true;
                 try { await PasteTextAsync(dropped, dropped: true); }
                 catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); }
             };
-            view.SearchResults += (index, count) => { if (ReferenceEquals(Terminal, view)) _find.SetResults(index, count); };
+            view.SearchResults += (index, count) => { if (Its()) _find.SetResults(index, count); };
             _find.SetAlternateScreen(false);
-            view.ScreenChanged += alternate => { if (ReferenceEquals(Terminal, view)) _find.SetAlternateScreen(alternate); };
-            view.FindPaused += () => { if (ReferenceEquals(Terminal, view)) _find.SetPaused(); };
-            _viewport.Content = view; PreviewWarning = null; LimitsRefused = null;
+            view.ScreenChanged += alternate => { if (Its()) _find.SetAlternateScreen(alternate); };
+            view.FindPaused += () => { if (Its()) _find.SetPaused(); };
+            _views.MountTerminal(view); PreviewWarning = null; LimitsRefused = null;
             RefreshLinkButton();
             SetStatus(PaneStatus.Starting, "Starting");
             // A cancellation means the pane is being closed, or its close was decided while the page loaded: there is nothing
@@ -2046,9 +2095,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 // Not shown and without its page, it has nothing to give the keyboard to.
                 var shown = headless is null || view.Ready.IsCompleted;
                 await view.StartAsync(request, mayStart, headless, cancellationToken, refusal);
+                began = true;
                 _keepsForStart = false;
                 if (KeyboardWaits) FocusInput();
-                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await view.FocusInputAsync();
+                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await _views.FocusInputAsync();
                 // Started before its page (a tab not showing): the settings reach the page when it loads.
                 if (!view.Ready.IsCompleted) _ = AppearanceWhenReadyAsync(view);
                 else await ApplyAppearanceAsync();
@@ -2072,6 +2122,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         finally
         {
             _starting = _keepsForStart = false;
+            // The run before is the pane's last after all.
+            if (Controller.Exits.TakeUntold() is { } untold && !began && !IsRunning) ProcessExited?.Invoke(this, untold);
             // Still here: the start came to nothing, and the placeholder is back.
             if (!IsRunning && !_disposed && !Closing && KeyboardWaits) FocusInput();
         }
@@ -2211,13 +2263,26 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private void ShowFolderTip() =>
         ToolTipService.SetToolTip(_path, SeparateCopies.Label(Descriptor.FolderKey) is { } copy ? copy + "\n" + Descriptor.WorkingDirectory : Descriptor.WorkingDirectory);
 
+    /// <summary>
+    /// Shows the pane's session so from now on, and has it saved so; the caller saves the layout. The session runs on as it is, in the same run. A shell is a
+    /// terminal whatever is asked for. Nothing in the window offers this yet.
+    /// </summary>
+    internal void ShowAs(ViewMode mode)
+    {
+        Descriptor = Descriptor with { ViewMode = mode };
+        _views.Show(Descriptor.ViewMode);
+    }
+
     internal void UpdateIdentity(SavedPane descriptor)
     {
         descriptor = SavedTeam.Kept(Descriptor, descriptor);
         if (descriptor.SessionId != Descriptor.SessionId || descriptor.Team is null) LimitsRefused = null;
         if (descriptor.SessionId != Descriptor.SessionId) { HistoryMissing = null; HistoryUnreadable = false; descriptor = descriptor with { RemovedFromSicTerm = false }; }
         var sessionChanged = !string.Equals(descriptor.SessionId, Descriptor.SessionId, StringComparison.OrdinalIgnoreCase);
+        // Before anyone reads the new one, on another thread too.
+        Controller.InConversation(descriptor.SessionId);
         Descriptor = descriptor;
+        _views.Show(descriptor.ViewMode);
         if (sessionChanged) IdentityChanged?.Invoke(this);
         RefreshName();
         RefreshFolderMark();

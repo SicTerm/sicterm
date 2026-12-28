@@ -5,7 +5,7 @@ namespace Sic.App;
 
 /// <summary>
 /// Settings → Updates and the checks behind it (<see cref="Updates"/>): a quiet check a little after launch and every six hours
-/// while SIC runs, a held notice once a newer release has downloaded, Restart now, and the hand-off to Velopack's updater as
+/// while SIC runs, a held notice once a newer release has downloaded, Restart now and What's new (MainWindow.WhatsNew.cs), and the hand-off to Velopack's updater as
 /// SIC quits, after its agents have been dealt with.
 /// </summary>
 internal sealed partial class MainWindow
@@ -13,7 +13,8 @@ internal sealed partial class MainWindow
     private static readonly TimeSpan FirstUpdateCheck = TimeSpan.FromSeconds(20), UpdateCheckInterval = TimeSpan.FromHours(6);
     private Updates? _updates;
     private TextBlock _updateStatus = null!;
-    private Button _checkUpdates = null!, _restartToUpdate = null!;
+    private Button _checkUpdates = null!, _restartToUpdate = null!, _whatsNewReady = null!, _whatsNewHere = null!;
+    private StackPanel _readyButtons = null!;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _updateTimer;
     private bool _checkingUpdates, _restartAfterUpdate;
     private string? _updateProblem;
@@ -72,7 +73,12 @@ internal sealed partial class MainWindow
     {
         var restart = Theme.TextButton("Restart now", "Quit SicTerm and start version " + version);
         restart.Click += async (_, _) => await RestartToUpdateAsync();
-        Notify(InfoBarSeverity.Informational, "Update ready", "SicTerm " + version + " is downloaded and installs when SicTerm quits.", restart);
+        var news = Theme.TextButton("What's new", "What changed in version " + version);
+        news.Click += async (_, _) => await ShowWhatsNewReadyAsync();
+        // Two buttons, where a notice has room for one of its own.
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(0, 0, 0, 12) };
+        buttons.Children.Add(restart); buttons.Children.Add(news);
+        ShowNotice(InfoBarSeverity.Informational, "Update ready", "SicTerm " + version + " is downloaded and installs when SicTerm quits.", null, brief: false, content: buttons);
     }
 
     /// <summary>Quits as Quit does, asking about running agents as usual, and starts the new version once it is applied.</summary>
@@ -101,8 +107,15 @@ internal sealed partial class MainWindow
         _checkUpdates.Click += async (_, _) => await CheckForUpdatesAsync(quiet: false);
         _restartToUpdate = Theme.TextButton("Restart to update", "Quit SicTerm and start the downloaded version");
         _restartToUpdate.Click += async (_, _) => await RestartToUpdateAsync();
-        buttons.Children.Add(_checkUpdates); buttons.Children.Add(_restartToUpdate);
-        stack.Children.Add(buttons);
+        _whatsNewHere = Theme.TextButton("What's new", "What changed in version " + TeamVersion);
+        _whatsNewHere.Click += async (_, _) => await ShowWhatsNewHereAsync();
+        buttons.Children.Add(_checkUpdates); buttons.Children.Add(_whatsNewHere);
+        // A line of their own for a downloaded release: the panel is too narrow for all of them on one.
+        _whatsNewReady = Theme.TextButton("What's new");
+        _whatsNewReady.Click += async (_, _) => await ShowWhatsNewReadyAsync();
+        _readyButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        _readyButtons.Children.Add(_restartToUpdate); _readyButtons.Children.Add(_whatsNewReady);
+        stack.Children.Add(buttons); stack.Children.Add(_readyButtons);
         RefreshUpdateState();
     }
 
@@ -110,7 +123,8 @@ internal sealed partial class MainWindow
     {
         if (_updateStatus is null) return;
         _checkUpdates.IsEnabled = _updates is { UpdatesItself: true } && !_checkingUpdates;
-        _restartToUpdate.Visibility = _updates?.Ready is null ? Visibility.Collapsed : Visibility.Visible;
+        _restartToUpdate.Visibility = _readyButtons.Visibility = _updates?.Ready is null ? Visibility.Collapsed : Visibility.Visible;
+        if (_updates?.Ready is { } release) _whatsNewReady.Content = "What's new in " + release.Version;
         _updateStatus.Text = busy ?? UpdateStatusText();
     }
 
