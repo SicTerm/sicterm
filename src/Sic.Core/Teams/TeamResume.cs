@@ -15,7 +15,7 @@ namespace Sic.Core.Teams;
 /// <param name="Profile">The profile as it was then.</param>
 /// <param name="Effort">The model and effort, chosen by the same rules from the same options.</param>
 /// <param name="LeftOut">The names of options that gave it something and are not in Settings any more.</param>
-/// <param name="Yolo">It was started under a YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>), and YOLO mode is on.</param>
+/// <param name="Yolo">It was started under a YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>), by its record and by what it is given again, and YOLO mode is on.</param>
 /// <remarks>
 /// Hooks, the status line, the rule that lets a brief be read, the variables and a distribution's confinement are not saved: whoever starts the
 /// agent makes them new, as for a first start.
@@ -47,15 +47,17 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
             var own = SavedStart.Words(tool, start.Agent, start.Salt, now, leftOut);
             // The agent it was defined for goes with it: on another host its own agent's id says nothing of whether it is a built-in.
             var profile = TeamProfiles.Renamed(new TeamProfile(start.ProfileId, start.ProfileName, agent.Id, SavedStart.Words(tool, start.Profile, start.Salt, now, leftOut), start.PermissionMode, false) { DefinedFor = start.DefinedFor });
-            // As its first start would be now: it would run as widely as YOLO, and its header would not say so.
-            TeamLaunch.RefuseChangedYolo(tool, profile);
+            // As its first start would be now: it would run as widely as YOLO, and its header, which goes by the record, would not say so. An option left out above makes it no
+            // YOLO profile that it was not.
+            var wasYolo = start.StartsYolo(agent.Id, tool);
+            TeamLaunch.RefuseChangedYolo(tool, profile, wasYolo);
             // An option kept by its mark says what it gives only now that it is found again.
             if (!start.Allows(tool, [.. own, .. profile.Arguments])) throw new ArgumentException("Its options let it do more without asking than that mode says.");
             // Codex goes back to what its conversation was last set to for whichever of the two is not named.
             if (tool == "codex" && !CodexConfinement.NamesItsLimits([.. own, .. profile.Arguments]))
                 throw new ArgumentException("It was started without a sandbox and an approval option of its own, and Codex would take those last set in the conversation.");
             var kept = agent with { Arguments = own };
-            return new TeamResume(team, kept, profile, SpawnEffort.Resolve(kept, profile, start.Effort, start.Model), leftOut, yolo && TeamProfiles.StartsYolo(profile, tool));
+            return new TeamResume(team, kept, profile, SpawnEffort.Resolve(kept, profile, start.Effort, start.Model), leftOut, yolo && wasYolo && TeamProfiles.StartsYolo(profile, tool));
         });
     }
 

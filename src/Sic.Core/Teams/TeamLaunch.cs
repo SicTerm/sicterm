@@ -597,15 +597,17 @@ public static class TeamLaunch
     /// its agent's questions or sandbox off (<see cref="YoloLaunch.LiftsLimits"/>). As a custom profile it would run as widely as YOLO with nothing in the pane's header that says so. Null for
     /// every other: the YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>), one changed to options that keep a limit, and a profile of any other id.
     /// </summary>
-    public static string? ChangedYolo(string tool, TeamProfile profile) =>
-        TeamProfiles.IsYolo(profile.Id) && !TeamProfiles.StartsYolo(profile, tool) && YoloLaunch.LiftsLimits(tool, profile.Arguments)
+    /// <param name="wasYolo">For a resume, whether its record is of the YOLO profile as SicTerm defines it: one that was changed when it was started stays so, though the option that
+    /// changed it is in Settings no more and <paramref name="profile"/> is without it. True for a first start.</param>
+    public static string? ChangedYolo(string tool, TeamProfile profile, bool wasYolo = true) =>
+        TeamProfiles.IsYolo(profile.Id) && !(wasYolo && TeamProfiles.StartsYolo(profile, tool)) && YoloLaunch.LiftsLimits(tool, profile.Arguments)
             ? "The profile " + profile.Id + " was changed and still turns its agent's prompts or sandbox off. It starts in YOLO only as SicTerm defines it. No sub-agent was started." : null;
 
     /// <summary>Refuses a changed YOLO profile (<see cref="ChangedYolo"/>), for a first start and a resume alike, on every host.</summary>
     /// <exception cref="TeamRefusal">It is one.</exception>
-    public static void RefuseChangedYolo(string tool, TeamProfile profile)
+    public static void RefuseChangedYolo(string tool, TeamProfile profile, bool wasYolo = true)
     {
-        if (ChangedYolo(tool, profile) is { } changed) throw new TeamRefusal(TeamRefusal.ToolUnsupported, changed);
+        if (ChangedYolo(tool, profile, wasYolo) is { } changed) throw new TeamRefusal(TeamRefusal.ToolUnsupported, changed);
     }
 
     /// <summary>

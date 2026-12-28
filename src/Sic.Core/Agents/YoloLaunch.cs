@@ -74,6 +74,9 @@ public static class YoloLaunch
         {
             var word = Teams.LaunchFolder.LongForm(tool, arguments[i]);
             var next = arguments.ElementAtOrDefault(i + 1);
+            // Antigravity's stands alone, or has its value joined: on by itself, and off by any value that does not plainly say on.
+            if (tool == "agy" && word.Equals("--sandbox", StringComparison.OrdinalIgnoreCase) && next is not null && !next.StartsWith('-') && next is not ("true" or "1")) return true;
+            if (tool == "agy" && word.StartsWith("--sandbox=", StringComparison.OrdinalIgnoreCase) && word["--sandbox=".Length..] is not ("true" or "1")) return true;
             string name; string? value;
             if (word.StartsWith("--", StringComparison.Ordinal)) (name, value) = word.IndexOf('=') is var equals and > 0 ? (word[..equals].ToLowerInvariant(), word[(equals + 1)..]) : (word.ToLowerInvariant(), next);
             // A short option takes its value attached as well.

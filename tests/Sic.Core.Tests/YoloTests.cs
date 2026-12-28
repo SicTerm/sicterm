@@ -221,7 +221,8 @@ public sealed class YoloTests
         "claude" => ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions", "--dangerously-skip-permissions", "--permission-mode default --permission-mode bypassPermissions", "--settings C:/mine.json"],
         "codex" => ["--dangerously-bypass-approvals-and-sandbox", "--yolo", "--sandbox danger-full-access --ask-for-approval never", "--sandbox=danger-full-access", "-s danger-full-access", "-sdanger-full-access",
             "-c sandbox_mode=danger-full-access", "--config=sandbox_mode=\"danger-full-access\"", "-csandbox_mode='danger-full-access'", "--profile wide", "-p wide", "-c profile=wide"],
-        "agy" => ["--dangerously-skip-permissions", "-dangerously-skip-permissions", "--dangerously-skip-permissions=true", "--mode auto --dangerously-skip-permissions"],
+        "agy" => ["--dangerously-skip-permissions", "-dangerously-skip-permissions", "--dangerously-skip-permissions=true", "--mode auto --dangerously-skip-permissions",
+            "--sandbox=false", "--sandbox=0", "-sandbox=false", "-sandbox=0", "--sandbox=False", "--sandbox=", "--sandbox false", "--mode auto --sandbox=0", "--sandbox --sandbox=false"],
         _ => ["--permission-mode bypassPermissions", "--permission-mode=bypassPermissions", "--always-approve", "--yolo", "--dangerously-skip-permissions"]
     };
 
@@ -229,7 +230,7 @@ public sealed class YoloTests
     private static string[] Keeping(string tool) => tool switch
     {
         "codex" => ["--sandbox workspace-write --ask-for-approval on-request", "--sandbox read-only --ask-for-approval never"],
-        "agy" => ["--mode accept-edits", "--mode auto"],
+        "agy" => ["--mode accept-edits", "--mode auto", "--sandbox --mode auto", "--mode auto --sandbox", "--sandbox=true", "-sandbox=1"],
         _ => ["--permission-mode default", "--permission-mode acceptEdits"]
     };
 
@@ -303,6 +304,39 @@ public sealed class YoloTests
         }
         // The same options under an id of the user's own are what they were.
         Assert.Null(TeamLaunch.ChangedYolo(tool, Yolo(id) with { Id = "mine" }));
+    }
+
+    [Theory]
+    [InlineData("agy-yolo", "--log-file C:/logs/agy.log", "--mode auto")]
+    [InlineData("claude-yolo", "--name Night", "--permission-mode acceptEdits")]
+    [InlineData("codex-yolo", "--image C:/pictures/one.png", "--sandbox workspace-write --ask-for-approval on-request")]
+    public void AResume_MakesNoYoloProfileOfAChangedOne_WhoseOptionIsInSettingsNoMore(string id, string option, string limited)
+    {
+        var tool = Yolo(id).Agent;
+        const string session = "0199c1c3-7d64-7f10-8a51-0a2b3c4d5e6f";
+        var there = OnUbuntu(tool == "agy" ? "codex" : tool);
+        foreach (var (agent, folder) in new[] { (Agent(tool), Work), (there, "/home/me/repo") })
+        {
+            if (agent.ToolId != tool) continue;
+            var own = Yolo(id) with { Agent = agent.Id, DefinedFor = agent.Host is null ? null : tool };
+            SavedPane Pane(TeamProfile profile) =>
+                new(SavedTeamTests.Pane, agent.Id, "Builder", folder, agent.HistoryDirectory, session, Host: agent.Host) { Team = SavedTeamTests.Record(agent, profile, folder) };
+            var changed = Pane(own with { Arguments = [.. own.Arguments, .. option.Split(' ')] });
+            // Its option is kept by a mark, so the resume finds it by Settings or leaves it out.
+            Assert.Contains(changed.Team!.Start.Profile, item => item.Mark is not null);
+            Assert.False(changed.StartsYolo);
+            // Settings as it was, with the option gone, and with no such profile.
+            foreach (var profiles in new TeamProfile[][] { [own with { Arguments = [.. own.Arguments, .. option.Split(' ')] }], [own], [] })
+                Assert.Contains("was changed and still turns", Assert.Throws<TeamRefusal>(() => TeamResume.Of(changed, agent, profiles, SavedTeamTests.Open(changed), yolo: true)).Message);
+            // SicTerm's own is resumed in YOLO, and its header says so.
+            var yolo = Pane(own);
+            Assert.True(yolo.StartsYolo && TeamResume.Of(yolo, agent, [own], SavedTeamTests.Open(yolo), yolo: true)!.Yolo);
+            // One changed to options that keep a limit goes on without the harmless one, as any custom profile does.
+            var mine = Pane(own with { Name = "Mine", PermissionMode = "Mine", Arguments = [.. limited.Split(' '), .. option.Split(' ')] });
+            var resumed = TeamResume.Of(mine, agent, [own], SavedTeamTests.Open(mine), yolo: true)!;
+            Assert.False(resumed.Yolo || mine.StartsYolo);
+            Assert.Equal((limited, option.Split(' ')[0]), (string.Join(' ', resumed.Profile.Arguments), resumed.LeftOut.Single()));
+        }
     }
 
     [Fact]
