@@ -773,6 +773,24 @@ public sealed class WorktreeInventoryTests : IDisposable
         }
     }
 
+    /// <summary>What a git said is still made into text when its time is over: that is not waited for.</summary>
+    [Fact]
+    public void AnAnswerThatIsNotReadyInTime_IsNotWaitedFor()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var tree = Make(Repo());
+        using ManualResetEventSlim reached = new(), goOn = new();
+        try
+        {
+            Sic.Core.Terminals.ProcessJob.Decoding = () => { reached.Set(); goOn.Wait(TimeSpan.FromSeconds(30)); };
+            var clock = Stopwatch.StartNew();
+            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { ReadsOnly = true, Patience = TimeSpan.FromSeconds(3) }).Listed);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+            Assert.True(reached.IsSet);
+        }
+        finally { Sic.Core.Terminals.ProcessJob.Decoding = null; goOn.Set(); }
+    }
+
     /// <summary>A process a status started, whose own parent is gone, is not there any more once the settings are let go: here it would act as soon as they were written.</summary>
     [Theory]
     [InlineData(false)]

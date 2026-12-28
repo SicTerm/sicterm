@@ -778,7 +778,9 @@ public static class TeamWorktrees
                 foreach (var name in start.Environment.Keys.Where(name => name.StartsWith("GIT_CONFIG", StringComparison.Ordinal)).ToArray()) start.Environment.Remove(name);
             foreach (var (name, value) in place.Variables ?? new Dictionary<string, string>()) start.Environment[name] = value;
             using var job = place.ReadsOnly && OperatingSystem.IsWindows() ? ProcessJob.Start(start) : null;
-            using var process = job is null ? Process.Start(start) : job.Program;
+            // The job's own is closed with the job.
+            using var unjobbed = job is null ? Process.Start(start) : null;
+            var process = job?.Program ?? unjobbed;
             if (process is null) return (-1, "", "git could not be started.");
             using var output = job is null ? process.StandardOutput : null;
             using var errors = job is null ? process.StandardError : null;
@@ -801,8 +803,6 @@ public static class TeamWorktrees
                 End();
                 reading.Cancel();
                 _ = said.ContinueWith(static read => _ = read.Exception, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-                // Reading from a job waits for nobody, and is over before what it reads from is closed.
-                if (job is not null) try { said.Wait(ProcessJob.MostEnding); } catch (AggregateException) { }
             }
             using var stopping = place.Stop.Register(End);
             var clock = Stopwatch.StartNew();

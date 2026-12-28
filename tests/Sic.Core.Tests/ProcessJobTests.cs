@@ -83,7 +83,7 @@ public sealed class ProcessJobTests
             File.WriteAllText(Path.Combine(folder, "wrong"), wrong);
             var command = Command("type said& type wrong 1>&2& exit 5");
             command.WorkingDirectory = folder;
-            ProcessJob.Making = () => other = Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true });
+            ProcessJob.Making = () => other = Other();
             using var job = ProcessJob.Start(command);
             ProcessJob.Making = null;
             var clock = Stopwatch.StartNew();
@@ -91,8 +91,11 @@ public sealed class ProcessJobTests
             Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
             Assert.False(other!.HasExited);
             // They are open still, and empty: that is what was not waited for.
-            Assert.True(ConPtyNative.PeekNamedPipe(job.Output.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var left, IntPtr.Zero));
-            Assert.Equal(0u, left);
+            foreach (var pipe in new[] { job.Output, job.Errors })
+            {
+                Assert.True(ConPtyNative.PeekNamedPipe(pipe.SafePipeHandle, IntPtr.Zero, 0, IntPtr.Zero, out var left, IntPtr.Zero));
+                Assert.Equal(0u, left);
+            }
             Assert.True(job.Program.WaitForExit(10_000));
             Assert.Equal(5, job.Program.ExitCode);
             Assert.True(said == read.Output, $"{read.Output.Length} of {said.Length}");
@@ -100,25 +103,105 @@ public sealed class ProcessJobTests
         }
         finally
         {
-            ProcessJob.Making = null;
-            if (other is { HasExited: false }) other.Kill();
-            other?.Dispose();
+            End(other);
             Directory.Delete(folder, recursive: true);
         }
         static string Lines(int count, string words) => string.Concat(Enumerable.Range(0, count).Select(number => words + new string('x', number % 37) + number + "\r\n"));
     }
 
-    [Fact]
-    public async Task ReadingEnds_WhenItIsStopped()
+    /// <summary>By who asked for it or since the job is disposed of, with another program that has the pipes open or without: it ends soon, and all is closed.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ReadingEnds_WhenItIsStopped(bool disposed, bool besideAnother)
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var job = ProcessJob.Start(Command("ping -n 30 127.0.0.1 >nul"));
-        using var stop = new CancellationTokenSource();
-        var read = job.ReadToEndAsync(stop.Token);
-        await Task.Delay(200);
-        Assert.False(read.IsCompleted);
-        await stop.CancelAsync();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Process? other = null;
+        try
+        {
+            if (besideAnother) ProcessJob.Making = () => other = Other();
+            using var job = ProcessJob.Start(Command("ping -n 30 127.0.0.1 >nul"));
+            using var stop = new CancellationTokenSource();
+            var read = job.ReadToEndAsync(stop.Token);
+            await Task.Delay(200);
+            Assert.False(read.IsCompleted);
+            if (disposed) job.Dispose(); else await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(besideAnother, other is { HasExited: false });
+            job.Dispose();
+            AssertClosed(job);
+        }
+        finally { End(other); }
+    }
+
+    /// <summary>
+    /// Nobody waits any more for what was read when it is about to be made into text: it is not, and the one that left has not waited for that nor closed anything
+    /// that is still read from. The one that reads does, as it ends.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeftWhileItIsMadeIntoText_ItIsClosedByTheOneThatReads(bool besideAnother)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        Process? other = null;
+        using ManualResetEventSlim reached = new(), goOn = new();
+        try
+        {
+            if (besideAnother) ProcessJob.Making = () => other = Other();
+            ProcessJob.Decoding = () => { reached.Set(); goOn.Wait(TimeSpan.FromSeconds(30)); };
+            var (command, encoding) = (Command("echo said"), new Counted());
+            (command.StandardOutputEncoding, command.StandardErrorEncoding) = (encoding, encoding);
+            var job = ProcessJob.Start(command);
+            using var stop = new CancellationTokenSource();
+            var read = job.ReadToEndAsync(stop.Token);
+            Assert.True(reached.Wait(TimeSpan.FromSeconds(10)));
+            await stop.CancelAsync();
+            var clock = Stopwatch.StartNew();
+            job.Dispose();
+            job.Dispose();
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), clock.Elapsed.ToString());
+            Assert.False(read.IsCompleted);
+            Assert.False(job.Output.SafePipeHandle.IsClosed);
+            Assert.False(job.Errors.SafePipeHandle.IsClosed);
+            Assert.Equal(0, job.Running);
+            Assert.Throws<ObjectDisposedException>(() => { _ = job.ReadToEndAsync(); });
+            goOn.Set();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(0, encoding.Used);
+            AssertClosed(job);
+            // It is used for one that is waited for.
+            using (var waited = ProcessJob.Start(command)) Assert.Equal("said\r\n", (await waited.ReadToEndAsync()).Output);
+            Assert.Equal(2, encoding.Used);
+            Assert.Equal(besideAnother, other is { HasExited: false });
+        }
+        finally { goOn.Set(); End(other); }
+    }
+
+    /// <summary>Tells how often something was made into text by it.</summary>
+    private sealed class Counted() : System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
+    {
+        public int Used { get; private set; }
+        public override System.Text.Decoder GetDecoder() { Used++; return base.GetDecoder(); }
+    }
+
+    private static void AssertClosed(ProcessJob job)
+    {
+        Assert.Throws<ObjectDisposedException>(() => job.Output.SafePipeHandle);
+        Assert.Throws<ObjectDisposedException>(() => job.Errors.SafePipeHandle);
+        Assert.Throws<ObjectDisposedException>(() => { _ = job.Running; });
+    }
+
+    /// <summary>Another program, which is given all that may be inherited when it is started.</summary>
+    private static Process Other() => Process.Start(new ProcessStartInfo("ping", "-n 30 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
+
+    private static void End(Process? other)
+    {
+        (ProcessJob.Making, ProcessJob.Decoding) = (null, null);
+        if (other is { HasExited: false }) other.Kill();
+        other?.Dispose();
     }
 
     /// <summary>What was made for a program that then could not be started is closed at once, and not when it is collected: two ends of pipes would be left of each.</summary>
