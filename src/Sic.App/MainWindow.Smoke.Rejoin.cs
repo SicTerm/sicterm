@@ -784,27 +784,6 @@ internal sealed partial class MainWindow
                     finally { _launchBegins = null; }
                     Must(revoked == TeamRefusal.SettingsChanged && launch is not null && launch.Hold() && AllPanes.Count() == panesBefore, $"{asked} makes no process once {off} is switched off", revoked + (launch is null ? ", not begun" : ""));
                 }
-
-                // Nor once Direct is turned off in the lead's header, the lead goes on to another conversation, or its carrier says that it did, each after that check too.
-                var approvedIn = teamNow.Conversation;
-                foreach (var (what, reason, change, back) in new (string, string, Action, Action)[]
-                {
-                    ("Direct is turned off", TeamRefusal.DirectOff, () => PaneById(leadId)!.ClickDirect(), () => { if (!teamNow.DirectOn) PaneById(leadId)!.ClickDirect(); }),
-                    ("the lead is followed to another conversation", TeamRefusal.Unauthorized, () => teamNow.Conversation = teamNow.Conversation.Observe(other), () => teamNow.Conversation = approvedIn),
-                    ("the carrier names another conversation", TeamRefusal.OtherConversation, () => carrier.Conversation = other, () => carrier.Conversation = session)
-                })
-                {
-                    _preferences.TeamProfiles = [.. TeamProfiles.Defaults(), profile];
-                    approvedIn.Approve(new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(_preferences.Agents, Profiles, TeamTiers.Ask), [agentId]), session, allowRest: true);
-                    launch = null;
-                    var panesBefore = AllPanes.Count();
-                    _launchBegins = beginning => { launch = beginning; OnUi(() => { change(); return true; }).Wait(TimeSpan.FromSeconds(10)); };
-                    string ended;
-                    try { ended = await CalledAsync(TeamProtocol.Spawn, new() { ["profile"] = agentId, ["role"] = "Lead changed", ["task"] = "Fixture task.", ["folder"] = data }); }
-                    finally { _launchBegins = null; back(); }
-                    Must(ended == reason && launch is not null && launch.Hold() && AllPanes.Count() == panesBefore && teamNow.DirectOn && ReferenceEquals(teamNow.Conversation, approvedIn),
-                        "a start makes no process once " + what, ended + (launch is null ? ", not begun" : ""));
-                }
             }
             finally { (_preferences.Agents, _preferences.TeamProfiles) = (agentsThen, profilesThen); }
 
@@ -820,6 +799,29 @@ internal sealed partial class MainWindow
             ends.Add(JoinEnded(later, _paneTeams[later]));
             _paneTeams[leadId] = teamNow;
             Must(ends is [TeamRejoin.LeadUsed, null, TeamRejoin.LeadElsewhere] && there == session, "a lead's hooks keep its sub-agents joined, and end that as it moves", string.Join(" | ", ends) + " " + there);
+
+            // Once Direct is turned off in the lead's header, its carrier says that it is in another conversation, or it is followed to another one, each after a start's last check on the window's
+            // thread, no process is made either. The last ends the join of its sub-agent too, so it comes after all that rests on that.
+            var approvedIn = teamNow.Conversation;
+            foreach (var (what, reason, change, back) in new (string, string, Action, Action)[]
+            {
+                ("Direct is turned off", TeamRefusal.DirectOff, () => PaneById(leadId)!.ClickDirect(), () => { if (!teamNow.DirectOn) PaneById(leadId)!.ClickDirect(); }),
+                ("the carrier names another conversation", TeamRefusal.OtherConversation, () => carrier.Conversation = other, () => carrier.Conversation = session),
+                ("the lead is followed to another conversation", TeamRefusal.Unauthorized, () => teamNow.Conversation = teamNow.Conversation.Observe(other), () => teamNow.Conversation = approvedIn)
+            })
+            {
+                _preferences.TeamProfiles = [.. TeamProfiles.Defaults(), profile];
+                approvedIn.Approve(new TeamConsent(TeamTiers.Ask, SpawnChoice.ForTier(_preferences.Agents, Profiles, TeamTiers.Ask), [agentId]), session, allowRest: true);
+                launch = null;
+                var panesBefore = AllPanes.Count();
+                _launchBegins = beginning => { launch = beginning; OnUi(() => { change(); return true; }).Wait(TimeSpan.FromSeconds(10)); };
+                string ended;
+                try { ended = await CalledAsync(TeamProtocol.Spawn, new() { ["profile"] = agentId, ["role"] = "Lead changed", ["task"] = "Fixture task.", ["folder"] = data }); }
+                finally { _launchBegins = null; back(); }
+                Must(ended == reason && launch is not null && launch.Hold() && AllPanes.Count() == panesBefore && teamNow.DirectOn && ReferenceEquals(teamNow.Conversation, approvedIn),
+                    "a start makes no process once " + what, ended + (launch is null ? ", not begun" : ""));
+            }
+
             Diagnostics.Log("smoke: a sub-agent's owner after a restart: " + string.Join("; ", steps));
         }
         finally
