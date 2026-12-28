@@ -191,6 +191,80 @@ public sealed class YoloTests
         Assert.False(TeamProfiles.StartsYolo(new("mine-yolo", "Mine", "codex", ["--dangerously-bypass-approvals-and-sandbox"], "YOLO", true), "codex"));
     }
 
+    /// <summary>A YOLO profile the user changed, each in one thing, its switch kept: what the consent question calls custom.</summary>
+    private static TeamProfile[] Changed(TeamProfile yolo) =>
+        [yolo with { Name = "Mine" }, yolo with { PermissionMode = "Mine" }, yolo with { Agent = "mine", DefinedFor = null }, yolo with { Arguments = [.. yolo.Arguments, "--model", "x"] }];
+
+    [Theory]
+    [InlineData("claude-yolo")]
+    [InlineData("codex-yolo")]
+    [InlineData("agy-yolo")]
+    [InlineData("grok-yolo")]
+    public void OneTheUserChanged_IsCustom_AndNeverStartedAsYolo(string id)
+    {
+        var tool = Yolo(id).Agent;
+        Assert.True(TeamProfiles.StartsYolo(Yolo(id), tool));
+        // Its switch is no part of what it is.
+        Assert.True(TeamProfiles.StartsYolo(Yolo(id) with { AllowSpawn = false }, tool));
+        foreach (var changed in Changed(Yolo(id)))
+        {
+            Assert.Equal(TeamLevel.Custom, TeamTiers.Level(changed, tool));
+            Assert.False(TeamProfiles.StartsYolo(changed, tool));
+            // Under Never it is asked about, YOLO as the mode or not.
+            Assert.Null(new SpawnChoice(changed, Agent(tool)).UnaskedTier(new AppPreferences { AllowYoloMode = true, TeamSpawnPrompt = SpawnPrompts.Never, TeamDefaultCeiling = TeamTiers.Yolo }));
+        }
+    }
+
+    [Fact]
+    public void GrokYolo_ChangedByTheUser_IsNotGivenBypassPermissions()
+    {
+        var (grok, id) = (Agent("grok"), FreshStart.NewIdentity("grok", DateTimeOffset.UtcNow));
+        // As a sub-agent's start is built, with the mode on.
+        TerminalLaunchRequest Launch(TeamProfile profile) =>
+            AgentLaunchBuilder.Build("pwsh.exe", grok, @"C:\work", newSessionId: id, extraArguments: profile.Arguments, follower: true, yolo: TeamProfiles.StartsYolo(profile, "grok"));
+        Assert.Contains("bypassPermissions", Text(Launch(Yolo("grok-yolo"))));
+        foreach (var changed in Changed(Yolo("grok-yolo"))) Assert.Contains("bypassPermissions", Assert.ThrowsAny<Exception>(() => Launch(changed)).Message);
+    }
+
+    [Fact]
+    public void AProfileOfTheUsersOwn_WhoseIdEndsSo_IsAnyOther()
+    {
+        var mine = new TeamProfile("mine-yolo", "Mine", "claude", ["--permission-mode", "plan"], "Plan", true);
+        foreach (var id in new[] { "mine-yolo", "-yolo", "opencode-yolo", "claude-yolo-2", "Claude-yolo", "", null }) Assert.False(TeamProfiles.IsYolo(id));
+        foreach (var id in Ids) Assert.True(TeamProfiles.IsYolo(id));
+        // There with the mode off as with it on, its switch as it was, and saved.
+        foreach (var yolo in new[] { false, true }) Assert.Equal(mine, TeamProfiles.Merge([mine], yolo: yolo).Single(profile => profile.Id == mine.Id));
+        Assert.Contains(mine, TeamProfiles.ToSave(TeamProfiles.Merge([mine], yolo: true))!);
+        // Its sub-agent has no badge, and is resumed with the mode off.
+        var agent = Agent("claude");
+        var pane = new SavedPane(SavedTeamTests.Pane, "claude", "Builder", @"C:\work\tree\src", agent.HistoryDirectory, "0199c1c3-7d64-4f10-8a51-0a2b3c4d5e6f") { Team = SavedTeamTests.Record(agent, mine, @"C:\work\tree\src") };
+        Assert.False(pane.StartsYolo || pane.NeedsYolo);
+        Assert.False(TeamResume.Of(pane, agent, [mine], SavedTeamTests.Open(pane))!.Yolo);
+    }
+
+    [Fact]
+    public void AgyYolo_IsNeverLoweredToThePlanner()
+    {
+        var on = TeamProfiles.Merge(null, yolo: true);
+        List<TeamProfile> Without(params string[] ids) => [.. on.Select(profile => ids.Contains(profile.Id) ? profile with { AllowSpawn = false } : profile)];
+        Assert.Contains(TeamTiers.Resolve(Yolo("agy-yolo"), TeamTiers.Auto, on, "agy")!.Id, new[] { "agy-auto", "agy-opus" });
+        // The other Auto profiles off, it is lowered further, and with nothing else left refused.
+        var noAuto = Without("agy-auto", "agy-opus");
+        Assert.True(noAuto.Single(profile => profile.Id == "agy-plan").AllowSpawn);
+        Assert.Equal("agy-accept-edits", TeamTiers.Resolve(Yolo("agy-yolo"), TeamTiers.Auto, noAuto, "agy")?.Id);
+        Assert.Null(TeamTiers.Resolve(Yolo("agy-yolo"), TeamTiers.Auto, Without("agy-auto", "agy-opus", "agy-accept-edits"), "agy"));
+        // Asked for itself, it starts.
+        Assert.Equal("agy-plan", TeamTiers.Resolve(noAuto.Single(profile => profile.Id == "agy-plan"), TeamTiers.Auto, noAuto, "agy")?.Id);
+    }
+
+    [Fact]
+    public void TheHelpOnNever_DoesNotSayThatNothingAsks()
+    {
+        Assert.DoesNotContain("nothing prompts at all", SpawnPrompts.Details);
+        Assert.Contains("Custom profiles prompt for every start.", SpawnPrompts.Details);
+        Assert.Contains("an agent's own prompts and an organization's policies can still appear", SpawnPrompts.Details);
+    }
+
     [Fact]
     public void Level_IsAboveAuto_AndAChoiceOnlyWhileItIsOn()
     {
@@ -221,8 +295,10 @@ public sealed class YoloTests
         var caller = new TeamCaller("lead", "claude", IsChild: false, DirectOn: true);
         TeamDecision Ask(TeamProfile profile, bool yolo) => TeamPolicy.Spawn(true, new TeamLimits(), caller, new SpawnFacts(profile, true, folder, [folder], 0, 0, 1, profile.Agent, Yolo: yolo));
         // On the list or not, switched on or off, and with options that are not YOLO's.
-        foreach (var profile in new[] { Yolo(id), Yolo(id) with { AllowSpawn = false }, Yolo(id) with { Arguments = [] }, new("mine-yolo", "Mine", Yolo(id).Agent, [], "Mine", true) })
+        foreach (var profile in new[] { Yolo(id), Yolo(id) with { AllowSpawn = false }, Yolo(id) with { Arguments = [] }, Yolo(id) with { Name = "Mine" } })
             Assert.Equal(TeamRefusal.YoloOff, Ask(profile, yolo: false).Reason);
+        // One of the user's own is no YOLO profile for the end of its id.
+        Assert.True(Ask(new("mine-yolo", "Mine", Yolo(id).Agent, [], "Mine", true), yolo: false).Allowed);
         Assert.True(Ask(Yolo(id), yolo: true).Allowed);
         Assert.False(Ask(Yolo(id) with { AllowSpawn = false }, yolo: true).Allowed);
     }
@@ -249,8 +325,11 @@ public sealed class YoloTests
                 Assert.True(CodexConfinement.IsMode(options.Mode!));
             }
         // One of the user's with the same switch, or SicTerm's with an option more, is not SicTerm's own, and is refused as before.
-        foreach (var other in new[] { There("codex-yolo") with { Id = "mine" }, There("codex-yolo") with { Id = "mine-yolo" }, There("codex-yolo") with { Arguments = ["--dangerously-bypass-approvals-and-sandbox", "--search"] } })
-            Assert.Throws<TeamRefusal>(() => HostChildOptions.Check(codex, other, yolo: true));
+        foreach (var other in new[] { There("codex-yolo") with { Id = "mine" }, There("codex-yolo") with { Id = "mine-yolo" }, There("codex-yolo") with { Arguments = ["--dangerously-bypass-approvals-and-sandbox", "--search"] } }.Concat(Changed(There("codex-yolo"))))
+        {
+            Assert.Equal(TeamLevel.Custom, TeamTiers.Level(other, "codex"));
+            Assert.NotEqual(TeamRefusal.YoloOff, Assert.Throws<TeamRefusal>(() => HostChildOptions.Check(codex, other, yolo: true)).Reason);
+        }
         // The word is no sandbox: nothing gives it a sandbox's options.
         Assert.False(CodexConfinement.IsMode(CodexConfinement.Unconfined));
     }
@@ -381,7 +460,127 @@ public sealed class YoloTests
         // Any other sub-agent is resumed as before, with YOLO on or off.
         var ask = bare with { Team = SavedTeamTests.Record(agent, TeamProfiles.Defaults().Single(profile => profile.Id == "codex-ask"), @"C:\work\tree\src") };
         foreach (var yolo in new[] { false, true }) Assert.False(TeamResume.Of(ask, agent, TeamProfiles.Defaults(), SavedTeamTests.Open(ask), yolo)!.Yolo);
-        Assert.False(ask.StartsYolo);
+        Assert.False(ask.StartsYolo || ask.NeedsYolo);
+        // One started under the profile as the user changed it is resumed as it was started, a custom one: no badge, nothing of YOLO's, and not while the mode is off.
+        var mine = bare with { Team = SavedTeamTests.Record(agent, Yolo("codex-yolo") with { Name = "Mine" }, @"C:\work\tree\src") };
+        Assert.True(mine.NeedsYolo && !mine.StartsYolo);
+        Assert.False(TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine), yolo: true)!.Yolo);
+        Assert.Contains("YOLO mode is off", Assert.Throws<TeamRefusal>(() => TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine))).Message);
+    }
+
+    [Fact]
+    public void ASubAgentInADistribution_IsResumedInYolo_ByTheAgentItsProfileWasDefinedFor()
+    {
+        const string folder = "/home/me/repo";
+        SavedPane Pane(AgentDefinition agent, TeamProfile profile)
+        {
+            var pane = new SavedPane(SavedTeamTests.Pane, agent.Id, "Builder", folder, agent.HistoryDirectory, Host: Ubuntu) { Team = SavedTeamTests.Record(agent, profile, folder) };
+            // As it is read again after a restart.
+            var read = JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(pane))!;
+            Assert.Null(SavedTeam.ProblemOf(read, SavedTeamTests.Open(read)));
+            return read;
+        }
+        AgentDefinition[] agents = [OnUbuntu("codex"), OnUbuntu("claude")];
+        foreach (var agent in agents)
+        {
+            var id = agent.ToolId + "-yolo";
+            var there = TeamProfiles.On(Ubuntu, TeamProfiles.Merge(null, yolo: true), agents).Single(profile => profile.Id == id);
+            var pane = Pane(agent, there);
+            Assert.Equal(agent.ToolId, pane.Team!.Start.DefinedFor);
+            Assert.True(pane.StartsYolo && pane.NeedsYolo);
+            var resume = TeamResume.Of(pane, agent, [], SavedTeamTests.Open(pane), yolo: true)!;
+            Assert.True(resume.Yolo);
+            Assert.Equal(agent.ToolId == "codex", resume.ForHost(pane, folder).Unconfined);
+            Assert.Throws<TeamRefusal>(() => TeamResume.Of(pane, agent, [], SavedTeamTests.Open(pane)));
+        }
+        // The same words over the distribution's agent itself, which only the user can have written, are a custom profile's; so are changed ones.
+        foreach (var changed in Changed(TeamProfiles.On(Ubuntu, TeamProfiles.Merge(null, yolo: true), agents).Single(profile => profile.Id == "codex-yolo")).Append(Yolo("codex-yolo") with { Agent = "wcodex" }))
+        {
+            var pane = Pane(agents[0], changed with { Agent = "wcodex" });
+            Assert.True(pane.NeedsYolo && !pane.StartsYolo);
+            var resume = TeamResume.Of(pane, agents[0], [], SavedTeamTests.Open(pane), yolo: true)!;
+            Assert.False(resume.Yolo);
+            // Codex is confined there, and those words cannot be.
+            Assert.Throws<TeamRefusal>(() => resume.ForHost(pane, folder));
+        }
+        // A built-in of any other level is told again too, and a record that names an agent SicTerm did not define the profile for is damaged.
+        var ask = Pane(agents[0], TeamProfiles.On(Ubuntu, TeamProfiles.Defaults(), agents).Single(profile => profile.Id == "codex-ask"));
+        Assert.Equal(TeamLevel.Ask, TeamTiers.Level(TeamResume.Of(ask, agents[0], [], SavedTeamTests.Open(ask))!.Profile, "codex"));
+        var forged = ask with { Team = ask.Team! with { Start = ask.Team.Start with { DefinedFor = "claude" } } };
+        Assert.NotNull(SavedTeam.ProblemOf(forged, SavedTeamTests.Open(forged)));
+    }
+
+    // ---- the process of a pane ----
+
+    private const string Off = "off", Held = "held", Removed = "removed";
+
+    /// <summary>The last question of a pane started in YOLO, its beginning kept in <paramref name="launch"/>.</summary>
+    private static string? Begin(AppPreferences settings, FirstLaunch launch, Func<string?>? checks = null, bool needs = true) =>
+        YoloLaunch.Begin(settings, () => needs, Off, checks, () => launch.TryBegin() ? null : Held);
+
+    [Fact]
+    public void AYoloPane_BeginsWhileItIsOn_AndAnyOtherWhateverItIs()
+    {
+        var settings = new AppPreferences { AllowYoloMode = true };
+        Assert.Null(Begin(settings, new()));
+        Assert.Null(YoloLaunch.Begin(settings, () => true, Off));
+        settings.AllowYoloMode = false;
+        var refused = new FirstLaunch();
+        Assert.Equal(Off, Begin(settings, refused));
+        // Nothing of it has begun.
+        Assert.True(refused.Hold());
+        Assert.Equal(Off, YoloLaunch.Begin(settings, () => true, Off));
+        Assert.Null(Begin(settings, new(), needs: false));
+        // What else refuses it counts, and comes first.
+        var removed = new FirstLaunch();
+        Assert.Equal(Removed, Begin(settings, removed, () => Removed));
+        Assert.True(removed.Hold());
+        var held = new FirstLaunch();
+        held.Hold();
+        Assert.Equal(Held, Begin(new() { AllowYoloMode = true }, held));
+    }
+
+    [Fact]
+    public async Task TurnedOffWhileTheCatalogIsRead_TheProcessIsNeverMade()
+    {
+        var settings = new AppPreferences { AllowYoloMode = true };
+        using var reading = new ManualResetEventSlim();
+        using var answer = new ManualResetEventSlim();
+        var launch = new FirstLaunch();
+        var made = false;
+        var start = Task.Factory.StartNew(() =>
+        {
+            var refused = Begin(settings, launch, () => { reading.Set(); Assert.True(answer.Wait(TimeSpan.FromSeconds(10))); return null; });
+            made = refused is null;
+            return refused;
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Assert.True(reading.Wait(TimeSpan.FromSeconds(10)));
+        // The read holds nothing that the switch waits for: the window goes on while the catalog is busy.
+        await Task.Run(() => settings.AllowYoloMode = false).WaitAsync(TimeSpan.FromSeconds(10));
+        answer.Set();
+        Assert.Equal(Off, await start.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.False(made);
+        Assert.True(launch.Hold());
+    }
+
+    [Fact]
+    public async Task TurningItOff_WaitsForALaunchThatIsBeginning_AndFindsItBegun()
+    {
+        var settings = new AppPreferences { AllowYoloMode = true };
+        var launch = new FirstLaunch();
+        var off = Task.CompletedTask;
+        using var turning = new ManualResetEventSlim();
+        Assert.Null(YoloLaunch.Begin(settings, () => true, Off, begins: () =>
+        {
+            off = Task.Factory.StartNew(() => { turning.Set(); settings.AllowYoloMode = false; }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Assert.True(turning.Wait(TimeSpan.FromSeconds(10)));
+            Assert.False(off.Wait(TimeSpan.FromMilliseconds(200)));
+            Assert.True(settings.AllowYoloMode);
+            return launch.TryBegin() ? null : Held;
+        }));
+        await off.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.False(launch.Hold());
+        Assert.Equal(Off, Begin(settings, new()));
     }
 
     // ---- the app's own part ----
@@ -389,16 +588,11 @@ public sealed class YoloTests
     private static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
 
     [Fact]
-    public void App_AsksBeforeItIsOn_AndLooksAgainAsEachProcessIsMade()
+    public void App_AsksBeforeItIsOn_AndTicksNothingBeforehand()
     {
         var yolo = Source("MainWindow.Yolo.cs");
         Assert.Contains("if (!on || await ConfirmYoloAsync()) SetAllowYoloMode(on);", yolo);
         Assert.Contains("dialog.DefaultButton = ContentDialogButton.Close;", yolo);
-        Assert.Contains("pane.Descriptor.StartsYolo && !_preferences.AllowYoloMode ? YoloResumeOff : null", yolo);
-        var start = Source("MainWindow.Start.cs");
-        // A new session's process, and every other's of a pane.
-        Assert.Contains("refusal: () => YoloRefusal(pane) is null ? null : YoloLaunch.OffText)", start);
-        Assert.Contains("refusal: () => YoloRefusal(pane) ?? held?.Invoke()", start);
         // The box is not there while it is off, and never ticked beforehand.
         Assert.Contains("_preferences.AllowYoloMode ? new CheckBox { Content = \"YOLO (skip permissions)\" } : null;", Source("MainWindow.Dialogs.cs"));
     }

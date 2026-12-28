@@ -382,7 +382,7 @@ public static class WorktreeInventory
         var first = TeamWorktrees.RunGit(place, path, "rev-parse", "--absolute-git-dir");
         if (first.ExitCode != 0) return new(first.ExitCode != -1 ? "Git does not take the folder for a worktree." : first.Stderr == TeamWorktrees.TimedOut ? Late : "Git could not be started.");
         // No answer is not another repository's.
-        if (TeamWorktrees.GitFolders(place, path) is not var (gitDir, commonDir)) return new("Git did not say which repository the folder is of.");
+        if (TeamWorktrees.GitFolders(place, path) is not var (gitDir, commonDir)) return new("Git did not report which repository this folder belongs to.");
         if (!TeamWorktrees.SamePath(gitDir, found.GitDir) || !TeamWorktrees.SamePath(commonDir, found.CommonDir)) return new("Git takes the folder for another repository's.");
         place = place with { CommonDir = commonDir };
         // Each as "mode object stage<tab>path"; a submodule's mode is 160000. Status looks into none.

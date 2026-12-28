@@ -385,8 +385,8 @@ internal sealed partial class MainWindow
         // Those of the host it is to run on: an approval is for that host alone (TeamConversation).
         var target = definition.RunsOn;
         var agents = target.IsLocal ? WindowsAgents : _preferences.Agents.Where(agent => agent.RunsOn == target).ToList();
-        // With Never only a custom profile gets here, asked about as with every time.
-        var (everyTime, never) = (_preferences.TeamAskEverySpawn, _preferences.TeamSpawnPrompt == SpawnPrompts.Never);
+        // With Never only a custom profile gets here, asked about for every start.
+        var (everyTime, never, offersRest) = (_preferences.TeamAskEverySpawn, _preferences.TeamSpawnPrompt == SpawnPrompts.Never, SpawnPrompts.OffersRest(_preferences.TeamSpawnPrompt, canTrack));
 #if SICTERM_TEST_RIG
         if (RigFirstSpawnAnswer() is { } answer)
         {
@@ -447,7 +447,7 @@ internal sealed partial class MainWindow
         view.Head.Children.Add(tabs);
         var dialog = SpawnDialog("Allow sub-agents in this conversation?", view);
         Button? rest = null;
-        if (everyTime && canTrack)
+        if (offersRest)
         {
             var restButton = rest = RestButton(view);
             // Available exactly when Allow is: a custom profile still unticked, or no profile at this ceiling, allows neither.
@@ -606,11 +606,12 @@ internal sealed partial class MainWindow
     private async Task<bool> ConfirmNextSpawnAsync(SessionPane lead, TeamProfile requested, TeamProfile profile, string tier, AgentDefinition agent, string role,
         string folder, string? root, string task, SpawnEffort effort, bool useWorktree, bool canTrack, Action chargeQuestion, CancellationToken stop)
     {
+        var offersRest = SpawnPrompts.OffersRest(_preferences.TeamSpawnPrompt, canTrack);
 #if SICTERM_TEST_RIG
         if (_rigSpawnAnswer is { } answer)
         {
             if (answer == "deny") throw SpawnDeclined();
-            return canTrack && answer == "rest";
+            return offersRest && answer == "rest";
         }
 #endif
         var custom = TeamTiers.Level(profile, agent.ToolId) == TeamLevel.Custom;
@@ -620,6 +621,6 @@ internal sealed partial class MainWindow
         if (!canTrack) view.Head.Children.Add(ConsentLine("SicTerm cannot verify the current conversation. Each start requires confirmation.", true));
         view.Head.Children.Add(_theme.BodyText("Full task from the lead", 13, 600));
         var dialog = SpawnDialog("Allow this sub-agent?", view);
-        return await ShowSpawnQuestionAsync(dialog, chargeQuestion, stop, canTrack ? RestButton(view) : null);
+        return await ShowSpawnQuestionAsync(dialog, chargeQuestion, stop, offersRest ? RestButton(view) : null);
     }
 }

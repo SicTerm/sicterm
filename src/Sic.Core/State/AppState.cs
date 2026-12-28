@@ -37,9 +37,13 @@ public sealed record SavedPane(string Id, string AgentId, string Title, string W
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Yolo { get; init; }
 
-    /// <summary>Whether a start of this pane is one of YOLO: the session's own (<see cref="Yolo"/>), or a sub-agent's under a YOLO profile.</summary>
+    /// <summary>Whether a start of this pane is one of YOLO, which its header says: the session's own (<see cref="Yolo"/>), or a sub-agent's under a YOLO profile as SicTerm defines it.</summary>
     [JsonIgnore]
-    public bool StartsYolo => Team is { Problem: null } team ? Teams.TeamProfiles.IsYolo(team.Start.ProfileId) : Yolo;
+    public bool StartsYolo => Team is { Problem: null } team ? team.Start.StartsYolo(AgentId, team.Child.Tool) : Yolo;
+
+    /// <summary>Whether this pane starts only while YOLO mode is on: one of YOLO (<see cref="StartsYolo"/>), or a sub-agent's under a YOLO profile the user changed, which is there only then too.</summary>
+    [JsonIgnore]
+    public bool NeedsYolo => Team is { Problem: null } team ? Teams.TeamProfiles.IsYolo(team.Start.ProfileId) : Yolo;
 
     /// <summary>
     /// The pane's team record; null, and not written, for a pane that is no sub-agent's, as every pane of an older file. A null in the file is no

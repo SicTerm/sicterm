@@ -317,8 +317,9 @@ public sealed class SicTeamsTests : IDisposable
     public void Names_FromBefore0982_AreTheSameBuiltIns_AndNotCustom()
     {
         TeamProfile Old(TeamProfile profile) => Former.FirstOrDefault(item => item.Id == profile.Id) is { Id: not null } former ? profile with { Name = former.Name, PermissionMode = former.Mode } : profile;
-        foreach (var (id, _, _) in Former)
+        foreach (var former in Former)
         {
+            var id = former.Id;
             var (now, old) = (Default(id), Old(Default(id)));
             Assert.NotEqual(now.Name, old.Name);
             Assert.Equal(TeamTiers.Level(now), TeamTiers.Level(old));
@@ -333,6 +334,23 @@ public sealed class SicTeamsTests : IDisposable
                 Assert.Equal((changed.Name, changed.PermissionMode), TeamProfiles.Merge([changed]).Where(item => item.Id == id).Select(item => (item.Name, item.PermissionMode)).Single());
             }
             Assert.Equal(TeamLevel.Custom, TeamTiers.Level(old, "claude"));
+            // The name of one time with the mode of the other is what no SicTerm wrote: a custom profile, as it was saved. Plan's mode was never another.
+            foreach (var hybrid in new[] { old with { PermissionMode = now.PermissionMode }, now with { PermissionMode = old.PermissionMode } })
+            {
+                if ((hybrid.Name, hybrid.PermissionMode) == (old.Name, old.PermissionMode) || (hybrid.Name, hybrid.PermissionMode) == (now.Name, now.PermissionMode)) { Assert.Equal("agy-plan", id); continue; }
+                Assert.Equal(hybrid, TeamProfiles.Renamed(hybrid));
+                Assert.Equal(TeamLevel.Custom, TeamTiers.Level(hybrid));
+                Assert.Equal((hybrid.Name, hybrid.PermissionMode), TeamProfiles.Merge([hybrid]).Where(item => item.Id == id).Select(item => (item.Name, item.PermissionMode)).Single());
+            }
+            // A sub-agent started under the old name shows the mode as it is called now, its own record as it was.
+            var agent = new AgentDefinition(old.Agent, old.Agent, old.Agent, [], @"C:\h\" + old.Agent);
+            var start = SavedStart.Of(agent, old);
+            Assert.Equal((former.Mode, now.PermissionMode), (start.PermissionMode, start.ModeShown(agent.Id)));
+            Assert.Equal("Mine", SavedStart.Of(agent, old with { PermissionMode = "Mine" }).ModeShown(agent.Id));
+            Assert.Equal(former.Mode, SavedStart.Of(agent, old with { Name = "Mine" }).ModeShown(agent.Id));
+            var pane = new SavedPane(SavedTeamTests.Pane, agent.Id, "Builder", @"C:\work\tree\src", agent.HistoryDirectory, FreshStart.NewIdentity(agent.Id, DateTimeOffset.UtcNow)) { Team = SavedTeamTests.Record(agent, old, @"C:\work\tree\src") };
+            var resumed = TeamResume.Of(pane, agent, TeamProfiles.Defaults(), SavedTeamTests.Open(pane))!.Profile;
+            Assert.Equal((now.Name, now.PermissionMode), (resumed.Name, resumed.PermissionMode));
         }
         // A whole list saved under the old names, every switch on, is the defaults still, and not kept.
         var merged = TeamProfiles.Merge(TeamProfiles.Defaults().Select(Old));
@@ -796,6 +814,27 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Contains("TeamTiers.SaveNote(defaultCeiling, Tier(), yolo)", question);
         var onlyAuto = TeamProfiles.Defaults().Select(profile => profile with { AllowSpawn = profile.Id == "claude-auto" }).ToList();
         Assert.Null(TeamTiers.Resolve(onlyAuto.Single(profile => profile.Id == "claude-auto"), TeamTiers.Ask, onlyAuto, "claude"));
+    }
+
+    [Theory]
+    [InlineData("safe-ask", TeamTiers.Ask)]
+    [InlineData("safe-auto", TeamTiers.AutoEdit)]
+    [InlineData("auto", TeamTiers.Auto)]
+    [InlineData("auto-edit", TeamTiers.AutoEdit)]
+    [InlineData("read-only", TeamTiers.ReadOnly)]
+    [InlineData("custom", TeamTiers.Ask)]
+    [InlineData("other", TeamTiers.Ask)]
+    public void Ceiling_SavedByAModesWord_IsTheLevelItStoodFor(string saved, string expected)
+    {
+        foreach (var profiles in new[] { null, Legacy(TeamModes.SafeAsk) })
+        {
+            var preferences = new AppPreferences { TeamDefaultCeiling = saved, TeamProfiles = profiles };
+            TeamProfiles.Adopt(preferences);
+            Assert.Equal(expected, preferences.TeamDefaultCeiling);
+            // And again at the next launch.
+            TeamProfiles.Adopt(preferences);
+            Assert.Equal(expected, preferences.TeamDefaultCeiling);
+        }
     }
 
     [Fact]
@@ -1716,6 +1755,72 @@ public sealed class SicTeamsTests : IDisposable
             Assert.Null(BeginUnasked(settings, lead, conversation, requested, profile.Id));
             // Nor does a built-in changed to one since the request.
             if (profile.Id == "claude-ask") Assert.Null(BeginUnasked(settings, lead, conversation, new(Default("claude-ask"), agent), "claude-ask"));
+        }
+    }
+
+    [Fact]
+    public async Task Never_ChosenWhileAnApprovedStartIsPrepared_LeavesNothingToTheApproval()
+    {
+        // Approved at Auto with Allow for the rest, and on its way without a question of its own.
+        (AppPreferences Settings, LeadStanding Lead, TeamConversation Conversation, SpawnChoice Requested, Func<TeamProfile, AgentDefinition, bool> Approved) Prepared()
+        {
+            var (settings, lead, conversation, requested, _) = StartUnderAsk("claude-auto");
+            var granted = new TeamConsent(TeamTiers.Auto, SpawnChoice.ForTier(settings.Agents, TeamProfiles.Defaults(), TeamTiers.Auto), []);
+            conversation.Approve(granted, "session", allowRest: true);
+            // The approval alone: whatever Settings has now, it still covers the start.
+            return (settings, lead, conversation, requested, (starts, agent) => conversation.StillAllows(granted, starts, agent, SpawnEffort.Resolve(agent, starts, null).ConsentModel));
+        }
+        foreach (var ceiling in TeamTiers.Choices)
+        {
+            var (settings, lead, conversation, requested, approved) = Prepared();
+            bool? Begin(FirstLaunch launch) => requested.TryBegin(settings, lead, conversation, launch, "claude-auto", TeamTiers.Auto, approved);
+            Assert.True(Begin(new()));
+            (settings.TeamDefaultCeiling, settings.TeamSpawnPrompt) = (ceiling, SpawnPrompts.Never);
+            var launch = new FirstLaunch();
+            Assert.Null(Begin(launch));
+            Assert.True(launch.Hold());
+            // Decided anew it goes by Never and the level there is now: Read-only starts no Claude Code.
+            var starts = TeamTiers.Resolve(Default("claude-auto"), ceiling, TeamProfiles.Defaults(), "claude");
+            Assert.Equal(ceiling == TeamTiers.ReadOnly, starts is null);
+            Assert.Equal(starts is null ? null : true, BeginUnasked(settings, lead, conversation, requested, starts?.Id ?? "claude-auto"));
+            // Another choice than Never, and the approval counts again.
+            settings.TeamSpawnPrompt = SpawnPrompts.Once;
+            Assert.True(Begin(new()));
+        }
+        // The look and the beginning are one moment for this change too.
+        var (now, by, held, asked, allows) = Prepared();
+        var chosen = Task.CompletedTask;
+        Assert.True(asked.TryBegin(now, by, held, new(), "claude-auto", TeamTiers.Auto, (starts, agent) =>
+        {
+            chosen = Task.Run(() => now.TeamSpawnPrompt = SpawnPrompts.Never);
+            Assert.False(chosen.Wait(TimeSpan.FromMilliseconds(200)));
+            return allows(starts, agent);
+        }));
+        await chosen.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Null(asked.TryBegin(now, by, held, new(), "claude-auto", TeamTiers.Auto, allows));
+        // The window decides by the same: before it makes the pane, and on the worker.
+        Assert.Contains(": requested.UnaskedTier(_preferences) is null && conversation.StillAllows(granted, starts, agent, effort.ConsentModel)", File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")));
+    }
+
+    [Fact]
+    public void Never_AsksAboutACustomProfileAtEveryStart_WhateverWasAllowedForTheRest()
+    {
+        var agent = BuiltInAgents.Create(@"C:\home").Single(item => item.Id == "claude") with { Enabled = true };
+        var mine = new TeamProfile("mine", "Mine", "claude", ["--permission-mode", "default"], "Ask", true);
+        var conversation = new TeamConversation("session");
+        conversation.Approve(new(TeamTiers.Ask, [new SpawnChoice(mine, agent)], [mine.Id]), "session", allowRest: true);
+        SpawnQuestion Asks(string prompt) => conversation.QuestionFor(mine, agent, null, "session", prompt);
+        Assert.Equal((SpawnQuestion.None, SpawnQuestion.None, SpawnQuestion.Start), (Asks(SpawnPrompts.Every), Asks(SpawnPrompts.Once), Asks(SpawnPrompts.Never)));
+        // Answered, the next one is asked about again; and one the approval does not cover has the first question.
+        conversation.Allowed("session", allowRest: false);
+        Assert.Equal((SpawnQuestion.Start, SpawnQuestion.None, SpawnQuestion.Start), (Asks(SpawnPrompts.Every), Asks(SpawnPrompts.Once), Asks(SpawnPrompts.Never)));
+        Assert.Equal(SpawnQuestion.First, conversation.QuestionFor(mine with { Name = "Other" }, agent, null, "session", SpawnPrompts.Never));
+        Assert.Equal(SpawnQuestion.First, conversation.QuestionFor(mine, agent, null, null, SpawnPrompts.Never));
+        // Neither of its questions offers what would not hold.
+        foreach (var word in SpawnPrompts.Choices)
+        {
+            Assert.Equal(word == SpawnPrompts.Every, SpawnPrompts.OffersRest(word, canTrack: true));
+            Assert.False(SpawnPrompts.OffersRest(word, canTrack: false));
         }
     }
 

@@ -80,7 +80,7 @@ public sealed record HostChildOptions(AgentDefinition Agent, string[] Profile, s
     /// <summary>Codex · YOLO, which is started with no sandbox at all.</summary>
     public bool Unconfined { get; private init; }
 
-    /// <param name="yolo">YOLO mode is on. Only then is a YOLO profile started, and only SicTerm's own for Codex, to the letter of its options, is started outside <see cref="CodexConfinement"/>.</param>
+    /// <param name="yolo">YOLO mode is on. Only then is a YOLO profile started, and only SicTerm's own for Codex, unchanged (<see cref="TeamProfiles.StartsYolo"/>), is started outside <see cref="CodexConfinement"/>.</param>
     /// <exception cref="TeamRefusal">The agent cannot be a sub-agent there, or not with these options.</exception>
     public static HostChildOptions Check(AgentDefinition agent, TeamProfile profile, ICollection<string>? ignored = null, bool yolo = false)
     {

@@ -41,6 +41,25 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Model = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Effort = null)
 {
+    /// <summary>
+    /// The agent the profile was defined for, where another host's agent of the same tool was started in its place (<see cref="TeamProfile.DefinedFor"/>): by it a built-in is told on
+    /// a resume from one the user pointed at that agent. Null, and not written, for any other, and in a record from before 0.9.82.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DefinedFor { get; init; }
+
+    /// <summary>
+    /// The profile as far as it is saved in words, for <paramref name="agentId"/>, under the name and mode its built-in has now (<see cref="TeamProfiles.Renamed"/>). An option kept by its
+    /// mark is there by its name alone, so a profile with one is never taken for a built-in, none of which has any.
+    /// </summary>
+    private TeamProfile AsProfile(string agentId) => TeamProfiles.Renamed(new TeamProfile(ProfileId, ProfileName, agentId, [.. Profile.SelectMany(option => option.Words ?? [option.Name])], PermissionMode, false) { DefinedFor = DefinedFor });
+
+    /// <summary>The permission mode as the pane shows it: <see cref="PermissionMode"/>, or what SicTerm calls it now where it is a built-in's that had another name when it was started.</summary>
+    public string ModeShown(string agentId) => AsProfile(agentId).PermissionMode;
+
+    /// <summary>Whether it was started under a YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>).</summary>
+    internal bool StartsYolo(string agentId, string tool) => TeamProfiles.StartsYolo(AsProfile(agentId), tool);
+
     /// <summary>What <paramref name="agent"/>, as it is in Settings, is started with as a sub-agent under <paramref name="profile"/>.</summary>
     /// <exception cref="TeamRefusal">The two cannot be put together.</exception>
     public static SavedStart Of(AgentDefinition agent, TeamProfile profile, SpawnEffort? effort = null)
@@ -48,7 +67,7 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
         var tool = agent.ToolId;
         var kept = TeamLaunch.CheckFollowerOptions(tool, agent.Arguments, profile.Arguments, host: agent.Host);
         var salt = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
-        return new(profile.Id, profile.Name, profile.PermissionMode, Kept(tool, kept, salt), Kept(tool, profile.Arguments, salt), salt, effort?.RequestedModel, effort?.RequestedEffort);
+        return new(profile.Id, profile.Name, profile.PermissionMode, Kept(tool, kept, salt), Kept(tool, profile.Arguments, salt), salt, effort?.RequestedModel, effort?.RequestedEffort) { DefinedFor = profile.DefinedFor };
     }
 
     private static SavedOption[] Kept(string tool, IReadOnlyList<string> arguments, string salt) => [.. Split(tool, arguments).Select(option => Kept(tool, option, salt))];
@@ -87,6 +106,7 @@ public sealed partial record SavedStart(string ProfileId, string ProfileName, st
     internal string? Problem(string tool)
     {
         if (!TeamProfiles.IsWellFormedId(ProfileId)) return "its profile has no usable id";
+        if (DefinedFor is not null && !TeamProfiles.Known.Any(item => item.Id == ProfileId && item.Agent == DefinedFor && item.Agent == tool)) return "its profile is not one of SicTerm's";
         if (Salt is not { Length: 32 } || !Salt.All(char.IsAsciiHexDigitLower)) return "its options cannot be read";
         if (Model is not null && !SpawnModel.IsSafe(Model)) return "its model is not a model id";
         if (Effort is not null && !SpawnEffort.Levels.Contains(Effort)) return "its effort is not a level";

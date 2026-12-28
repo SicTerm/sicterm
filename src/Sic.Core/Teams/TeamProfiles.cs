@@ -124,11 +124,20 @@ public static class TeamProfiles
 
     private const string YoloSuffix = "-yolo";
 
-    /// <summary>Whether <paramref name="id"/> is a YOLO profile's, SicTerm's own or any other that ends so: with YOLO off none of them is there.</summary>
-    public static bool IsYolo(string? id) => id?.EndsWith(YoloSuffix, StringComparison.Ordinal) == true;
+    private static readonly HashSet<string> YoloIds = new(Yolo().Select(profile => profile.Id), StringComparer.Ordinal);
 
-    /// <summary>Whether <paramref name="profile"/> is one of <see cref="Yolo"/> to the letter of its options, on <paramref name="tool"/>: the only one that is started without a sandbox SicTerm would else insist on.</summary>
-    public static bool StartsYolo(TeamProfile profile, string tool) => Yolo().FirstOrDefault(item => item.Id == profile.Id) is { } known && known.Agent == tool && known.Arguments.SequenceEqual(profile.Arguments);
+    /// <summary>
+    /// Whether <paramref name="id"/> is that of one of <see cref="Yolo"/>, as SicTerm defines it or changed by the user: with YOLO off no profile of that id is there. Another profile
+    /// of the user's is none, whatever its id ends with.
+    /// </summary>
+    public static bool IsYolo(string? id) => id is not null && YoloIds.Contains(id);
+
+    /// <summary>
+    /// Whether <paramref name="profile"/> is one of <see cref="Yolo"/> as SicTerm defines it, its name, permission mode, agent and every option, on <paramref name="tool"/>
+    /// (<see cref="TeamLevel.Yolo"/>): what the consent question shows as YOLO, and the only one that is started without a sandbox SicTerm would else insist on. One changed in
+    /// any of them is a custom profile, and is started as one.
+    /// </summary>
+    public static bool StartsYolo(TeamProfile profile, string tool) => TeamTiers.Level(profile, tool) == TeamLevel.Yolo;
 
     /// <summary>Every profile SicTerm defines: <see cref="Defaults"/> and <see cref="Yolo"/>.</summary>
     internal static IReadOnlyList<TeamProfile> Known { get; } = [.. Defaults(), .. Yolo()];
@@ -143,16 +152,15 @@ public static class TeamProfiles
     internal static bool HasMode(TeamProfile known, string mode) => known.PermissionMode == mode || FormerNames.TryGetValue(known.Id, out var former) && former.Mode == mode;
 
     /// <summary>
-    /// <paramref name="profile"/> under the name and mode its built-in has now, where it was saved under those it had before and is that built-in otherwise, to the
+    /// <paramref name="profile"/> under the name and mode its built-in has now, where it was saved under both of those it had before and is that built-in otherwise, to the
     /// agent and every option: a settings file from an earlier SicTerm has no custom profile only because SicTerm renamed its own. One whose agent, options, name or
-    /// mode the user changed is left as it is.
+    /// mode the user changed is left as it is, and so is one with the name of before and the mode of now, or the other way round, which no SicTerm wrote.
     /// </summary>
     internal static TeamProfile Renamed(TeamProfile profile)
     {
-        if (!FormerNames.TryGetValue(profile.Id, out var former) || !IsAsDefined(profile)) return profile;
+        if (!FormerNames.TryGetValue(profile.Id, out var former) || (profile.Name, profile.PermissionMode) != former || !IsAsDefined(profile)) return profile;
         var known = Defaults().First(item => item.Id == profile.Id);
-        return (profile.Name == former.Name || profile.Name == known.Name) && (profile.PermissionMode == former.Mode || profile.PermissionMode == known.PermissionMode)
-            ? profile with { Name = known.Name, PermissionMode = known.PermissionMode } : profile;
+        return profile with { Name = known.Name, PermissionMode = known.PermissionMode };
     }
 
     /// <summary>
@@ -358,7 +366,8 @@ public static class TeamProfiles
     {
         if (preferences.TeamDefaultCeiling is { } word)
         {
-            preferences.TeamDefaultCeiling = TeamTiers.DefaultCeiling(word, preferences.AllowYoloMode);
+            // A mode's word of before is the level it stood for.
+            preferences.TeamDefaultCeiling = TeamTiers.CeilingOf(word, preferences.AllowYoloMode);
             if (preferences.TeamProfiles is not { } kept || ToSave(Merge(kept, toolOf, yolo: true), toolOf) is not null) return false;
             preferences.TeamProfiles = null;
             return true;
@@ -605,7 +614,7 @@ public static class TeamTiers
     /// null when none fits. A Manual only profile is never put in a request's place, and a request with nothing to put in its
     /// place under the ceiling (Claude Code under Read-only, say) is refused rather than started higher. A profile that does
     /// another kind of work (<see cref="NoStandIn"/>: Antigravity · Plan) is refused below its level rather than replaced by one
-    /// that does. A custom profile passes every level from Ask up, and still needs its own tick in the consent dialog; Read-only
+    /// that does, and is never put in another's place. A custom profile passes every level from Ask up, and still needs its own tick in the consent dialog; Read-only
     /// refuses it, since nothing vouches that its options cannot change workspace files.
     /// </summary>
     public static TeamProfile? Resolve(TeamProfile requested, string tier, IReadOnlyList<TeamProfile> profiles, string? tool = null)
@@ -615,13 +624,13 @@ public static class TeamTiers
         if (level == TeamLevel.Custom) return ceiling == TeamLevel.ReadOnly ? null : requested;
         if (level <= ceiling) return requested;
         if (NoStandIn.Contains(requested.Id)) return null;
-        return profiles.Where(item => item.AllowSpawn && item.Agent == requested.Agent && Level(item, tool) <= ceiling)
+        return profiles.Where(item => item.AllowSpawn && item.Agent == requested.Agent && !NoStandIn.Contains(item.Id) && Level(item, tool) <= ceiling)
             .MaxBy(item => Level(item, tool));
     }
 
     /// <summary>
-    /// Built-ins a ceiling never replaces with a lower profile of their agent: Antigravity · Plan plans, and Antigravity · Auto-edit,
-    /// the only lower one, edits, so a planner asked for is refused below Auto rather than started as an editor.
+    /// Built-ins a ceiling never replaces with a lower profile of their agent, nor puts in the place of a higher one: Antigravity · Plan plans, and Antigravity · Auto-edit,
+    /// the only lower one, edits, so a planner asked for is refused below Auto rather than started as an editor, and Antigravity · YOLO is never lowered to a planner.
     /// </summary>
     public static readonly IReadOnlyList<string> NoStandIn = ["agy-plan"];
 

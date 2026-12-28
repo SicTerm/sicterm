@@ -386,11 +386,9 @@ internal sealed partial class MainWindow
     /// </summary>
     private async Task StartTerminalAsync(SessionPane pane, TerminalLaunchRequest launch, StartRequest request, Func<string?>? refusal = null)
     {
-        // Windows asked to end its session, and the agents were asked to exit: a sub-agent whose record is held then is not started any more.
-        var held = pane.Descriptor.Team is null ? refusal : () => _teamRecordsFrozen ? QuittingText : refusal?.Invoke();
         try
         {
-            await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane), refusal: () => YoloRefusal(pane) ?? held?.Invoke(), takeKeyboard: StartTakesKeyboard(pane, request));
+            await pane.StartAsync(launch, request, () => !CloseDecided(pane), HeadlessGrid(pane), refusal: () => BeginPane(pane, YoloResumeOff, refusal), takeKeyboard: StartTakesKeyboard(pane, request));
             QueueJoins();
         }
         catch (Exception exception) when (exception is not (PaneStartedException or OperationCanceledException))
@@ -507,7 +505,7 @@ internal sealed partial class MainWindow
         Task StartAsync(TerminalLaunchRequest launch)
         {
             launchedAt = DateTimeOffset.UtcNow;
-            return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light), refusal: () => YoloRefusal(pane) is null ? null : YoloLaunch.OffText);
+            return pane.StartAsync(launch, new("a new session", launchedAt), () => !CloseDecided(pane), takeSpare: () => _terminalPool?.Take(launch.Light), refusal: () => BeginPane(pane, YoloLaunch.OffText));
         }
         try { await (request is not null ? StartAsync(request) : StartInWslAsync(pane, StartAsync, definition is null ? null : on => WslPlan(definition, on, pane))); }
         // Closed, or SIC quit, while its terminal waited for its tab to be shown: nothing started, nothing to report.

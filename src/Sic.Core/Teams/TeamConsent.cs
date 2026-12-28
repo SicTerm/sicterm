@@ -83,14 +83,15 @@ public sealed class SpawnChoice
     /// <summary>
     /// Begins <paramref name="launch"/> of this request, on the worker that makes its process, by the switches, the lead and the approval as they are at that moment
     /// (<see cref="StartsNow"/>, <see cref="LeadStanding"/>, <paramref name="approved"/>): none of them changes between that look and the beginning. A switch turned off
-    /// before it counts, and the process is never made; one turned off after it finds the launch begun.
+    /// before it counts, and the process is never made; one turned off after it finds the launch begun. An approval allows nothing once Never is chosen and the request is one that
+    /// starts unasked (<see cref="UnaskedTier"/>): what holds then is the default level, not what was approved before, and the request is decided anew.
     /// </summary>
     /// <returns>As <see cref="TeamConversation.TryBegin"/>: null when it may not start, and nothing of it has begun.</returns>
     public bool? TryBegin(State.AppPreferences settings, LeadStanding lead, TeamConversation conversation, FirstLaunch launch, string starts, string tier, Func<TeamProfile, AgentDefinition, bool> approved)
     {
         ArgumentNullException.ThrowIfNull(settings);
         ArgumentNullException.ThrowIfNull(lead);
-        return settings.WhileStartsStand(() => lead.TryBegin(conversation, launch, () => StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
+        return settings.WhileStartsStand(() => lead.TryBegin(conversation, launch, () => UnaskedTier(settings) is null && StartsNow(starts, tier, settings) is { } now && approved(now.Profile, now.Agent)));
     }
 
     /// <summary>
@@ -231,6 +232,12 @@ public static class SpawnPrompts
 
     public static string Label(string word) => word switch { Once => "Once per conversation", Never => "Never (while Direct is on)", _ => "Every time" };
 
+    /// <summary>
+    /// Whether a question offers Allow for the rest of this conversation: with Every time, for a conversation that can be confirmed (<paramref name="canTrack"/>). With Never only a
+    /// custom profile is asked about, and that one for every start.
+    /// </summary>
+    public static bool OffersRest(string word, bool canTrack) => canTrack && word is not (Once or Never);
+
     /// <summary>One line under the choice made; the whole account is <see cref="Details"/>, its (i).</summary>
     public static string Caption(string word) => word switch
     {
@@ -243,7 +250,7 @@ public static class SpawnPrompts
         "Every time\nPrompts before each sub-agent starts, with an option to allow the rest of the conversation.\n\n" +
         "Once per conversation\nPrompts on the first sub-agent, and again only if the profile or model changes (effort alone doesn't re-prompt).\n\n" +
         "Never (while Direct is on)\nSwitching Direct on in a pane's header allows its sub-agents. Built-in profiles that are on start without a prompt at or below the mode, on Windows and in every WSL distribution that is on. " +
-        "A higher request is lowered to the mode, or refused where nothing fits. Custom profiles still prompt. Direct is off again after a restart. With YOLO as the mode, nothing prompts at all.\n\n" +
+        "A higher request is lowered to the mode, or refused where nothing fits. Custom profiles prompt for every start. Direct is off again after a restart. With YOLO as the mode, built-in YOLO profiles start without a prompt too; an agent's own prompts and an organization's policies can still appear.\n\n" +
         "When history can't be verified\nEvery time and Once per conversation always prompt. This applies to OpenCode, Claude Code without SicTerm's status line, or unreadable lead history.";
 }
 
@@ -310,6 +317,16 @@ public sealed class TeamConversation(string? sessionId = null)
     {
         if (!Holds(confirmedFor, agent.RunsOn) || !ConsentOn(agent.RunsOn)!.Covers(profile, agent, consentModel)) return SpawnQuestion.First;
         return askEverySpawn && !RestHolds(confirmedFor, agent.RunsOn) ? SpawnQuestion.Start : SpawnQuestion.None;
+    }
+
+    /// <summary>
+    /// <see cref="QuestionFor(TeamProfile, AgentDefinition, string?, string?, bool)"/> by the choice made in Settings, a <see cref="SpawnPrompts"/> word. With Never what is asked about
+    /// is a custom profile, for every start: an Allow for the rest given before Never was chosen counts for nothing.
+    /// </summary>
+    public SpawnQuestion QuestionFor(TeamProfile profile, AgentDefinition agent, string? consentModel, string? confirmedFor, string spawnPrompt)
+    {
+        var question = QuestionFor(profile, agent, consentModel, confirmedFor, askEverySpawn: spawnPrompt != SpawnPrompts.Once);
+        return question == SpawnQuestion.None && spawnPrompt == SpawnPrompts.Never ? SpawnQuestion.Start : question;
     }
 
     /// <summary>

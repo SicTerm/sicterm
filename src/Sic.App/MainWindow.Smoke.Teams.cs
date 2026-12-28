@@ -2137,10 +2137,11 @@ internal sealed partial class MainWindow
                 var customQuestion = await Question(dialog);
                 var customTick = View(customQuestion).Custom!.Children.OfType<CheckBox>().Single();
                 var needsTick = customTick.IsChecked == false && !customQuestion.IsPrimaryButtonEnabled;
+                var offersRest = View(customQuestion).Rest is not null;
                 Press(FindNamed<Button>(customQuestion, "CloseButton")!);
                 try { await stillAsked; throw new InvalidOperationException("Deny started a custom profile under Never."); }
                 catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Declined) { }
-                if (!needsTick) throw new InvalidOperationException("A custom profile under Never did not need its own tick.");
+                if (!needsTick || offersRest) throw new InvalidOperationException($"A custom profile under Never is asked about at every start: needs its own tick={needsTick}, Allow for the rest offered={offersRest}.");
                 foreach (var change in new Action[] { () => _preferences.TeamSpawnPrompt = SpawnPrompts.Every, () => _preferences.TeamDefaultCeiling = TeamTiers.ReadOnly })
                 {
                     (_preferences.TeamSpawnPrompt, _preferences.TeamDefaultCeiling) = (SpawnPrompts.Never, TeamTiers.Ask);

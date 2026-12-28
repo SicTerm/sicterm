@@ -15,7 +15,7 @@ namespace Sic.Core.Teams;
 /// <param name="Profile">The profile as it was then.</param>
 /// <param name="Effort">The model and effort, chosen by the same rules from the same options.</param>
 /// <param name="LeftOut">The names of options that gave it something and are not in Settings any more.</param>
-/// <param name="Yolo">It was started under a YOLO profile, and YOLO mode is on: only then is there a resume of it.</param>
+/// <param name="Yolo">It was started under a YOLO profile as SicTerm defines it (<see cref="TeamProfiles.StartsYolo"/>), and YOLO mode is on.</param>
 /// <remarks>
 /// Hooks, the status line, the rule that lets a brief be read, the variables and a distribution's confinement are not saved: whoever starts the
 /// agent makes them new, as for a first start.
@@ -26,14 +26,13 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     /// <param name="agent">The pane's agent as it is in Settings; null when it is there no more.</param>
     /// <param name="profiles">The profiles as they are in Settings. Of these only an option saved by its mark is taken, and only unchanged.</param>
     /// <param name="layout">All that is open, every workspace of it, the pane among it.</param>
-    /// <param name="yolo">YOLO mode is on in Settings. While it is off, a sub-agent started under a YOLO profile is not resumed; it is never given less than its record says and called the same.</param>
+    /// <param name="yolo">YOLO mode is on in Settings. While it is off, a sub-agent started under a YOLO profile, changed by the user or not, is not resumed; it is never given less than its record says and called the same.</param>
     /// <exception cref="TeamRefusal">What it was limited to is not known, or cannot be given again.</exception>
     public static TeamResume? Of(SavedPane pane, AgentDefinition? agent, IEnumerable<TeamProfile> profiles, WorkspaceLayout layout, bool yolo = false)
     {
         if (pane.Team is not { } team) return null;
         if (SavedTeam.ProblemOf(pane, layout) is { } problem) throw Refused(pane, problem);
-        var isYolo = TeamProfiles.IsYolo(team.Start.ProfileId);
-        if (isYolo && !yolo) throw Refused(pane, "YOLO mode is off in Settings → SicTeams.");
+        if (!yolo && TeamProfiles.IsYolo(team.Start.ProfileId)) throw Refused(pane, "YOLO mode is off in Settings → SicTeams.");
         if (agent is null || agent.Id != pane.AgentId) throw Refused(pane, "Its agent is not in Settings any more.");
         if (agent.ToolId != team.Child.Tool) throw Refused(pane, "Its agent now starts another program.");
         if (agent.RunsOn != team.Child.RunsOn || pane.RunsOn != team.Child.RunsOn) throw Refused(pane, "It was started on " + HostName(team.Child.RunsOn) + ", and its agent or its pane is on another host.");
@@ -46,14 +45,15 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
             string[] now = [.. agent.Arguments, .. profiles.FirstOrDefault(item => item.Id == start.ProfileId)?.Arguments ?? []];
             var leftOut = new List<string>();
             var own = SavedStart.Words(tool, start.Agent, start.Salt, now, leftOut);
-            var profile = new TeamProfile(start.ProfileId, start.ProfileName, agent.Id, SavedStart.Words(tool, start.Profile, start.Salt, now, leftOut), start.PermissionMode, false);
+            // The agent it was defined for goes with it: on another host its own agent's id says nothing of whether it is a built-in.
+            var profile = TeamProfiles.Renamed(new TeamProfile(start.ProfileId, start.ProfileName, agent.Id, SavedStart.Words(tool, start.Profile, start.Salt, now, leftOut), start.PermissionMode, false) { DefinedFor = start.DefinedFor });
             // An option kept by its mark says what it gives only now that it is found again.
             if (!start.Allows(tool, [.. own, .. profile.Arguments])) throw new ArgumentException("Its options let it do more without asking than that mode says.");
             // Codex goes back to what its conversation was last set to for whichever of the two is not named.
             if (tool == "codex" && !CodexConfinement.NamesItsLimits([.. own, .. profile.Arguments]))
                 throw new ArgumentException("It was started without a sandbox and an approval option of its own, and Codex would take those last set in the conversation.");
             var kept = agent with { Arguments = own };
-            return new TeamResume(team, kept, profile, SpawnEffort.Resolve(kept, profile, start.Effort, start.Model), leftOut, isYolo);
+            return new TeamResume(team, kept, profile, SpawnEffort.Resolve(kept, profile, start.Effort, start.Model), leftOut, yolo && TeamProfiles.StartsYolo(profile, tool));
         });
     }
 
@@ -68,7 +68,7 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     {
         CheckFolder(leadsTo);
         TeamLaunch.RefuseCustomClaudeSettings(Agent.ToolId, Agent.Arguments, Profile.Arguments);
-        return AgentLaunchBuilder.Build(powerShell, Agent, pane.WorkingDirectory, resumeId, newSessionId, loadProfile, [.. Profile.Arguments, .. made ?? []], follower: true, effort: Effort, restoring: true, light: light, yolo: Yolo && TeamProfiles.StartsYolo(Profile, Agent.ToolId));
+        return AgentLaunchBuilder.Build(powerShell, Agent, pane.WorkingDirectory, resumeId, newSessionId, loadProfile, [.. Profile.Arguments, .. made ?? []], follower: true, effort: Effort, restoring: true, light: light, yolo: Yolo);
     });
 
     private void CheckFolder(string? leadsTo)
@@ -97,7 +97,8 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     public HostChildOptions ForHost(SavedPane pane, string? leadsTo) => Guarded(pane, () =>
     {
         CheckFolder(leadsTo);
-        return HostChildOptions.Check(Agent, Profile, yolo: Yolo);
+        // There is a resume of a YOLO profile's, changed or not, only while YOLO mode is on (Of).
+        return HostChildOptions.Check(Agent, Profile, yolo: TeamProfiles.IsYolo(Profile.Id));
     });
 
     /// <summary>Its start in its distribution, once the trial has held.</summary>
@@ -106,12 +107,12 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     /// <exception cref="TeamRefusal">It cannot be started with these options.</exception>
     public LinuxLaunchPlan OnLinux(SavedPane pane, SavedWslHost on, HostChildOptions options, string briefs, string? resumeId, string? newSessionId = null, string? statusLinePane = null) => Guarded(pane, () =>
         LinuxLaunchPlan.Create(options.Agent, on, pane.WorkingDirectory, resumeId, newSessionId, options.For(briefs, pane.Id), effort: Effort, statusLinePane: statusLinePane,
-            briefs: options.BriefsOf(briefs, pane.Id), follower: true, restoring: true, yolo: Yolo && TeamProfiles.StartsYolo(Profile, Agent.ToolId)));
+            briefs: options.BriefsOf(briefs, pane.Id), follower: true, restoring: true, yolo: Yolo));
 
     /// <summary>The refusal of a resume, as the pane shows it.</summary>
     public static TeamRefusal Refused(SavedPane pane, string reason)
     {
-        var mode = pane.Team is { Problem: null, Start.PermissionMode.Length: > 0 } known ? "its permission mode (" + known.Start.PermissionMode + ")" : "its permission mode";
+        var mode = pane.Team is { Problem: null, Start.PermissionMode.Length: > 0 } known ? "its permission mode (" + known.Start.ModeShown(pane.AgentId) + ")" : "its permission mode";
         return new(TeamRefusal.ToolUnsupported, NameOf(pane) + " was not resumed: " + mode + " could not be applied. " + reason);
     }
 

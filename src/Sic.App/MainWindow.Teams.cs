@@ -960,7 +960,7 @@ internal sealed partial class MainWindow
         {
             DecideAgain();
             unasked = requested.UnaskedTier(_preferences);
-            question = unasked is not null ? SpawnQuestion.None : conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn);
+            question = unasked is not null ? SpawnQuestion.None : conversation.QuestionFor(profile, definition, effort.ConsentModel, confirmedFor, _preferences.TeamSpawnPrompt);
             if (question == SpawnQuestion.None || !SpawnQuestionWaits(question)) break;
             await DialogsClosedAsync(stop);
             if (ownPlans) provider = await BudgetProviderAsync(definition, profile, effort.BudgetModel, null);
@@ -1031,10 +1031,10 @@ internal sealed partial class MainWindow
         var targetFolder = ownFolder;
         // By the approvals as they are now. A start no question covered needs the one held to be for the conversation confirmed now and nothing else to ask
         // (Every time chosen meanwhile, say): otherwise the lead's retry goes through the queue and is asked. One that Never allows needs Never, and the default
-        // level to start this profile, still.
+        // level to start this profile, still; and one that was approved is decided anew once Never would allow it, by the default level and not by that approval.
         bool Approved(TeamProfile starts, AgentDefinition agent) => granted is null ? requested.StartsUnasked(starts.Id, _preferences) is not null
-            : conversation.StillAllows(granted, starts, agent, effort.ConsentModel)
-                && (askedNow || conversation.QuestionFor(starts, agent, effort.ConsentModel, confirmedFor, _preferences.TeamAskEverySpawn) == SpawnQuestion.None);
+            : requested.UnaskedTier(_preferences) is null && conversation.StillAllows(granted, starts, agent, effort.ConsentModel)
+                && (askedNow || conversation.QuestionFor(starts, agent, effort.ConsentModel, confirmedFor, _preferences.TeamSpawnPrompt) == SpawnQuestion.None);
         // Run again just before the pane is made, after the worktree and a fresh look at the lead's conversation: the switches,
         // the settings, the policy, and the approval as the conversation holds it now. A launch whose approval was revoked (a new
         // conversation), or replaced by one that does not cover it too (another start's question answered meanwhile), does not start
@@ -2775,7 +2775,7 @@ internal sealed partial class MainWindow
             var record = pane.Descriptor.Team is { Problem: null } kept ? kept : null;
             var role = record?.Role ?? _orphans.GetValueOrDefault(pane.Descriptor.Id).Role;
             pane.ShowTeam(role is { Length: > 0 }
-                ? new SessionPane.TeamBadges(false, false, role, record?.Start.PermissionMode, null, false, null, Spine: SpineState.Orphaned, NotJoined: NotJoinedReason(pane.Descriptor.Id)) : null);
+                ? new SessionPane.TeamBadges(false, false, role, record?.Start.ModeShown(pane.Descriptor.AgentId), null, false, null, Spine: SpineState.Orphaned, NotJoined: NotJoinedReason(pane.Descriptor.Id)) : null);
             return;
         }
         if (team.Turns is { } turns)

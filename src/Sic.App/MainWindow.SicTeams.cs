@@ -166,7 +166,7 @@ internal sealed partial class MainWindow
                     line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                     line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                     var label = _theme.BodyText(TeamProfiles.ShortLabel(profile, agentName), 13);
-                    if (TeamProfiles.IsYolo(profile.Id)) label.Foreground = _theme.WarningInk;
+                    if (TeamTiers.Level(profile) == TeamLevel.Yolo) label.Foreground = _theme.WarningInk;
                     line.Children.Add(label);
                     profileLines.Add(line);
                     var toggle = new ToggleSwitch { OnContent = "", OffContent = "", MinWidth = 0, IsOn = profile.AllowSpawn, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, -6, 0) };

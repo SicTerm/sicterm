@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
         _preferences.AllowYoloMode = on;
         if (!on) foreach (var team in _paneTeams.Values) team.Conversation.WithdrawYolo();
         // A session refused while it was off can be resumed: its pane does not go on saying otherwise.
-        else foreach (var pane in AllPanes.Where(pane => pane.LimitsRefused is not null && pane.Descriptor.StartsYolo).ToList()) { pane.LimitsRefused = null; pane.RefreshPreview(); }
+        else foreach (var pane in AllPanes.Where(pane => pane.LimitsRefused is not null && pane.Descriptor.NeedsYolo).ToList()) { pane.LimitsRefused = null; pane.RefreshPreview(); }
         SavePreferences();
         Diagnostics.Log("yolo mode: " + (on ? "on" : "off"));
         SyncYoloSwitches();
@@ -96,10 +96,19 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Why a start of <paramref name="pane"/>, its own session's or a sub-agent's, is refused by YOLO mode as it is now; null when it is not. Asked as the start is decided, and again on the worker that makes
-    /// the process, right before it is made.
+    /// Why a start of <paramref name="pane"/>, its own session's or a sub-agent's, is refused by YOLO mode as it is now; null when it is not. Asked as the start is decided; what counts is the
+    /// look on the worker that makes the process (<see cref="BeginPane"/>).
     /// </summary>
-    private string? YoloRefusal(SessionPane pane) => pane.Descriptor.StartsYolo && !_preferences.AllowYoloMode ? YoloResumeOff : null;
+    private string? YoloRefusal(SessionPane pane) => pane.Descriptor.NeedsYolo && !_preferences.AllowYoloMode ? YoloResumeOff : null;
+
+    /// <summary>
+    /// The last question before the process of <paramref name="pane"/> is made (<see cref="YoloLaunch.Begin"/>), on the worker that makes it: null when it is to be. Once Windows asked to end its session
+    /// and the agents were asked to exit, a sub-agent whose record is held then is not started any more; that too is looked at only after <paramref name="checks"/>.
+    /// </summary>
+    /// <param name="off">What it is refused with while YOLO mode is off.</param>
+    /// <param name="checks">What may wait, the catalog's answer among it.</param>
+    private string? BeginPane(SessionPane pane, string off, Func<string?>? checks = null) =>
+        YoloLaunch.Begin(_preferences, () => pane.Descriptor.NeedsYolo, off, checks, () => _teamRecordsFrozen && pane.Descriptor.Team is not null ? QuittingText : null);
 
     private const string YoloResumeOff = "This session was started in YOLO mode, which is off in Settings → SicTeams. Nothing was started; the pane keeps its session.";
 }
