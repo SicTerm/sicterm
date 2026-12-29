@@ -120,6 +120,8 @@ internal sealed class AppTranscriptList
 
     private void OnContainer(ListViewBase sender, ContainerContentChangingEventArgs args)
     {
+        // The first rows come unannounced, long after Loaded, to a list that was collapsed and so had no parts until now. Taken hold of once this layout is over.
+        if (_scroll is null || _panel is null) Settle();
         if (args.ItemContainer.ContentTemplateRoot is not Border place) return;
         // Kept in the place's Tag, which lives as long as the element does.
         var presenter = place.Tag as AppBlockPresenter;
@@ -161,6 +163,7 @@ internal sealed class AppTranscriptList
         if (_scroll is null && Within(_list) is { } scroll)
         {
             _scroll = scroll;
+            _offset = scroll.VerticalOffset;
             _scroll.ViewChanged += (_, args) => Moved(args.IsIntermediate);
             _scroll.SizeChanged += (_, _) => Settle();
         }

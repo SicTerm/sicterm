@@ -404,8 +404,11 @@ internal sealed partial class MainWindow : Window
         {
             Contrast = key.Contrast, FontFamily = key.FontFamily, FontSize = key.FontSize, BackgroundOpacity = key.BackgroundOpacity
         });
+        // Turned away here, before the control that would get the focus is told of it (KeepFromSubAgents).
+        FocusManager.LosingFocus += (_, args) => KeepFromSubAgents(args);
         // Where the keyboard went, for a tab switch to read, and the active pane's border faint while it is on the tab strip (MainWindow.Focus.cs).
         FocusManager.GettingFocus += (_, args) => FocusMoving(args);
+        WatchKeyboardUse();
         FocusManager.GotFocus += (_, args) => { SidebarFocusMoved(args.NewFocusedElement); FocusMoved(); };
         RegisterShortcuts();
         ApplySidebarSide();

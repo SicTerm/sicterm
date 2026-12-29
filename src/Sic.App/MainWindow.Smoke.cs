@@ -1427,13 +1427,33 @@ internal sealed partial class MainWindow
             _tabs.SelectedIndex = _tabs.TabItems.IndexOf(shellHost.Item);
             if (!await EventuallyAsync(() => SelectedHost == shellHost && shellHost.Content.Zoomed == pane.Descriptor.Id && pane.Terminal!.HasFocus) || !ZoomedLast(shellHost))
                 zoomMisses.Add($"a tab chosen by its number with the zoom on did not end with the keyboard in its card (zoomed={shellHost.Content.Zoomed} focus={pane.Terminal!.HasFocus} last={ZoomedLast(shellHost)})");
-            var lateA = ZoomPane(6);
-            var lateTab = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), lateA.Title, [lateA, ZoomPane(7)]), select: false, at: _tabs.TabItems.IndexOf(shellHost.Item) + 1);
-            _tabs.SelectedIndex = _tabs.TabItems.IndexOf(lateTab.Item);
-            var lateFocused = FocusedPane(lateTab);
-            if (!await EventuallyAsync(() => SelectedHost == lateTab && lateTab.Content.Zoomed == lateFocused.Descriptor.Id && lateFocused.HoldsFocus()) || !ZoomedLast(lateTab))
-                zoomMisses.Add($"a tab of panes not started, chosen by its number with the zoom on, did not end with the keyboard in its card (zoomed={lateTab.Content.Zoomed} focus={lateFocused.HoldsFocus()} last={ZoomedLast(lateTab)})");
-            await CloseTabAsync(lateTab.Item);
+            // Made and chosen in one pass, that tab leaves nothing with the keyboard until its panes load; the window getting the input back
+            // then has WinUI put it on the window's first stop (KeyboardFall). The second round does that itself: it puts the keyboard there
+            // and reports the move as one from nothing, since the TabView may have had time to give it to the new tab, which is as good.
+            foreach (var falls in new[] { false, true })
+            {
+                _tabs.SelectedItem = shellHost.Item;
+                if (!await EventuallyAsync(() => SelectedHost == shellHost && _activePane == pane && pane.Terminal!.HasFocus))
+                    zoomMisses.Add($"the first tab did not have the keyboard back before a tab of panes not started was made (falls={falls} focus={pane.Terminal!.HasFocus})");
+                var lateA = ZoomPane(6);
+                var lateTab = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), lateA.Title, [lateA, ZoomPane(7)]), select: false, at: _tabs.TabItems.IndexOf(shellHost.Item) + 1);
+                _tabs.SelectedIndex = _tabs.TabItems.IndexOf(lateTab.Item);
+                var lateFocused = FocusedPane(lateTab);
+                var waited = lateFocused.FocusWanted;
+                var had = FocusManager.GetFocusedElement(_root.XamlRoot)?.GetType().Name ?? "nothing";
+                var fell = false;
+                if (falls && FocusManager.FindFirstFocusableElement(_root) is Control firstStop)
+                {
+                    firstStop.Focus(FocusState.Programmatic);
+                    _keyboardFall.Moved(null, firstStop, programmatic: true, IsEndStop);
+                    fell = ReferenceEquals(FocusManager.GetFocusedElement(_root.XamlRoot), firstStop) && _keyboardFall.IsOn(firstStop);
+                }
+                if (falls && !(waited && fell && lateFocused.FocusWanted))
+                    zoomMisses.Add($"the keyboard could not be let fall on the window's first stop while a pane waited for it (waited={waited} waiting={lateFocused.FocusWanted} fell={fell} keyboard was on {had})");
+                if (!await EventuallyAsync(() => SelectedHost == lateTab && lateTab.Content.Zoomed == lateFocused.Descriptor.Id && lateFocused.HoldsFocus()) || !ZoomedLast(lateTab))
+                    zoomMisses.Add($"a tab of panes not started, chosen by its number with the zoom on, did not end with the keyboard in its card (zoomed={lateTab.Content.Zoomed} focus={lateFocused.HoldsFocus()} last={ZoomedLast(lateTab)} fell={fell} waited={waited} waiting={lateFocused.FocusWanted} keyboard was on {had}, is on {FocusManager.GetFocusedElement(_root.XamlRoot)?.GetType().Name ?? "nothing"})");
+                await CloseTabAsync(lateTab.Item);
+            }
             _tabs.SelectedItem = shellHost.Item;
             await EventuallyAsync(() => _activePane == pane);
             var zoomD = AddPane(shellHost, ZoomPane(4), zoomC, PaneSplit.Rows);
@@ -1465,28 +1485,107 @@ internal sealed partial class MainWindow
             await EventuallyAsync(() => SelectedHost == shellHost && _activePane == pane && pane.Terminal!.HasFocus);
             await Task.Delay(300);
             // The motion, slowed to be seen, with Menu Animation on: part-way the pane is drawn by a transform from its place to the
-            // card and the dim is fading in; at the end nothing is drawn off its place. Zooming out the same way. A capture
-            // part-way shows whether the terminal's page follows the transform.
+            // card and the dim is fading in; at the end nothing is drawn off its place. Zooming out the same way. The pane is the
+            // right one, whose program filled its screen. Part-way, both ways, it is under its solid cover, header and all, and its
+            // terminal takes its new size beneath it. The window as Windows composes it then has the cover's color alone wherever
+            // the pane is drawn from the start of the motion to its end, and the text there once the cover has gone: with a
+            // background the program set itself (OSC 11) zooming in, and the palette's again (OSC 111) zooming out. At the end the
+            // keyboard and the size are the terminal's own. Tiled anew or turned round part-way, no pane is left covered or raised.
             if (PanelSlides)
             {
-                PaneCanvas.ZoomMotion = TimeSpan.FromSeconds(2);
+                var usualMotion = PaneCanvas.ZoomMotion;
+                PaneCanvas.ZoomMotion = TimeSpan.FromSeconds(4);
+                const int MotionBudget = 9000;
                 try
                 {
+                    var moving = zoomB.Terminal!;
+                    var movingTiled = await moving.GetDimensionsAsync();
+                    // Where the pane is drawn at every step of the motion, since each edge goes straight from one place to the other:
+                    // what its tile and the card share, less the border, which the motion may draw wider.
+                    var tile = shellHost.Content.Arrangement!.Panes.Single(placement => placement.Pane == zoomB.Descriptor.Id).Rect;
+                    var card = PaneZoom.Card(new PaneRect(0, 0, shellHost.Content.ActualWidth, shellHost.Content.ActualHeight), PaneZoom.DefaultPercent);
+                    var inset = zoomB.RingWidth * 3 + 2;
+                    var (left, top) = (Math.Max(tile.X, card.X) + inset, Math.Max(tile.Y, card.Y) + inset);
+                    var (right, bottom) = (Math.Min(tile.Right, card.Right) - inset, Math.Min(tile.Bottom, card.Bottom) - inset);
+                    // The share of that area's pixels that are not the color, in a capture of the composed window; null with no
+                    // capture or nothing of the area in it, which is neither a cover seen nor text seen.
+                    async Task<double?> OtherThanAsync(string color, string name)
+                    {
+                        if (await CaptureWindowAsync(Path.Combine(data, name)) is not { } window || right <= left || bottom <= top) return null;
+                        var converter = _root.XamlRoot!.CoordinateConverter;
+                        var toWindow = shellHost.Content.TransformToVisual(null);
+                        var from = converter.ConvertLocalToScreen(toWindow.TransformPoint(new Windows.Foundation.Point(left, top)));
+                        var to = converter.ConvertLocalToScreen(toWindow.TransformPoint(new Windows.Foundation.Point(right, bottom)));
+                        var wanted = Theme.Parse(color[1..]);
+                        int others = 0, all = 0;
+                        for (var y = Math.Max(0, from.Y - window.Top); y < Math.Min(window.Height, to.Y - window.Top); y++)
+                            for (var x = Math.Max(0, from.X - window.Left); x < Math.Min(window.Width, to.X - window.Left); x++)
+                            {
+                                var at = (y * window.Width + x) * 4;
+                                all++;
+                                if (Math.Abs(window.Bgra[at] - wanted.B) > 6 || Math.Abs(window.Bgra[at + 1] - wanted.G) > 6 || Math.Abs(window.Bgra[at + 2] - wanted.R) > 6) others++;
+                            }
+                        return all == 0 ? null : (double)others / all;
+                    }
+                    // One way: the pane covered, its terminal at its new size before the cover goes, and what the captures show.
+                    async Task<(bool PartWay, bool Refit, double? Covered, double? Bare, (int Columns, int Rows) Size)> MoveAsync(bool zoomIn, string color, string name)
+                    {
+                        SetZoomOn(zoomIn, shellHost, zoomB);
+                        (int Columns, int Rows) beneath = default;
+                        var refit = await WaitUntilAsync(async () =>
+                        {
+                            beneath = await moving.GetDimensionsAsync();
+                            return zoomB.CoveredWhole && (zoomIn ? beneath.Columns > movingTiled.Columns && beneath.Rows > movingTiled.Rows : beneath == movingTiled);
+                        });
+                        // A frame or two, so that what is captured is what the new size drew.
+                        await Task.Delay(150);
+                        var covered = await OtherThanAsync(color, name + ".png");
+                        var partWay = shellHost.Content.ZoomMoving && zoomB.RenderTransform is Microsoft.UI.Xaml.Media.CompositeTransform && shellHost.Content.Dimmed && zoomB.CoveredWhole;
+                        await EventuallyAsync(() => !shellHost.Content.ZoomMoving, MotionBudget);
+                        await Task.Delay(150);
+                        var bare = await OtherThanAsync(color, name + "-done.png");
+                        var size = await WaitForSizeAsync(moving, now => now == beneath);
+                        return (partWay, refit && size == beneath, covered, bare, size);
+                    }
+                    bool ZoomSettled() => shellHost.Panes.All(item => item.Uncovered && item.RenderTransform is not Microsoft.UI.Xaml.Media.CompositeTransform);
+                    bool ZoomTiled() => !shellHost.Content.Dimmed && shellHost.Panes.All(item => Canvas.GetZIndex(item) == 0) && PanesTiled(shellHost);
+
+                    const string OwnBackground = "#203040";
+                    await moving.RenderToEndAsync("\u001b]11;" + OwnBackground + "\u0007");
+                    var ownTaken = await EventuallyAsync(() => moving.SolidBackground.Color == Theme.Parse(OwnBackground[1..]));
+                    var zoomingIn = await MoveAsync(true, OwnBackground, "zoom-motion");
+                    var inDone = ZoomSettled() && shellHost.Content.Zoomed == zoomB.Descriptor.Id && await EventuallyAsync(() => moving.HasFocus);
+                    await moving.RenderToEndAsync("\u001b]111\u0007");
+                    var ownGone = await EventuallyAsync(() => moving.SolidBackground.Color == Theme.Parse(FixedTerminalBackground[1..]));
+                    var zoomingOut = await MoveAsync(false, FixedTerminalBackground, "zoom-motion-out");
+                    var outDone = ZoomSettled() && ZoomTiled() && await EventuallyAsync(() => moving.HasFocus);
+                    // A cover is one color but for a stray pixel; a screen of text is far from it. Both captures must be there: a null is within neither limit.
+                    bool Hidden((bool PartWay, bool Refit, double? Covered, double? Bare, (int Columns, int Rows) Size) way) => way is { PartWay: true, Refit: true, Covered: < 0.001, Bare: > 0.02 };
+                    if (!ownTaken || !ownGone || !Hidden(zoomingIn) || !inDone || !Hidden(zoomingOut) || !outDone)
+                        zoomMisses.Add($"the zoom's motion or its cover was wrong (tiled {movingTiled}): in {zoomingIn} done={inDone}, out {zoomingOut} done={outDone}, a program's background taken={ownTaken} given back={ownGone}");
+                    // From one pane to another, both move, and both are covered.
                     SetZoomOn(true, shellHost, pane);
-                    await Task.Delay(500);
-                    var motionPartWay = shellHost.Content.ZoomMoving && pane.RenderTransform is Microsoft.UI.Xaml.Media.CompositeTransform && shellHost.Content.Dimmed;
-                    await CaptureWindowAsync(Path.Combine(data, "zoom-motion.png"));
-                    await EventuallyAsync(() => !shellHost.Content.ZoomMoving);
-                    var motionDone = !shellHost.Content.ZoomMoving && pane.RenderTransform is not Microsoft.UI.Xaml.Media.CompositeTransform && shellHost.Content.Zoomed == pane.Descriptor.Id;
+                    await EventuallyAsync(() => !shellHost.Content.ZoomMoving, MotionBudget);
+                    SetZoomed(shellHost, zoomB);
+                    var bothCovered = await EventuallyAsync(() => pane.CoveredWhole && zoomB.CoveredWhole);
+                    // Tiled anew part-way: nothing is left moving or covered, at once.
+                    shellHost.Content.Show(shellHost.Content.Tree, shellHost.Panes);
+                    var tiledClear = !shellHost.Content.ZoomMoving && shellHost.Panes.All(item => item.Uncovered);
+                    // At its usual pace, turned round again and again before it can end, with no layout between the first two and the
+                    // last two: a pane then has nowhere to move back from, and must not stay above the dim.
+                    PaneCanvas.ZoomMotion = usualMotion;
+                    foreach (var pause in new[] { 0, 30, 70, 100, 120, 0 })
+                    {
+                        SetZoomOn(!_zoomOn, shellHost, pane);
+                        await Task.Delay(pause);
+                    }
                     SetZoomOn(false, shellHost, pane);
-                    await Task.Delay(500);
-                    var outPartWay = shellHost.Content.ZoomMoving && pane.RenderTransform is Microsoft.UI.Xaml.Media.CompositeTransform && shellHost.Content.Dimmed;
-                    await EventuallyAsync(() => !shellHost.Content.ZoomMoving);
-                    var outDone = pane.RenderTransform is not Microsoft.UI.Xaml.Media.CompositeTransform && !shellHost.Content.Dimmed && Canvas.GetZIndex(pane) == 0 && PanesTiled(shellHost);
-                    if (!motionPartWay || !motionDone || !outPartWay || !outDone)
-                        zoomMisses.Add($"the zoom's motion was wrong: in part-way={motionPartWay} done={motionDone}, out part-way={outPartWay} done={outDone}");
+                    var turnedClear = await EventuallyAsync(() => !shellHost.Content.ZoomMoving) && ZoomSettled() && ZoomTiled();
+                    var turnedSize = await WaitForSizeAsync(terminal, size => size == unzoomedSize);
+                    if (!bothCovered || !tiledClear || !turnedClear || turnedSize != unzoomedSize)
+                        zoomMisses.Add($"a zoom cut short left its cover or its size: both covered={bothCovered} tiled anew={tiledClear} turned round={turnedClear} (layers {string.Join(' ', shellHost.Panes.Select(item => Canvas.GetZIndex(item)))}) size={turnedSize.Columns}×{turnedSize.Rows}");
                 }
-                finally { PaneCanvas.ZoomMotion = TimeSpan.FromMilliseconds(180); }
+                finally { PaneCanvas.ZoomMotion = usualMotion; }
             }
             await zoomB.Terminal!.StopAsync();
             foreach (var extra in new[] { zoomB, zoomC, zoomD }) await ClosePaneAsync(shellHost, extra);

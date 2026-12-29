@@ -256,7 +256,8 @@ public sealed class TeamPolicyTests
         Assert.InRange(passed, 0, close.IndexOf("await pane.DisposeAsync();", StringComparison.Ordinal));
         // Whatever moves it, a sub-agent the user did not choose is asked about in one place, and WinUI's own moves are too.
         Assert.Contains("KeyboardGate.For(", Source("MainWindow.Focus.cs"));
-        Assert.Contains("KeepFromSubAgents(args);", Source("MainWindow.Focus.cs"));
+        // Before the terminal is told that it is getting the focus: its page would take the keys later, though the move was turned away.
+        Assert.Contains("FocusManager.LosingFocus += (_, args) => KeepFromSubAgents(args);", Source("MainWindow.cs"));
         // A zoomed pane with the keyboard is not taken out and put back as another joins its tab.
         var canvas = Source(Path.Combine("Controls", "PaneCanvas.cs"));
         Assert.Contains("if (above.Count == 0) return;", canvas);

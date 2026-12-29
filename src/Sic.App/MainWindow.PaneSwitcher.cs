@@ -211,7 +211,7 @@ internal sealed partial class MainWindow
             if (args.Cancel || args.NewFocusedElement is not { } to || Within(to, dialog)) return;
             var old = args.OldFocusedElement;
             var left = old is null or FrameworkElement { IsLoaded: false } || Within(old, dialog) || notice is not null && NoticeHolding(old) == notice;
-            var asked = MouseHeld || Tabbed(args);
+            var asked = MouseHeld || Tabbed(args.Direction);
             if (ReferenceEquals(to, from) || left && !asked && to is not TextBox) moved = false;
             else if (asked || TakesKeyboard(left ? null : old, to)) moved = true;
         }

@@ -58,7 +58,8 @@ internal sealed class PaneCanvas : Panel
     // Over the tiled panes and the dividers: the dim, a pane on its way back from the card, the zoomed pane, and the drop mark above them all.
     private const int VacancyLayer = 1, DimLayer = 10, LeavingLayer = 11, ZoomedLayer = 12, DropLayer = 13;
     // The zoom's motion while it runs: the panes it moves, each laid out at its new place at once and drawn from its old one by a
-    // render transform that eases away (the terminal is resized once, not at every frame), and the dim fading in or out.
+    // render transform that eases away (the terminal is resized once, not at every frame) under a solid cover, which fades once
+    // they are there (SessionPane.Cover), and the dim fading in or out.
     private Storyboard? _zoomMotion;
     private readonly List<SessionPane> _moving = [];
     private TaskCompletionSource? _zoomMoved;
@@ -66,8 +67,8 @@ internal sealed class PaneCanvas : Panel
     /// <summary>How long the card takes to grow out of the pane's place or to shrink back into it. The smoke slows it to watch it.</summary>
     internal static TimeSpan ZoomMotion { get; set; } = TimeSpan.FromMilliseconds(90);
 
-    /// <summary>Whether the zoom's motion is running, for verification.</summary>
-    internal bool ZoomMoving => _zoomMotion is not null;
+    /// <summary>Whether the zoom's motion is running or a cover it laid over a pane has yet to go, for verification.</summary>
+    internal bool ZoomMoving => _zoomMotion is not null || Panes.Any(pane => pane.Covered);
 
     /// <summary>A press on the dim behind the zoomed pane, with the pane under it (the nearest, on a divider), already found.</summary>
     internal event Action<string>? DimPressed;
@@ -107,6 +108,8 @@ internal sealed class PaneCanvas : Panel
         _vacancy.Background = theme.PaneFill;
         Canvas.SetZIndex(_vacancy, VacancyLayer);
         Children.Add(_vacancy);
+        // Another tab shown: nothing here is seen to move, and an animation out of the window may not end.
+        Unloaded += (_, _) => { if (!IsLoaded && ZoomMoving) FinishZoomMotion(fade: false); };
     }
 
     /// <summary>The pane shown as a card over the others, by id; null while none is.</summary>
@@ -197,7 +200,8 @@ internal sealed class PaneCanvas : Panel
         // Where each moving pane is drawn now, before any motion under way is cut short: its slot, or the card it was on.
         var leavingFrom = leaving is null ? default : Slot(leaving);
         var arrivingFrom = arriving is null ? default : Slot(arriving);
-        if (leaving is not null || arriving is not null) FinishZoomMotion();
+        var moves = animate && ZoomMotion > TimeSpan.Zero && (leaving is not null || arriving is not null);
+        if (leaving is not null || arriving is not null) FinishZoomMotion(fade: moves);
         if (leaving is not null) Canvas.SetZIndex(leaving, 0);
         _zoomed = pane;
         _zoomPercent = percent;
@@ -205,7 +209,6 @@ internal sealed class PaneCanvas : Panel
         // The place left empty: the zoomed pane's, or, zooming out, the one the pane is going back to until it gets there.
         _vacant = pane ?? leaving?.Descriptor.Id;
         if (pane is not null && PaneById(pane) is { } zoomed) Canvas.SetZIndex(zoomed, ZoomedLayer);
-        var moves = animate && ZoomMotion > TimeSpan.Zero && (leaving is not null || arriving is not null);
         // Zooming out, the dim stays to fade, and no longer takes a press.
         _dim.Visibility = pane is not null || (moves && wasZoomed) ? Visibility.Visible : Visibility.Collapsed;
         _dim.IsHitTestVisible = pane is not null;
@@ -219,9 +222,9 @@ internal sealed class PaneCanvas : Panel
         if (arriving is not null) Flip(motion, arriving, arrivingFrom, card);
         if (leaving is not null && _arrangement?.Panes.FirstOrDefault(placement => placement.Pane == leaving.Descriptor.Id) is { } home)
         {
-            // Above the dim until it is back in its place, under a pane taking the zoom from it.
-            Canvas.SetZIndex(leaving, LeavingLayer);
-            Flip(motion, leaving, leavingFrom, home.Rect);
+            // Above the dim until it is back in its place, under a pane taking the zoom from it. One turned round before it was
+            // ever laid out on the card is in its place already: nothing moves, and no motion's end would take it off that layer.
+            if (Flip(motion, leaving, leavingFrom, home.Rect)) Canvas.SetZIndex(leaving, LeavingLayer);
         }
         if (wasZoomed != (pane is not null))
         {
@@ -239,10 +242,10 @@ internal sealed class PaneCanvas : Panel
                 motion.Children.Add(shade);
             }
         }
-        if (motion.Children.Count == 0) { FinishZoomMotion(); return Task.CompletedTask; }
+        if (motion.Children.Count == 0) { FinishZoomMotion(fade: false); return Task.CompletedTask; }
         var moved = _zoomMoved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _zoomMotion = motion;
-        motion.Completed += (_, _) => { if (ReferenceEquals(_zoomMotion, motion)) FinishZoomMotion(); };
+        motion.Completed += (_, _) => { if (ReferenceEquals(_zoomMotion, motion)) FinishZoomMotion(fade: true); };
         motion.Begin();
         _ = FinishStalledMotionAsync(motion);
         return moved.Task;
@@ -263,14 +266,17 @@ internal sealed class PaneCanvas : Panel
         if (_zoomed is null || PaneById(_zoomed) is not { } zoomed) return;
         var above = Panes.SkipWhile(pane => pane != zoomed).Skip(1).ToList();
         if (above.Count == 0) return;
+        // A cover still fading from the zoom before goes at once: its animation may not outlive the pane's leaving the children.
         if (!zoomed.HoldsFocus())
         {
+            zoomed.ClearCover();
             Children.Remove(zoomed);
             Children.Insert(Children.IndexOf(_dropMark), zoomed);
             return;
         }
         foreach (var pane in above)
         {
+            pane.ClearCover();
             Children.Remove(pane);
             Children.Insert(Children.IndexOf(zoomed), pane);
         }
@@ -287,16 +293,18 @@ internal sealed class PaneCanvas : Panel
 
     /// <summary>
     /// The pane laid out at <paramref name="to"/> drawn at <paramref name="from"/> by a scale and a shift from its top-left corner,
-    /// both easing to nothing in the panel's curve, so it is seen to grow or shrink from one place to the other.
+    /// both easing to nothing in the panel's curve, so it is seen to grow or shrink from one place to the other. It is covered
+    /// first, header and all, so nothing in it is seen stretched, and its terminal refits to the new size beneath the cover.
+    /// False when it has nowhere to go, and is left as it is.
     /// </summary>
-    private void Flip(Storyboard motion, SessionPane pane, PaneRect from, PaneRect to)
+    private bool Flip(Storyboard motion, SessionPane pane, PaneRect from, PaneRect to)
     {
-        if (from.Width <= 0 || from.Height <= 0 || to.Width <= 0 || to.Height <= 0 || from == to) return;
+        if (from.Width <= 0 || from.Height <= 0 || to.Width <= 0 || to.Height <= 0 || from == to) return false;
+        pane.Cover();
         var transform = new CompositeTransform { ScaleX = from.Width / to.Width, ScaleY = from.Height / to.Height, TranslateX = from.X - to.X, TranslateY = from.Y - to.Y };
         pane.RenderTransformOrigin = new Point(0, 0);
         pane.RenderTransform = transform;
         _moving.Add(pane);
-        pane.Views.HoldFit(true);
         foreach (var (property, value) in new[] { ("ScaleX", 1.0), ("ScaleY", 1.0), ("TranslateX", 0.0), ("TranslateY", 0.0) })
         {
             var animation = new DoubleAnimation { To = value, Duration = new Duration(ZoomMotion), EasingFunction = new ExponentialEase { EasingMode = EasingMode.EaseOut, Exponent = 5 } };
@@ -304,26 +312,31 @@ internal sealed class PaneCanvas : Panel
             Storyboard.SetTargetProperty(animation, property);
             motion.Children.Add(animation);
         }
+        return true;
     }
 
     /// <summary>The compositor does not tick while the window is hidden; a motion that never completes must not leave a pane drawn part-way.</summary>
     private async Task FinishStalledMotionAsync(Storyboard motion)
     {
         await Task.Delay(ZoomMotion + TimeSpan.FromSeconds(1));
-        if (ReferenceEquals(_zoomMotion, motion)) FinishZoomMotion();
+        if (ReferenceEquals(_zoomMotion, motion)) FinishZoomMotion(fade: false);
     }
 
-    /// <summary>Ends the zoom's motion where it was going: every moved pane drawn where it is laid out, on its own layer, and the dim at rest.</summary>
-    private void FinishZoomMotion()
+    /// <summary>
+    /// Ends the zoom's motion where it was going: every moved pane drawn where it is laid out, on its own layer, and the dim at rest.
+    /// With <paramref name="fade"/> the panes' covers fade; otherwise every cover in the canvas goes at once, one already fading too.
+    /// </summary>
+    private void FinishZoomMotion(bool fade)
     {
         if (_zoomMotion is { } motion) { _zoomMotion = null; motion.Stop(); }
         foreach (var pane in _moving)
         {
             pane.RenderTransform = null;
-            pane.Views.HoldFit(false);
+            if (fade) pane.FadeCover(); else pane.ClearCover();
             if (pane.Descriptor.Id != _zoomed) Canvas.SetZIndex(pane, 0);
         }
         _moving.Clear();
+        if (!fade) foreach (var pane in Panes) pane.ClearCover();
         _dim.Opacity = 1;
         if (_zoomed is null) _vacant = null;
         if (_zoomed is null && _dim.Visibility == Visibility.Visible)
@@ -358,7 +371,7 @@ internal sealed class PaneCanvas : Panel
     internal void Show(PaneNode tree, IReadOnlyList<SessionPane> panes)
     {
         // A new tiling ends a zoom's motion where it was going.
-        FinishZoomMotion();
+        FinishZoomMotion(fade: false);
         Tree = tree;
         foreach (var stale in Children.Where(child => child is PaneSplitter || (child is SessionPane pane && !panes.Contains(pane))).ToArray()) Children.Remove(stale);
         Children.Remove(_dropMark);
@@ -389,7 +402,7 @@ internal sealed class PaneCanvas : Panel
     /// <summary>Takes a pane out of the children without retiling, for a pane on its way to another tab's canvas; a pane may have one parent at a time.</summary>
     internal void Detach(SessionPane pane)
     {
-        FinishZoomMotion();
+        FinishZoomMotion(fade: false);
         Children.Remove(pane);
         Canvas.SetZIndex(pane, 0);
         if (pane.Descriptor.Id == _zoomed) { _zoomed = null; _dim.Visibility = Visibility.Collapsed; }
@@ -463,12 +476,12 @@ internal sealed class PaneCanvas : Panel
 
     /// <summary>
     /// Holds every pane's refit while a divider is dragged, or lets them refit once it is released: each refit resizes the
-    /// pseudoconsole, and an agent that draws inline (agy) prints its whole conversation again at each new width. A pane in a
-    /// zoom's motion is left to the motion, which ends its own hold.
+    /// pseudoconsole, and an agent that draws inline (agy) prints its whole conversation again at each new width.
+    /// A zoom holds no fits, so it neither keeps a pane out of this nor ends it early.
     /// </summary>
     internal void HoldPaneFits(bool held)
     {
-        foreach (var pane in Children.OfType<SessionPane>()) if (!_moving.Contains(pane)) pane.Views.HoldFit(held);
+        foreach (var pane in Panes) pane.Views.HoldFit(held);
     }
 
     /// <summary>A drag step: the size asked for before the divider, as the split's ratio, clamped, and the panes laid out again.</summary>

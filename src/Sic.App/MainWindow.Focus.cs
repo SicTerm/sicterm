@@ -45,9 +45,9 @@ internal sealed partial class MainWindow
         // a shortcut or a new tab gives it to the pane, running or not (a placeholder's first control, so Enter starts it). The
         // TabView itself moves the keyboard to the new tab when the old tab's content had it: the content leaves the window, the
         // focus falls back to the strip's first stop and the TabView puts it on the tab, in Keyboard state after a key. That is
-        // not the strip chosen from the keyboard; only moves that began on the strip are (_focusMovesBeganOnStrip).
+        // not the strip chosen from the keyboard; only moves that began on the strip are (StripMoves).
         var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item)
-            && _focusMovesBeganOnStrip;
+            && _stripMoves.Brought(focused);
         if (pane is not null && host?.Editor is null && !onStrip && !(_tabClosedByLead && KeyboardHeldOutsidePanes())) pane.FocusInput();
         if (_started && !_closing) SaveLayout();
     }
@@ -116,11 +116,14 @@ internal sealed partial class MainWindow
     /// A move of the focus into a sub-agent the user did not choose, before it is made: WinUI makes one by itself when what had the focus is
     /// disabled or taken away, to the next control. It goes to the pane the gate names instead. A press in the pane and the Tab key are the
     /// user's, told by the button or the key being down: WinUI calls its own move from a control that was clicked a pointer's too.
+    /// It is turned away as the focus is about to be lost (FocusManager.LosingFocus), before the terminal is told that it is getting it: a
+    /// WebView2 told so notes a focus still to be passed on to its page, which nothing takes back when the move is turned away, and passes it
+    /// on as its tab is hidden and shown again within 200 ms. The page then has the keys while the pane seems to hold them.
     /// </summary>
-    private void KeepFromSubAgents(GettingFocusEventArgs args)
+    private void KeepFromSubAgents(LosingFocusEventArgs args)
     {
         if (args.NewFocusedElement is not { } next || PaneHolding(next) is not { } pane || pane.Chosen || LeadIdOf(pane) is null || !pane.SendsKeysFrom(next)) return;
-        if (args.FocusState == FocusState.Pointer && PressedOn(pane) || Tabbed(args)) { pane.Chosen = true; return; }
+        if (args.FocusState == FocusState.Pointer && PressedOn(pane) || Tabbed(args.Direction)) { pane.Chosen = true; return; }
         var (to, hold) = KeyboardFor(pane);
         if (to.KeyboardStop(hold) is { } stop && args.TrySetNewFocusedElement(stop)) return;
         // That pane has not loaded: the focus stays, or falls nowhere, until it has.
@@ -128,7 +131,7 @@ internal sealed partial class MainWindow
         DispatcherQueue.TryEnqueue(() => { if (!_closing && HostOf(to) == SelectedHost && !KeyboardHeldOutsidePanes()) to.FocusInput(); });
     }
 
-    private static bool Tabbed(GettingFocusEventArgs args) => args.Direction != FocusNavigationDirection.None && KeyHeld(Windows.System.VirtualKey.Tab);
+    private static bool Tabbed(FocusNavigationDirection direction) => direction != FocusNavigationDirection.None && KeyHeld(Windows.System.VirtualKey.Tab);
 
     /// <summary>
     /// Notes in a pane the focus moves into whether a start moved it: the start gave its pane the keyboard, or took away the button that had it,
@@ -138,7 +141,7 @@ internal sealed partial class MainWindow
     private void MarkStartFocus(GettingFocusEventArgs args)
     {
         if (args.NewFocusedElement is not { } next || PaneHolding(next) is not { } pane || args.OldFocusedElement is { } old && PaneHolding(old) == pane) return;
-        pane.FocusedByStart = (_givingToStarted == pane || HostOf(pane) is { } host && host.Panes.Any(other => other.Starting)) && !PressedOn(pane) && !Tabbed(args);
+        pane.FocusedByStart = (_givingToStarted == pane || HostOf(pane) is { } host && host.Panes.Any(other => other.Starting)) && !PressedOn(pane) && !Tabbed(args.Direction);
     }
 
     // The running pane a resume of several gives the keyboard, while it does.
@@ -246,20 +249,55 @@ internal sealed partial class MainWindow
     private bool _ringRefreshQueued;
 
     // The keyboard focus's moves in one pass of the UI thread (a key and all it sets off, a tab switch with the TabView's own
-    // moves among them), from FocusManager.GettingFocus, which is raised before each move and in step with it: whether the
-    // first of them began on the tab strip.
-    private bool _focusMovesBeganOnStrip, _focusMovesOpen;
+    // moves among them), from FocusManager.GettingFocus, which is raised before each move and in step with it, while the window
+    // has the input: whether they brought it to a tab from the tab strip.
+    private readonly StripMoves _stripMoves = new();
 
     private void FocusMoving(GettingFocusEventArgs args)
     {
-        KeepFromSubAgents(args);
         MarkStartFocus(args);
+        if (!args.Cancel) _keyboardFall.Moved(args.OldFocusedElement, args.NewFocusedElement, args.FocusState == FocusState.Programmatic, IsEndStop, LeavesWithTab(args.OldFocusedElement));
         if (!args.Cancel && TakesKeyboard(args.OldFocusedElement, args.NewFocusedElement)) _keyboardTakes++;
-        if (_focusMovesOpen) return;
-        _focusMovesOpen = true;
-        _focusMovesBeganOnStrip = OnStrip(args.OldFocusedElement);
-        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _focusMovesOpen = false)) _focusMovesOpen = false;
+        if (!args.Cancel && args.NewFocusedElement is { } given) _keyboardFall.Given(given, PaneHolding(given));
+        var toOtherTab = args.NewFocusedElement is TabViewItem tab && !ReferenceEquals(tab, _tabs.SelectedItem);
+        if (args.Cancel || !_stripMoves.Moved(args.OldFocusedElement, OnStrip(args.OldFocusedElement), args.NewFocusedElement, toOtherTab)) return;
+        if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, _stripMoves.EndPass)) _stripMoves.EndPass();
     }
+
+    // Where WinUI put the keyboard by itself, as the window got the input back with nothing focused or as the button that had it left with its
+    // tab: nobody gave it to that control.
+    private readonly KeyboardFall _keyboardFall = new();
+
+    /// <summary>
+    /// A press on the control the keyboard fell on, or a key that acts on it, gives it the keyboard on purpose. WinUI reports no move then, the
+    /// control having it already, so the press or key counts as one: before the control acts on it, which may name a pane. Any other key is no
+    /// use of the control: a shortcut may name a pane itself, and letters are meant for the pane that loads.
+    /// </summary>
+    private void WatchKeyboardUse()
+    {
+        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => KeyboardUsed(args.OriginalSource as DependencyObject)), handledEventsToo: true);
+        _root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, args) =>
+        {
+            if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) && args.OriginalSource is not TextBox) return;
+            if (!KeyHeld(Windows.System.VirtualKey.Control) && !KeyHeld(Windows.System.VirtualKey.Menu)) KeyboardUsed(args.OriginalSource as DependencyObject);
+        }), handledEventsToo: true);
+    }
+
+    private void KeyboardUsed(DependencyObject? at)
+    {
+        if (at is null || _root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not DependencyObject focused || !_keyboardFall.IsOn(focused)) return;
+        if (Within(at, focused) && _keyboardFall.Used(focused)) _keyboardTakes++;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="from"/> is in a pane whose tab closes or is no longer the one shown. While WinUI passes the keyboard on from a
+    /// button, the button still counts as loaded but no longer leads up to its pane, so the pane is the one noted as it was given the keyboard.
+    /// From a terminal nothing is passed on: it leaves nothing with the keyboard.
+    /// </summary>
+    private bool LeavesWithTab(DependencyObject? from) =>
+        from is not null && (_keyboardFall.PaneOf(from) as SessionPane ?? PaneHolding(from)) is { } left && KeyboardFall.Leaves(HostOf(left), SelectedHost);
+
+    private bool IsEndStop(object stop) => ReferenceEquals(stop, FocusManager.FindFirstFocusableElement(_root)) || ReferenceEquals(stop, FocusManager.FindLastFocusableElement(_root));
 
     // How many moves of the focus gave the keyboard to something that keeps it from a pane named before (SessionPane.FocusInput), counted
     // as each is made: FocusManager.GotFocus comes later, and would count a move made before the pane was named.
@@ -273,8 +311,8 @@ internal sealed partial class MainWindow
     /// </summary>
     private bool TakesKeyboard(DependencyObject? from, DependencyObject? to)
     {
-        if (to is null || ReferenceEquals(from, to)) return false;
-        if (from is Control { IsEnabled: false } or FrameworkElement { IsLoaded: false } || from is not null && PaneHolding(from) is { } left && HostOf(left) != SelectedHost) return false;
+        if (to is null || ReferenceEquals(from, to) || _keyboardFall.IsOn(to)) return false;
+        if (from is Control { IsEnabled: false } or FrameworkElement { IsLoaded: false } || LeavesWithTab(from)) return false;
         if (to is ScrollViewer) return ReferenceEquals(NoticeHolding(to), to);
         if (PaneHolding(to) is { } pane) return !ReferenceEquals(pane, to) && !pane.SendsKeysFrom(to);
         return to is TextBox || !OnStrip(to);
@@ -302,12 +340,12 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Whether the keyboard is held outside the panes and the tab strip: a setting, the search box, a dialog or a menu. Not when
-    /// nothing has it, or the strip, where it falls when a tab's content leaves the window: a focus a pane waits to take then is
-    /// still wanted (SessionPane.FocusInput).
+    /// nothing has it, or the strip, where it falls when a tab's content leaves the window, or a control it fell on by itself
+    /// (<see cref="KeyboardFall"/>): a focus a pane waits to take then is still wanted (SessionPane.FocusInput).
     /// </summary>
     private bool KeyboardHeldOutsidePanes()
     {
-        if (_root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Control focused || focused is ScrollViewer) return false;
+        if (_root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not Control focused || focused is ScrollViewer || _keyboardFall.IsOn(focused)) return false;
         for (var element = (DependencyObject)focused; element is not null; element = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(element))
             if (element is SessionPane || ReferenceEquals(element, _tabs)) return false;
         // Under the window's root, or in a popup of its own (a dialog, a menu); an element taken out of the window has no root.

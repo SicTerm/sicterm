@@ -2812,6 +2812,38 @@ internal sealed partial class MainWindow
                 back = await KeyboardMovesAsync(lead, () => { third.Terminal!.FocusTarget.Focus(state); return Task.CompletedTask; });
                 Must(!back.Any(ToTerminal) && !third.Terminal!.HasFocus && !third.Chosen && Held(), $"a move of the focus to its terminal was let through ({state})", back);
             }
+            // A WebView2 told that it is getting the focus passes it on to its page some 200 ms after it was hidden, when it is shown again by then, and
+            // the page has the keys while the pane holds the focus (KeepFromSubAgents). So right after a move is turned away its tab goes and comes back
+            // in less than that, and its page is watched until that time is well over. A PC that is too busy for that has a few tries.
+            var web = third.Terminal!.FocusTarget;
+            var inTime = false;
+            var away = new Stopwatch();
+            for (var tries = 0; !inTime && tries < 5; tries++)
+            {
+                back = await KeyboardMovesAsync(third, async () =>
+                {
+                    var hidden = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var shown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    // Its own handlers, which begin and end that time, were added first and have run.
+                    void Hidden(object _, RoutedEventArgs __) { away.Restart(); hidden.TrySetResult(); }
+                    void Shown(object _, RoutedEventArgs __) { away.Stop(); shown.TrySetResult(); }
+                    web.Unloaded += Hidden;
+                    web.Loaded += Shown;
+                    try
+                    {
+                        web.Focus(FocusState.Programmatic);
+                        _tabs.SelectedItem = host.Item;
+                        var went = await SmokeWait.FinishesWithinAsync(hidden.Task, TimeSpan.FromSeconds(3));
+                        _tabs.SelectedItem = apart.Item;
+                        inTime = went && await SmokeWait.FinishesWithinAsync(shown.Task, TimeSpan.FromSeconds(3)) && away.ElapsedMilliseconds < 150;
+                    }
+                    finally { web.Unloaded -= Hidden; web.Loaded -= Shown; }
+                    await Task.Delay(300);
+                });
+                Must(await EventuallyAsync(Held) && !third.Terminal!.HasFocus && !third.Chosen && !back.Any(move => move is "its own WebView2" or "its page has the focus") && !(await third.Terminal.ReadCursorAsync()).Focused,
+                    $"its page took the keys after a move to its terminal was turned away, its tab gone for {away.ElapsedMilliseconds} ms", back);
+            }
+            Must(inTime, $"its tab could not be hidden and shown again in less than 150 ms, the last time in {away.ElapsedMilliseconds} ms, so that its page was not tried");
 
             // The terminal's menu closes over one nobody chose.
             _tabs.SelectedItem = host.Item;

@@ -7,6 +7,7 @@ import { connectInput, hasOwnScreen, insertWhenParsed, type InsertRequest, keepS
 import { decodeBase64 } from './base64';
 import { followOutput } from './follow';
 import { isSend, reportActivity } from './activity';
+import { changesCells, channels, followScreen } from './appearance';
 
 type Bridge = {
   postMessage(message: unknown): void;
@@ -130,14 +131,6 @@ const MIN_ALPHA = 0.2;
 const requestedAlpha = Number(query.get('opacity'));
 let backgroundAlpha = requestedAlpha >= MIN_ALPHA && requestedAlpha <= 1 ? requestedAlpha : 1;
 let backgroundColor = initialBackground;
-
-/** A CSS color's red, green, blue and alpha, from #rrggbb, rgb() or rgba() as the browser writes them; null for anything else. */
-const channels = (color: string): [number, number, number, number] | null => {
-  const hex = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color);
-  if (hex) return [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16), 1];
-  const rgb = /^rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/i.exec(color);
-  return rgb ? [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), rgb[4] === undefined ? 1 : Number(rgb[4])] : null;
-};
 
 /** The color at the background's alpha. At 1 a hex comes back as it was, so a solid terminal paints exactly as it always has. */
 const atBackgroundAlpha = (color: string): string => {
@@ -270,18 +263,13 @@ terminal.open(document.getElementById('terminal')!);
 // OSC 11, always solid. See-through, each color it paints there is taken for the page (paintBackground) and
 // the screen is left clear; solid again, the screen gets back the last color xterm gave it.
 const screenElement = terminal.element?.querySelector<HTMLElement>('.xterm-scrollable-element') ?? null;
-const matchScreen = (): void => {
-  if (!screenElement) return;
-  const painted = screenElement.style.backgroundColor;
-  if (seeThrough()) {
-    if (!painted || painted === 'transparent' || !channels(painted)) return;
-    screenColor = painted;
-    screenElement.style.backgroundColor = 'transparent';
-    paintBackground(backgroundColor);
-  } else if (painted === 'transparent') {
-    screenElement.style.backgroundColor = screenColor ?? backgroundColor;
-  }
-};
+// The host is told of a program's color, and when it has gone, for the cover a zoom lays over the pane (SessionPane.Cover).
+const matchScreen = screenElement ? followScreen(screenElement.style, {
+  seeThrough,
+  theme: () => backgroundColor,
+  taken: color => { screenColor = color; paintBackground(backgroundColor); },
+  own: color => post({ type: 'background', color })
+}) : (): void => undefined;
 if (screenElement) new MutationObserver(matchScreen).observe(screenElement, { attributes: true, attributeFilter: ['style'] });
 matchScreen();
 // What terminal.css puts right in a light terminal goes by the theme's own colors.
@@ -705,7 +693,7 @@ const setAppearance = (settings: Appearance): void => {
   if (typeof settings.scrollback === 'number' && Number.isInteger(settings.scrollback) && settings.scrollback >= 1000 && settings.scrollback <= 50000) terminal.options.scrollback = settings.scrollback;
   if (typeof settings.copyOnSelect === 'boolean') copyOnSelect = settings.copyOnSelect;
   if (typeof settings.programOpensLinks === 'boolean') programOpensLinks = settings.programOpensLinks;
-  fit.fit();
+  if (changesCells(settings)) fit.fit();
 };
 
 bridge?.addEventListener('message', event => {
@@ -956,11 +944,12 @@ window.sic = {
 
 // Refit once the size settles: the panel slides and the window is dragged over many frames, and every fit resizes the
 // pseudoconsole, which makes an agent's interface repaint in full each time, and an agent that draws inline on the main screen
-// (agy) print its whole conversation again at each new width. While the host moves the pane for a zoom, a pane divider is
-// dragged or the window is sized by its edge ('zooming'), the refit waits for the end, so the agent repaints once and not at
-// every pause of the pointer; a hold the host never ends lets go a second after the size last changed. The settle stays
-// short (40 ms) on either screen: a longer one on the main screen let the refit after the find bar opens (it takes rows from
-// the terminal) land between F3 steps, and the resize lost find's place.
+// (agy) print its whole conversation again at each new width. While a pane divider is dragged or the window is sized by its
+// edge ('zooming'), the refit waits for the end, so the agent repaints once and not at every pause of the pointer. A zoom
+// holds nothing: it gives the pane its new size once, and the refit comes under the cover the host lays over the pane. A hold
+// the host never ends lets go a second after the size last changed. The settle stays short (40 ms) on either screen: a longer
+// one on the main screen let the refit after the find bar opens (it takes rows from the terminal) land between F3 steps, and
+// the resize lost find's place.
 let fitTimer: number | undefined;
 let fitHold: number | undefined;
 const HOLD_LIMIT = 1000;

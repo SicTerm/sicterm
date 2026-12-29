@@ -42,7 +42,8 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Zooms <paramref name="pane"/> in its tab, or with null puts the tab's zoomed pane back, gives the pane the keyboard unless
     /// <paramref name="focus"/> is false, and saves the tab. Nothing is started or reloaded: the pane is only laid out again, and its terminal resized. The card grows
-    /// out of the pane's place and shrinks back into it as Menu Animation says (<see cref="PanelSlides"/>); everything else that
+    /// out of the pane's place and shrinks back into it as Menu Animation says (<see cref="PanelSlides"/>), the pane under a solid
+    /// cover until it is there (<see cref="SessionPane.Cover"/>); everything else that
     /// shows a zoom (a tab switched to, a restore, a resize, a setting) places it at once.
     /// </summary>
     private void SetZoomed(TabHost host, SessionPane? pane, bool focus = true)

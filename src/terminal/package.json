@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc --noEmit && node --test input.test.mjs follow.test.mjs activity.test.mjs && node build.mjs"
+    "test": "node --test input.test.mjs follow.test.mjs activity.test.mjs appearance.test.mjs",
+    "build": "tsc --noEmit && npm test && node build.mjs"
   },
   "dependencies": {
     "@xterm/xterm": "6.0.0",

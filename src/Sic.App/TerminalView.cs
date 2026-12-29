@@ -159,6 +159,11 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     /// find and, by the request it starts (<see cref="TerminalLaunchRequest.Light"/>), the answers to the program go by the one palette.
     /// </summary>
     internal bool Light { get; }
+    /// <summary>
+    /// The background the terminal shows, solid whatever Terminal opacity says: the palette's, or a program's own (OSC 11) for
+    /// as long as it has one, as the page tells. What the zoom covers the pane with while it moves (SessionPane.Cover).
+    /// </summary>
+    internal SolidColorBrush SolidBackground { get; } = new(Microsoft.UI.Colors.Transparent);
     private TerminalPalette Palette => Light ? ThemeCatalog.LightTerminal : ThemeCatalog.Terminal;
     private string Accent => Css(Light ? ThemeCatalog.LightTerminalAccent : ThemeCatalog.TerminalAccent);
 
@@ -292,6 +297,7 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         // so nothing solid lies under a see-through page, and the backing under it is the view's (BackingKeys).
         foreach (var key in BackingKeys) _webView.Resources[key] = _backing;
         Background = new SolidColorBrush(Theme.Parse(Palette.Background));
+        SolidBackground.Color = Theme.Parse(Palette.Background);
         PaintBacking();
         _webView.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
         Children.Add(_webView);
@@ -418,6 +424,9 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
                     _ready.TrySetException(rendererError);
                     Failed?.Invoke(rendererError);
                     break;
+                case "background":
+                    if (ScreenBackground.Read(message, Palette.Background) is { } shown) SolidBackground.Color = Theme.Parse(shown);
+                    break;
                 case "renderer-warning":
                     Diagnostics.Log("Terminal renderer: " + message.GetProperty("message").GetString());
                     break;
@@ -528,8 +537,8 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     private static bool FromUser(JsonElement message) => !message.TryGetProperty("fromUser", out var user) || user.ValueKind != JsonValueKind.False;
 
     /// <summary>
-    /// Tells the page a zoom's motion, a pane divider's drag or the window's sizing by an edge has begun or ended (PaneCanvas,
-    /// MainWindow.SizeMove): it refits only at the end, so the agent repaints once and not mid-motion. A page not ready yet fits
+    /// Tells the page a pane divider's drag or the window's sizing by an edge has begun or ended (PaneCanvas,
+    /// MainWindow.SizeMove): it refits only at the end, so the agent repaints once and not mid-drag. A page not ready yet fits
     /// when it is.
     /// </summary>
     internal void HoldFit(bool held)

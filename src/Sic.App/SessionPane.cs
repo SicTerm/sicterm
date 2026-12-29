@@ -98,6 +98,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>What shows the pane's session: its terminal, an app view over it, or the placeholder.</summary>
     internal PaneViewHost Views => _views;
     private readonly Border _ringLine = new() { BorderThickness = new Thickness(1), IsHitTestVisible = false };
+    // The zoom's cover (PaneCanvas.Flip): the whole pane, its header too, in the terminal's own solid color while a transform
+    // draws it from one place to another, so no letter is seen stretched, and the terminal refits beneath it. Its line is the
+    // active pane's border again, in the same brush.
+    private readonly Grid _cover = new() { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    private readonly Border _coverLine = new() { BorderThickness = new Thickness(1), IsHitTestVisible = false };
+    private readonly Sic.Core.Appearance.PaneCover _covered = new();
+    private Microsoft.UI.Xaml.Media.Animation.Storyboard? _coverFade;
     private readonly Border _tileHost = new() { VerticalAlignment = VerticalAlignment.Center };
 
     /// <summary>The agent tile in the pane's header, for the smoke.</summary>
@@ -794,6 +801,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // The page of a pane that is not running starts under the rows; a terminal never moves for them.
         _noticeScroll.SizeChanged += (_, changed) => { if (_views.Page is { } page) page.Padding = new Thickness(0, changed.NewSize.Height, 0, 0); };
         SetRow(_frame, 2); Children.Add(_frame);
+        // The last child, over the terminal by the order of the children as the rows and the border are, and in every row
+        // wherever the header lies.
+        _coverLine.BorderBrush = _ring;
+        _cover.Children.Add(_coverLine);
+        SetRowSpan(_cover, RowDefinitions.Count); Children.Add(_cover);
         // GotFocus is raised asynchronously, after the focus may have moved on: Alt+Arrow pressed twice in quick succession moves
         // it twice before the first pane hears of it, and a pane selected then would take the focused pane back a step. A pane
         // is selected only while it still holds the focus.
@@ -1416,7 +1428,79 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal void SetActive(bool active, bool faint = false)
     {
         _ring.Color = active ? Highlight : Microsoft.UI.Colors.Transparent;
-        _ringLine.Opacity = active && faint ? FaintRing : 1;
+        _ringLine.Opacity = _coverLine.Opacity = active && faint ? FaintRing : 1;
+    }
+
+    /// <summary>Whether the zoom's cover is over the pane, opaque or fading.</summary>
+    internal bool Covered => _covered.Shown;
+
+    /// <summary>Whether the cover hides the pane whole, and in the terminal's own color, for verification.</summary>
+    internal bool CoveredWhole => _covered is { Shown: true, Fading: false } && _cover is { Visibility: Visibility.Visible, Opacity: 1, IsHitTestVisible: false }
+        && ReferenceEquals(Children[^1], _cover) && _cover.ActualWidth >= ActualWidth - 1 && _cover.ActualHeight >= ActualHeight - 1
+        && _cover.Background is Microsoft.UI.Xaml.Media.SolidColorBrush { Color.A: 255 } fill && ReferenceEquals(fill, Terminal?.SolidBackground ?? _theme.Terminal);
+
+    /// <summary>Whether nothing of the cover is left, for verification.</summary>
+    internal bool Uncovered => !_covered.Shown && _coverFade is null && _cover.Visibility == Visibility.Collapsed;
+
+    /// <summary>
+    /// Covers the whole pane at once and opaque, before the zoom draws it anywhere but in its place: in the background its
+    /// terminal shows, a program's own included, or the theme's in a pane not running, each by the brush that follows it.
+    /// </summary>
+    internal void Cover()
+    {
+        _covered.Show();
+        _cover.Background = Terminal?.SolidBackground ?? _theme.Terminal;
+        StopCoverFade();
+        _cover.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>
+    /// Fades the cover away, the pane being in its place, and does not wait for the agent to have drawn again. The window may be
+    /// hidden meanwhile, when no animation ends: a timer then takes the cover away.
+    /// </summary>
+    internal void FadeCover()
+    {
+        if (_covered.Fade() is not { } number) return;
+        if (!IsLoaded) { ClearCover(); return; }
+        var motion = new Microsoft.UI.Xaml.Media.Animation.DoubleAnimation { From = 1, To = 0, Duration = new Duration(Sic.Core.Appearance.PaneCover.FadeTime) };
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTarget(motion, _cover);
+        Microsoft.UI.Xaml.Media.Animation.Storyboard.SetTargetProperty(motion, "Opacity");
+        var fade = new Microsoft.UI.Xaml.Media.Animation.Storyboard();
+        fade.Children.Add(motion);
+        fade.Completed += (_, _) => EndCoverFade(number);
+        _coverFade = fade;
+        fade.Begin();
+        _ = LimitCoverFadeAsync(number);
+    }
+
+    private async Task LimitCoverFadeAsync(int number)
+    {
+        await Task.Delay(Sic.Core.Appearance.PaneCover.FadeLimit);
+        EndCoverFade(number);
+    }
+
+    private void EndCoverFade(int number) { if (_covered.End(number)) HideCover(); }
+
+    /// <summary>Takes the cover away at once: the pane is tiled anew, leaves the tab or is not seen.</summary>
+    internal void ClearCover()
+    {
+        if (!_covered.Shown) return;
+        _covered.Clear();
+        HideCover();
+    }
+
+    // Collapsed before the fade is stopped, which puts the cover back to opaque.
+    private void HideCover()
+    {
+        _cover.Visibility = Visibility.Collapsed;
+        StopCoverFade();
+    }
+
+    private void StopCoverFade()
+    {
+        _coverFade?.Stop();
+        _coverFade = null;
+        _cover.Opacity = 1;
     }
 
     private const double FaintRing = 0.35;
@@ -1431,7 +1515,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal double RingWidth
     {
         get => _ringLine.BorderThickness.Left;
-        set => _ringLine.BorderThickness = new Thickness(value);
+        set => _ringLine.BorderThickness = _coverLine.BorderThickness = new Thickness(value);
     }
 
     /// <summary>The accent border itself, for verification.</summary>
