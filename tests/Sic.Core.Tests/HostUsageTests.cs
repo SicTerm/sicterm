@@ -5,6 +5,7 @@ using Sic.Core.Agents;
 using Sic.Core.Bridges;
 using Sic.Core.Hosts;
 using Sic.Core.Limits;
+using Sic.Core.Sessions;
 using Sic.Core.Teams;
 using System.Text.Json.Nodes;
 using Xunit;
@@ -50,7 +51,7 @@ public sealed class HostUsageTests : IAsyncLifetime
     // ---- made-up files ----
 
     private static string Meta(string id) => JsonSerializer.Serialize(new { timestamp = "2026-12-20T10:00:00Z", type = "session_meta", payload = new { id, cwd = "/home/me/repo" } });
-    private static string Turn(string model) => JsonSerializer.Serialize(new { type = "turn_context", payload = new { model } });
+    private static string Turn(string model, string? effort = null) => JsonSerializer.Serialize(new { type = "turn_context", payload = new { model, effort } });
     private static string Tokens(long total, DateTimeOffset at, double? used = null) => JsonSerializer.Serialize(new
     {
         timestamp = at.ToString("o"), type = "event_msg",
@@ -80,15 +81,15 @@ public sealed class HostUsageTests : IAsyncLifetime
         command.ExecuteNonQuery();
     }
 
-    private void OpenCodeDatabase(string provider = "openai", string catalog = """{"body":"{\"openai\":{\"models\":{\"gpt-x\":{\"limit\":{\"context\":100000}}}}}"}""") =>
+    private void OpenCodeDatabase(string provider = "openai", string? variant = null, string catalog = """{"body":"{\"openai\":{\"models\":{\"gpt-x\":{\"limit\":{\"context\":100000}}}}}"}""") =>
         Database(Agent("opencode").HistoryDirectory + "/opencode.db", """
             CREATE TABLE session_v2(id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, model TEXT, time_created INTEGER, time_updated INTEGER);
             CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT);
             CREATE TABLE kv(key TEXT PRIMARY KEY, value TEXT, time_created INTEGER, time_updated INTEGER);
-            INSERT INTO session_v2 VALUES($id, NULL, '/home/me/repo', 'A session', json_object('id','gpt-x','providerID',$provider), 1, 2);
+            INSERT INTO session_v2 VALUES($id, NULL, '/home/me/repo', 'A session', json_object('id','gpt-x','providerID',$provider,'variant',$variant), 1, 2);
             INSERT INTO session_message VALUES('m1',$id,'assistant',1,1,1,'{"tokens":{"input":20000,"output":4000,"reasoning":1000,"cache":{"read":0,"write":0}}}');
             INSERT INTO kv VALUES('models-dev:catalog', $catalog, 1, 7);
-            """, ("$id", OpenCode1), ("$provider", provider), ("$catalog", catalog));
+            """, ("$id", OpenCode1), ("$provider", provider), ("$variant", variant ?? (object)DBNull.Value), ("$catalog", catalog));
 
     // ---- each agent's context window ----
 
@@ -148,12 +149,36 @@ public sealed class HostUsageTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Grok_HasNoContextWindow_AndIsNotAsked()
+    public async Task Grok_ShowsItsModelEffortAndWindow_AsItsOwnStoreHasThem()
     {
-        Assert.False(HostUsage.ReadsContext("grok"));
-        Assert.Null(await _usage.ContextAsync(Agent("grok"), One, null));
-        Assert.Empty(_far.Opened);
-        Assert.NotNull((await UsageRequests.AnswerAsync(new(UsageRequest.Context, Named("grok"), One), _far.Machine, new HostFiles(_far.Root), NoCommand, default)).Problem);
+        using var fixture = GrokSessionFixture.Create(_far.File(Agent("grok").HistoryDirectory), One, [new("Hidden request", "Hidden reply", Model: "grok-4.7", Effort: "high")], context: (64_000, 256_000));
+        var answer = await _usage.ContextAsync(Agent("grok"), One, null);
+        // Grok does not say when it counted the tokens, and nor does the reading.
+        Assert.Equal(new ContextReading(One, 25, 256_000, 64_000, "grok-4.7", _time.GetUtcNow(), Effort: "high"), answer!.Reading);
+        Assert.Null(answer.Provider);
+        // The numbers alone are sent, nothing of the conversation; a session Grok has not is no reading, and no failure.
+        var sent = BridgeLines.LineOf(await UsageRequests.AnswerAsync(new(UsageRequest.Context, Named("grok"), One), _far.Machine, new HostFiles(_far.Root), NoCommand, default));
+        Assert.DoesNotContain("Hidden", sent);
+        var none = await UsageRequests.AnswerAsync(new(UsageRequest.Context, Named("grok"), Two), _far.Machine, new HostFiles(_far.Root), NoCommand, default);
+        Assert.Equal((null, null), (none.Context, none.Problem));
+    }
+
+    /// <summary>The same files read on this PC and in a distribution are named the same.</summary>
+    [Fact]
+    public async Task TheLabel_IsTheSameHereAndThere()
+    {
+        async Task Same(string tool, string session, string expected, ContextReading? here)
+        {
+            Assert.Equal(expected, ContextWindow.Label(here!));
+            Assert.Equal(expected, ContextWindow.Label((await _usage.ContextAsync(Agent(tool), session, null))!.Reading!));
+        }
+        string Local(string tool) => _far.File(Agent(tool).HistoryDirectory);
+        Rollout(Log(One), Meta(One), Turn("gpt-6.3-astra", "xhigh"));
+        await Same("codex", One, "gpt-6.3-astra (Extra high)", CodexContext.ReadSession(One, Local("codex"), [], DateTimeOffset.UtcNow));
+        OpenCodeDatabase(variant: "high");
+        await Same("opencode", OpenCode1, "gpt-x (High)", OpenCodeContext.Read(Agent("opencode") with { Host = null, HistoryDirectory = Local("opencode") }, OpenCode1, DateTimeOffset.UtcNow));
+        using var fixture = GrokSessionFixture.Create(Local("grok"), Two, [new("One", "Two", Model: "grok-4.7", Effort: "low")]);
+        await Same("grok", Two, "grok-4.7 (Low)", GrokContext.Read(Two, Local("grok"), DateTimeOffset.UtcNow));
     }
 
     // ---- malformed and oversized files ----
@@ -390,7 +415,7 @@ public sealed class HostUsageTests : IAsyncLifetime
         var now = DateTimeOffset.UtcNow;
         async Task<ContextReading?> Context(string? context) => (await Told(_ => new(now, Context: context)).ContextAsync(Agent("codex"), One, null))?.Reading;
         Assert.NotNull(await Context(ContextWindow.Serialize(new(One, 40, 200_000, 80_000, "m", now))));
-        foreach (var bad in new ContextReading[] { new(Two, 40, null, null, "m", now), new(One, 140, null, null, "m", now), new(One, -1, null, null, "m", now), new(One, 4, 0, null, "m", now), new(One, null, null, 5, null, now), new(One, 4, null, null, new string('m', 201), now) })
+        foreach (var bad in new ContextReading[] { new(Two, 40, null, null, "m", now), new(One, 140, null, null, "m", now), new(One, -1, null, null, "m", now), new(One, 4, 0, null, "m", now), new(One, null, null, 5, null, now), new(One, 4, null, null, new string('m', 201), now), new(One, 4, null, null, "m", now, Effort: new string('e', 41)) })
             Assert.Null(await Context(ContextWindow.Serialize(bad)));
         Assert.Null(await Context("{"));
         Assert.Null(await Told(_ => new(now, "Could not be read.", ContextWindow.Serialize(new(One, 40, null, null, "m", now)))).ContextAsync(Agent("codex"), One, null));
@@ -410,6 +435,7 @@ public sealed class HostUsageTests : IAsyncLifetime
         Assert.Equal(line, (await Told(_ => new(now, forged)).CodexPlanAsync(Agent("codex"), [])).Problem);
         Assert.Equal(HostText.LogLength, (await Told(_ => new(now, new string('x', 5000))).GrokPlanAsync(Agent("grok"), "/mnt")).Problem!.Length);
         Assert.Equal(line, (await Told(_ => new(now, Context: ContextWindow.Serialize(new(One, 40, 100, 40, forged, now)))).ContextAsync(Agent("codex"), One, null))!.Reading!.Model);
+        Assert.Equal("high est", (await Told(_ => new(now, Context: ContextWindow.Serialize(new(One, 40, 100, 40, "m", now, Effort: "high\r\nest\x1b")))).ContextAsync(Agent("codex"), One, null))!.Reading!.Effort);
         var window = new LimitWindow(7, now.AddHours(2), UsageLimits.FiveHours);
         var pools = (await Told(_ => new(now, Limits: UsageLimits.Serialize(new(window, null, now, [new("a", forged, window, null, forged), new("b", null!, window, null)]))))
             .GrokPlanAsync(Agent("grok"), "/mnt")).Reading!.Pools!;

@@ -102,7 +102,6 @@ internal sealed partial class MainWindow
     {
         _notice.IsOpen = false;
         LastNotice = null;
-        if (SettingsOpen) SetSettingsOpen(false, persist: false, animate: false);
         OpenPanel("workspaces", persist: false, animate: false);
         ShowHost(shell);
         shell.Panes[0].FocusInput();

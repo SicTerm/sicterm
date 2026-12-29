@@ -99,7 +99,8 @@ internal static class SqliteHistory
     /// is named and marked as SicTerm's own (<see cref="CopyPrefix"/>, <see cref="CopyMark"/>), so a later prune touches nothing else.
     /// </summary>
     /// <param name="copyFolder">Where the copy is made; <see cref="CopyFolder"/> when null. A test's own folder in tests.</param>
-    internal static SqliteCopyRead<T> ReadPrivateCopy<T>(string database, Func<SqliteConnection, T> read, string? copyFolder = null) where T : class
+    /// <param name="files">A test's own files, of which the copy is made; the system's when null.</param>
+    internal static SqliteCopyRead<T> ReadPrivateCopy<T>(string database, Func<SqliteConnection, T> read, string? copyFolder = null, Bridges.IPlainFiles? files = null) where T : class
     {
         string folder;
         try
@@ -120,10 +121,10 @@ internal static class SqliteHistory
         try
         {
             var copy = Path.Combine(folder, "copy.sqlite");
-            var copied = CopyShared(database, copy, CopyLimit);
+            var copied = CopyShared(database, copy, CopyLimit, files);
             // The WAL after the database: a commit between the two leaves frames the copy's database does not need yet, which
             // SQLite applies; a checkpoint between them leaves an older but whole state. A torn copy fails below, or fails the caller's checks.
-            if (File.Exists(database + "-wal")) CopyShared(database + "-wal", copy + "-wal", CopyLimit - copied);
+            if (File.Exists(database + "-wal")) CopyShared(database + "-wal", copy + "-wal", CopyLimit - copied, files);
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false, DefaultTimeout = 1
@@ -149,14 +150,11 @@ internal static class SqliteHistory
 
     /// <summary>
     /// Copies <paramref name="source"/> to <paramref name="target"/> through a handle that lets the agent go on reading, writing and
-    /// deleting it meanwhile; returns the bytes copied. Above <paramref name="limit"/> bytes it stops with an error.
+    /// deleting it meanwhile; returns the bytes copied. Above <paramref name="limit"/> bytes, or for anything but a regular file, it stops with an error.
     /// </summary>
-    private static long CopyShared(string source, string target, long limit)
+    private static long CopyShared(string source, string target, long limit, Bridges.IPlainFiles? files)
     {
-        using var input = new FileStream(source, new FileStreamOptions
-        {
-            Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite | FileShare.Delete, Options = FileOptions.SequentialScan
-        });
+        using var input = Limits.AgentFiles.OpenOwn(source, files);
         if (input.Length > limit) throw new InvalidDataException($"{Path.GetFileName(source)} is {input.Length / 1048576.0:N1} MiB, more than a private copy is made of.");
         using var output = CreateFile(target);
         var buffer = new byte[81920];

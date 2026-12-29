@@ -618,7 +618,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _context = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 2, 0), Visibility = Visibility.Collapsed };
         // The model's name first, in the header's secondary ink, then the meter and the share; an agent that reports no usage shows the name alone.
         _contextModel = _theme.Tertiary("");
-        _contextModel.Sized(11); _contextModel.Foreground = chrome.HeaderInk; _contextModel.MaxWidth = 140;
+        _contextModel.Sized(11); _contextModel.Foreground = chrome.HeaderInk; _contextModel.MaxWidth = ModelMost;
         // A sub-agent's tick: the model named is the one its session reported (TeamBadges.ModelVerified), shown once, here.
         _contextVerified = _theme.Tertiary("\u2713");
         _contextVerified.Sized(11); _contextVerified.Foreground = chrome.HeaderSuccess; _contextVerified.Visibility = Visibility.Collapsed;
@@ -958,7 +958,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     // ---- What the header shows at its width ----
 
     /// <summary>The room between the header's parts, the most a name takes of it at the usual text size, and the most a badge's words take.</summary>
-    private const double HeaderGap = 4, TitleMost = 260, BadgeMost = 150, ModelMost = 140;
+    private const double HeaderGap = 4, TitleMost = 260, BadgeMost = 150, ModelMost = 170;
 
     /// <summary>What the header shows now; null until it is laid out.</summary>
     internal HeaderShown? HeaderShows { get; private set; }
@@ -1474,6 +1474,14 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>The context reading the header shows, or null while it shows none.</summary>
     internal ContextReading? Context { get; private set; }
+    /// <summary>The reads of it under way: whatever is shown makes those that began before it late.</summary>
+    internal ReadingOrder ContextReads { get; } = new();
+
+    /// <summary>Shows what the read <paramref name="number"/> of <see cref="ContextReads"/> found, unless something newer is shown.</summary>
+    internal void ShowContextRead(ContextReading? reading, long number)
+    {
+        if (!ContextReads.IsLate(number)) ShowContext(reading, number: number);
+    }
     /// <summary>
     /// The Claude Code process the pane's session reports from (<see cref="PaneOrigin"/>), learned from its first reading and
     /// forgotten when the pane starts again; a reading of another session from this process moves the pane to it. Replacing one
@@ -1510,20 +1518,23 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal string? ContextWords => ToolTipService.GetToolTip(_context) as string;
 
     /// <summary>
-    /// Shows the session's model and how full its context window is (<see cref="ContextWindow"/>): the model's name, then the
+    /// Shows the session's model and how full its context window is (<see cref="ContextWindow"/>): the model's name with its effort, then the
     /// meter's fill at the share used, green with room to spare, amber from <see cref="ContextWindow.FillingPercent"/> and red
     /// from <see cref="ContextWindow.NearPercent"/>, the hues the header's dots use, and the share beside it, bold when near. A
     /// reading without a share (an agent that reports no usage) shows the model alone. The tooltip adds what the header does not
     /// show: the tokens and the window's size. Null, or a reading with nothing in it, takes it all away.
     /// </summary>
     /// <param name="sample">Made up for the tour, or shown again: no news of the conversation.</param>
-    internal void ShowContext(ContextReading? reading, bool sample = false)
+    /// <param name="number">The read it is from (<see cref="ShowContextRead"/>); null for what was not read for, as a status line's word.</param>
+    internal void ShowContext(ContextReading? reading, bool sample = false, long? number = null)
     {
+        if (number is { } read) ContextReads.Take(read);
+        else if (!sample) ContextReads.Supersede();
         Context = reading;
         if (!sample) ContextRead?.Invoke(reading);
         _contextWanted = reading is { HasContent: true };
         if (reading is not { HasContent: true }) { RenderTeamModel(); return; }
-        var model = reading.Model?.Trim() ?? "";
+        var model = ContextWindow.Label(reading);
         _contextModel.Text = model;
         _contextModelWanted = model.Length > 0;
         if (reading.UsedPercent is { } used)

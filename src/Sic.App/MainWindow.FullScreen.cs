@@ -478,7 +478,6 @@ internal sealed partial class MainWindow
     private bool KeptOutInWindow(XamlRoot root)
     {
         if (_fullScreen) return false;
-        if (_settingsEdge.IsDragging) return true;
         // The smoke's points are its own, so the real mouse's buttons decide nothing there.
         if (!_options.SmokeTest && (GetAsyncKeyState(LeftButton) < 0 || GetAsyncKeyState(RightButton) < 0)) { _sidebarPinned = false; return true; }
         var focused = FocusManager.GetFocusedElement(root);

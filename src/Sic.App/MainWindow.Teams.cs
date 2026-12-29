@@ -2845,6 +2845,7 @@ internal sealed partial class MainWindow
         // One restored or opened from Sessions has its session already, and may never change it.
         _hostCreations.Take(pane.Descriptor);
         pane.IdentityChanged += changed => _hostCreations.Take(changed.Descriptor);
+        pane.IdentityChanged += ReadContextOfSession;
         pane.UserTyped += (source, _, _, _) =>
         {
             // A lead that does not say where it is has no sub-agent joined again once it is used (JoinEnded).

@@ -53,8 +53,8 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
     public TimeSpan CommandRest { get; init; } = TimeSpan.FromMinutes(30);
     internal const int FailuresToRest = 3;
 
-    /// <summary>Whether the tool's sessions are read this way. Grok writes down no context window, and the other two have a status line.</summary>
-    public static bool ReadsContext(string tool) => tool is "codex" or "opencode";
+    /// <summary>Whether the tool's sessions are read this way. The other two have a status line.</summary>
+    public static bool ReadsContext(string tool) => tool is "codex" or "opencode" or "grok";
 
     /// <summary>A session's context window and provider; null when the host is not connected or did not answer.</summary>
     /// <param name="source">The conversation's source as the catalog has it, where it has one.</param>
@@ -178,6 +178,6 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
     /// <summary>The reading when it is of the session asked for and says only what one can.</summary>
     private ContextReading? Whole(ContextReading? reading, string session) =>
         reading is { HasContent: true } && string.Equals(reading.SessionId, session, StringComparison.OrdinalIgnoreCase) && reading.UsedPercent is null or >= 0 and <= 100
-            && reading.WindowTokens is null or > 0 && reading.UsedTokens is null or >= 0 && reading.Model is null or { Length: <= 200 }
+            && reading.WindowTokens is null or > 0 && reading.UsedTokens is null or >= 0 && reading.Model is null or { Length: <= 200 } && reading.Effort is null or { Length: <= 40 }
             ? HostReadings.Named(reading) with { ReadAt = _time.GetUtcNow(), Pane = null, AgentProcess = null } : null;
 }

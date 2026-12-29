@@ -8,10 +8,10 @@ namespace Sic.Core.Sessions;
 /// <summary>
 /// One turn of a Grok session as its turn record holds it: the user's raw request, the visible reply (the turn's text items, in
 /// order; reasoning is never read), the turn's state (1 running, 2 done; none while Grok has not written it), and the model
-/// that answered, once Grok has recorded the turn's usage. <see cref="Index"/> is the turn's place in the session, from 0.
+/// that answered with its reasoning effort, once Grok has recorded the turn's usage. <see cref="Index"/> is the turn's place in the session, from 0.
 /// </summary>
 public sealed record GrokTurn(int Index, string RecordHash, string? TurnId, string? UserMessageId, string UserText, DateTimeOffset? UserAt,
-    string Reply, DateTimeOffset? ReplyAt, int? State, DateTimeOffset? EndedAt, string? Model)
+    string Reply, DateTimeOffset? ReplyAt, int? State, DateTimeOffset? EndedAt, string? Model, string? Effort = null)
 {
     /// <summary>The state Grok writes when a turn has ended.</summary>
     public const int Done = 2;
@@ -26,7 +26,13 @@ public sealed record GrokTurn(int Index, string RecordHash, string? TurnId, stri
 /// <see cref="Title"/>, <see cref="Archived"/>, <see cref="Workspace"/> and the times.
 /// </summary>
 public sealed record GrokSession(string SessionId, string Folder, string Database, string Root, string? Title, bool Archived, string? Workspace,
-    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<GrokTurn> Turns);
+    DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, IReadOnlyList<GrokTurn> Turns)
+{
+    /// <summary>The tokens in use and the context window's size, as the root has them; null for one it does not give.</summary>
+    public long? UsedTokens { get; init; }
+    /// <inheritdoc cref="UsedTokens"/>
+    public long? WindowTokens { get; init; }
+}
 
 /// <summary>What a read of one Grok session found.</summary>
 public enum GrokReadStatus
@@ -55,7 +61,8 @@ public sealed record GrokRead(GrokReadStatus Status, GrokSession? Session = null
 /// lists one turn-record blob per turn in field 8, by raw 32-byte hash; a record's one field 1 is the turn: 1 the user message
 /// blob (whose field 1 is the raw request, 25 its time), 2 the reply's item blobs (an item's field 1 is visible text, with its
 /// own field 1, 2 and 3 the text and its start and end; field 3 is reasoning, never read), 3 the turn's id, 10 the user
-/// message's id, 17 the turn's status (1 the turn's id, 2 its state, 4 its end) and 1000 its usage (2 the model). Only the
+/// message's id, 17 the turn's status (1 the turn's id, 2 its state, 4 its end) and 1000 its usage (2 the model, 6 each of its settings, as 1 a name
+/// and 2 a value: <c>reasoning_effort</c>). The root's field 5 is the context window (1 the tokens in use, 2 its size; December 28, 2026). Only the
 /// blobs the manifest's root reaches are read, each by its key: older roots and half-written replies stay in the table and
 /// are never scanned. Every blob read is checked against its hash, so the turns are exactly what the root names.
 /// </summary>
@@ -91,11 +98,11 @@ public static class GrokSessionDecoder
     /// meta.json, read through a handle that lets Grok write it meanwhile and bounded to <see cref="MetaLimit"/>. Throws
     /// <see cref="InvalidDataException"/> for a file that is not the recorded format, so the read is unavailable, never a guess.
     /// </summary>
-    internal static Meta ReadMeta(string folder)
+    /// <param name="files">A test's own files; the system's when null.</param>
+    internal static Meta ReadMeta(string folder, Bridges.IPlainFiles? files = null)
     {
-        var path = Path.Combine(folder, MetaFile);
         byte[] bytes;
-        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var stream = Limits.AgentFiles.OpenOwn(Path.Combine(folder, MetaFile), files))
         {
             if (stream.Length > MetaLimit) throw new InvalidDataException("meta.json is larger than a Grok session's.");
             bytes = new byte[stream.Length];
@@ -122,10 +129,11 @@ public static class GrokSessionDecoder
     /// A root of any other kind (a hash, malformed text, a number), another id, or a meta.json that cannot be read or parsed is no
     /// proof, and its session is unavailable, never taken for empty. Read as <see cref="ReadMeta"/> reads it, bounded.
     /// </summary>
-    internal static string? NoDatabaseYet(string folder, string sessionId)
+    /// <param name="files">A test's own files; the system's when null.</param>
+    internal static string? NoDatabaseYet(string folder, string sessionId, Bridges.IPlainFiles? files = null)
     {
         byte[] bytes;
-        using (var stream = new FileStream(Path.Combine(folder, MetaFile), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        using (var stream = Limits.AgentFiles.OpenOwn(Path.Combine(folder, MetaFile), files))
         {
             if (stream.Length > MetaLimit) return "meta.json is larger than a Grok session's.";
             bytes = new byte[stream.Length];
@@ -143,7 +151,7 @@ public static class GrokSessionDecoder
     }
 
     /// <summary>The turns as the database holds them under its manifest's root: what <see cref="ReadDatabase"/> gives.</summary>
-    internal sealed record Stored(string SessionId, string Root, IReadOnlyList<GrokTurn> Turns);
+    internal sealed record Stored(string SessionId, string Root, IReadOnlyList<GrokTurn> Turns, long? UsedTokens = null, long? WindowTokens = null);
 
     /// <summary>
     /// Reads the session's turns inside the caller's read transaction: the database's format, its manifest (version, session
@@ -194,7 +202,28 @@ public static class GrokSessionDecoder
             cancellationToken.ThrowIfCancellationRequested();
             turns.Add(Turn(turns.Count, Ref(record), Blob));
         }
-        return new Stored(sessionId, rootHex, turns);
+        var (used, window) = Context(root);
+        return new Stored(sessionId, rootHex, turns, used, window);
+    }
+
+    /// <summary>The tokens in use and the window's size in the root. Shown alone, so anything but two counts says nothing, and keeps no session from being read.</summary>
+    private static (long? Used, long? Window) Context(List<Proto.Field> root)
+    {
+        static long? Count(List<Proto.Field> fields, int number) => Proto.Varint(fields, number) is { } count and > 0 and <= long.MaxValue ? (long)count : null;
+        try { return Proto.Message(root, 5) is { } context ? (Count(context, 1), Count(context, 2)) : default; }
+        catch (InvalidDataException) { return default; }
+    }
+
+    /// <summary>The reasoning effort among the settings of a turn's usage; null when there is none, or it cannot be read, as for <see cref="Context"/>.</summary>
+    private static string? Effort(List<Proto.Field> usage)
+    {
+        try
+        {
+            foreach (var field in usage.Where(field => field is { Number: 6, Wire: Proto.LengthDelimited }))
+                if (Proto.Parse(field.Bytes) is var setting && Proto.Text(setting, 1) == "reasoning_effort") return Proto.Text(setting, 2) is { Length: > 0 } effort ? effort : null;
+        }
+        catch (InvalidDataException) { }
+        return null;
     }
 
     /// <summary>
@@ -259,9 +288,10 @@ public static class GrokSessionDecoder
             state = Proto.Varint(status, 2) is { } value and <= int.MaxValue ? (int)value : null;
             endedAt = Proto.Varint(status, 4) is { } endMs and > 0 ? SqliteHistory.FromUnixMilliseconds((long)endMs) : null;
         }
-        var model = Proto.Message(turn, 1000) is { } usage ? Proto.Text(usage, 2) : null;
+        var usage = Proto.Message(turn, 1000);
+        var model = usage is null ? null : Proto.Text(usage, 2);
         return new GrokTurn(index, recordHash, turnId, Proto.Text(turn, 10), userText, userAt, string.Join("\n\n", reply), replyAt, state, endedAt,
-            model is { Length: > 0 } ? model : null);
+            model is { Length: > 0 } ? model : null, usage is null ? null : Effort(usage));
     }
 
     /// <summary>A field that holds a raw 32-byte hash, as lowercase hex.</summary>

@@ -1,7 +1,7 @@
 namespace Sic.Core.Appearance;
 
 /// <summary>
-/// The Settings panel's categories, reached from the strip of icons at the Settings drawer's foot or Settings search.
+/// The Settings panel's categories, reached from the strip of icons at its foot or Settings search.
 /// The last category opened is saved, and Settings opens on it; an unknown word opens General.
 /// </summary>
 public static class SettingsTabs
@@ -25,7 +25,7 @@ public static class SettingsTabs
 
     /// <summary>
     /// The Segoe Fluent Icons glyph for each category, on the strip, the top bar and search hits. None is one the window's rail
-    /// wears beside the drawer (<see cref="RailGlyphs"/>): General is the sliders, not the rail's Settings gear, and Agents the
+    /// wears beside it (<see cref="RailGlyphs"/>): General is the sliders, not the rail's Settings gear, and Agents the
     /// developer tools, not the rail's Agent Workspaces robot.
     /// </summary>
     public static string Glyph(string? tab) => Normalize(tab) switch
@@ -40,7 +40,7 @@ public static class SettingsTabs
         _ => "\uE9E9"
     };
 
-    /// <summary>The glyphs on the window's rail beside the drawer (Settings' gear, Agent Workspaces' robot), which no category reuses.</summary>
+    /// <summary>The glyphs on the window's rail beside the panel (Settings' gear, Agent Workspaces' robot), which no category reuses.</summary>
     public static IReadOnlyList<string> RailGlyphs { get; } = ["\uE713", "\uE99A"];
 
     /// <summary>Steps to the sibling category <paramref name="delta"/> away in <see cref="Choices"/>, wrapping around.</summary>

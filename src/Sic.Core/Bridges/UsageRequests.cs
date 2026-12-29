@@ -56,8 +56,6 @@ internal static class UsageRequests
     internal const int MostPluginLists = 100, MostRolloutsADay = 5000;
     /// <summary>How far ahead of the host's clock a reading may be dated; one further ahead says nothing of when it was taken, and is left out.</summary>
     internal static readonly TimeSpan MostAhead = PlanAccount.OwnerSkew;
-    /// <summary>How many of the newest logs are looked through for a session whose log the catalog does not know yet.</summary>
-    private const int MostRecent = 100;
 
     public static async Task<UsageAnswer> AnswerAsync(UsageRequest request, ILinuxMachine machine, HostFiles files, RunUsageCommand run, CancellationToken cancellationToken)
     {
@@ -67,7 +65,7 @@ internal static class UsageRequests
             if (request.Sources is { Count: > MostSources }) return Failed("Not something SicTerm asks.");
             return (request.Operation, agent.ToolId) switch
             {
-                (UsageRequest.Context, "codex" or "opencode") => await Task.Run(() => Context(agent, request, files, cancellationToken), cancellationToken).ConfigureAwait(false),
+                (UsageRequest.Context, "codex" or "opencode" or "grok") => await Task.Run(() => Context(agent, request, files, cancellationToken), cancellationToken).ConfigureAwait(false),
                 (UsageRequest.Plan, "codex") => await Task.Run(() => CodexPlan(agent, request, files, cancellationToken), cancellationToken).ConfigureAwait(false),
                 (UsageRequest.Light, _) => await LightAsync(agent, request, machine, files, cancellationToken).ConfigureAwait(false),
                 (UsageRequest.Plan, "grok") => await AskAsync(request, machine, run, GrokVariables(request.Agent.Home), ["usage", "--json"], GrokUsage.Timeout, GrokUsage.Parse, cancellationToken).ConfigureAwait(false),
@@ -108,19 +106,20 @@ internal static class UsageRequests
         if (request.Session is not { } session) return Failed("Not something SicTerm asks.");
         if (!AgentLaunchBuilder.IsExactSessionId(agent.ToolId, session)) return Failed("Not a session's id.");
         var now = DateTimeOffset.UtcNow;
-        var (reading, provider) = agent.ToolId == "codex"
-            ? (CodexReading(agent, session, request.Sources, files, now, cancellationToken), null)
-            : (OpenCodeContext.Read(agent, session, now, MostPluginLists, cancellationToken), OpenCodeHistoryReader.Provider(agent, session, cancellationToken));
+        var (reading, provider) = agent.ToolId switch
+        {
+            "codex" => (CodexReading(agent, session, request.Sources, files, now, cancellationToken), null),
+            "grok" => (GrokContext.Read(session, agent.HistoryDirectory, now, cancellationToken), null),
+            _ => (OpenCodeContext.Read(agent, session, now, MostPluginLists, cancellationToken), OpenCodeHistoryReader.Provider(agent, session, cancellationToken))
+        };
         return new(DateTimeOffset.UtcNow, Context: reading is { HasContent: true } ? ContextWindow.Serialize(reading) : null, Provider: Known(provider));
     }
 
     private static string? Known(string? provider) => provider is not null && Providers.Contains(provider) ? provider : null;
 
-    /// <summary>What the session's log says: the one the catalog names, else one of the newest named for it. Either is the session's by the id in it, not by its name.</summary>
+    /// <summary>What the session's log says (<see cref="CodexContext.ReadSession"/>), of the sources those that lie where Codex keeps its logs.</summary>
     private static ContextReading? CodexReading(AgentDefinition agent, string session, IReadOnlyList<string>? sources, HostFiles files, DateTimeOffset now, CancellationToken cancellationToken) =>
-        (sources ?? []).Select(source => AgentRequests.SourceOf(agent, source, files)).OfType<string>().Select(path => CodexContext.ReadOwn(session, path, now)).FirstOrDefault(reading => reading is not null)
-            ?? UsageLimits.RecentCodexRollouts(agent.HistoryDirectory, DateTime.Now, MostRecent, MostRolloutsADay, cancellationToken).Where(path => path.EndsWith("-" + session + ".jsonl", StringComparison.OrdinalIgnoreCase))
-                .Select(path => CodexContext.ReadOwn(session, path, now)).FirstOrDefault(reading => reading is not null);
+        CodexContext.ReadSession(session, agent.HistoryDirectory, (sources ?? []).Select(source => AgentRequests.SourceOf(agent, source, files)).OfType<string>(), now, MostRolloutsADay, cancellationToken);
 
     /// <summary>The latest windows in the logs named and the newest there are, with whose they are. No log having any is an answer too.</summary>
     private static UsageAnswer CodexPlan(AgentDefinition agent, UsageRequest request, HostFiles files, CancellationToken cancellationToken)

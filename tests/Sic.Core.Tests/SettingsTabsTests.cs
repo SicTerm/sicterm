@@ -40,7 +40,7 @@ public sealed class SettingsTabsTests
     }
 
     [Fact]
-    public void NoCategoryWearsAGlyphOfTheRailBesideTheDrawer()
+    public void NoCategoryWearsAGlyphOfTheRailBesideThePanel()
     {
         Assert.Equal(["\uE713", "\uE99A"], SettingsTabs.RailGlyphs);
         Assert.Equal("\uE9E9", SettingsTabs.Glyph(SettingsTabs.General));

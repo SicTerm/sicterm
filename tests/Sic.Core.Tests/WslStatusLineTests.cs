@@ -103,6 +103,19 @@ public sealed class WslStatusLineTests : IDisposable
         Assert.Empty(SicCommands.Local("limits", [], _root, HostTarget.Wsl("Debian")).AsObject());
     }
 
+    /// <summary>The effort goes the same way from a distribution's Claude Code as from this PC's: one parser, and one label.</summary>
+    [Fact]
+    public void ClaudeCodesEffort_IsTheSameHereAndThere()
+    {
+        var input = Input().Replace("\"model\":", "\"effort\":{\"level\":\"high\"},\"model\":");
+        var there = new HostReadings(_root).Keep(Ubuntu, LinuxStatusLine.Report(input, "claude", InPane, Now)!, UnderAgent, _ => 400)!.Context!;
+        ClaudeStatusLine.Handle(input, _root, Now, (_, _) => null);
+        var here = ClaudeStatusLine.ReadContext(_root, Session)!;
+        Assert.Equal(("high", "Test (High)"), (there.Effort, ContextWindow.Label(there)));
+        Assert.Equal((there.Model, there.Effort, ContextWindow.Describe(there)), (here.Model, here.Effort, ContextWindow.Describe(here)));
+        Assert.Equal("Test (High)", ContextWindow.Label(new HostReadings(_root).ReadContext(Ubuntu, "claude", Session)!));
+    }
+
     /// <summary>What a distribution's status line names is one line without control characters, shown and kept; this PC's own is as its agent wrote it.</summary>
     [Theory]
     [InlineData("claude", ClaudeStatusLine.ReadingFile)]

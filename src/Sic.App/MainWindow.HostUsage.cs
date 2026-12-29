@@ -69,17 +69,21 @@ internal sealed partial class MainWindow
         if (pane.Descriptor is not { SessionId: { } session } saved || HostAgentInPane(saved) is not { } agent) { pane.ShowContext(null); return; }
         if (!_hostContextAsking.Add(saved.Id)) return;
         var stamp = pane.CurrentStamp;
+        var number = pane.ContextReads.Begin();
         try
         {
             var answer = await Task.Run(async () => await _hostUsage.ContextAsync(agent, session, HostSource(agent.Id, session), _lifetime.Token));
             if (_closing) return;
             if (answer is not null) KeepHostProvider(agent, session, answer.Provider);
             // The pane may have exited, been started again, or gone to another session while the reading was made, and come back to this one too.
-            if (pane.IsRunning && _preferences.ShowUsageLimits && pane.IsCurrentStamp(stamp)) pane.ShowContext(answer?.Reading);
+            if (pane.IsRunning && _preferences.ShowUsageLimits && pane.IsCurrentStamp(stamp)) pane.ShowContextRead(answer?.Reading, number);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { Diagnostics.Log("context window: " + agent.Id + " " + session + ": " + exception.GetType().Name + ": " + exception.Message); }
         finally { _hostContextAsking.Remove(saved.Id); }
+        // It was asked of the session the pane was in then; the one it is in now was not asked of meanwhile, nor was this one again once its
+        // number was taken away, as by the setting turned off and on.
+        if (!_closing && _preferences.ShowUsageLimits && pane.IsRunning && (!pane.IsCurrentStamp(stamp) || pane.ContextReads.IsLate(number))) await RefreshHostContextAsync(pane);
     }
 
     private void KeepHostProvider(AgentDefinition agent, string session, string? provider)

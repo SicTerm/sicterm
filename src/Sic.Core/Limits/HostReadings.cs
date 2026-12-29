@@ -224,8 +224,8 @@ public sealed class HostReadings(string dataDirectory, TimeProvider? time = null
         }
     }
 
-    /// <summary>A host's reading with its model's name fit to be shown (<see cref="HostText.Line"/>).</summary>
-    internal static ContextReading Named(ContextReading reading) => reading with { Model = HostText.Line(reading.Model) };
+    /// <summary>A host's reading with its model's name and effort fit to be shown (<see cref="HostText.Line"/>).</summary>
+    internal static ContextReading Named(ContextReading reading) => reading with { Model = HostText.Line(reading.Model), Effort = HostText.Line(reading.Effort) };
 
     /// <summary>A host's reading with its pools' names fit to be shown; their ids, which say which pool is which, stay as they are.</summary>
     internal static LimitReading Named(LimitReading reading) => reading.Pools is not { } pools ? reading

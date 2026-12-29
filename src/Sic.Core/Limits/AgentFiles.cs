@@ -66,6 +66,22 @@ internal static class AgentFiles
     public static Stream? Open(string path) => WindowsFolders.CanProbe(path) ? PlainFile.Open(Files, path) : null;
 
     /// <summary>
+    /// A file a session's reader has already decided to look at, opened so that the agent can go on writing it; for one that must be there, so
+    /// that what kept it from being read is told. In a distribution anything but a regular file is refused before it is waited for.
+    /// </summary>
+    /// <param name="files">A test's own; the system's when null.</param>
+    /// <exception cref="FileNotFoundException">Nothing is there.</exception>
+    /// <exception cref="IOException">It is no regular file, or could not be opened.</exception>
+    public static Stream OpenOwn(string path, IPlainFiles? files = null)
+    {
+        // Windows' own open says best what is wrong, and its folders hold no pipes.
+        if (files is null && !OperatingSystem.IsLinux()) return SharedFiles.Instance.Open(path)!.Value.Content;
+        files ??= Files;
+        if (files.Look(path) == UnixEntryKind.Missing) throw new FileNotFoundException(Path.GetFileName(path) + " is not there.", path);
+        return PlainFile.Open(files, path) ?? throw new IOException(Path.GetFileName(path) + " is not a regular file that can be read.");
+    }
+
+    /// <summary>
     /// An agent's database, read-only, no value of which is read past <see cref="MostValue"/>; null when there is none. A query under way when
     /// <paramref name="cancellationToken"/> is cancelled ends with an error; one that cannot be is not watched for it.
     /// </summary>

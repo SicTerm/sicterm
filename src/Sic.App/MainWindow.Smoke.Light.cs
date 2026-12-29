@@ -22,7 +22,7 @@ internal sealed partial class MainWindow
         const string Told = "if ($env:" + LightLaunch.GrokVariable + " -ceq 'grokday') { 'TOLD-LIGHT' } elseif ($env:" + LightLaunch.GrokVariable + " -or $env:" + LightLaunch.GrokRemoteVariable + ") { 'TOLD-OTHER' } else { 'TOLD-NOTHING' }\r\n";
         File.WriteAllText(Path.ChangeExtension(standIn, ".ps1"), Told + SmokeScript, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
         File.WriteAllText(standIn, "@echo off\r\npowershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File \"%~dpn0.ps1\"\r\n");
-        var (background, agents, drawer, category) = (_preferences.TerminalBackground, _preferences.Agents, SettingsOpen, _preferences.SettingsTab);
+        var (background, agents, panel, panelOpen, category) = (_preferences.TerminalBackground, _preferences.Agents, _preferences.ActivePanel, _panelOpen, _preferences.SettingsTab);
         _preferences.Agents = _preferences.Agents.Select(agent => agent.Id == "grok" ? agent with { Executable = standIn, HistoryDirectory = Path.Combine(data, "light-grok-home") } : agent).ToList();
         // A theme the user has set for Grok would win, and keep its pane dark; each start reads the registry again and would bring it back.
         EnvironmentRefresh.Apply();
@@ -80,7 +80,7 @@ internal sealed partial class MainWindow
             Task<bool> SaysAsync(string text) => EventuallyAsync(() => _terminalBackgroundFacts!.Text.Contains(text, StringComparison.Ordinal));
             Claude();
             ShowSettingsTab(SettingsTabs.Layout, persist: false);
-            SetSettingsOpen(false, persist: false, animate: false);
+            OpenPanel("workspaces", persist: false, animate: false);
             var before = _darkReading;
             SetTerminalBackground(TerminalBackground.Light);
             var unread = before == _darkReading;
@@ -198,8 +198,9 @@ internal sealed partial class MainWindow
             foreach (var (name, value) in themes.Zip(users)) Environment.SetEnvironmentVariable(name, value);
             EnvironmentRefresh.Leave();
             _preferences.Agents = agents;
-            SetSettingsOpen(drawer, persist: false, animate: false);
             ShowSettingsTab(category, persist: false);
+            OpenPanel(panel, persist: false, animate: false);
+            if (!panelOpen) await SetPanelOpen(false, persist: false, animate: false);
             SetTerminalBackground(background);
         }
     }

@@ -395,7 +395,7 @@ internal sealed partial class MainWindow
         labels.Children.Add(Wrapped(_theme.BodyText(name, 13, 600)));
         labels.Children.Add(Wrapped(_theme.Caption(status)));
         Grid.SetColumn(labels, 1); head.Children.Add(labels);
-        // Under the name and the status, which keep the card's whole width however narrow the drawer is.
+        // Under the name and the status, which keep the card's whole width however narrow the panel is.
         var buttons = new TileWrapPanel { Spacing = 6 };
         void Add(string text, bool primary, Func<Task> act)
         {

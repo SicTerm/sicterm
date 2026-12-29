@@ -10,7 +10,8 @@ namespace Sic.App;
 
 /// <summary>
 /// The pane's session as an app, over its terminal (<see cref="AppSessionView"/>): which panes have that, the change between the two, and what is read for it. The
-/// conversation is read only while the view is seen and the pane is in that conversation for certain (<see cref="Proof"/>); at any other time nothing is.
+/// conversation is read only while the view is seen and the pane is in that conversation for certain (<see cref="Proof"/>); at any other time nothing is. With the gate
+/// off (<see cref="AppModeGate"/>), as users have it, no pane has any of it.
 /// </summary>
 internal sealed partial class SessionPane
 {
@@ -34,8 +35,11 @@ internal sealed partial class SessionPane
     /// <summary>The tool the pane's session is of, as it was started.</summary>
     private string AppTool => _launchedTool ?? AgentTool;
 
-    /// <summary>Whether the pane can be shown as an app: an agent's session on this PC, once it has its terminal. A shell and a session on another host are terminals.</summary>
-    internal bool CanShowApp => _views.Terminal is not null && Descriptor is { AgentId: not "shell", Host: null } && HybridLiveSourceFactory.Offers(AppTool);
+    /// <summary>
+    /// Whether the pane can be shown as an app: an agent's session on this PC, once it has its terminal. A shell and a session on another host are terminals, and with the
+    /// gate off every session is: the button, the menu's items, the view itself and all reading for it depend on this alone.
+    /// </summary>
+    internal bool CanShowApp => AppModeGate.IsOn && _views.Terminal is not null && Descriptor is { AgentId: not "shell", Host: null } && HybridLiveSourceFactory.Offers(AppTool);
 
     /// <summary>The header's button from one view to the other shows, for verification.</summary>
     internal Button? ViewButton => _viewButton;
@@ -82,7 +86,8 @@ internal sealed partial class SessionPane
         RefreshAppView();
     }
 
-    private void AddViewItems(MenuFlyout menu)
+    /// <summary>The pane's menu's items for the two views; none where there is only the terminal.</summary>
+    internal void AddViewItems(MenuFlyout menu)
     {
         if (!CanShowApp) return;
         foreach (var (text, mode) in new[] { ("Terminal view", ViewMode.Terminal), ("App view", ViewMode.App) })

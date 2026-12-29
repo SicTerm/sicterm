@@ -20,11 +20,11 @@ using Windows.System;
 namespace Sic.App;
 
 /// <summary>
-/// Settings (SettingsTabs), in a drawer under the side panel's content (MainWindow.SettingsDrawer.cs), opening on the category
-/// last shown: its page under the drawer's edge; and at the drawer's foot a title bar with that category's glyph and name and ✕
+/// Settings (SettingsTabs), a panel of the rail (MainWindow.SettingsPanel.cs), opening on the category
+/// last shown: its page under the panel's header; and at the panel's foot a title bar with that category's glyph and name
 /// over a strip of the eight categories' glyphs in equal columns, each cell keeping its place whatever is shown, the shown one lit with a short accent bar
 /// under it, its tooltip giving the category's name and how it is set now (← → Home End along the strip, Ctrl+PageUp and
-/// Ctrl+PageDown anywhere in Settings); and under the strip a search box pinned along the drawer's foot that finds any registered
+/// Ctrl+PageDown anywhere in Settings); and under the strip a search box pinned along the panel's foot that finds any registered
 /// setting by its name, description or keywords, opens its category and the fold it is in, and marks it for a moment. The strip
 /// and the search box never move or change shape; the hub and the page bar's back button and switcher they replace went on
 /// December 18, 2026, and Quit, which sat at the hub's foot, is at General's foot and on the rail's Settings button's menu.
@@ -35,6 +35,8 @@ internal sealed partial class MainWindow
     private ThemePicker _themes = null!;
     private TextBlock _themeProblems => _themes.Problems;
     private ScrollViewer _settingsScroll = null!;
+    /// <summary>Whether the scroller goes to its top as it is next loaded: what it shows was changed while it was out of the window's tree.</summary>
+    private bool _settingsFromTop;
 
     /// <summary>One setting Settings search finds: its entry, the control it points at, and what opens the fold it sits in.</summary>
     private sealed record SettingsRegistration(SettingsEntry Entry, FrameworkElement Target, Action? Open);
@@ -43,12 +45,12 @@ internal sealed partial class MainWindow
     /// <summary>What the scroller shows: a category's page or search hits; <see cref="_settingsMarks"/> lies over it.</summary>
     private Border _settingsShown = null!;
     private Canvas _settingsMarks = null!;
-    /// <summary>The title bar at the drawer's foot, over the strip: the shown category's glyph and name, or what search shows, and ✕.</summary>
+    /// <summary>The title bar at the panel's foot, over the strip: the shown category's glyph and name, or what search shows.</summary>
     private Grid _settingsHeader = null!;
     private FontIcon _settingsHeaderIcon = null!;
     private TextBlock _settingsHeaderLabel = null!;
     /// <summary>
-    /// The strip at the drawer's foot, over the search box: a cell per category in equal columns, each in the same place whatever
+    /// The strip at the panel's foot, over the search box: a cell per category in equal columns, each in the same place whatever
     /// is shown, and under them the accent bar that marks the shown one.
     /// </summary>
     private Grid _settingsStrip = null!;
@@ -88,7 +90,7 @@ internal sealed partial class MainWindow
     private void RegisterSetting(string categoryId, string header, FrameworkElement target, string? description = null, string? keywords = null, Action? openFold = null)
         => _settingsEntries.Add(new SettingsRegistration(new SettingsEntry(SettingsTabs.Normalize(categoryId), header, description, keywords), target, openFold));
 
-    private UIElement BuildSettingsPanel()
+    private Grid BuildSettingsPanel()
     {
         _settingsEntries.Clear();
         _outlinedMarks.Clear();
@@ -121,8 +123,15 @@ internal sealed partial class MainWindow
         host.Children.Add(_settingsShown); host.Children.Add(_settingsMarks);
         _settingsScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = host };
         _settingsScroll.SizeChanged += (_, args) => host.MinHeight = args.NewSize.Height;
+        // A page chosen while another panel showed starts from its top too.
+        _settingsScroll.Loaded += (_, _) =>
+        {
+            if (!_settingsFromTop) return;
+            _settingsFromTop = false;
+            _settingsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        };
 
-        // Pinned along the drawer's foot, beside the rail's Settings button.
+        // Pinned along the panel's foot, beside the rail's Settings button.
         _settingsSearch = new AutoSuggestBox { PlaceholderText = "Search settings…", QueryIcon = new SymbolIcon(Symbol.Find), Margin = new Thickness(12, 6, 12, 10) };
         AutomationProperties.SetName(_settingsSearch, "Search settings");
         _settingsSearch.TextChanged += (_, args) => { if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) SearchSettings(_settingsSearch.Text); };
@@ -134,7 +143,7 @@ internal sealed partial class MainWindow
             args.Handled = true;
         }), handledEventsToo: true);
 
-        // The pages straight under the drawer's edge, then the foot: the title bar (the category shown and ✕) over the strip of
+        // The pages straight under the panel's header, then the foot: the title bar (the category shown) over the strip of
         // categories over the search box.
         _settingsHeader = BuildSettingsHeader();
         _settingsStrip = BuildSettingsStrip();
@@ -164,28 +173,19 @@ internal sealed partial class MainWindow
 
     // ---- The title bar, the strip and moving between categories ----
 
-    /// <summary>The drawer's title bar, over the strip: the shown category's glyph, in the accent, and its name, or what search shows; and ✕.</summary>
+    /// <summary>The title bar over the strip: the shown category's glyph, in the accent, and its name, or what search shows.</summary>
     private Grid BuildSettingsHeader()
     {
-        var header = new Grid { ColumnSpacing = 4, Padding = new Thickness(10, 6, 6, 2), MinHeight = 32 };
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var header = new Grid { ColumnSpacing = 8, Padding = new Thickness(16, 6, 16, 2), MinHeight = 32 };
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var title = new Grid { ColumnSpacing = 8, Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        title.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        title.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _settingsHeaderIcon = Theme.Icon(SettingsTabs.Glyph(SettingsTabs.General), 14, _theme.Accent);
         _settingsHeaderIcon.VerticalAlignment = VerticalAlignment.Center;
-        title.Children.Add(_settingsHeaderIcon);
+        header.Children.Add(_settingsHeaderIcon);
         _settingsHeaderLabel = _theme.BodyText("", 14, 600);
         _settingsHeaderLabel.VerticalAlignment = VerticalAlignment.Center;
         _settingsHeaderLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-        Grid.SetColumn(_settingsHeaderLabel, 1); title.Children.Add(_settingsHeaderLabel);
-        header.Children.Add(title);
-        var close = _theme.IconButton(IconGlyph(0xE711), "Close Settings", 30, 12, _theme.TextSecondary);
-        close.Width = 30; close.Height = 28;
-        AutomationProperties.SetName(close, "Close Settings");
-        close.Click += (_, _) => CloseSettingsDrawer();
-        Grid.SetColumn(close, 1); header.Children.Add(close);
+        Grid.SetColumn(_settingsHeaderLabel, 1); header.Children.Add(_settingsHeaderLabel);
         return header;
     }
 
@@ -258,6 +258,8 @@ internal sealed partial class MainWindow
         Grid.SetRow(_settingsStripBar, 1); Grid.SetColumnSpan(_settingsStripBar, SettingsTabs.Choices.Count);
         strip.Children.Add(_settingsStripBar);
         strip.SizeChanged += (_, _) => PlaceSettingsStripBar(animate: false);
+        // Back after another panel, at a size that may not have changed.
+        strip.Loaded += (_, _) => PlaceSettingsStripBar(animate: false);
         strip.PreviewKeyDown += SettingsStripKeyDown;
         return strip;
     }
@@ -355,7 +357,7 @@ internal sealed partial class MainWindow
         EndSettingsSearch();
         _settingsCategory = tab;
         ShowSettingsTitle();
-        MarkSettingsStrip(animate: _settingsDrawer.Visibility == Visibility.Visible);
+        MarkSettingsStrip(animate: SettingsOpen);
         // A start can fall back to Windows' console host after the panel was built.
         if (tab == SettingsTabs.About && _consoleHostText is { } host) host.Text = ConsoleHostLine();
         // The Antigravity plugin may have been installed or removed outside SicTerm since.
@@ -376,7 +378,8 @@ internal sealed partial class MainWindow
         _settingsShown.VerticalAlignment = atFoot ? VerticalAlignment.Bottom : VerticalAlignment.Top;
         if (ReferenceEquals(_settingsShown.Child, content)) return;
         _settingsShown.Child = content;
-        if (_settingsScroll.IsLoaded) _settingsScroll.ChangeView(null, 0, null, disableAnimation: true);
+        _settingsFromTop = !_settingsScroll.IsLoaded;
+        if (!_settingsFromTop) _settingsScroll.ChangeView(null, 0, null, disableAnimation: true);
     }
 
     /// <summary>Verification: the category whose cell the strip lights (null while search hits show), and whether its bar shows.</summary>
@@ -580,7 +583,7 @@ internal sealed partial class MainWindow
         var welcome = Theme.IconTextButton(IconGlyph(0xE768), "Welcome tour", "The film shown on the first run, then a tour of the window");
         welcome.Click += async (_, _) => await ShowWelcomeAsync();
         RegisterSetting(SettingsTabs.General, "Welcome tour", welcome, "The first run's film, then a tour of the window", "first run film tour intro");
-        // The two-step Get set up guide again, under the tour, so both fit the drawer at its narrowest (MainWindow.SetupGuide.cs).
+        // The two-step Get set up guide again, under the tour, so both fit the panel at its narrowest (MainWindow.SetupGuide.cs).
         var setupGuide = Theme.IconTextButton(IconGlyph(0xE713), "Get set up", "The setup guide: the shell and coding agents, then the lead agents and SicTeams");
         setupGuide.Click += async (_, _) => await ShowSetupGuideAsync();
         RegisterSetting(SettingsTabs.General, "Get set up", setupGuide, "The two-step setup guide: agents, then lead agents and SicTeams", "setup guide wizard onboarding install agents");
@@ -728,8 +731,8 @@ internal sealed partial class MainWindow
         RegisterSetting(SettingsTabs.Layout, "Tabs", tabBarRow, "The edge the tabs, pane headers and window buttons are on", "tab bar strip top bottom title bar edge");
         page.Children.Add(tabBarRow);
 
-        // The sidebar's rows and the tabs' widths. The panel above the Settings drawer shows what they do as they change, so the page
-        // draws no preview of its own.
+        // The sidebar's rows and the tabs' widths. The page draws no preview of its own: the Agent Workspaces panel's View menu has the
+        // same switches, where the rows are seen as they change.
         page.Children.Add(Section("Sidebar & tabs"));
         // The switches and the Agent Workspaces panel's View menu share the setters; each shows the other's change (SyncLayoutSwitches).
         _layoutSwitches.Clear();
@@ -852,9 +855,7 @@ internal sealed partial class MainWindow
         blink.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.CursorBlink = blink.IsOn);
         RegisterSetting(SettingsTabs.Terminal, "Cursor blink", blink, "Whether the terminal cursor blinks", "caret flash");
         page.Children.Add(blink);
-        page.Children.Add(ChoiceBox(SettingsTabs.Terminal, "Default pane view", [nameof(ViewMode.Terminal), nameof(ViewMode.App)], static word => word, () => _preferences.DefaultPaneView.ToString(), SetDefaultPaneView,
-            "How a new agent session is shown: its terminal, or its conversation as an app", "app view terminal view mode conversation transcript chat default",
-            "How newly opened agent sessions start. Switch any pane with the button in its header.\n\nApp shows the conversation over the terminal, for Claude Code so far."));
+        AddDefaultPaneView(page);
         // PowerShell, a card like an agent's (MainWindow.Setup.cs); under Agents until it joined the terminal's settings.
         var count = page.Children.Count;
         BuildShellSection(page);
@@ -1292,6 +1293,17 @@ internal sealed partial class MainWindow
         {
             ShowError("The theme could not be written: " + exception.Message);
         }
+    }
+
+    private const string DefaultPaneViewSetting = "Default pane view";
+
+    /// <summary>The choice of the view new agent sessions start in, and its place in Settings search; neither while the gate is off (<see cref="AppModeGate"/>).</summary>
+    private void AddDefaultPaneView(StackPanel page)
+    {
+        if (!AppModeGate.IsOn) return;
+        page.Children.Add(ChoiceBox(SettingsTabs.Terminal, DefaultPaneViewSetting, [nameof(ViewMode.Terminal), nameof(ViewMode.App)], static word => word, () => _preferences.DefaultPaneView.ToString(), SetDefaultPaneView,
+            "How a new agent session is shown: its terminal, or its conversation as an app", "app view terminal view mode conversation transcript chat default",
+            "How newly opened agent sessions start. Switch any pane with the button in its header.\n\nApp shows the conversation over the terminal, for Claude Code so far."));
     }
 
     /// <summary>Settings → Always exit cleanly. Saved at once; the next close of a tab, a pane or the app reads it.</summary>

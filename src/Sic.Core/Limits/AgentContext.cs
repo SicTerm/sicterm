@@ -8,21 +8,26 @@ using Sic.Core.Sessions;
 namespace Sic.Core.Limits;
 
 /// <summary>
-/// A Codex session's model and context window, from its rollout log (docs/decisions/context-window.md). The last
-/// <c>turn_context</c> record names the model (a slug, as Codex's own interface maps it to a display name only in memory), and
+/// A Codex session's model, effort and context window, from its rollout log (docs/decisions/context-window.md). The last
+/// <c>turn_context</c> record names the model (a slug, as Codex's own interface maps it to a display name only in memory) and the effort, and
 /// the last <c>event_msg</c> of type <c>token_count</c> with an <c>info</c> carries the last response's usage and the usable
 /// window, already 95 % of the model's; Codex's own percentage takes 12,000 tokens off both for the prompt, the tools and the
 /// room a compaction needs, which is what <see cref="UsedPercent"/> does. Read from the tail of the log, where both records
-/// are: the usage follows every response, the turn context opens every turn; a turn longer than the tail falls back to the
-/// first turn context at the head of the log.
+/// are: the usage follows every response, the turn context opens every turn. A turn longer than the tail is looked for in a longer
+/// one (<see cref="LongTailBytes"/>), and one longer than that falls back to the first turn context at the head of the log.
 /// </summary>
 public static class CodexContext
 {
     /// <summary>Codex's BASELINE_TOKENS: what it takes off the window and the usage before working out the share remaining.</summary>
     public const long BaselineTokens = 12_000;
     private const int TailBytes = 256 * 1024;
+    /// <summary>The tail read when the turn began before the last <see cref="TailBytes"/>, as a turn of many tool calls does.</summary>
+    internal const int LongTailBytes = 4 * 1024 * 1024;
     private const int HeadBytes = 64 * 1024;
+    /// <summary>The most that is read for the first record, and for the first turn context, which comes after it and the instructions: some 90 KB in (December 28, 2026).</summary>
     private const int FirstRecordBytes = 1024 * 1024;
+    /// <summary>How many of the newest logs are looked through for a session whose log the catalog does not know yet.</summary>
+    private const int MostRecent = 100;
 
     /// <summary>The share used as Codex shows it: 100 less the share remaining of the window past the baseline; 100 for a window within the baseline.</summary>
     public static double UsedPercent(long totalTokens, long contextWindow)
@@ -33,6 +38,25 @@ public static class CodexContext
         var remaining = Math.Max(0, effective - used);
         return 100 - Math.Clamp(Math.Round(100.0 * remaining / effective), 0, 100);
     }
+
+    /// <summary>
+    /// The reading of a pane's session on this PC, of <paramref name="agent"/>'s home alone: a session the catalog has from another home (one copied from
+    /// this) has its log there, where it goes its own way.
+    /// </summary>
+    /// <param name="found">What the catalog has under the session's id; null for a new session.</param>
+    public static ContextReading? ReadPane(Agents.AgentDefinition agent, string sessionId, Conversation? found, DateTimeOffset readAt) =>
+        ReadSession(sessionId, agent.HistoryDirectory, found is not null && Agents.LocalAgents.ShareHome(agent, agent with { HistoryDirectory = found.HistoryDirectory }) ? [found.SourcePath] : [], readAt);
+
+    /// <summary>
+    /// The session's reading, here and in a distribution alike: from the log the catalog names, else from one of the newest named for it, since a new
+    /// session's is not in the catalog before the next look at the history. Either is the session's by the id in it, not by its name.
+    /// </summary>
+    /// <param name="sources">Where the catalog says the session's log is; none for a new session.</param>
+    /// <param name="mostADay">How many logs of one day are listed at the most.</param>
+    public static ContextReading? ReadSession(string sessionId, string codexHome, IEnumerable<string> sources, DateTimeOffset readAt, int mostADay = int.MaxValue, CancellationToken cancellationToken = default) =>
+        sources.Select(path => ReadOwn(sessionId, path, readAt)).FirstOrDefault(reading => reading is not null)
+            ?? UsageLimits.RecentCodexRollouts(codexHome, DateTime.Now, MostRecent, mostADay, cancellationToken).Where(path => path.EndsWith("-" + sessionId + ".jsonl", StringComparison.OrdinalIgnoreCase))
+                .Select(path => ReadOwn(sessionId, path, readAt)).FirstOrDefault(reading => reading is not null);
 
     /// <summary>The session's reading from its rollout at <paramref name="path"/>, or null when the log names no model and holds no usage.</summary>
     public static ContextReading? Read(string sessionId, string path, DateTimeOffset readAt) => AgentFiles.Read(path, log => Read(sessionId, log, readAt));
@@ -58,29 +82,35 @@ public static class CodexContext
 
     private static ContextReading? Read(string sessionId, Stream log, DateTimeOffset readAt)
     {
-        var (tail, cut) = AgentFiles.Tail(log, TailBytes);
-        string? model = null;
+        (string Model, string? Effort)? turn = null;
         long? total = null, window = null;
         DateTimeOffset? usedAt = null;
         var usageFound = false;
-        foreach (var line in tail.Split('\n').Reverse())
+        var cut = true;
+        // A long turn can push its turn context out of the tail; the longer one is read only then.
+        foreach (var most in new[] { TailBytes, LongTailBytes })
         {
-            if (!usageFound && line.Contains("\"token_count\"", StringComparison.Ordinal) && Usage(line) is { } usage) { (total, window, usedAt) = usage; usageFound = true; }
-            if (model is null && line.Contains("\"turn_context\"", StringComparison.Ordinal)) model = TurnModel(line);
-            if (usageFound && model is not null) break;
+            if (turn is not null || !cut) break;
+            (var tail, cut) = AgentFiles.Tail(log, most);
+            foreach (var line in tail.Split('\n').Reverse())
+            {
+                if (!usageFound && line.Contains("\"token_count\"", StringComparison.Ordinal) && Usage(line) is { } usage) { (total, window, usedAt) = usage; usageFound = true; }
+                if (turn is null && line.Contains("\"turn_context\"", StringComparison.Ordinal)) turn = Turn(line);
+                if (usageFound && turn is not null) break;
+            }
         }
-        // A long turn can push its turn context out of the tail; the first one in the log is at its head, read only then.
-        if (model is null && cut) model = HeadModel(log);
-        if (model is null && !usageFound) return null;
+        // The first one in the log is at its head.
+        if (turn is null && cut) turn = HeadTurn(log);
+        if (turn is null && !usageFound) return null;
         var percent = total is { } tokens && window is { } size ? UsedPercent(tokens, size) : (double?)null;
-        return new ContextReading(sessionId, percent, window, total, model, readAt) { UsedAt = usedAt };
+        return new ContextReading(sessionId, percent, window, total, turn?.Model, readAt, Effort: turn?.Effort) { UsedAt = usedAt };
     }
 
-    /// <summary>The model of the first turn context in the log's first <see cref="HeadBytes"/>, or null.</summary>
-    private static string? HeadModel(Stream log)
+    /// <summary>The model and effort of the first turn context in the log's first <see cref="FirstRecordBytes"/>, or null.</summary>
+    private static (string Model, string? Effort)? HeadTurn(Stream log)
     {
-        foreach (var line in Encoding.UTF8.GetString(AgentFiles.Start(log, HeadBytes)).Split('\n'))
-            if (line.Contains("\"turn_context\"", StringComparison.Ordinal) && TurnModel(line) is { } first) return first;
+        foreach (var line in Encoding.UTF8.GetString(AgentFiles.Start(log, FirstRecordBytes)).Split('\n'))
+            if (line.Contains("\"turn_context\"", StringComparison.Ordinal) && Turn(line) is { } first) return first;
         return null;
     }
 
@@ -100,14 +130,15 @@ public static class CodexContext
         catch (JsonException) { return null; }
     }
 
-    private static string? TurnModel(string line)
+    /// <summary>The model a turn context names, and its effort when it has one; null for any other line.</summary>
+    private static (string Model, string? Effort)? Turn(string line)
     {
         try
         {
             using var document = JsonDocument.Parse(line);
             var root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object || Text(root, "type") != "turn_context" || !root.TryGetProperty("payload", out var payload)) return null;
-            return Text(payload, "model") is { Length: > 0 } model ? model : null;
+            return Text(payload, "model") is { Length: > 0 } model ? (model, ContextWindow.EffortLevel(Text(payload, "effort"))) : null;
         }
         catch (JsonException) { return null; }
     }
@@ -125,7 +156,7 @@ public static class CodexContext
 }
 
 /// <summary>
-/// An OpenCode session's model and context window, from opencode.db: the session row's model, and what OpenCode's own
+/// An OpenCode session's model, effort (its <c>variant</c>) and context window, from opencode.db: the session row's model, and what OpenCode's own
 /// interface shows as context usage, the tokens of the last assistant message that carries any after the last completed
 /// compaction (input, output, reasoning, cache read and cache write together) over the model's context limit. The limit is the
 /// models.dev catalog's, which OpenCode keeps in the same database's kv table, with a provider plugin's own figure for its
@@ -148,7 +179,7 @@ public static class OpenCodeContext
         if (connection is null) return null;
         var sessionColumns = SqliteHistory.Columns(connection, "session_v2");
         if (!sessionColumns.Contains("id") || !sessionColumns.Contains("model")) return null;
-        string? modelId = null, providerId = null;
+        string? modelId = null, providerId = null, variant = null;
         using (var session = connection.CreateCommand())
         {
             session.CommandText = "SELECT model FROM session_v2 WHERE id=$id LIMIT 1";
@@ -160,6 +191,7 @@ public static class OpenCodeContext
                     using var document = JsonDocument.Parse(model);
                     modelId = CodexContext.Text(document.RootElement, "id") ?? CodexContext.Text(document.RootElement, "modelID");
                     providerId = CodexContext.Text(document.RootElement, "providerID");
+                    variant = CodexContext.Text(document.RootElement, "variant");
                 }
                 catch (JsonException) { }
             }
@@ -200,8 +232,11 @@ public static class OpenCodeContext
                     // The message's own model stands over the session's, which a switch after it would have changed.
                     if (root.TryGetProperty("model", out var messageModel) && messageModel.ValueKind == JsonValueKind.Object)
                     {
-                        modelId = CodexContext.Text(messageModel, "id") ?? CodexContext.Text(messageModel, "modelID") ?? modelId;
-                        providerId = CodexContext.Text(messageModel, "providerID") ?? providerId;
+                        var messageId = CodexContext.Text(messageModel, "id") ?? CodexContext.Text(messageModel, "modelID") ?? modelId;
+                        var messageProvider = CodexContext.Text(messageModel, "providerID") ?? providerId;
+                        // So does its variant, "default" included. Without one the session's holds, but not for another model, or another provider's of the same name.
+                        variant = CodexContext.Text(messageModel, "variant") ?? (messageId == modelId && messageProvider == providerId ? variant : null);
+                        (modelId, providerId) = (messageId, messageProvider);
                     }
                 }
                 catch (JsonException) { }
@@ -210,7 +245,7 @@ public static class OpenCodeContext
         if (modelId is null && tokens is null) return null;
         var window = modelId is null ? null : ContextLimit(connection, path, providerId, modelId, mostPluginLists, cancellationToken);
         var percent = tokens is { } used && window is > 0 ? Math.Clamp(Math.Round(100.0 * used / window.Value), 0, 100) : (double?)null;
-        return new ContextReading(sessionId, percent, window, tokens, modelId, readAt) { UsedAt = tokens is null ? null : usedAt };
+        return new ContextReading(sessionId, percent, window, tokens, modelId, readAt, Effort: modelId is null ? null : ContextWindow.EffortLevel(variant)) { UsedAt = tokens is null ? null : usedAt };
     }
 
     /// <summary>The model's context limit from the kv table: a provider plugin's list first, then the models.dev catalog; null when neither names it.</summary>
@@ -277,7 +312,7 @@ public static class OpenCodeContext
 /// <summary>
 /// An Antigravity conversation's model and context from its transcript, for a pane whose status line SicTerm does not run (the
 /// usage-limits setting off when it started): the last <c>PLANNER_RESPONSE</c> names the model as agy's slug
-/// (gemini-4-hydrogen-low) and its prompt's tokens, <c>input_tokens</c> and <c>cache_read_tokens</c> (agy 1.5.30, December 13,
+/// (gemini-4-hydrogen-low), whose end is the effort, and its prompt's tokens, <c>input_tokens</c> and <c>cache_read_tokens</c> (agy 1.5.30, December 13,
 /// 2026). The transcript does not give the window's size, so the reading is the tokens in use and the model, never a share.
 /// The status line's reading (<see cref="ContextWindow.FromAgyStatusLine"/>) comes first wherever there is one.
 /// </summary>
@@ -313,10 +348,39 @@ public static class AgyContext
                 var cached = Tokens("cache_read_tokens");
                 long? used = input is null && cached is null ? null : (input ?? 0) + (cached ?? 0);
                 if (model is null && used is null) continue;
-                return new ContextReading(sessionId, null, null, used, model, readAt) { UsedAt = used is null ? null : CodexContext.Time(TranscriptReader.Text(row, "created_at")) };
+                return new ContextReading(sessionId, null, null, used, model, readAt, Effort: ContextWindow.SlugEffort(model)) { UsedAt = used is null ? null : CodexContext.Time(TranscriptReader.Text(row, "created_at")) };
             }
             catch (JsonException) { }
         }
         return null;
+    }
+}
+
+/// <summary>
+/// A Grok session's model, effort and context window, from its own database (<see cref="GrokSessionDecoder"/>): the model and the
+/// <c>reasoning_effort</c> of the last turn Grok wrote the usage of, which it does as a turn ends, and the tokens in use of the window beside
+/// the turns. Read as the session's history is, from a private copy, and for display alone, so a root read before costs no copy. While Grok
+/// writes, a read may not verify; what was verified last stands then. Grok does not say when it counted the tokens, and nor does the reading.
+/// </summary>
+public static class GrokContext
+{
+    /// <summary>The session's reading in the Grok home <paramref name="grokHome"/>, or null when Grok has written no turn's end for it yet.</summary>
+    public static ContextReading? Read(string sessionId, string grokHome, DateTimeOffset readAt, CancellationToken cancellationToken = default)
+    {
+        // Made in the background: a home in a distribution is not looked at by its network path (AgentFiles).
+        if (!Hosts.WindowsFolders.CanProbe(grokHome)) return null;
+        var read = GrokHistoryReader.Read(grokHome, sessionId, cancellationToken, shown: true);
+        var session = read.Status switch
+        {
+            GrokReadStatus.Ready => read.Session,
+            GrokReadStatus.Unavailable => GrokHistoryReader.LastVerified(grokHome, sessionId),
+            _ => null
+        };
+        if (session is null) return null;
+        var turn = session.Turns.LastOrDefault(turn => turn.Model is not null);
+        var (used, window) = (session.UsedTokens, session.WindowTokens);
+        if (turn is null && used is null) return null;
+        var percent = used is { } tokens && window is { } size ? Math.Clamp(Math.Round(100.0 * tokens / size), 0, 100) : (double?)null;
+        return new ContextReading(sessionId, percent, window, used, turn?.Model, readAt, Effort: ContextWindow.EffortLevel(turn?.Effort));
     }
 }

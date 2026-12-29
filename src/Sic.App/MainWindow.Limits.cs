@@ -733,7 +733,7 @@ internal sealed partial class MainWindow
     /// Reads the model and context window of <paramref name="sessionId"/>'s pane, of the panes that run <paramref name="tool"/>, or of
     /// every agent pane, off the UI thread and shows it in the pane's header: while the pane runs and the setting is on, else
     /// the meter goes. Each agent's reading comes from what it writes (docs/decisions/context-window.md): Claude Code's from
-    /// the status line's kept file, Codex's from its rollout, OpenCode's from its database.
+    /// the status line's kept file, Codex's from its rollout, OpenCode's and Grok's from their databases.
     /// </summary>
     internal async Task RefreshContextAsync(string? sessionId = null, string? tool = null, CancellationToken cancellationToken = default)
     {
@@ -741,22 +741,47 @@ internal sealed partial class MainWindow
         foreach (var pane in AllPanes.Where(pane => ToolOfAgent(pane.Descriptor.AgentId) is var runs && LimitAgents.Contains(runs) && (tool is null || runs == tool)
             && (sessionId is null || string.Equals(pane.Descriptor.SessionId, sessionId, StringComparison.OrdinalIgnoreCase))).ToArray())
         {
-            if (!_preferences.ShowUsageLimits || !pane.IsRunning || pane.Descriptor.SessionId is not { } id) { pane.ShowContext(null); continue; }
-            var stamp = pane.CurrentStamp;
-            var paneAgent = pane.Descriptor.AgentId;
-            // As the pane runs it, its own home included. None on another host, whose status line's last word is kept here by itself, or
-            // whose helper is asked; its paths name nothing here.
-            var definition = AgentInPane(pane.Descriptor);
-            var data = _options.DataDirectory;
-            var paneTool = ToolOfAgent(paneAgent);
-            var paneHost = pane.Descriptor.Host;
-            // Read in the distribution, whose answer keeps no other pane waiting.
-            if (paneHost is not null && HostUsage.ReadsContext(paneTool)) { _ = RefreshHostContextAsync(pane); continue; }
-            var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id), cancellationToken);
+            await RefreshPaneContextAsync(pane, cancellationToken);
             if (_closing) return;
-            // The pane may have exited, been started again, or gone on to another session, while the reading was made.
-            if (pane.IsRunning && pane.IsCurrentStamp(stamp)) pane.ShowContext(reading);
         }
+    }
+
+    /// <summary>The same of one pane.</summary>
+    private async Task RefreshPaneContextAsync(SessionPane pane, CancellationToken cancellationToken = default)
+    {
+        if (!_preferences.ShowUsageLimits || !pane.IsRunning || pane.Descriptor.SessionId is not { } id) { pane.ShowContext(null); return; }
+        var stamp = pane.CurrentStamp;
+        var number = pane.ContextReads.Begin();
+        var paneAgent = pane.Descriptor.AgentId;
+        // As the pane runs it, its own home included. None on another host, whose status line's last word is kept here by itself, or
+        // whose helper is asked; its paths name nothing here.
+        var definition = AgentInPane(pane.Descriptor);
+        var data = _options.DataDirectory;
+        var paneTool = ToolOfAgent(paneAgent);
+        var paneHost = pane.Descriptor.Host;
+        // Read in the distribution, whose answer keeps no other pane waiting.
+        if (paneHost is not null && HostUsage.ReadsContext(paneTool)) { _ = RefreshHostContextAsync(pane); return; }
+        var reading = await Task.Run(() => paneHost is null ? ReadContext(paneAgent, paneTool, id, definition, data) : _bridges.Readings.ReadContext(paneHost, paneTool, id), cancellationToken);
+        if (_closing) return;
+        // The pane may have exited, been started again, or gone on to another session, while the reading was made; the setting may have been turned
+        // off, and a read that began later may be done already.
+        if (_preferences.ShowUsageLimits && pane.IsRunning && pane.IsCurrentStamp(stamp)) pane.ShowContextRead(reading, number);
+    }
+
+    /// <summary>
+    /// A pane was linked to a session, however that came about, or let go of one: its header is read again at once, rather than at the timer's next
+    /// tick. A new Codex session's log may have come with a new day's folder, which is watched from then on.
+    /// </summary>
+    private void ReadContextOfSession(SessionPane pane)
+    {
+        if (_closing || ToolOfAgent(pane.Descriptor.AgentId) is not { } tool || !LimitAgents.Contains(tool)) return;
+        // Once whoever changed the session is done with the pane.
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (_closing || PaneById(pane.Descriptor.Id) != pane) return;
+            if (tool == "codex" && pane.Descriptor.Host is null && _limitsWatcher is not null) WatchCodexRollouts();
+            _ = RefreshPaneContextAsync(pane);
+        });
     }
 
     /// <summary>One session's reading from its agent's own files; null when the agent has written nothing for it yet.</summary>
@@ -772,9 +797,10 @@ internal sealed partial class MainWindow
                 case "agy": return ClaudeStatusLine.ReadContext(data, sessionId)
                     ?? (definition is null ? null : AgyContext.Read(sessionId, Sic.Core.Sessions.AgyHistoryReader.TranscriptPath(definition, sessionId), now));
                 case "codex":
-                    // The rollout the catalog recorded for the session; a new session's is known once its first message has bound it.
-                    return _catalog.GetHeader(Sic.Core.Appearance.TabLabels.Key(agentId, sessionId))?.SourcePath is { } rollout ? CodexContext.Read(sessionId, rollout, now) : null;
+                    // The rollout the catalog recorded for the session, or, for a new one that is not in the catalog yet, its own among the newest.
+                    return definition is null ? null : CodexContext.ReadPane(definition, sessionId, _catalog.GetHeader(Sic.Core.Appearance.TabLabels.Key(agentId, sessionId)), now);
                 case "opencode": return definition is null ? null : OpenCodeContext.Read(definition, sessionId, now);
+                case "grok": return definition is null ? null : GrokContext.Read(sessionId, definition.HistoryDirectory, now);
                 default: return null;
             }
         }

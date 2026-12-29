@@ -67,7 +67,6 @@ internal sealed partial class MainWindow
         // The bars that are as tall as the strip.
         _rail.RowDefinitions[0].Height = new GridLength(StripHeight);
         _railMark.Height = _panelHeader.Height = StripHeight;
-        FitSettingsDrawer();
         _stripHeader.MinHeight = TabContentHeight;
         _workspaceChipPill.Height = TabContentHeight;
         ApplyTabBarSide();
@@ -153,7 +152,7 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Whether the page with the theme cards can be seen: a rest that ends as the panel or the sidebar goes shows nothing.</summary>
-    private bool ThemePageInSight => SettingsOpen && _panelOpen && (!SidebarOverlays || _sidebarOut) && _themes.IsLoaded;
+    private bool ThemePageInSight => SettingsOpen && (!SidebarOverlays || _sidebarOut) && _themes.IsLoaded;
 
     /// <summary>Any key ends a preview, Escape and the ones that leave the page among them: it belongs to the pointer at rest.</summary>
     private void WatchPreviewKeys() =>

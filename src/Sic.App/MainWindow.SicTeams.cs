@@ -294,7 +294,7 @@ internal sealed partial class MainWindow
             try { ClipboardWrite.SetText(TeamSkill.Build(TeamVoiceNow)); NotifyBriefly("Copied to the clipboard", "The agent rules, as sic --skill prints them in a SicTerm pane."); }
             catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
         };
-        // Side by side down to the drawer's narrowest; with larger interface text there, the second goes under the first.
+        // Side by side down to the panel's narrowest; with larger interface text there, the second goes under the first.
         var ruleButtons = new TileWrapPanel { Spacing = 6 };
         ruleButtons.Children.Add(preview); ruleButtons.Children.Add(copy);
         voice.Children.Add(ruleButtons);
@@ -568,7 +568,7 @@ internal sealed partial class MainWindow
         {
             var root = new StackPanel { Spacing = 2 };
             // The icon at the left, the name over its status at the right: a long status (Off in Settings → Agents) never
-            // squeezes the name, down to the drawer's narrowest, and wraps where it is wider than the card. The gaps are margins of
+            // squeezes the name, down to the panel's narrowest, and wraps where it is wider than the card. The gaps are margins of
             // the words and of a button beside them, so a line without one keeps its whole width for the words.
             const double gap = 8, tile = 20;
             var line = new Grid { MinHeight = 30, Padding = new Thickness(0, 2, 0, 2) };

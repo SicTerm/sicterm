@@ -77,6 +77,12 @@ public sealed class AgyStatusLineTests : IDisposable
         Assert.Equal(1048576, context.WindowTokens);
         Assert.Equal(10963, context.UsedTokens);
         Assert.Equal("Gemini 4 Hydrogen (Low)", context.Model);
+        Assert.Equal("Gemini 4 Hydrogen (Low)", ContextWindow.Label(context));
+        // The effort beside the name is the one in it, and is said once; a name without one has it after it.
+        static ContextReading Of(string model) => ContextWindow.FromAgyStatusLine("{\"conversation_id\":\"" + Conversation + "\",\"model\":" + model + "}", Now)!;
+        Assert.Equal("Gemini Neon (High)", ContextWindow.Label(Of("""{"display_name":"Gemini Neon (High)","effort":"high"}""")));
+        Assert.Equal("Gemini Neon (High)", ContextWindow.Label(Of("""{"display_name":"Gemini Neon","effort":"high"}""")));
+        Assert.Equal("Gemini Neon", ContextWindow.Label(Of("""{"display_name":"Gemini Neon","effort":null}""")));
         // Before the first prompt agy has no conversation yet.
         Assert.Null(ContextWindow.FromAgyStatusLine(Payload(conversation: ""), Now));
     }

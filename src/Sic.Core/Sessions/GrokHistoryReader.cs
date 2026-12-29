@@ -144,7 +144,8 @@ public static class GrokHistoryReader
             var after = GrokSessionDecoder.ReadMeta(folder);
             if (Identity(id, after) is { } changed) return GrokRead.Unavailable(changed);
             if (after.Root != stored.Root) return GrokRead.Unavailable("The session changed while it was read.");
-            var session = Shown(new GrokSession(id, folder, database, stored.Root, null, false, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, stored.Turns), after);
+            var session = Shown(new GrokSession(id, folder, database, stored.Root, null, false, null, DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch, stored.Turns)
+                { UsedTokens = stored.UsedTokens, WindowTokens = stored.WindowTokens }, after);
             lock (Gate)
             {
                 if (Verified.Count >= VerifiedLimit && !Verified.ContainsKey(folder)) Verified.Clear();
@@ -155,6 +156,13 @@ public static class GrokHistoryReader
         catch (OperationCanceledException) { throw; }
         catch (FileNotFoundException) { return GrokRead.Unavailable("The session has no meta.json yet."); }
         catch (Exception exception) when (SqliteHistory.IsReadFailure(exception)) { return GrokRead.Unavailable(exception.Message); }
+    }
+
+    /// <summary>The session as it was last verified in this run, for display alone, while a read of it does not verify; null when none was.</summary>
+    internal static GrokSession? LastVerified(string grokHome, string sessionId)
+    {
+        if (!CanonicalGuid.IsValid(sessionId)) return null;
+        lock (Gate) return Verified.GetValueOrDefault(Path.Combine(SessionsFolder(grokHome), sessionId.ToLowerInvariant()));
     }
 
     /// <summary>

@@ -446,26 +446,30 @@ public sealed class HybridFeedLeaseTests : IDisposable
     /// <summary>A pane as the test has it: what it is seen as and what is certain of it are set, and each look at its conversation is counted.</summary>
     private sealed class Pane : IAppFeedPane
     {
-        private int _looks;
+        private int _looks, _refreshes;
         public HybridLiveTarget? Seen { get; set; }
         public bool Certain { get; set; }
         public bool Linked { get; set; } = true;
         public bool Ended { get; set; }
         public bool Voided => false;
         public HybridFeedLease? Shown { get; private set; }
-        public int Refreshes { get; private set; }
+        /// <summary>How often the follower asked for a refresh, each counted once all it does is done.</summary>
+        public int Refreshes => Volatile.Read(ref _refreshes);
         public int Looks => Volatile.Read(ref _looks);
         public Func<bool> Proves { get; set; } = () => false;
+        /// <summary>What each look waits for before it answers: nothing, unless a test holds it.</summary>
+        public Task Answers { get; set; } = Task.CompletedTask;
         public AppFeedFollower Follower { get; set; } = null!;
         public bool Holds(string session) => Certain;
         public bool Names(string session) => Linked;
         public void Read(HybridFeedLease? lease) => Shown = lease;
-        public void Refresh() { Refreshes++; Follower.Follow(); }
+        public void Refresh() { Follower.Follow(); Interlocked.Increment(ref _refreshes); }
 
-        public Task<bool> ProvesAsync(HybridLiveTarget target)
+        public async Task<bool> ProvesAsync(HybridLiveTarget target)
         {
             Interlocked.Increment(ref _looks);
-            return Task.FromResult(Certain = Proves());
+            await Answers;
+            return Certain = Proves();
         }
     }
 
@@ -551,11 +555,17 @@ public sealed class HybridFeedLeaseTests : IDisposable
     {
         var (time, target) = (new ManualTime(), Target());
         var script = new Script(target.Stamp).Says("a", "said");
-        var pane = new Pane { Seen = target, Proves = () => true };
+        // The look is on a thread of its own, and its answer is held: it would otherwise be there at any moment after the call.
+        var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pane = new Pane { Seen = target, Proves = () => true, Answers = answer.Task };
         pane.Follower = new AppFeedFollower(_pane, pane, _ => script.Source, time);
         pane.Follower.Follow();
+        await UntilAsync(() => pane.Looks == 1, "it is looked at");
+        // Not proved yet, it is not read.
         Assert.Null(_pane.Feed);
-        await UntilAsync(() => _pane.Feed is { Phase: FeedPhase.Reading, Feed.Sequence: 1 }, "it is read");
+        Assert.Equal(0, pane.Refreshes);
+        answer.SetResult();
+        await UntilAsync(() => pane.Refreshes == 1 && _pane.Feed is { Phase: FeedPhase.Reading, Feed.Sequence: 1 }, "it is read");
         Assert.Equal((1, 1), (pane.Looks, pane.Refreshes));
         pane.Ended = true;
         pane.Follower.Follow();

@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Sic.Core.Appearance;
 using Sic.Core.Sessions.Runtime;
 using Sic.Core.State;
 
@@ -11,10 +12,111 @@ namespace Sic.App;
 /// <summary>The smoke test's check of a pane's app view: a session's conversation over its terminal, and the way from one to the other.</summary>
 internal sealed partial class MainWindow
 {
+    /// <summary>With the gate off first, as the smoke starts and as users have it; the rest with it on.</summary>
     private async Task CheckPaneViewsAsync(string data)
     {
-        await CheckViewFlipsAsync(data);
-        await CheckAppViewAsync(data);
+        await CheckAppModeOffAsync(data);
+        using (AppModeGate.Hold(true))
+        {
+            CheckDefaultPaneViewOffered();
+            await CheckViewFlipsAsync(data);
+            await CheckAppViewAsync(data);
+        }
+        // A pane that other checks left open may have been given the button meanwhile.
+        foreach (var pane in AllPanes.ToList()) pane.RefreshPresence(DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>
+    /// With the gate off nothing tells of the app view: no choice in Settings nor in its search, no button in a header and no items in a pane's menu. A pane of Claude Code's
+    /// that was saved as an app is its terminal, with its conversation there to be read and nothing reading it, and keeps what was saved: with the gate on it is an app
+    /// again, and with it off once more the view is gone, and the reading with it.
+    /// </summary>
+    private async Task CheckAppModeOffAsync(string data)
+    {
+        var shownBefore = SelectedHost;
+        var home = Path.Combine(data, "app-mode-off-home-" + Guid.NewGuid().ToString("N"));
+        var session = Guid.NewGuid().ToString();
+        var transcript = Path.Combine(home, "projects", "smoke", session + ".jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
+        File.WriteAllText(transcript, new JsonObject
+        {
+            ["type"] = "user", ["uuid"] = "smoke-1", ["sessionId"] = session, ["timestamp"] = DateTimeOffset.UtcNow.ToString("O"), ["message"] = new JsonObject { ["role"] = "user", ["content"] = "Question" }
+        }.ToJsonString() + "\n");
+        var saved = new SavedPane(Guid.NewGuid().ToString("N"), "claude", "App Mode off smoke", data, home, session) { ViewMode = ViewMode.App };
+        var host = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "App Mode off smoke", [saved]), select: true);
+        var pane = host.Panes[0];
+        void Must(bool held, string what)
+        {
+            if (!held) throw new InvalidOperationException($"App Mode's gate: {what} (on={AppModeGate.IsOn}, view={pane.Views.Mode}, saved={pane.Descriptor.ViewMode}, button={pane.ViewButton?.Visibility}, app view={pane.AppView is not null}, feed={pane.Controller.Feed?.Phase}).");
+        }
+        int MenuItems()
+        {
+            var menu = new MenuFlyout();
+            pane.AddViewItems(menu);
+            return menu.Items.Count;
+        }
+        bool TerminalAlone() => pane.Views.Mode == ViewMode.Terminal && !pane.AppShown && pane.AppView is null && pane.Controller.Feed is null && pane.ViewButton is { Visibility: Visibility.Collapsed }
+            && MenuItems() == 0 && pane.Descriptor.ViewMode == ViewMode.App;
+        try
+        {
+            Must(!AppModeGate.IsOn, "it is on though nothing asked for it");
+            Must(!_choiceBoxes.ContainsKey(DefaultPaneViewSetting) && DefaultPaneViewInfo(_settingsPages[SettingsTabs.Terminal]) is null
+                && _settingsEntries.All(entry => entry.Entry.Header != DefaultPaneViewSetting) && SettingsSearchHits(DefaultPaneViewSetting).All(hit => hit.Header != DefaultPaneViewSetting), "Settings offers the default view");
+            Must(TerminalAlone(), "a pane saved as an app is not its page alone before it starts");
+            await pane.StartAsync(CreateShellRequest(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::WriteLine('READY'); [void][Console]::ReadLine()"], data) with { Tool = "claude" }, SmokeStart);
+            var terminal = pane.Terminal!;
+            await WaitForAsync(async () => (await terminal.ReadScreenAsync()).Contains("READY"));
+            await TerminalsAtRestAsync([pane]);
+            GoToPane(pane);
+            Must(await EventuallyAsync(() => terminal.HasFocus) && terminal.IsHitTestVisible, "a pane saved as an app does not have its terminal and the keyboard in it");
+            // For longer than a reading waits before it looks again.
+            for (var look = 0; look < 10; look++)
+            {
+                Must(TerminalAlone(), "a running pane saved as an app is not its terminal alone");
+                await Task.Delay(100);
+            }
+            pane.OpenFind();
+            Must(await EventuallyAsync(() => pane.Find is { IsOpen: true, HasKeyboard: true }) && !pane.FindCovered, "its find bar does not open");
+            pane.Find.Close();
+            Must(AllPanes.All(each => each.ViewButton is { Visibility: Visibility.Collapsed }), "another pane offers the view");
+
+            using (AppModeGate.Hold(true))
+            {
+                pane.RefreshPresence(DateTimeOffset.UtcNow);
+                Must(pane.AppView is not null && pane.Views.Mode == ViewMode.App && pane.ViewButton is { Visibility: Visibility.Visible } && MenuItems() > 0, "turned on, it does not bring back the view that was saved");
+            }
+            pane.RefreshPresence(DateTimeOffset.UtcNow);
+            Must(TerminalAlone() && ReferenceEquals(pane.Terminal, terminal) && terminal.IsHitTestVisible, "turned off, it leaves something of the view");
+        }
+        finally
+        {
+            if (_open.ContainsKey(host.Item)) await CloseTabAsync(host.Item, decided: true);
+            if (shownBefore is not null && _tabs.TabItems.Contains(shownBefore.Item)) _tabs.SelectedItem = shownBefore.Item;
+            try { Directory.Delete(home, recursive: true); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>What the (i) of the choice on <paramref name="page"/> says; null when the page does not have the choice.</summary>
+    private static InfoHelp? DefaultPaneViewInfo(StackPanel page) =>
+        page.Children.OfType<Grid>().SelectMany(row => row.Children.OfType<Button>()).Select(button => button.Tag).OfType<InfoHelp>().FirstOrDefault(help => help.Subject == DefaultPaneViewSetting);
+
+    /// <summary>With the gate on Settings has the choice, with its (i) and its place in the search. Made on a page of its own, since Settings' was made with the gate off, and taken back.</summary>
+    private void CheckDefaultPaneViewOffered()
+    {
+        var page = new StackPanel();
+        AddDefaultPaneView(page);
+        try
+        {
+            if (page.Children.Count != 1 || !_choiceBoxes.TryGetValue(DefaultPaneViewSetting, out var choice) || choice.Box.Items.Count != 2 || !SettingsSearchHits(DefaultPaneViewSetting).Contains((SettingsTabs.Terminal, DefaultPaneViewSetting))
+                || DefaultPaneViewInfo(page)?.Details().Contains("newly opened agent sessions", StringComparison.Ordinal) != true)
+                throw new InvalidOperationException("App Mode's gate: turned on, Settings does not offer the default view.");
+        }
+        finally
+        {
+            _choiceBoxes.Remove(DefaultPaneViewSetting);
+            _settingsEntries.RemoveAll(entry => entry.Entry.Header == DefaultPaneViewSetting);
+        }
     }
 
     /// <summary>

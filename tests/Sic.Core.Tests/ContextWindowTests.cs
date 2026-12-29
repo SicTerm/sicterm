@@ -29,6 +29,54 @@ public sealed class ContextWindowTests : IDisposable
     }
 
     [Fact]
+    public void TheEffortIsClaudeCodesOwnLevel_AndStandsAfterTheModel()
+    {
+        string With(string effort) => Input.Replace("__ID__", Id).Replace("\"model\":", "\"effort\":" + effort + ",\"model\":");
+        var reading = ContextWindow.FromClaudeStatusLine(With("""{"level":"xhigh"}"""), Now)!;
+        Assert.Equal(("Opus 4.5", "xhigh"), (reading.Model, reading.Effort));
+        Assert.Equal("Opus 4.5 (Extra high)", ContextWindow.Label(reading));
+        Assert.Equal("Context window · 146k of 200k tokens · Opus 4.5 (Extra high)", ContextWindow.Describe(reading));
+        Assert.Equal(reading, ContextWindow.Deserialize(ContextWindow.Serialize(reading)));
+        // A model that takes none has no effort in the line; anything but a level is none, and costs the reading nothing.
+        foreach (var none in new[] { "null", "{}", """{"level":null}""", """{"level":3}""", "\"high\"" })
+            Assert.Equal((73d, null), (ContextWindow.FromClaudeStatusLine(With(none), Now)!.UsedPercent, ContextWindow.FromClaudeStatusLine(With(none), Now)!.Effort));
+        // Without one nothing of it is written, and a file kept before there was any reads back.
+        Assert.DoesNotContain("Effort", ContextWindow.Serialize(reading with { Effort = null }));
+        Assert.Null(ContextWindow.Deserialize("""{"SessionId":"x","UsedPercent":9,"Model":"Opus 5.5","ReadAt":"2026-11-11T17:16:46+00:00"}""")!.Effort);
+    }
+
+    [Theory]
+    [InlineData("Opus 5.6", "high", "Opus 5.6 (High)")]
+    [InlineData("gpt-6.3-astra", "low", "gpt-6.3-astra (Low)")]
+    [InlineData("gpt-5.6-sol-fast", "XHigh", "gpt-5.6-sol-fast (Extra high)")]
+    [InlineData("grok-4.7", "medium", "grok-4.7 (Medium)")]
+    [InlineData(" Opus 5.6 ", "max", "Opus 5.6 (Max)")]
+    [InlineData("gpt-6-sol", "none", "gpt-6-sol (None)")]
+    // The name says it itself, and stands also over an effort that says otherwise.
+    [InlineData("Gemini Neon (High)", "high", "Gemini Neon (High)")]
+    [InlineData("Gemini Neon (High)", "low", "Gemini Neon (High)")]
+    [InlineData("Gemini Neon (High)", null, "Gemini Neon (High)")]
+    [InlineData("Opus 5.6 (extra high)", "xhigh", "Opus 5.6 (extra high)")]
+    [InlineData("gemini-4-neon-high", "high", "gemini-4-neon (High)")]
+    [InlineData("gemini-4-neon-high", "low", "gemini-4-neon-high (Low)")]
+    [InlineData("claude-opus-5-5-max", "max", "claude-opus-5-5 (Max)")]
+    [InlineData("some-model (Turbo)", "turbo", "some-model (Turbo)")]
+    // What else a name ends with is no effort.
+    [InlineData("Claude Opus 5.5 (Thinking)", "high", "Claude Opus 5.5 (Thinking) (High)")]
+    [InlineData("gpt-5.1-codex-max", "max", "gpt-5.1-codex-max (Max)")]
+    [InlineData("Opus 5.6", "default", "Opus 5.6")]
+    [InlineData("Opus 5.6", " ", "Opus 5.6")]
+    [InlineData("Opus 5.6", null, "Opus 5.6")]
+    [InlineData(null, "high", "")]
+    [InlineData("  ", "high", "")]
+    public void TheLabelIsTheModelWithItsEffortOnce(string? model, string? effort, string expected)
+    {
+        Assert.Equal(expected, ContextWindow.Label(model, effort));
+        var reading = new ContextReading(Id, null, null, null, model, Now, Effort: effort);
+        Assert.Equal(expected.Length == 0 ? "Model · context usage not reported" : "Model · " + expected + " · context usage not reported", ContextWindow.Describe(reading));
+    }
+
+    [Fact]
     public void TheShareIsWorkedOutFromTheUsageWhenTheLineDoesNotGiveIt()
     {
         const string json = """{"session_id":"s","context_window":{"context_window_size":200000,"current_usage":{"input_tokens":150000,"cache_creation_input_tokens":0,"cache_read_input_tokens":40000}}}""";

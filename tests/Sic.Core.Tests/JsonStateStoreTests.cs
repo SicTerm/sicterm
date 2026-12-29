@@ -345,27 +345,34 @@ public sealed class JsonStateStoreTests : IDisposable
     }
 
     [Theory]
-    // The default, saved along with everything else, and a file from before the drawer: nobody dragged it.
-    [InlineData("\"SettingsHeight\": 420,", null)]
-    [InlineData("", null)]
-    // Any other height was set on its edge.
-    [InlineData("\"SettingsHeight\": 612,", 612)]
-    [InlineData("\"SettingsHeight\": 260,", 260)]
-    // Since a drag is recorded, one that ends at the default is told from it.
-    [InlineData("\"SettingsHeight\": 420, \"SettingsHeightDragged\": true,", 420)]
-    public void Load_TellsADraggedSettingsHeightFromTheDefaultSavedAlong(string saved, int? expected)
+    // The drawer open in an open panel, dragged or not, is the Settings panel now, whichever comes first in the file.
+    [InlineData("\"PanelOpen\": true, \"ActivePanel\": \"workspaces\", \"SettingsOpen\": true, \"SettingsHeight\": 420, \"SettingsHeightDragged\": false", true, "settings")]
+    [InlineData("\"SettingsHeightDragged\": true, \"SettingsHeight\": 612, \"SettingsOpen\": true, \"ActivePanel\": \"folders\", \"PanelOpen\": true", true, "settings")]
+    // No word of the panel being shut: it is open by default.
+    [InlineData("\"ActivePanel\": \"sessions\", \"settingsopen\": true", true, "settings")]
+    // In a shut panel, or not open: the panel above it is the one that comes back.
+    [InlineData("\"PanelOpen\": false, \"ActivePanel\": \"workspaces\", \"SettingsOpen\": true", false, "workspaces")]
+    [InlineData("\"PanelOpen\": true, \"ActivePanel\": \"folders\", \"SettingsOpen\": false, \"SettingsHeight\": 260", true, "folders")]
+    // Of no use, and no reason to refuse the file.
+    [InlineData("\"ActivePanel\": \"folders\", \"SettingsOpen\": null, \"SettingsHeight\": null, \"SettingsHeightDragged\": \"yes\"", true, "folders")]
+    // The panel itself, as saved before the drawer and since.
+    [InlineData("\"PanelOpen\": true, \"ActivePanel\": \"settings\"", true, "settings")]
+    [InlineData("\"PanelOpen\": false, \"ActivePanel\": \"settings\"", false, "settings")]
+    public void Load_BringsTheSettingsDrawerBackAsAPanel(string saved, bool open, string panel)
     {
-        var path = Path.Combine(_root, "settings.json");
-        File.WriteAllText(path, "{ " + saved + " \"Version\": 1, \"Theme\": \"sic-dark\" }");
-        var loaded = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
-        loaded.AdoptSettingsHeight();
-        Assert.Equal(expected, loaded.DraggedSettingsHeight);
-        // Saved and read again, it is told the same way.
-        var settings = new JsonStateStore<AppPreferences>(path);
+        var settings = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
+        File.WriteAllText(settings.FilePath, "{ " + saved + ", \"Version\": 1, \"Theme\": \"sic-dark\" }");
+        var loaded = settings.Load(() => throw new Exception("Missing preferences"));
+        Assert.Equal((open, panel), (loaded.PanelOpen, loaded.ActivePanel));
+
+        // Saved, the drawer's words are gone, so another panel chosen since stays the one shown.
         settings.Save(loaded);
-        var again = settings.Load(() => throw new Exception("Missing preferences"));
-        again.AdoptSettingsHeight();
-        Assert.Equal(expected, again.DraggedSettingsHeight);
+        var text = File.ReadAllText(settings.FilePath);
+        foreach (var word in new[] { "SettingsOpen", "SettingsHeight", "SettingsHeightDragged" }) Assert.DoesNotContain("\"" + word + "\"", text, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(panel, settings.Load(() => throw new Exception("Missing preferences")).ActivePanel);
+        loaded.ActivePanel = "sessions";
+        settings.Save(loaded);
+        Assert.Equal("sessions", settings.Load(() => throw new Exception("Missing preferences")).ActivePanel);
     }
 
     [Fact]

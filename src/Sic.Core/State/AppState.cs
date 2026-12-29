@@ -157,12 +157,16 @@ public sealed class AppPreferences : IJsonStateMigration
         SidebarAutoHideMode = keys.Contains(nameof(SidebarAutoHideMode)) ? Appearance.SidebarAutoHideMode.Normalize(SidebarAutoHideMode)
             : Appearance.SidebarAutoHideMode.FromSwitch(saved.EnumerateObject().Any(item =>
                 item.Name.Equals(nameof(SidebarAutoHide), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.True));
+        // Settings was a drawer under the panel shown from December 18 to 28, 2026, kept as SettingsOpen with a height of its own. One open in an
+        // open panel comes back as the panel shown; in a shut one, the panel above it does. The three are not written again.
+        if (PanelOpen && saved.EnumerateObject().Any(item => item.Name.Equals("SettingsOpen", StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.True))
+            ActivePanel = "settings";
     }
 
     public int Version { get; set; } = 1;
     /// <summary>A <see cref="Appearance.ThemeCatalog"/> identifier. The original "Dark"/"Light" values are still accepted.</summary>
     public string Theme { get; set; } = "sic-dark";
-    /// <summary>Whether the rail's panel is open, and which panel it shows: sessions, workspaces, or settings.</summary>
+    /// <summary>Whether the rail's panel is open, and which panel it shows: workspaces, folders, sessions, or settings.</summary>
     public bool PanelOpen { get; set; } = true;
     public string ActivePanel { get; set; } = "sessions";
     /// <summary>The panel's width in pixels when open, as last dragged. Clamped by <see cref="PanelLayout.ClampWidth"/> on load.</summary>
@@ -320,22 +324,6 @@ public sealed class AppPreferences : IJsonStateMigration
     public bool ShowRecentWork { get; set; } = true;
     /// <summary>When true, those are listed by agent, folder and time, without their titles (the list's own Hide titles). Off by default.</summary>
     public bool HideRecentTitles { get; set; }
-    /// <summary>Whether the Settings drawer is open under the side panel's content. Closed by default.</summary>
-    public bool SettingsOpen { get; set; }
-    /// <summary>
-    /// The Settings drawer's height in pixels, dragged on its top edge; clamped to the panel's room as it is used
-    /// (<see cref="PanelLayout.OpenSettingsHeight"/>). Without <see cref="SettingsHeightDragged"/> it is only the default.
-    /// </summary>
-    public int SettingsHeight { get; set; } = PanelLayout.DefaultSettingsHeight;
-    /// <summary>Whether <see cref="SettingsHeight"/> was dragged. False: the drawer follows the window's size.</summary>
-    public bool SettingsHeightDragged { get; set; }
-    /// <summary>The height the user dragged the Settings drawer to, or null.</summary>
-    [JsonIgnore] public int? DraggedSettingsHeight => SettingsHeightDragged ? SettingsHeight : null;
-    /// <summary>
-    /// A file from before <see cref="SettingsHeightDragged"/> holds a height whether or not one was dragged. Any but the default
-    /// was set on the drawer's edge and is kept as dragged, a double-click's included, since the file does not tell the two apart.
-    /// </summary>
-    public void AdoptSettingsHeight() => SettingsHeightDragged |= SettingsHeight != PanelLayout.DefaultSettingsHeight;
     /// <summary>
     /// When true, the selected tab expands to show more of its title while the others keep the usual width
     /// (Settings → Layout → Expand selected tab; <see cref="Appearance.TabFit"/>). On by default.

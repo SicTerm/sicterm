@@ -119,7 +119,7 @@ internal sealed partial class MainWindow
         for (var index = 0; index < host.Panes.Count; index++)
         {
             if (before[index] != PaneState.Working || after[index] == PaneState.Working) continue;
-            if (host.Panes[index].Descriptor is { SessionId: { } session } descriptor && ToolOfAgent(descriptor.AgentId) is "codex" or "opencode" or "agy") _ = RefreshContextAsync(session);
+            if (host.Panes[index].Descriptor is { SessionId: { } session } descriptor && ToolOfAgent(descriptor.AgentId) is "codex" or "opencode" or "agy" or "grok") _ = RefreshContextAsync(session);
             // A turn's end is when an agent names its conversation: its title is read from its history shortly after (MainWindow.AutoTitles.cs).
             if (host.Panes[index].AwaitsAgentTitle) ScheduleTitleRefresh(host.Panes[index], TurnEndTitleDelays);
         }

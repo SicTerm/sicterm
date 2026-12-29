@@ -89,7 +89,12 @@ internal sealed partial class MainWindow
         header.Width = double.NaN;
         header.HorizontalAlignment = HorizontalAlignment.Stretch;
         await Task.Delay(60);
+        // It measures a workspace's row, which is laid out only while its panel shows; the theme cards after it are in Settings.
+        OpenPanel("workspaces", animate: false);
+        await EventuallyAsync(() => _workspaceRows.GetValueOrDefault(_workspace!.Id) is { Row: { IsLoaded: true, ActualWidth: > 0 } });
         await CheckStatesAsync(pane, Check);
+        OpenSettings(SettingsTabs.Appearance, animate: false);
+        await EventuallyAsync(() => _themes.IsLoaded && _themes.ActualWidth > 0);
         await CheckConsultLooksAsync(pane, Check);
 
         // A theme card's preview: shown after a rest, saved nowhere, and gone with everything as it was once the pointer leaves, the
@@ -134,7 +139,7 @@ internal sealed partial class MainWindow
         {
             ("the page turned", () => ShowSettingsTab(SettingsTabs.Layout)), ("the picker let go", () => _themes.Forget()),
             ("the panel was shut by its shortcut", () => _ = HandleShortcutAsync("toggle-panel")), ("a terminal's shortcut was pressed", () => _ = HandleShortcutAsync("find-next")),
-            ("Settings was closed", CloseSettingsDrawer)
+            ("another panel was chosen", () => OpenPanel("workspaces")), ("Settings was closed", () => TogglePanel(SettingsPanel))
         })
         {
             OpenSettings(SettingsTabs.Appearance, animate: false);

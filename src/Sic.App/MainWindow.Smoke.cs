@@ -281,10 +281,10 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"A new install did not begin with SicTeams on, asking every time at Ask: on={_preferences.AllowAgentTeams} asks={_preferences.TeamSpawnPrompt} mode={TeamModeNow}.");
             SetAllowAgentTeams(false);
             // Six rail buttons since November 8, 2026: Folders, Workspaces, Sessions, New session, Resume all and Settings (Consolidate tabs left
-            // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Three panels above the Settings drawer. The seeded folder list
+            // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Four panels, Settings among them. The seeded folder list
             // became the Folders list (Workspaces.AdoptFolders), its one folder the one workspace, and the list is gone from the settings in
             // memory and on disk.
-            var workspaceShell = _railItems.Count == 6 && _panels.Count == 3 && !_panels.ContainsKey("settings") && _settingsDrawer.Parent is not null && _workspaces.Count == 1 && ReferenceEquals(_workspace, _workspaces[0]) && PinnedFolders.Same(_workspace.Home, data)
+            var workspaceShell = _railItems.Count == 6 && _panels.Count == 4 && _panels.ContainsKey(SettingsPanel) && _workspaces.Count == 1 && ReferenceEquals(_workspace, _workspaces[0]) && PinnedFolders.Same(_workspace.Home, data)
                 && Folders.SequenceEqual([PinnedFolders.Normalize(data)]) && _preferences.Workplaces is null && SavedPreferences(() => new AppPreferences()).Workplaces is null && WorkspaceName(_workspace) == Paths.Leaf(data)
                 && !_railItems.ContainsKey("consolidate") && _panelOpen && _panel.Width == PanelLayout.DefaultWidth && _panelWidth == PanelLayout.DefaultWidth && _tabs.TabStripFooter is not null && _tabs.IsAddTabButtonVisible;
             if (!workspaceShell) throw new InvalidOperationException($"The rail, panel and tab shell were not populated, or the seeded folder did not become the Folders list: rail={_railItems.Count} panels={_panels.Count} folders=[{string.Join("; ", Folders)}].");
@@ -3567,79 +3567,71 @@ internal sealed partial class MainWindow
             SavePreferences(); FlushState();
             // Choosing a theme in Settings leaves the panel where it was: a theme change once left it scrolled to its end. The
             // theme is chosen the way a click chooses it, through its row with the focus on it, and then put back.
-            // Settings opens as a drawer along the side panel's foot (December 18, 2026), the panel shown above it staying in view and its
-            // rail pill lit beside Settings'; Hide panel at the foot is put away for the drawer's search bar. It opens on the category
-            // last shown (no hub since December 18, 2026): its page, and at the foot a title bar with that category's glyph and name and
-            // ✕ over a strip of the eight categories over the search box.
-            // Never dragged yet, it opens over all of the panel but a strip at the top (PanelLayout.OpenSettingsHeight), so it is shut
-            // first to be opened here.
-            var upperBefore = _preferences.ActivePanel;
-            if (SettingsOpen) SetSettingsOpen(false, animate: false);
-            // Settings opened over a shut panel borrows it: the rail's Settings button, or ✕, closes both in one slide, the drawer
-            // held in place until the panel is shut (no glimpse of the panel above alone) and both saved shut; a panel chosen on
-            // the rail meanwhile claims the panel, which then stays open as Settings closes; and hiding the panel closes Settings
-            // with it, so a panel opened next shows without the drawer.
-            var borrowPanelWasOpen = _panelOpen;
-            async Task<bool> BorrowOpened()
+            // Settings is a panel of the rail like the other three (December 28, 2026; a drawer under them since December 18): its button
+            // opens it in the side panel's whole height, shuts the side panel while it shows, and goes to it from another panel, whose
+            // button goes straight back; one pill is lit at a time, and Hide panel at the foot is put away for the search box. It opens on
+            // the category last shown (no hub since December 18, 2026): its page, and at the foot a title bar with that category's glyph
+            // and name over a strip of the eight categories over the search box. Pressed as a click presses them.
+            void PressRail(string id) => new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_railItems[id].Button).Invoke();
+            bool PanelShows(string id) => _panelOpen && _panelMotion is null && _panel.Visibility == Visibility.Visible && _preferences.ActivePanel == id && ReferenceEquals(_panelContent.Content, _panels[id].Content)
+                && _panelTitle.Text == _panels[id].Title && RailPillsLit.SequenceEqual([id]) && SettingsOpen == (id == SettingsPanel)
+                && (_panelFoot.Visibility == Visibility.Collapsed) == (id == SettingsPanel) && _panelHide.Visibility == Visibility.Visible && _panelHide.ActualWidth > 0;
+            // Under the header and down to the panel's foot, with its search box the last thing there.
+            bool SettingsFills() => PanelShows(SettingsPanel) && ReferenceEquals(_settingsHost.Child, _settingsRoot) && _panelTitle.Text == "Settings"
+                && Math.Abs(_settingsRoot.ActualHeight - (_panelBody.ActualHeight - _panelHeader.ActualHeight)) < 1
+                && Math.Abs(_settingsSearch.TransformToVisual(_panelBody).TransformPoint(new(0, 0)).Y + _settingsSearch.ActualHeight + _settingsSearch.Margin.Bottom - _panelBody.ActualHeight) < 1.5;
+            var panelMisses = new List<string>();
+            async Task PanelCheckAsync(string what, Func<bool> holds)
             {
-                await SetPanelOpen(false, animate: false);
-                ToggleSettings();
-                return await EventuallyAsync(() => _panelOpen && SettingsOpen && _panel.Visibility == Visibility.Visible && _settingsDrawer.Visibility == Visibility.Visible
-                    && _panelMotion is null && _settingsMotion is null);
+                if (!await EventuallyAsync(holds)) panelMisses.Add($"{what} (panel={_panelOpen} {_preferences.ActivePanel} title={_panelTitle.Text} pills={string.Join(",", RailPillsLit)} foot={_panelFoot.Visibility} category={_settingsCategory} height={_settingsRoot.ActualHeight} of {_panelBody.ActualHeight}-{_panelHeader.ActualHeight})");
             }
-            Task<bool> BothShut() => EventuallyAsync(() => !_panelOpen && !SettingsOpen && _panel.Visibility == Visibility.Collapsed && _settingsDrawer.Visibility == Visibility.Collapsed
-                && RailPillsLit.Count == 0 && SavedPreferences(() => new AppPreferences()) is { PanelOpen: false, SettingsOpen: false });
-            var borrowOpened = await BorrowOpened();
-            ToggleSettings();
-            var borrowHeld = !PanelSlides || _settingsDrawer.Visibility == Visibility.Visible && _settingsDrawer.Height > 0;
-            var borrowToggled = borrowOpened && borrowHeld && await BothShut();
-            var claimOpened = await BorrowOpened();
-            OpenPanel("workspaces");
-            ToggleSettings();
-            var borrowClaimed = claimOpened && await EventuallyAsync(() => _panelOpen && !SettingsOpen && _preferences.ActivePanel == "workspaces"
-                && _settingsDrawer.Visibility == Visibility.Collapsed && RailPillsLit.SequenceEqual(["workspaces"]));
-            var crossOpened = await BorrowOpened();
-            CloseSettingsDrawer();
-            var borrowCrossed = crossOpened && await BothShut();
-            var hideOpened = await BorrowOpened();
-            await SetPanelOpen(false);
-            OpenPanel("workspaces");
-            var borrowHidden = hideOpened && await EventuallyAsync(() => _panelOpen && !SettingsOpen && _preferences.ActivePanel == "workspaces"
-                && _settingsDrawer.Visibility == Visibility.Collapsed && RailPillsLit.SequenceEqual(["workspaces"]) && !SavedPreferences(() => new AppPreferences()).SettingsOpen);
-            if (!borrowToggled || !borrowClaimed || !borrowCrossed || !borrowHidden)
-                throw new InvalidOperationException($"Settings opened over a shut panel did not close it with Settings, leave it to a panel chosen, or close with it: toggled={borrowToggled} (opened={borrowOpened} held={borrowHeld}) claimed={borrowClaimed} crossed={borrowCrossed} hidden={borrowHidden} panel={_panelOpen} settings={SettingsOpen} pills={string.Join(",", RailPillsLit)}.");
-            // Back as the checks found it: the panel open or shut on the panel shown, Settings shut.
-            if (borrowPanelWasOpen) OpenPanel(upperBefore, animate: false); else await SetPanelOpen(false, animate: false);
-            if (SettingsOpen) SetSettingsOpen(false, animate: false);
-            await EventuallyAsync(() => _settingsMotion is null && _panelMotion is null);
-            OpenPanel("settings");
+            var tabBeforePanel = SettingsTabs.Normalize(_preferences.SettingsTab);
+            await SetPanelOpen(false, animate: false);
+            PressRail(SettingsPanel);
+            await PanelCheckAsync("not opened from shut", () => SettingsFills() && SavedPreferences(() => new AppPreferences()) is { PanelOpen: true, ActivePanel: SettingsPanel });
+            PressRail(SettingsPanel);
+            await PanelCheckAsync("not shut by its own button", () => !_panelOpen && !SettingsOpen && _panel.Visibility == Visibility.Collapsed && RailPillsLit.Count == 0 && !SavedPreferences(() => new AppPreferences()).PanelOpen);
+            // Shut and opened again by the panel's shortcut, it is Settings that comes back.
+            await HandleShortcutAsync("toggle-panel");
+            await PanelCheckAsync("not back by Ctrl+Shift+S", SettingsFills);
+            foreach (var id in new[] { "workspaces", "folders", "sessions" })
+            {
+                PressRail(id);
+                await PanelCheckAsync("no way from Settings to " + id, () => PanelShows(id) && !_settingsRoot.IsLoaded && SavedPreferences(() => new AppPreferences()).ActivePanel == id);
+                PressRail(SettingsPanel);
+                await PanelCheckAsync("no way to Settings from " + id, SettingsFills);
+            }
+            // Opened on a category, from another panel, from shut and from itself, as More layout settings… and the setup guide do; a page
+            // chosen while another panel shows starts from its top, where the window is short enough for the page before it to have scrolled.
+            ShowSettingsTab(SettingsTabs.Agents);
+            if (await EventuallyAsync(() => _settingsScroll.ScrollableHeight > 40))
+            {
+                _settingsScroll.ChangeView(null, 40, null, disableAnimation: true);
+                await PanelCheckAsync("Agents not scrolled", () => _settingsScroll.VerticalOffset > 30);
+            }
+            OpenPanel("workspaces", animate: false);
+            OpenSettings(SettingsTabs.Layout, animate: false);
+            await PanelCheckAsync("not opened on Layout from another panel", () => SettingsFills() && _settingsCategory == SettingsTabs.Layout && SettingsStripMarked == (SettingsTabs.Layout, true) && _settingsScroll.VerticalOffset < 1);
+            await SetPanelOpen(false, animate: false);
+            OpenSettings(SettingsTabs.Teams, animate: false);
+            await PanelCheckAsync("not opened on SicTeams from shut", () => SettingsFills() && _settingsCategory == SettingsTabs.Teams && SettingsStripMarked == (SettingsTabs.Teams, true));
+            OpenSettings(SettingsTabs.Terminal, animate: false);
+            await PanelCheckAsync("not on Terminal from SicTeams", () => SettingsFills() && _settingsCategory == SettingsTabs.Terminal);
+            // One way to shut it: the header's Hide panel, and no ✕ of its own beside the category's name.
+            if (_settingsHeader.Children.OfType<Button>().Any()) panelMisses.Add("a button beside the category's name");
+            ShowSettingsTab(tabBeforePanel);
+            OpenPanel("sessions", animate: false);
+            OpenPanel(SettingsPanel);
+            await PanelCheckAsync("not left open", SettingsFills);
+            if (panelMisses.Count > 0) throw new InvalidOperationException("Settings was not a panel like the others: " + string.Join("; ", panelMisses) + ".");
             await Task.Delay(150);
-            await CaptureAsync(_root, Path.Combine(data, "settings-drawer-native.png"));
+            await CaptureAsync(_root, Path.Combine(data, "settings-panel-native.png"));
             // On the category saved, as a start restores it (BuildSettingsPanel shows the saved one), its cell lit and the bar under it.
             var savedTab = SettingsTabs.Normalize(SavedPreferences(() => new AppPreferences()).SettingsTab);
             var openedOnSaved = await EventuallyAsync(() => _settingsCategory == savedTab && ReferenceEquals(SettingsShown, _settingsPages[savedTab])
                 && SettingsStripMarked == (savedTab, true) && _settingsHeaderLabel.Text == SettingsTabs.Label(savedTab));
-            var drawerShown = await EventuallyAsync(() => SettingsDrawerHeights.Drawer > 150 && SettingsDrawerHeights.Above > 0 && Math.Abs(SettingsDrawerHeights.Drawer - OpenSettingsHeight()) < 1)
-                && !_preferences.SettingsHeightDragged && SettingsDrawerHeights.Drawer >= SettingsRoom * 0.6;
-            var drawerOpen = SettingsOpen && drawerShown && _preferences.ActivePanel == upperBefore && _preferences.ActivePanel != "settings"
-                && ReferenceEquals(_panelContent.Content, _panels[_preferences.ActivePanel].Content) && RailPillsLit.Contains("settings") && RailPillsLit.Contains(_preferences.ActivePanel)
-                && _panelFoot.Visibility == Visibility.Collapsed && SavedPreferences(() => new AppPreferences()).SettingsOpen;
-            // Another panel chosen on the rail takes the place above, the drawer staying open under it.
-            OpenPanel("workspaces", animate: false);
-            var drawerKept = SettingsOpen && _preferences.ActivePanel == "workspaces" && ReferenceEquals(_panelContent.Content, _panels["workspaces"].Content)
-                && RailPillsLit.Contains("settings") && RailPillsLit.Contains("workspaces");
-            // Its edge drags within its bounds and saves the height as dragged; a double-click forgets it and goes back to the height
-            // it opened at. It is then left at a height dragged, which the checks that follow have the panel above it at.
-            var drawerTall = SetSettingsHeight(100000);
-            var drawerShort = SetSettingsHeight(10);
-            var drawerDragged = SavedPreferences(() => new AppPreferences()).DraggedSettingsHeight == drawerShort && OpenSettingsHeight() == drawerShort;
-            ResetSettingsHeight();
-            var drawerReset = SavedPreferences(() => new AppPreferences()).DraggedSettingsHeight is null && Math.Abs(_settingsDrawer.Height - OpenSettingsHeight()) < 1 && _settingsDrawer.Height > drawerShort;
-            var drawerBounds = drawerShort == Sic.Core.State.PanelLayout.MinSettingsHeight && drawerTall >= drawerShort && SetSettingsHeight(Sic.Core.State.PanelLayout.DefaultSettingsHeight) <= Sic.Core.State.PanelLayout.DefaultSettingsHeight;
-            if (!drawerOpen || !drawerKept || !drawerDragged || !drawerReset || !drawerBounds)
-                throw new InvalidOperationException($"The Settings drawer did not open under the panel, keep it, or keep its height: open={drawerOpen} shown={drawerShown} room={SettingsRoom} kept={drawerKept} dragged={drawerDragged} reset={drawerReset} bounds={drawerBounds} (tall={drawerTall} short={drawerShort}) heights={SettingsDrawerHeights} pills={string.Join(",", RailPillsLit)} panel={_preferences.ActivePanel}.");
             // The strip: a cell per category, in order, in one row of equal cells, none wearing a glyph of the rail beside it; Quit
-            // at General's foot and on the rail's Settings button's right-click menu, and found by search. From the drawer's edge
+            // at General's foot and on the rail's Settings button's right-click menu, and found by search. From the panel's header
             // down: the page (or search hits), then at the foot the title bar, directly over the strip, directly over the search box.
             double SettingsY(FrameworkElement element) => element.TransformToVisual(_settingsRoot).TransformPoint(new Windows.Foundation.Point(0, 0)).Y;
             double SettingsX(FrameworkElement element) => element.TransformToVisual(_settingsRoot).TransformPoint(new Windows.Foundation.Point(0, 0)).X;
@@ -3663,7 +3655,7 @@ internal sealed partial class MainWindow
                 return Math.Abs(barMiddle - (SettingsX(cell) + cell.ActualWidth / 2)) < 1.5;
             }
             var stripCells = SettingsTabs.Choices.Select(id => _settingsStripCells[id].Cell).ToList();
-            // Read once the drawer has laid out at the height set just before; layout rounding can leave a cell a pixel or two wider
+            // Read once the panel has laid out; layout rounding can leave a cell a pixel or two wider
             // than another.
             bool StripRowEven() => stripCells.All(cell => cell.ActualWidth > 20 && Math.Abs(cell.ActualWidth - stripCells[0].ActualWidth) <= 2 && Math.Abs(SettingsY(cell) - SettingsY(stripCells[0])) < 0.5)
                 && stripCells.Zip(stripCells.Skip(1)).All(pair => SettingsX(pair.Second) > SettingsX(pair.First));
@@ -3872,11 +3864,12 @@ internal sealed partial class MainWindow
             if (iconMisses.Count > 0) throw new InvalidOperationException("A card switched off did not dim its words alone: " + string.Join("; ", iconMisses) + ".");
             if (!openedOnSaved || !stripShown || !generalQuits || !railQuits || !quitFound || tabPages.Any(page => page.EndsWith(":False", StringComparison.Ordinal)) || !searchWorks || !agentsPageHasEveryAgent || !aboutPageHasUpdates || !teamsMoved || !layoutSwitches || !switchedOff || !switchedOn)
                 throw new InvalidOperationException($"Settings did not show its strip, pages, Quit and search as expected: saved={openedOnSaved} ({savedTab}, shown={_settingsCategory}) strip={stripShown} (lefts={stripLefts} {stripDetail}) quit general={generalQuits} rail={railQuits} found={quitFound} pages={string.Join(", ", tabPages)} search={searchWorks} (scrollback={string.Join("; ", scrollbackHits)} copy={string.Join("; ", copyHits)} listed={hitsListed} left={searchLeft} cell={cellLeftSearch} jumped={jumped}) agents={agentsPageHasEveryAgent} about={aboutPageHasUpdates} teams={teamsMoved} layout={layoutSwitches} switch off={switchedOff} on={switchedOn}.");
-            // Layout's sidebar switches, watched in the real Agent Workspaces panel above the drawer (its preview card is gone).
+            // Layout's sidebar switches, watched in the real Agent Workspaces panel (the page's preview card is gone).
             // A row says the most important of a session's details, two at most under Smart, and with Show subfolder names on the
             // subfolder it works in; on a second line, or with the compact density its first at the right; and never the workspace's own folder.
             var layoutBefore = (_preferences.AutoNameSessions, _preferences.InterfaceDensity, _preferences.ShowSubfolderNames, _preferences.HideEmptyWorkspaces, _preferences.ExpandSelectedTab);
             ShowSettingsTab(SettingsTabs.Layout);
+            OpenPanel("workspaces", animate: false);
             var rowChecks = new List<string>();
             if (_activePane is { } metaPane && HostOf(metaPane) is { } metaHost && WorkspaceOf(metaHost) is { } metaWorkspace)
             {
@@ -3911,7 +3904,6 @@ internal sealed partial class MainWindow
             else rowChecks.Add("no active pane in a workspace");
             // Hide inactive workspaces: those with no open tab left out but the one shown, all listed when none has a tab, and no
             // line at the foot: the list holds the workspaces' rows and nothing else.
-            OpenPanel("workspaces", animate: false);
             SetLayoutPreference(preferences => preferences.HideEmptyWorkspaces = true);
             var openCounts = _workspaces.Select(workspace => (HostsOf(workspace).Count(host => !host.Closing), ReferenceEquals(workspace, _workspace))).ToList();
             var expectedHidden = openCounts.Any(item => item.Item1 > 0) ? openCounts.Count(item => item.Item1 == 0 && !item.Item2) : 0;
@@ -4009,7 +4001,9 @@ internal sealed partial class MainWindow
             if (viewSync.Count > 0 || !LayoutSwitchesShown.All(item => item.Value == LayoutPreference(item.Key)))
                 throw new InvalidOperationException($"The Agent Workspaces View menu and Layout's switches did not keep in step: {string.Join("; ", viewSync)}.");
             ApplyDensity();
-            ShowSettingsTab(SettingsTabs.Appearance);
+            // Back in Settings, where the checks from here on have the panel.
+            OpenSettings(SettingsTabs.Appearance, animate: false);
+            await EventuallyAsync(() => _themes.IsLoaded && _themes.ActualWidth > 0);
             await _smokeTimings.SectionAsync("interface", () => CheckInterfaceAsync());
             await _smokeTimings.SectionAsync("calm", () => CheckCalmLooksAsync(data));
             await _smokeTimings.SectionAsync("send-selection", () => CheckSendSelectionAsync(data));
@@ -4220,7 +4214,7 @@ internal sealed partial class MainWindow
             var lonePane = loneHost.Panes[0];
             bool Ringed(SessionPane item) => item.RingLine.BorderBrush is Microsoft.UI.Xaml.Media.SolidColorBrush { Color: var color } && color == _theme.Accent.Color;
             var loneBare = await EventuallyAsync(() => _activePane == lonePane) && !Ringed(lonePane);
-            // The slider is on Layout; the strip's Layout cell at the drawer's foot is where the keyboard moves on to.
+            // The slider is on Layout; the strip's Layout cell at the panel's foot is where the keyboard moves on to.
             ShowSettingsTab(SettingsTabs.Layout);
             await Task.Delay(150);
             var sliderFocused = _paneBorderSlider!.Focus(FocusState.Keyboard);
@@ -4321,8 +4315,6 @@ internal sealed partial class MainWindow
                 throw new InvalidOperationException($"Choosing a theme moved the Settings panel from {themeScroll} px to {offsetAfterTheme} px of {_settingsScroll.ScrollableHeight} (theme changed: {themeChanged}, focus then: {focusAfterTheme}).");
             OpenPanel("workspaces");
             OpenPanel("sessions");
-            // The Settings drawer stayed open under both; shut now, so Hide panel is at the foot again for the checks that follow.
-            SetSettingsOpen(false, animate: false);
             if (!panelCollapsed || !panelExpanded || !workspacesPanel) throw new InvalidOperationException("Collapsing, restoring, or switching the panel did not preserve the live terminal.");
             if (!panelSlid) throw new InvalidOperationException("The panel did not slide closed in its own time: " + slide.ElapsedMilliseconds + " ms.");
             if (!motionSetting) throw new InvalidOperationException($"Settings → Menu Animation did not decide the slide: slid={panelSlid} snapped={panelSnapped} ({snap.ElapsedMilliseconds} ms) motion={_preferences.Motion}.");
@@ -5948,7 +5940,6 @@ internal sealed partial class MainWindow
             [SettingsTabs.Agents] = new() { ["Allow YOLO (unrestricted) mode"] = "box in New session, unticked for each session", ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
             [SettingsTabs.Terminal] = new()
             {
-                ["Default pane view"] = "newly opened agent sessions",
                 ["Extra arguments"] = "Agents start without them",
                 ["Scrollback lines per pane"] = "terminal history each pane keeps",
                 ["Let programs copy without a click or key"] = "asks you to click Copy first",

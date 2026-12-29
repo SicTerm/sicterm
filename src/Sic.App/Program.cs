@@ -36,6 +36,7 @@ internal static class Program
                 throw new ArgumentException("--rig-workspace refused: a junction or link lies at or above the workspace: " + linked);
 #endif
             Diagnostics.Start(options.DataDirectory);
+            AppModeGate.Launch(AppModeGate.Asked(options.AppMode, Environment.GetEnvironmentVariable(AppModeGate.Variable), options.SmokeTest));
             var logged = arguments;
 #if SICTERM_TEST_RIG
             // The rig pipe's name stays out of the data folder, the log included.

@@ -15,10 +15,11 @@ namespace Sic.App;
 /// (<c>--setup-gaps both|powershell|agent</c>) has the run stand in for a PC without PowerShell 7, without an agent, or without
 /// either, so Get set up (MainWindow.Setup.cs) can be looked at on a PC that has them; nothing is uninstalled or hidden. <see cref="WslCheck"/>
 /// (<c>--wsl-check &lt;distribution&gt;</c>) runs the WSL2 check instead of the smoke (MainWindow.WslCheck.cs), with the smoke's isolation.
+/// <see cref="AppMode"/> (<c>--enable-app-mode</c>) opens the gate before the app view, for its development (<see cref="AppModeGate"/>).
 /// </summary>
 internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, string? ReportPath, bool RestoreOnly = false, bool MigrateLegacyState = false, bool Quit = false,
     Sic.Core.Shell.OpenRequest? Open = null, bool Isolated = false, OutputMeasure? Measure = null, bool WithoutIdentity = false, Sic.Core.Shell.SetupGap? SetupGaps = null, WslCheck? WslCheck = null,
-    IReadOnlyList<string>? SmokeSections = null
+    IReadOnlyList<string>? SmokeSections = null, bool AppMode = false
 #if SICTERM_TEST_RIG
     , string? RigPipe = null, string? RigWorkspace = null
 #endif
@@ -47,6 +48,7 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
         var restoreOnly = false;
         var quit = false;
         var withoutIdentity = false;
+        var appMode = false;
         Sic.Core.Shell.SetupGap? setupGaps = null;
         var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), DataFolderName);
         var explicitDirectory = false;
@@ -83,6 +85,7 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
                 case "--report" when index + 1 < arguments.Length && !arguments[index + 1].StartsWith("--", StringComparison.Ordinal): report = Path.GetFullPath(arguments[++index]); break;
                 case "--quit": quit = true; break;
                 case "--without-identity": withoutIdentity = true; break;
+                case AppModeGate.Option: appMode = true; break;
                 case "--setup-gaps" when index + 1 < arguments.Length && Enum.TryParse<Sic.Core.Shell.SetupGap>(arguments[index + 1], ignoreCase: true, out var gaps): setupGaps = gaps; index++; break;
                 // Explorer hands a drive over as "C:\" and a folder without its trailing separator; both are kept as given, made full.
                 case "--open" when index + 1 < arguments.Length: openFolder = Path.GetFullPath(arguments[++index]); break;
@@ -110,7 +113,7 @@ internal sealed record StartupOptions(bool SmokeTest, string DataDirectory, stri
         if (smokeSections is not null && (!terminalSmoke || restoreOnly || quit || measure is not null || wslCheck is not null))
             throw new ArgumentException("--smoke-section chooses sections of --terminal-smoke-test, and goes with nothing else.");
         var options = new StartupOptions(smokeTest, directory, report, restoreOnly, MigrateLegacyState: !explicitDirectory && !smokeTest && !quit, Quit: quit,
-            Open: openFolder is null ? null : new Sic.Core.Shell.OpenRequest(openFolder, openAgent), Isolated: explicitDirectory, Measure: measure, WithoutIdentity: withoutIdentity, SetupGaps: setupGaps, WslCheck: wslCheck is null ? null : new(wslCheck, wslShutdown, wslAgents), SmokeSections: smokeSections);
+            Open: openFolder is null ? null : new Sic.Core.Shell.OpenRequest(openFolder, openAgent), Isolated: explicitDirectory, Measure: measure, WithoutIdentity: withoutIdentity, SetupGaps: setupGaps, WslCheck: wslCheck is null ? null : new(wslCheck, wslShutdown, wslAgents), SmokeSections: smokeSections, AppMode: appMode);
 #if SICTERM_TEST_RIG
         if (rigPipe is not null) options = options with { RigPipe = CheckRigPipe(rigPipe, directory, explicitDirectory, smokeTest, quit, openFolder is not null) };
         if (rigWorkspace is not null) options = options with { RigWorkspace = CheckRigWorkspace(rigWorkspace, directory, rigPipe is not null, explicitDirectory) };

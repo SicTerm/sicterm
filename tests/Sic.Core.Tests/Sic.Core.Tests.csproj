@@ -12,6 +12,7 @@
   <ItemGroup>
     <!-- The app's command line, compiled in here for StartupOptionsTests. -->
     <Compile Include="../../src/Sic.App/StartupOptions.cs" Link="App/StartupOptions.cs" />
+    <Compile Include="../../src/Sic.App/AppMode/AppModeGate.cs" Link="App/AppModeGate.cs" />
     <!-- What an app view reads and shows, without the window: compiled in here for HybridFeedLeaseTests. -->
     <Compile Include="../../src/Sic.App/Sessions/HybridFeedLease.cs" Link="App/HybridFeedLease.cs" />
     <Compile Include="../../src/Sic.App/Sessions/SessionController.cs" Link="App/SessionController.cs" />

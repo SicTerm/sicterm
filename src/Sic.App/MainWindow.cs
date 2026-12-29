@@ -171,7 +171,6 @@ internal sealed partial class MainWindow : Window
         _preferences.InterfaceDensity = InterfaceDensity.Normalize(_preferences.InterfaceDensity);
         _preferences.SidebarDetail = SidebarDetail.Normalize(_preferences.SidebarDetail);
         _preferences.PanelWidth = PanelLayout.ClampWidth(_preferences.PanelWidth);
-        _preferences.AdoptSettingsHeight();
         _preferences.CursorStyle = TerminalOptions.NormalizeCursorStyle(_preferences.CursorStyle);
         _preferences.Scrollback = TerminalOptions.ClampScrollback(_preferences.Scrollback);
         _preferences.Motion = MotionSetting.Normalize(_preferences.Motion);
@@ -414,10 +413,7 @@ internal sealed partial class MainWindow : Window
         var panelOpen = _preferences.PanelOpen;
         // A saved "workplaces", the panel's name until November 8, 2026, opens Folders.
         if (_preferences.ActivePanel == "workplaces") _preferences.ActivePanel = "folders";
-        // Settings was a panel of its own until December 18, 2026: one saved open comes back as the drawer, under Sessions.
-        if (_preferences.ActivePanel == "settings") { _preferences.ActivePanel = "sessions"; _preferences.SettingsOpen = true; }
-        OpenPanel(_preferences.ActivePanel is "folders" or "workspaces" ? _preferences.ActivePanel : "sessions", persist: false, animate: false);
-        SetSettingsOpen(_preferences.SettingsOpen, persist: false, animate: false);
+        OpenPanel(_preferences.ActivePanel is "folders" or "workspaces" or SettingsPanel ? _preferences.ActivePanel : "sessions", persist: false, animate: false);
         _ = SetPanelOpen(panelOpen, persist: false, animate: false);
         // An open panel that autohides with the rail starts away, as it is after the pointer has left it.
         AutoHideSidebar(animate: false);
@@ -740,8 +736,7 @@ internal sealed partial class MainWindow : Window
         bottom.Children.Add(RailFrame(RailButton("resume", resumeGlyph, "Resume all (F5)", async () => await ResumeAllFromUserAsync(new("the rail's Resume all button", DateTimeOffset.UtcNow)))));
         // Consolidate tabs left the rail on November 8, 2026: it is on the workspace's menu and F6, since workspaces keep the strip short.
         // No light / dark toggle here since October 8, 2026: a theme is chosen in Settings \u2192 Appearance, and the rail is for actions.
-        // Settings opens as a drawer under the panel shown, the side panel opening with it when shut (MainWindow.SettingsDrawer.cs).
-        var settings = RailButton("settings", "\uE713", "Settings", ToggleSettings);
+        var settings = RailButton(SettingsPanel, "\uE713", "Settings", () => TogglePanel(SettingsPanel));
         // Its right-click menu: Quit, as the tray menu's Quit does, asking about live agents first (General's foot has it too).
         var settingsMenu = new MenuFlyout();
         var quit = new MenuFlyoutItem { Text = "Quit SicTerm", Icon = new FontIcon { Glyph = "\uE7E8", FontFamily = Theme.Icons } };
@@ -820,31 +815,30 @@ internal sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Hide panel's place: the end towards the terminals, at the panel's foot. Put away while the Settings drawer is open, whose
-    /// search bar lies along the foot then; the header's Hide panel is always there.
+    /// Hide panel's place: the end towards the terminals, at the panel's foot. Put away while Settings shows, whose search box
+    /// lies along the foot; the header's Hide panel is always there.
     /// </summary>
     private void PlacePanelFoot()
     {
         if (_panelFoot is null) return;
-        _panelFoot.Visibility = _preferences.SettingsOpen ? Visibility.Collapsed : Visibility.Visible;
+        var settings = _preferences.ActivePanel == SettingsPanel;
+        _panelFoot.Visibility = settings ? Visibility.Collapsed : Visibility.Visible;
         _panelFootHide.HorizontalAlignment = SidebarRight ? HorizontalAlignment.Left : HorizontalAlignment.Right;
         if (_panelFootHide.Content is FontIcon icon) icon.Glyph = SidebarRight ? "" : "";
         _panelFoot.Margin = new Thickness(0, 0, 0, 10);
-        _panelContent.Margin = new Thickness(0, 0, 0, _preferences.SettingsOpen ? 0 : PanelFootRoom);
+        _panelContent.Margin = new Thickness(0, 0, 0, settings ? 0 : PanelFootRoom);
     }
 
     private FrameworkElement BuildPanel()
     {
         _panelBody.BorderBrush = _theme.PanelEdge;
-        // The header, the panel shown (Agent Workspaces, Folders or Sessions), and under it the Settings drawer on its drag edge.
+        // The header, and under it the panel shown (Agent Workspaces, Folders, Sessions or Settings).
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _panelBody.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        _panelBody.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        // The fill is the rows', not the body's: with the rail on the right the header joins the title band and takes the rail's
+        // The fill is the row's, not the body's: with the rail on the right the header joins the title band and takes the rail's
         // color over the window's base, as the tab strip beside it does, which it could not over a panel fill.
         var surface = new Border { Background = _theme.Panel };
-        Grid.SetRow(surface, 1); Grid.SetRowSpan(surface, 3); _panelBody.Children.Add(surface);
+        Grid.SetRow(surface, 1); _panelBody.Children.Add(surface);
         // Its columns, padding and colors follow the side the rail is on (ApplySidebarSide, UpdateCaptionInset).
         var header = _panelHeader = new Grid { Height = StripHeight };
         header.ColumnDefinitions.Add(new ColumnDefinition());
@@ -864,7 +858,7 @@ internal sealed partial class MainWindow : Window
         _panels["workspaces"] = ("Agent Workspaces", BuildWorkspacesPanel());
         _panels["sessions"] = ("Sessions", BuildSessionsPanel());
         _settingsRoot = BuildSettingsPanel();
-        BuildSettingsDrawer();
+        _panels[SettingsPanel] = ("Settings", _settingsHost);
         // The body keeps its full width whatever the slot's, so nothing reflows mid-slide: it is pinned to the slot's edge
         // towards the terminals (PinPanelBody), so it moves under the rail as one piece, and the slot clips it, since panels do not clip.
         _panelBody.Width = _panelWidth;
@@ -1203,16 +1197,10 @@ internal sealed partial class MainWindow : Window
         else OpenPanel(name);
     }
 
-    /// <summary>
-    /// Shows a panel in the side panel's upper part, opening the side panel if it is shut: Agent Workspaces, Folders or Sessions.
-    /// The Settings drawer under it stays as it is, so a change in Settings can be watched in the panel above. "settings" opens
-    /// that drawer instead (<see cref="OpenSettings"/>), over whichever panel is shown.
-    /// </summary>
+    /// <summary>Shows a panel in the side panel, opening it if it is shut: Agent Workspaces, Folders, Sessions or Settings.</summary>
     private void OpenPanel(string name, bool persist = true, bool animate = true)
     {
-        if (name == "settings") { OpenSettings(persist: persist, animate: animate); return; }
-        // A panel chosen claims the side panel from Settings: closing Settings then leaves it open.
-        _settingsBorrowedPanel = false;
+        if (name != SettingsPanel) SettingsLeaveView();
         var (title, content) = _panels[name];
         _panelTitle.Text = title;
         _panelContent.Content = content;
@@ -1233,16 +1221,9 @@ internal sealed partial class MainWindow : Window
     {
         _panelOpen = open;
         if (!open) _themes?.Forget();
-        // Hiding a panel Settings borrowed closes Settings with it, so it does not come back up when a panel is next opened. The
-        // drawer stays in place as the panel slides shut and rests after, so the panel above never shows on its own.
-        var settingsClosed = !open && _settingsBorrowedPanel;
-        if (settingsClosed)
-        {
-            _settingsBorrowedPanel = false;
-            _preferences.SettingsOpen = false;
-        }
         // The Workspaces panel's rows wait while it is not showing (WorkspaceRowsWait); it shows now.
         if (open && _workspacePanelDirty && _preferences.ActivePanel == "workspaces") RefreshWorkspacePanel();
+        if (SettingsOpen) SettingsComeIntoView();
         RefreshRailPills();
         // The indicator's mark for the other workspaces shows only while the Agent Workspaces list does not.
         RefreshElsewhereMark();
@@ -1257,12 +1238,6 @@ internal sealed partial class MainWindow : Window
         if (open && SidebarOverlays) { RevealSidebar(held: true, slide: false); PinSidebar(); }
         else if (open && _preferences.SidebarAutoHide) DockSidebar();
         await SlidePanelAsync(open, animate && PanelSlides);
-        // Settings opened again meanwhile keeps its drawer; a panel opened again meanwhile sees it slide down.
-        if (settingsClosed && !SettingsOpen)
-        {
-            _ = SlideSettingsAsync(false, animate && PanelSlides && _panelOpen);
-            PlacePanelFoot();
-        }
         if (_fullScreen && !open && !_panelOpen) HideSidebar();
         else if (!open && !_panelOpen) AutoHideSidebar(animate);
     }

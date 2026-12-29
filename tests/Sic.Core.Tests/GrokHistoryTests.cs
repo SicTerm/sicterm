@@ -1,4 +1,5 @@
 using Sic.Core.Agents;
+using Sic.Core.Bridges;
 using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Teams;
@@ -50,6 +51,61 @@ public sealed class GrokHistoryTests : IDisposable
     ];
 
     private GrokRead Read(GrokSessionFixture fixture) => GrokHistoryReader.Read(_home, fixture.SessionId);
+
+    /// <summary>The files as they are, but for one that is a pipe: when it is looked at, or only once it is opened.</summary>
+    private sealed class PipeAt(string pipe, bool onlyOnceOpened = false) : IPlainFiles
+    {
+        public List<string> Opened { get; } = [];
+        public UnixEntryKind Look(string path) => path == pipe && !onlyOnceOpened ? UnixEntryKind.Other : File.Exists(path) ? UnixEntryKind.File : UnixEntryKind.Missing;
+        public (Stream Content, UnixEntryKind Kind)? Open(string path)
+        {
+            Opened.Add(path);
+            return path == pipe ? (Stream.Null, UnixEntryKind.Other) : (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), UnixEntryKind.File);
+        }
+    }
+
+    /// <summary>In a distribution a pipe where a session's file should be has its reader wait for ever: it is never opened as one, and the session is not read.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APipeInASessionsFolder_IsRefused(bool onlyOnceOpened)
+    {
+        var fixture = Session(TwoTurns);
+        var meta = Path.Combine(fixture.Folder, GrokSessionDecoder.MetaFile);
+        var copies = Path.Combine(_home, "pipe-copies");
+        SqliteCopyRead<GrokSessionDecoder.Stored> Copy(IPlainFiles files) => SqliteHistory.ReadPrivateCopy(fixture.Database, connection => GrokSessionDecoder.ReadDatabase(connection), copies, files);
+        void Refused(string pipe, Action<IPlainFiles> read)
+        {
+            var files = new PipeAt(pipe, onlyOnceOpened);
+            read(files);
+            Assert.Equal(onlyOnceOpened, files.Opened.Contains(pipe));
+        }
+        Refused(meta, files => Assert.Throws<IOException>(() => GrokSessionDecoder.ReadMeta(fixture.Folder, files)));
+        Refused(meta, files => Assert.Throws<IOException>(() => GrokSessionDecoder.NoDatabaseYet(fixture.Folder, fixture.SessionId, files)));
+        Refused(fixture.Database, files => Assert.False(Copy(files).Ok));
+        // Regular files are read as ever, and one that is not there is told from one that is refused.
+        var plain = new PipeAt("");
+        Assert.Equal(fixture.SessionId, GrokSessionDecoder.ReadMeta(fixture.Folder, plain).SessionId);
+        Assert.Equal(TwoTurns.Length, Copy(plain).Value!.Turns.Count);
+        Assert.Throws<FileNotFoundException>(() => GrokSessionDecoder.ReadMeta(_home, plain));
+        var wal = fixture.Database + "-wal";
+        if (!File.Exists(wal)) File.WriteAllBytes(wal, []);
+        Refused(wal, files => Assert.False(Copy(files).Ok));
+        Assert.Empty(Directory.GetDirectories(copies));
+    }
+
+    [Fact]
+    public void Read_HasTheEffortOfEachTurn_AndTheWindow_WhereGrokWroteThem()
+    {
+        var fixture = Session([TwoTurns[0] with { Effort = "high" }, TwoTurns[1]]);
+        var session = Read(fixture).Session!;
+        Assert.Equal(["high", null], session.Turns.Select(turn => turn.Effort));
+        Assert.Equal((null, null), (session.UsedTokens, session.WindowTokens));
+        fixture.Publish(TwoTurns, context: (22_155, 256_000));
+        session = Read(fixture).Session!;
+        Assert.Equal((22_155L, 256_000L), (session.UsedTokens, session.WindowTokens));
+        Assert.Equal((22_155L, 256_000L), GrokHistoryReader.LastVerified(_home, fixture.SessionId.ToUpperInvariant()) is { } last ? (last.UsedTokens, last.WindowTokens) : default);
+    }
 
     private string[] FilesIn(GrokSessionFixture fixture) => Directory.GetFiles(fixture.Folder).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray()!;
 

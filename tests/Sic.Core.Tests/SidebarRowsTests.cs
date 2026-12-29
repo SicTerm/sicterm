@@ -89,26 +89,11 @@ public sealed class SidebarRowsTests
     [InlineData(200, 90, 0, 0)]
     public void ABadgeHasOnlyWhatTheNameLeaves(double room, double name, double badge, double expected) => Assert.Equal(expected, SidebarRows.BadgeRoom(room, name, badge, 6));
 
-    [Theory]
-    [InlineData(420, double.PositiveInfinity, 420)]
-    [InlineData(10, double.PositiveInfinity, PanelLayout.MinSettingsHeight)]
-    [InlineData(5000, 1000, 850)]
-    [InlineData(500, 1000, 500)]
-    [InlineData(420, 300, 255)]
-    [InlineData(420, 200, PanelLayout.MinSettingsHeight)]
-    [InlineData(150, 0, PanelLayout.MinSettingsHeight)]
-    public void ClampSettingsHeight_KeepsTheDrawerBetweenItsBounds(int requested, double room, int expected) =>
-        Assert.Equal(expected, PanelLayout.ClampSettingsHeight(requested, room));
-
     [Fact]
-    public void Preferences_DefaultToTheNewSidebarAndSettingsDrawer()
+    public void Preferences_DefaultToTheNewSidebar()
     {
         var preferences = new AppPreferences();
         Assert.True(preferences.ShowSubfolderNames);
         Assert.True(preferences.HideEmptyWorkspaces);
-        Assert.False(preferences.SettingsOpen);
-        Assert.Equal(PanelLayout.DefaultSettingsHeight, preferences.SettingsHeight);
-        Assert.Equal(420, PanelLayout.DefaultSettingsHeight);
-        Assert.Null(preferences.DraggedSettingsHeight);
     }
 }

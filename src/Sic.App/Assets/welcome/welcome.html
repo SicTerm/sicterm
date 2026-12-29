@@ -84,7 +84,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .rb.mark { animation: ring 1.4s ease-in-out infinite; }
 .rb.on { background: color-mix(in srgb, var(--strip-text) 12%, transparent); }
 
-/* the side panel: Agent Workspaces or Sessions, and Settings as a drawer over most of it. Its content keeps the open width,
+/* the side panel: Agent Workspaces, Sessions or Settings. Its content keeps the open width,
    so the column slides over it. */
 .mpanel { grid-row: 1 / 4; grid-column: 2; background: var(--panel); border-right: 1px solid var(--stroke); overflow: hidden; min-width: 0; }
 .mpanel .inner { width: 168px; height: 100%; display: flex; flex-direction: column; position: relative; }
@@ -127,12 +127,12 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 .look .acts span.hot { background: var(--accent-soft); box-shadow: 0 0 0 1.5px var(--accent); }
 .look .acts svg { width: 11px; height: 11px; }
 .look .sw { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--text3); background: var(--wc, transparent); }
-/* the Settings drawer: the page over its title bar, the strip of categories and the search box, as the real one has them */
-.drawer { position: absolute; left: 0; right: 0; bottom: 0; height: calc(100% - 46px); background: var(--panel); border-top: 1px solid var(--stroke-strong); display: flex; flex-direction: column; animation: fadein .25s; }
-.drawer .page { flex: 1; min-height: 0; overflow: hidden; }
-.drawer .dh { height: 18px; display: flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 9px; font-weight: 600; border-top: 1px solid var(--stroke); flex: none; }
-.drawer .dh svg { width: 10px; height: 10px; color: var(--accent); }
-.drawer .cats { display: grid; grid-template-columns: repeat(8, 1fr); gap: 1px; padding: 1px 6px 4px; flex: none; }
+/* Settings: under the panel's header, the page over its title bar, the strip of categories and the search box, as the real one has them */
+.spanel { flex: 1; min-height: 0; display: flex; flex-direction: column; animation: fadein .25s; }
+.spanel .page { flex: 1; min-height: 0; overflow: hidden; }
+.spanel .dh { height: 18px; display: flex; align-items: center; gap: 5px; padding: 0 8px; font-size: 9px; font-weight: 600; border-top: 1px solid var(--stroke); flex: none; }
+.spanel .dh svg { width: 10px; height: 10px; color: var(--accent); }
+.spanel .cats { display: grid; grid-template-columns: repeat(8, 1fr); gap: 1px; padding: 1px 6px 4px; flex: none; }
 .cat { height: 17px; border-radius: 3px; display: grid; place-items: center; color: var(--text2); position: relative; transition: background .2s; }
 .cat svg { width: 11px; height: 11px; }
 .cat.hover { background: var(--hover); }
@@ -508,7 +508,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     if (t.displayFont) set('--display', `"${t.displayFont}", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`);
   }
 
-  // More of the miniature's drawings: the Settings drawer's categories in the real strip's order, and the people of Direct
+  // More of the miniature's drawings: Settings' categories in the real strip's order, and the people of Direct
   const svg = d => `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
   const CATS = [
     { id: 'general', name: 'General', ico: svg('<path d="M2 5h6M12 5h2M2 11h2M8 11h6"/><circle cx="10" cy="5" r="1.8"/><circle cx="6" cy="11" r="1.8"/>') },
@@ -758,15 +758,18 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     appearance: () => '<div class="lbl">Theme</div><div class="themes">' + [hostTheme || THEMES.dark, ...filmThemes(), THEMES.light].map((t, i) => `<div class="th${(filmTheme || hostTheme || THEMES.dark) === t ? ' on' : ''}" id="th${i}"><div class="pv" style="--tb:${t.base};--tp:${t.panel};--ta:${t.accent}"><i></i><i></i></div>${esc(t.name || 'Your theme')}</div>`).join('') + '</div>' + setting('Match Windows', toggle(false)) + setting('Chrome', '<span class="v">Solid ▾</span>') + setting('Interface text size', '<span class="v">100% ▾</span>'),
   };
   const drawPage = () => { const c = CATS.find(c => c.id === settings); $('page').innerHTML = PAGES[settings](); $('dhIco').innerHTML = c.ico; $('dhName').textContent = c.name; CATS.forEach(o => $('cat-' + o.id).classList.toggle('on', o === c)); };
+  const settingsHtml = () => `<div class="hd">Settings<span class="x">✕</span></div><div class="spanel"><div class="page" id="page"></div><div class="dh"><span id="dhIco"></span><span id="dhName"></span></div><div class="cats">${CATS.map(c => `<span class="cat" id="cat-${c.id}">${c.ico}</span>`).join('')}</div><div class="srch">Search settings<span class="ico">${ICO.find}</span></div></div>`;
+  const PANELS = { agents: agentsHtml, sessions: sessionsHtml, settings: settingsHtml };
   function drawPanel() {
-    panel.innerHTML = panelKind ? `<div class="inner">${panelKind === 'sessions' ? sessionsHtml() : agentsHtml()}${settings ? `<div class="drawer"><div class="page" id="page"></div><div class="dh"><span id="dhIco"></span><span id="dhName"></span><span class="x" id="dhX">✕</span></div><div class="cats">${CATS.map(c => `<span class="cat" id="cat-${c.id}">${c.ico}</span>`).join('')}</div><div class="srch">Search settings<span class="ico">${ICO.find}</span></div></div>` : ''}</div>` : panel.innerHTML;
+    panel.innerHTML = panelKind ? `<div class="inner">${PANELS[panelKind]()}</div>` : panel.innerHTML;
     if (settings) drawPage();
     mini.classList.toggle('panel', !!panelKind);
-    rb('agents').classList.toggle('on', panelKind === 'agents'); rb('sessions').classList.toggle('on', panelKind === 'sessions'); rb('settings').classList.toggle('on', !!settings);
+    // One rail button lit: the shown panel's
+    Object.keys(PANELS).forEach(kind => rb(kind).classList.toggle('on', panelKind === kind));
   }
-  const openPanel = kind => { panelKind = kind; drawPanel(); };
-  // Settings opens the panel with it when that is shut, and shuts it again
-  const openSettings = page => { panelKind = panelKind || 'agents'; settings = page; drawPanel(); };
+  const openPanel = kind => { panelKind = kind; settings = null; drawPanel(); };
+  // Settings is a panel like the others, opened on one of its pages
+  const openSettings = page => { panelKind = 'settings'; settings = page; drawPanel(); };
   const closePanel = () => { panelKind = settings = null; drawPanel(); };
 
   // ---------- Team Comms ----------
@@ -924,7 +927,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     const page = click(() => $('cat-teams'), opened + 350, { quick: true });
     at(page, () => { settings = 'teams'; drawPage(); });
     const on = page + 900;
-    at(click(() => $('dhX'), on + 500, { quick: true }), closePanel);
+    at(click(() => panel.querySelector('.hd .x'), on + 500, { quick: true }), closePanel);
     // a pane started while it is on can lead
     const asked = click(() => rb('new'), on + 1300);
     at(asked, () => { caption('In a new session, Direct lets that agent lead'); popup(newSessionHtml(leadAgent, 'C:\\Work\\checkout')); });
@@ -977,7 +980,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     const on = click(() => $('wslEnable'), page + 300, { quick: true });
     at(on, () => { $('wslState').textContent = 'Working…'; $('wslEnable').classList.remove('pri'); });
     at(on + 350, () => { wslOn = true; drawPage(); });
-    at(click(() => $('dhX'), on + 550, { quick: true }), closePanel);
+    at(click(() => panel.querySelector('.hd .x'), on + 550, { quick: true }), closePanel);
     const inside = 'codex';
     const asked = click(() => rb('new'), on + 1200);
     at(asked, () => { caption('New session asks where it runs'); popup(newSessionHtml(leadAgent, 'C:\\Work')); });
@@ -1034,7 +1037,7 @@ button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
     pointerOff(seen + 500);
   }
 
-  // Appearance: the Settings drawer by category, two themes, then full screen with the sidebar at the display's edge
+  // Appearance: Settings by category, two themes, then full screen with the sidebar at the display's edge
   function appearanceBeat() {
     set(tabs[4].panes[0], 'rest'); show(tabs[0]);
     caption('Settings has a page for each part of SicTerm, and themes for all of it');
