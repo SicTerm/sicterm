@@ -108,6 +108,7 @@ internal sealed partial class MainWindow
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var tile = _theme.AgentTile(follower.Descriptor.AgentId, 16);
             tile.VerticalAlignment = VerticalAlignment.Center;
+            if (MemberMetadata(id) is { Length: > 0 } runs) ToolTipService.SetToolTip(tile, runs);
             row.Children.Add(tile);
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var role = _theme.BodyText(team.Role ?? follower.Label, 12, 600); role.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -671,7 +672,8 @@ internal sealed partial class MainWindow
                 var pip = TeamSpine.Pip(turns);
                 role = team.Role ?? member.Label;
                 troubled = TeamSpine.Troubled(pip);
-                words = tip = role + " · " + FollowerWords(team);
+                words = role + " · " + FollowerWords(team);
+                tip = MemberMetadata(id) is { Length: > 0 } runs ? words + "\n" + runs : words;
                 chip = RosterChip(member.Descriptor.AgentId, role + (pip == PipState.TakenOver ? " · User control" : ""), PipBrush(pip), pip == PipState.Blocked ? _theme.PanelDanger : _theme.Stroke,
                     pip == PipState.Exited ? 0.5 : 1, role + ", " + FollowerWords(team), () => ToggleCommsFilter(lead, id), pip == PipState.Blocked ? 1.5 : 1);
             }
@@ -881,16 +883,15 @@ internal sealed partial class MainWindow
 }
 
 /// <summary>
-/// A message card's route on one line: an icon and a name, an arrow, an icon and a name. The icons and the arrow keep their size;
-/// when the names run out of room the role gives way first, down to <see cref="Least"/>, then the lead's name.
+/// A message card's route on one line: the lead's icon, an arrow, the sub-agent's icon and its role. The icons and the arrow keep their
+/// size; the role alone is cut where there is no room for it.
 /// </summary>
 internal sealed class RouteRow : Panel
 {
-    private const double Gap = 5, Least = 36;
+    private const double Gap = 5;
 
-    /// <summary>The child that is the sub-agent's role, and the one that is the lead's name.</summary>
+    /// <summary>The child that is the sub-agent's role.</summary>
     public required UIElement Role { get; init; }
-    public required UIElement Lead { get; init; }
 
     protected override Size MeasureOverride(Size availableSize)
     {
@@ -899,17 +900,11 @@ internal sealed class RouteRow : Panel
         foreach (var child in Children)
         {
             child.Measure(open);
-            if (child != Role && child != Lead) fixedWidth += child.DesiredSize.Width;
+            if (child != Role) fixedWidth += child.DesiredSize.Width;
         }
-        double role = Role.DesiredSize.Width, lead = Lead.DesiredSize.Width, room = Math.Max(0, availableSize.Width - fixedWidth);
-        if (role + lead > room)
-        {
-            role = Math.Min(role, Math.Max(Least, room - lead));
-            lead = Math.Min(lead, Math.Max(0, room - role));
-            Role.Measure(new Size(role, double.PositiveInfinity));
-            Lead.Measure(new Size(lead, double.PositiveInfinity));
-        }
-        return new Size(Math.Min(availableSize.Width, fixedWidth + Role.DesiredSize.Width + Lead.DesiredSize.Width), Children.Max(child => child.DesiredSize.Height));
+        var room = Math.Max(0, availableSize.Width - fixedWidth);
+        if (Role.DesiredSize.Width > room) Role.Measure(new Size(room, double.PositiveInfinity));
+        return new Size(Math.Min(availableSize.Width, fixedWidth + Role.DesiredSize.Width), Children.Max(child => child.DesiredSize.Height));
     }
 
     protected override Size ArrangeOverride(Size finalSize)

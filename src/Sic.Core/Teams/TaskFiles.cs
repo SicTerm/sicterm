@@ -174,6 +174,9 @@ public static class TaskFiles
         "objective", "details", "notes", "request", "ask", "hi", "hello", "hey"
     };
 
+    /// <summary>Whether <paramref name="line"/> only heads what follows it ("Task", "Summary").</summary>
+    internal static bool IsBoilerplate(string line) => Boilerplate.Contains(line);
+
     /// <summary>
     /// The ask in a few words: <paramref name="summary"/> on one line when given, else the first meaningful line of
     /// <paramref name="text"/> (markdown heading marks, bullets, quotes, emphasis and code fences dropped; blank lines, rules and

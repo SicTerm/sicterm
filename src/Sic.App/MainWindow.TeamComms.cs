@@ -27,7 +27,7 @@ internal sealed partial class MainWindow
     private readonly Grid _commsDrawer = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel _commsList = new() { Spacing = 6, Padding = new Thickness(8, 4, 8, 14) };
     private readonly ScrollViewer _commsScroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
-    private readonly HashSet<long> _commsExpanded = [];
+    private readonly CommsOpened _commsOpened = new();
     private TextBlock _commsWho = null!;
     /// <summary>The lead's distribution and name in the header.</summary>
     private readonly Grid _commsWhoRow = new();
@@ -57,7 +57,7 @@ internal sealed partial class MainWindow
     private TextBlock _commsTitle = null!;
     /// <summary>The panel is docked at an edge and too short to stack its strips (<see cref="CommsLayout.IsShort"/>).</summary>
     private bool _commsShort;
-    /// <summary>What the lines were last drawn for; another team or tab, Protocol details, another filter, or the drawer opening starts at the newest line.</summary>
+    /// <summary>What the lines were last drawn for; another team or tab, Show details, another filter, or the drawer opening starts at the newest line.</summary>
     private (string? Lead, TabHost? Host, bool Details, string? Child)? _commsView;
     /// <summary>
     /// Brings the newest line into view until it is there on two looks running, at most <see cref="CommsSettleTries"/> times: a
@@ -102,8 +102,8 @@ internal sealed partial class MainWindow
             BorderThickness = new Thickness(0), CornerRadius = new CornerRadius(4), VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 2, 0), IsChecked = _preferences.TeamCommsDetails
         };
-        ToolTipService.SetToolTip(_commsDetails, "Protocol details: how each message travelled, with its profile, turn, route and pane");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_commsDetails, "Protocol details");
+        ToolTipService.SetToolTip(_commsDetails, "Show details: each message's model and effort, its profile, turn, route and pane, and the wakes sent to the lead");
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_commsDetails, "Show details");
         _commsDetails.Click += (_, _) => { _preferences.TeamCommsDetails = _commsDetails.IsChecked == true; SavePreferences(); QueueCommsRefresh(); };
         Grid.SetColumn(_commsDetails, 3); header.Children.Add(_commsDetails);
         _commsDockRight = _theme.IconButton("\uE90D", "Dock at the right", 24, 12);
@@ -415,7 +415,7 @@ internal sealed partial class MainWindow
         _commsList.Children.Clear();
         RenderCommsRoster(lead);
         RenderCommsTasks(lead);
-        var entries = lead is null ? [] : _comms.Of(lead);
+        var entries = lead is null ? [] : _comms.Of(lead).Where(entry => CommsLayout.Shows(entry, _preferences.TeamCommsDetails)).ToList();
         if (entries.Count == 0)
         {
             var empty = _theme.Caption(lead is null
@@ -442,14 +442,20 @@ internal sealed partial class MainWindow
         foreach (var entry in lines)
         {
             var latest = latestControl.GetValueOrDefault(entry.ChildId) == entry.Id || latestBlocked.GetValueOrDefault(entry.ChildId) == entry.Id;
-            var card = entry.IsMessage ? MessageCard(entry, leadAgent ?? "", CardMetadata(entry, tasks.GetValueOrDefault(entry.ChildId), models.GetValueOrDefault(entry.ChildId))) : NoteCard(entry, latest);
+            FrameworkElement card;
+            if (entry.IsMessage)
+            {
+                var (metadata, warning) = CardMetadata(entry, tasks.GetValueOrDefault(entry.ChildId), models.GetValueOrDefault(entry.ChildId));
+                card = MessageCard(entry, leadAgent ?? "", metadata, warning);
+            }
+            else card = NoteCard(entry, latest);
             card.Tag = entry.Id;
             _commsList.Children.Add(card);
             drawn.Add(entry.Id);
         }
         RenderCommsPinned(waiting);
         _commsFollow.Drawn(drawn);
-        if (held is { } reading) HoldComms(reading, toggled is { } closed && !_commsExpanded.Contains(closed));
+        if (held is { } reading) HoldComms(reading, toggled is { } closed && !_commsOpened.IsOpen(closed));
         else if (_commsFollow.Following)
         {
             _commsScroll.UpdateLayout();
@@ -580,77 +586,114 @@ internal sealed partial class MainWindow
     // ---- Cards ----
 
     /// <summary>
-    /// A message card's line under its header (<see cref="CommsLayout.Metadata"/>): a reply's model is the one it named; a task's or a
-    /// follow-up's is the sub-agent's as last read, else <paramref name="seen"/> in its replies, else the one asked for.
+    /// A message card's agent, model and effort (<see cref="CommsLayout.Metadata"/>): a reply's model is the one it named; a task's or a
+    /// follow-up's is the sub-agent's as last read, else <paramref name="seen"/> in its replies, else the one asked for. And what of it is
+    /// not as it was asked for (<see cref="CommsLayout.Warning"/>), once where it shows: the model on the reply that names it, the effort on the task.
     /// </summary>
-    private string CardMetadata(CommsEntry entry, CommsEntry? task, string? seen)
+    private (string Metadata, string? Warning) CardMetadata(CommsEntry entry, CommsEntry? task, string? seen)
     {
         var child = _paneTeams.GetValueOrDefault(entry.ChildId);
         var agent = _commsAgents.GetValueOrDefault(entry.ChildId) is { Length: > 0 } id ? TeamAgentName(id) : "";
         var read = entry.Kind == CommsKind.Reply ? entry.Model ?? seen : child?.Turns?.Model ?? seen;
-        return CommsLayout.Metadata(agent, read, task?.Model ?? child?.Effort?.Model ?? child?.Profile?.Model, task?.Detail ?? child?.Effort?.Label);
+        var (model, effort) = (task?.Model ?? child?.Effort?.Model ?? child?.Profile?.Model, task?.Detail ?? child?.Effort?.Label);
+        return (CommsLayout.Metadata(agent, read, model, effort), CommsLayout.Warning(entry.Kind == CommsKind.Reply ? entry.Model : null, model, entry.Kind == CommsKind.Task ? entry.Detail : null));
+    }
+
+    /// <summary>What a sub-agent runs on, for its icon's and its chip's tooltip: its agent, model and effort as last known.</summary>
+    private string MemberMetadata(string childId)
+    {
+        var child = _paneTeams.GetValueOrDefault(childId);
+        var agent = _commsAgents.GetValueOrDefault(childId) ?? PaneById(childId)?.Descriptor.AgentId;
+        return CommsLayout.Metadata(agent is { Length: > 0 } id ? TeamAgentName(id) : "", child?.Turns?.Model, child?.Effort?.Model ?? child?.Profile?.Model, child?.Effort?.Label);
     }
 
     /// <summary>
-    /// A message between agents: who to whom, each with its agent's icon as it is, and when; the sub-agent's agent, model and
-    /// effort; the text; and how it travelled when Protocol details is on. A quiet box of its own, which the notes between do without.
+    /// A message between agents. The lead's icon is always at the left, and the arrow says which way it went: to the sub-agent, in a box
+    /// of an edge alone, or back from it, filled. Under it the message in a line or two (<see cref="CommsSummary"/>), or, opened with Show
+    /// more, all of it with the sub-agent's agent, model and effort. With Show details on, these and how it travelled are on every card;
+    /// what is not as it was asked for is always there (<paramref name="warning"/>).
     /// </summary>
-    private Grid MessageCard(CommsEntry entry, string leadAgent, string metadata)
+    private Grid MessageCard(CommsEntry entry, string leadAgent, string metadata, string? warning)
     {
-        var fromLead = entry.Kind != CommsKind.Reply;
+        var reply = entry.Kind == CommsKind.Reply;
+        var details = _preferences.TeamCommsDetails;
         var childAgent = _commsAgents.GetValueOrDefault(entry.ChildId) ?? "";
-        var leadName = TeamAgentName(leadAgent);
         var role = entry.Role.Length > 0 ? entry.Role : "Sub-agent";
         var card = new Grid
         {
-            RowSpacing = 2, Padding = new Thickness(10, 7, 10, 8), CornerRadius = new CornerRadius(6),
-            Background = _theme.Layer, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1)
+            RowSpacing = 2, Padding = new Thickness(10, 6, 10, 7), CornerRadius = new CornerRadius(6),
+            Background = reply ? _theme.Layer : _theme.Transparent, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1)
         };
         for (var row = 0; row < 4; row++) card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var line = new Grid { ColumnSpacing = 6 };
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var leadWords = _theme.BodyText(leadName, 12, 600);
-        var roleWords = _theme.BodyText(role, 12, 600);
-        var (leadTile, childTile) = (_theme.AgentTile(ToolOfAgent(leadAgent), 16), _theme.AgentTile(ToolOfAgent(childAgent), 16));
-        var route = new RouteRow { Role = roleWords, Lead = leadWords, HorizontalAlignment = HorizontalAlignment.Left };
-        // A participant in a distribution has its name beside it; one on Windows has none.
+        var roleWords = _theme.BodyText(role, 12, (ushort)(reply ? 600 : 400));
+        var childTile = _theme.AgentTile(ToolOfAgent(childAgent), 16);
+        var arrow = reply ? _theme.Caption("←") : _theme.Tertiary("→");
+        if (reply) arrow.Foreground = _theme.PanelAccent;
+        var route = new RouteRow { Role = roleWords, HorizontalAlignment = HorizontalAlignment.Left };
+        // A sub-agent in a distribution has its name beside it; the drawer's header has the lead's.
         var (leadOn, childOn) = (HostOfAgent(leadAgent), PaneById(entry.ChildId)?.Descriptor.Host ?? HostOfAgent(childAgent));
-        UIElement?[] leadParts = [leadTile, leadWords, HostBadge(Sic.Core.Hosts.HostLabels.Badge(leadOn))], childParts = [childTile, roleWords, HostBadge(Sic.Core.Hosts.HostLabels.Badge(childOn))];
-        foreach (var part in (fromLead ? leadParts : childParts).Append(_theme.Caption("→")).Concat(fromLead ? childParts : leadParts).OfType<UIElement>()) route.Children.Add(part);
-        var (leadNamed, childNamed) = (Sic.Core.Hosts.HostLabels.Named(leadName, leadOn), Sic.Core.Hosts.HostLabels.Named(role, childOn));
-        var names = fromLead ? leadNamed + " → " + childNamed : childNamed + " → " + leadNamed;
-        ToolTipService.SetToolTip(route, names);
+        foreach (var part in new UIElement?[] { _theme.AgentTile(ToolOfAgent(leadAgent), 16), arrow, childTile, roleWords, HostBadge(Sic.Core.Hosts.HostLabels.Badge(childOn)) }.OfType<UIElement>()) route.Children.Add(part);
+        var spoken = CommsLayout.Spoken(entry.Kind, Sic.Core.Hosts.HostLabels.Named(TeamAgentName(leadAgent), leadOn), Sic.Core.Hosts.HostLabels.Named(role, childOn));
+        var when = entry.At.ToLocalTime().ToString("f");
+        ToolTipService.SetToolTip(route, spoken + "\n" + when);
+        ToolTipService.SetToolTip(childTile, spoken + "\n" + when + (metadata.Length > 0 ? "\n" + metadata : ""));
         line.Children.Add(route);
         var time = _theme.Tertiary(CommsLayout.FormatTime(entry.At));
         time.Sized(11);
-        ToolTipService.SetToolTip(time, entry.At.ToLocalTime().ToString("f"));
+        ToolTipService.SetToolTip(time, when);
         Grid.SetColumn(time, 1); line.Children.Add(time);
         if (CommsCopyButton(entry) is { } copyReply) { Grid.SetColumn(copyReply, 2); line.Children.Add(copyReply); }
         card.Children.Add(line);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, names + ", " + time.Text);
-        if (metadata.Length > 0)
+        // In a narrow panel the role has the time's room, and the tooltip the time.
+        FitTime(_commsDrawer.ActualWidth);
+        card.SizeChanged += (_, args) => { if (args.NewSize.Width != args.PreviousSize.Width) FitTime(_commsDrawer.ActualWidth); };
+        void FitTime(double width) => time.Visibility = width is > 0 and < CommsLayout.TimeFrom ? Visibility.Collapsed : Visibility.Visible;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, spoken + ", " + time.Text);
+        if (details && metadata.Length > 0 || warning is not null)
         {
-            var about = _theme.Caption(metadata);
+            var about = _theme.Caption(details && metadata.Length > 0 ? metadata : warning!);
             about.Sized(11); about.TextWrapping = TextWrapping.Wrap; about.TextTrimming = TextTrimming.None;
+            if (warning is not null) { about.Foreground = _theme.WarningInk; ToolTipService.SetToolTip(about, warning); }
             Grid.SetRow(about, 1); card.Children.Add(about);
         }
-        var full = entry.Text.Trim();
-        var (preview, truncated) = CommsLayout.Preview(full);
-        var cut = truncated && !_commsExpanded.Contains(entry.Id);
-        var text = _theme.BodyText(full.Length == 0 ? "(no text)" : cut ? preview : full, 13);
-        text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None; text.IsTextSelectionEnabled = true;
-        var body = new StackPanel { Spacing = 2, Margin = new Thickness(0, 2, 0, 0) };
-        body.Children.Add(text);
-        if (truncated)
+        var brief = entry.Brief ?? new CommsSummary(entry.Text.Trim(), false);
+        var opened = brief.HasMore && _commsOpened.IsOpen(entry.Id);
+        var body = new StackPanel { Spacing = opened ? 6 : 2, Margin = new Thickness(0, 2, 0, 0) };
+        if (opened)
         {
-            var more = new HyperlinkButton { Content = cut ? "Show more" : "Show less", Padding = new Thickness(0), MinHeight = 0 }.Sized(11);
-            more.Click += (_, _) => { if (!_commsExpanded.Remove(entry.Id)) _commsExpanded.Add(entry.Id); RenderComms(entry.Id); };
-            body.Children.Add(more);
+            var view = new MarkdownView(_commsOpened.Document(entry), _theme, compact: true);
+            body.Children.Add(view.Root);
+            var cut = CommsLayout.CutWords(entry, view.Whole, CommsCopiesWhole(entry));
+            foreach (var words in new[] { cut, details ? null : metadata })
+            {
+                if (words is not { Length: > 0 }) continue;
+                var foot = _theme.Tertiary(words);
+                foot.Sized(11); foot.TextWrapping = TextWrapping.Wrap; foot.TextTrimming = TextTrimming.None;
+                body.Children.Add(foot);
+            }
+        }
+        else body.Children.Add(BriefText(brief));
+        if (brief.HasMore)
+        {
+            var more = new HyperlinkButton { Content = opened ? "Show less" : "Show more", Padding = new Thickness(0), MinHeight = 0 }.Sized(11);
+            more.Click += (_, _) => { if (_comms.Holds(entry.Id)) _commsOpened.Toggle(entry.Id); RenderComms(entry.Id); };
+            var foot = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            foot.Children.Add(more);
+            if (brief.OpenItems && !opened)
+            {
+                var open = _theme.Caption("· open items");
+                open.Sized(11);
+                ToolTipService.SetToolTip(open, "The reply names what is still open");
+                foot.Children.Add(open);
+            }
+            body.Children.Add(foot);
         }
         Grid.SetRow(body, 2); card.Children.Add(body);
-        if (_preferences.TeamCommsDetails)
+        if (details)
         {
             // The model is on the line under the header.
             var parts = new[] { entry.Profile, entry.Turn, entry.Via, TeamPaneName(entry.ChildId) }.Where(part => part is { Length: > 0 });
@@ -659,6 +702,24 @@ internal sealed partial class MainWindow
             Grid.SetRow(tags, 3); card.Children.Add(tags);
         }
         return card;
+    }
+
+    /// <summary>Whether the card's Copy has the whole message: a reply's alone, while its turn keeps it.</summary>
+    private bool CommsCopiesWhole(CommsEntry entry) => entry.Kind == CommsKind.Reply && WholeReply(entry) is not null;
+
+    /// <summary>A message's summary, the verdict it opens with in that verdict's ink.</summary>
+    private TextBlock BriefText(CommsSummary brief)
+    {
+        var text = _theme.BodyText(brief.Text.Length == 0 ? "(no text)" : brief.VerdictWords.Length == 0 ? brief.Text : "", 13);
+        text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None; text.IsTextSelectionEnabled = true;
+        if (brief.VerdictWords.Length == 0) return text;
+        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run
+        {
+            Text = brief.VerdictWords, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = brief.Verdict switch { CommsVerdict.Approved => _theme.SuccessInk, CommsVerdict.Warning => _theme.WarningInk, _ => _theme.DangerInk }
+        });
+        text.Inlines.Add(new Microsoft.UI.Xaml.Documents.Run { Text = brief.Text[brief.VerdictWords.Length..] });
+        return text;
     }
 
     /// <summary>
@@ -682,6 +743,10 @@ internal sealed partial class MainWindow
             CommsKind.Quota => child?.Turns is { State: ChildState.Quota, Current: { } current } && current.Id == entry.Turn ? _theme.PanelDanger : _theme.Neutral,
             // The lead's own line: warning while its tools are still missing, success once they connected.
             CommsKind.Tools => entry.Detail == TeamToolsCheck.ConnectedDetail ? _theme.PanelSuccess : child?.Tools?.Verdict == ToolsVerdict.Missing ? _theme.PanelWarning : _theme.Neutral,
+            // Danger while the turn that failed is its last.
+            CommsKind.TurnEnded => child?.Turns?.Current is { Status: TurnStatus.Error } ended && ended.Id == entry.Turn ? _theme.PanelDanger : _theme.Neutral,
+            // With a turn, it exited in the middle of it.
+            CommsKind.Exited => entry.Turn is null ? _theme.Neutral : _theme.PanelWarning,
             // The lead's own wake line: success once taken, warning when it was not.
             CommsKind.Wake => entry.Detail == WakeDetail.Sent ? _theme.PanelSuccess : entry.Detail == WakeDetail.NotTaken ? _theme.PanelWarning : _theme.Neutral,
             _ => _theme.Neutral
@@ -689,8 +754,13 @@ internal sealed partial class MainWindow
         var dot = Theme.Dot(tone, 6);
         dot.VerticalAlignment = VerticalAlignment.Top; dot.Margin = new Thickness(0, 6, 0, 0);
         card.Children.Add(dot);
-        var text = stillUser ? _theme.BodyText(entry.Text, 12) : _theme.Caption(entry.Text);
-        text.Sized(11.5); text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None;
+        var kept = entry is { Kind: CommsKind.Worktree, Detail.Length: > 0 };
+        var words = kept ? TeamCommsLog.WorktreeKeptLine(entry) : entry.Kind == CommsKind.TakenOver ? CommsSummary.FirstSentence(entry.Text, entry.Role.Length).First : entry.Text;
+        var text = stillUser ? _theme.BodyText(words, 12) : _theme.Caption(words);
+        text.Sized(11.5);
+        // A kept worktree is one line, its folder in the tooltip and on Copy path.
+        if (!kept) { text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None; }
+        if (words != entry.Text) ToolTipService.SetToolTip(text, entry.Text);
         Grid.SetColumn(text, 1); card.Children.Add(text);
         if (stillUser)
         {
@@ -703,6 +773,17 @@ internal sealed partial class MainWindow
             action.MinHeight = 22; action.Padding = new Thickness(8, 0, 8, 1); action.Sized(11);
             action.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(action, 2); card.Children.Add(action);
+        }
+        if (kept)
+        {
+            var copy = _theme.IconButton(CopyGlyph, "Copy path\n" + entry.Detail, 20, 11);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, "Copy path");
+            copy.Click += (_, _) =>
+            {
+                try { ClipboardWrite.SetText(entry.Detail!); NotifyBriefly("Copied to the clipboard", entry.Detail!); }
+                catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("Not copied: " + exception.Message); }
+            };
+            Grid.SetColumn(copy, 2); card.Children.Add(copy);
         }
         var time = NoteTime(entry);
         Grid.SetColumn(time, 3); card.Children.Add(time);
@@ -831,9 +912,10 @@ internal sealed partial class MainWindow
         if (focus || HasSubAgent(host)) pane.FocusInput(named: true);
     }
 
-    /// <summary>A line was added: drawn if its team shows, else marked unseen on the status bar's button.</summary>
+    /// <summary>A line was added: drawn if its team shows, else marked unseen on the status bar's button. One that is not shown is no news.</summary>
     private void OnCommsAdded(string lead, CommsEntry entry)
     {
+        if (!CommsLayout.Shows(entry, _preferences.TeamCommsDetails)) return;
         if (_commsDrawer.Visibility != Visibility.Visible || ShownLead() != lead)
         {
             _commsUnseen.Add(lead);

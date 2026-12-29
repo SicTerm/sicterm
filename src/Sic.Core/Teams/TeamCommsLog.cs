@@ -63,6 +63,15 @@ public sealed record CommsEntry(long Id, DateTimeOffset At, CommsKind Kind, stri
     /// <summary>For a reply, what it was as it came; null when that was not noted.</summary>
     public ReplyOrigin? Origin { get; init; }
 
+    /// <summary>For a task, the lead's short summary of it; null when none was given.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>What a message's card says of it until it is opened, worked out once as the line was added; null for a note.</summary>
+    public CommsSummary? Brief { get; init; }
+
+    /// <summary>Whether the line holds only the start of its message (<see cref="TeamCommsLog.MaxText"/>).</summary>
+    public bool IsCut => Text.Length > TeamCommsLog.MaxText;
+
     /// <summary>Whether it is a message between agents (a task, a follow-up, a reply), not a note about a sub-agent.</summary>
     public bool IsMessage => Kind is CommsKind.Task or CommsKind.Message or CommsKind.Reply;
 
@@ -121,18 +130,28 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
     /// <summary>Raised after a line is added, with the lead it belongs to, outside the lock.</summary>
     public event Action<string, CommsEntry>? Added;
 
+    /// <summary>Raised with the lines that are gone, the oldest past <see cref="MaxEntries"/> or a lead's whole, outside the lock.</summary>
+    public event Action<IReadOnlyList<long>>? Dropped;
+
     /// <summary>Adds a line to <paramref name="leadId"/>'s comms and returns it.</summary>
     public CommsEntry Add(string leadId, CommsKind kind, string childId, string role, string text, string? profile = null, string? turn = null,
-        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null)
+        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null, string? summary = null)
     {
-        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin };
+        // Of the whole text: what a reply leaves open stands at its end, which a long one's line may not hold.
+        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin, Summary = summary, Brief = CommsSummary.Of(kind, text, summary) };
+        long[] dropped = [];
         lock (_gate)
         {
             entry = entry with { Id = ++_next };
             if (!_byLead.TryGetValue(leadId, out var entries)) _byLead[leadId] = entries = [];
             entries.Add(entry);
-            if (entries.Count > MaxEntries) entries.RemoveRange(0, entries.Count - MaxEntries);
+            if (entries.Count > MaxEntries)
+            {
+                dropped = [.. entries.Take(entries.Count - MaxEntries).Select(old => old.Id)];
+                entries.RemoveRange(0, dropped.Length);
+            }
         }
+        if (dropped.Length > 0) Dropped?.Invoke(dropped);
         Added?.Invoke(leadId, entry);
         return entry;
     }
@@ -149,14 +168,22 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
         lock (_gate) return _byLead.TryGetValue(leadId, out var entries) && entries.Count > 0;
     }
 
+    /// <summary>Whether a line is still kept.</summary>
+    public bool Holds(long id)
+    {
+        lock (_gate) return _byLead.Values.Any(entries => entries.Exists(entry => entry.Id == id));
+    }
+
     /// <summary>Drops a lead's lines, and what was seen of its sub-agents, as its pane goes.</summary>
     public void Forget(string leadId, IEnumerable<string>? childIds = null)
     {
+        long[] dropped = [];
         lock (_gate)
         {
-            _byLead.Remove(leadId);
+            if (_byLead.Remove(leadId, out var entries)) dropped = [.. entries.Select(entry => entry.Id)];
             foreach (var child in childIds ?? []) _seen.Remove(child);
         }
+        if (dropped.Length > 0) Dropped?.Invoke(dropped);
     }
 
     /// <summary>
@@ -281,6 +308,15 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
         return who + "'s worktree was kept: " + why.TrimEnd('.') + ". Folder" + (distribution is null ? "" : " in " + distribution) + ": " + path;
     }
 
+    /// <summary>The same on one line, without the folder: "Builder's worktree kept · uncommitted changes remain". A line made otherwise is as it is.</summary>
+    public static string WorktreeKeptLine(CommsEntry entry)
+    {
+        const string kept = "'s worktree was kept: ";
+        var at = entry.Text.IndexOf(kept, StringComparison.Ordinal);
+        var folder = entry.Detail is { Length: > 0 } path && entry.Text.EndsWith(path, StringComparison.Ordinal) ? entry.Text.LastIndexOf(". Folder", entry.Text.Length - path.Length, StringComparison.Ordinal) : -1;
+        return at < 0 || folder < at + kept.Length ? entry.Text : entry.Text[..at] + "'s worktree kept · " + TeamText.OneLine(entry.Text[(at + kept.Length)..folder]);
+    }
+
     /// <summary>A blocked prompt's kind in words: "a permission prompt", "a question", "a sign-in".</summary>
     public static string PromptWords(string? kind) => kind switch
     {
@@ -372,6 +408,73 @@ public static class CommsLayout
             : requested is { Length: > 0 } ? requested + " requested" : null;
         return string.Join(" · ", new[] { agent, model is null ? null : "model " + model, effort is { Length: > 0 } ? "effort " + effort : null }.Where(part => part is { Length: > 0 }));
     }
+
+    /// <summary>
+    /// What a card says of its sub-agent's model and effort although its details are not shown: that <paramref name="verified"/>, the model
+    /// the reply names, is not the one asked for (<see cref="IsOtherModel"/>), or that the effort asked for was not to be had. Null for neither.
+    /// </summary>
+    public static string? Warning(string? verified, string? requested, string? effort)
+    {
+        var model = IsOtherModel(verified, requested) ? "Model is " + verified + ", not " + requested + " as requested" : null;
+        var level = effort?.EndsWith(" unavailable", StringComparison.Ordinal) == true ? "Effort " + effort : null;
+        return model is null ? level : level is null ? model : model + " · " + level;
+    }
+
+    // What an id may have or leave out and still be the same model: its maker, its effort, its context window and its state of release.
+    private static readonly HashSet<string> SameModelWords = new(StringComparer.Ordinal)
+    {
+        "claude", "anthropic", "openai", "google", "xai", "latest", "preview", "exp", "experimental", "beta", "thinking", "fast", "1m", "low", "medium", "high", "xhigh", "max", "minimal", "none"
+    };
+
+    // Names that stand for whatever model the agent picks.
+    private static readonly HashSet<string> AnyModel = new(StringComparer.Ordinal) { "default", "best", "auto", "inherit", "opusplan" };
+
+    /// <summary>
+    /// Whether <paramref name="verified"/> is certainly another model than <paramref name="requested"/>: not where one is the other's full id
+    /// ("opus" and "claude-opus-5-5"), its dated one, or the same with an effort or a provider. Where that cannot be told, it is not.
+    /// </summary>
+    public static bool IsOtherModel(string? verified, string? requested)
+    {
+        if (string.IsNullOrWhiteSpace(verified) || string.IsNullOrWhiteSpace(requested)) return false;
+        var (seen, asked) = (Parts(verified), Parts(requested));
+        if (asked.Words.Overlaps(AnyModel) || seen.Words.Count == 0 && seen.Version.Count == 0) return false;
+        // A family's name alone stands for any of its models.
+        if (asked.Version.Count == 0) return !asked.Words.IsSubsetOf(seen.Words);
+        if (seen.Version.Count == 0) return !seen.Words.IsSubsetOf(asked.Words);
+        return !seen.Version.SequenceEqual(asked.Version) || !seen.Words.SetEquals(asked.Words);
+
+        static (HashSet<string> Words, List<string> Version) Parts(string model)
+        {
+            var id = model.Trim().ToLowerInvariant().Split('#')[0];
+            var parts = System.Text.RegularExpressions.Regex.Matches(id[(id.LastIndexOf('/') + 1)..], "[a-z]+[0-9]*[a-z]*|[0-9]+[a-z]*").Select(part => part.Value).Where(part => !SameModelWords.Contains(part)).ToList();
+            // Six digits or more are a date.
+            return ([.. parts.Where(part => !char.IsAsciiDigit(part[0]))], [.. parts.Where(part => char.IsAsciiDigit(part[0]) && part.Length < 6)]);
+        }
+    }
+
+    /// <summary>A message's direction in words, for its card's tooltip and a screen reader: "Reviewer replied to Codex".</summary>
+    public static string Spoken(CommsKind kind, string lead, string child) => kind switch
+    {
+        CommsKind.Reply => child + " replied to " + lead,
+        CommsKind.Task => lead + " gave a task to " + child,
+        _ => lead + " sent a message to " + child
+    };
+
+    /// <summary>What an opened card says when it does not show all of the message; null when it does.</summary>
+    /// <param name="drawn">All that the line holds is drawn: a message of very many parts is not.</param>
+    /// <param name="copied">The card's Copy still has the whole reply (<see cref="CommsReply.Whole"/>).</param>
+    public static string? CutWords(CommsEntry entry, bool drawn, bool copied)
+    {
+        if (!entry.IsCut && drawn) return null;
+        var start = "the first " + TeamCommsLog.MaxText.ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " characters";
+        return (!entry.IsCut ? "Only part of it is shown." : drawn ? "Only " + start + " are shown." : "Only part of " + start + " is shown.") + (copied ? " Copy has all of it." : "");
+    }
+
+    /// <summary>Whether the panel shows a line: a wake the lead took is routine, and shows with Show details alone. One held or not taken always does.</summary>
+    public static bool Shows(CommsEntry entry, bool details) => details || entry is not { Kind: CommsKind.Wake, Detail: WakeDetail.Sent };
+
+    /// <summary>The panel width from which a card's header has room for its time; below it the time is in the tooltip alone.</summary>
+    public const double TimeFrom = 280;
 
     /// <summary>
     /// How many of a row's items fit in <paramref name="available"/>, in order: all of them, or as many as leave room for the

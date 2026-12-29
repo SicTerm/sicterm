@@ -1112,10 +1112,9 @@ internal sealed partial class MainWindow
             throw new InvalidOperationException($"Another conversation was not kept from a sub-agent of the one before: {string.Join("; ", answers)} ls={said} ready={ReadyResultsOf(id).Count} of {ready}.");
     }
 
-    // Team Comms with more lines than fit: opened, and after Protocol details, it stands at the newest; scrolled up, a new line leaves
+    // Team Comms with more lines than fit: opened, and after Show details, it stands at the newest; scrolled up, a new line leaves
     // the view where it is and Jump to latest counts it; the button goes back to the end, which the next line keeps. A scroll
-    // up while the newest line is still being brought into view stands. A card shows both agents' icons as they are and the
-    // sub-agent's agent under its header; Jump to latest has a row of its own, or the header in a short panel. It starts docked at the
+    // up while the newest line is still being brought into view stands. The cards are CheckCommsCards'; Jump to latest has a row of its own, or the header in a short panel. It starts docked at the
     // side, full height, whatever the layout before. At the bottom dock's least height and its default,
     // with prompts pinned and opened, the messages keep their room.
     private async Task CheckCommsFollowAsync(string leadId, string childId)
@@ -1137,11 +1136,11 @@ internal sealed partial class MainWindow
             _preferences.TeamCommsDetails = !details;
             RenderComms();
             var toggled = await EventuallyAsync(AtEnd);
-            var card = _commsList.Children.OfType<Microsoft.UI.Xaml.Controls.Grid>().Last();
-            var route = ((Microsoft.UI.Xaml.Controls.Grid)card.Children[0]).Children.OfType<RouteRow>().Single();
-            var branded = route.Children is [Microsoft.UI.Xaml.Controls.Border { Opacity: 1 }, Microsoft.UI.Xaml.Controls.TextBlock, Microsoft.UI.Xaml.Controls.TextBlock,
-                Microsoft.UI.Xaml.Controls.Border { Opacity: 1 }, Microsoft.UI.Xaml.Controls.TextBlock { Text: "Wake" }]
-                && card.Children[1] is Microsoft.UI.Xaml.Controls.TextBlock about && about.Text.StartsWith(TeamAgentName("claude"), StringComparison.Ordinal);
+            CheckCommsCards(leadId, childId);
+            _preferences.TeamCommsDetails = !details;
+            RenderComms();
+            JumpToLatest();
+            var branded = await EventuallyAsync(AtEnd);
             // Looks for the newest line are under way as the view goes up: they end, and it stays up past the time they would take.
             FollowCommsEnd();
             var placing = _commsSettle?.IsRunning == true;
@@ -1191,6 +1190,86 @@ internal sealed partial class MainWindow
             (_preferences.TeamCommsDock, _preferences.TeamCommsHeight) = (dock, height);
             RenderComms();
         }
+    }
+
+    // Team Comms' cards. The lead's icon is at the left and the arrow says which way a message went; without Show details a card is its
+    // header and its summary, a reply's verdict in its ink, and a wake the lead took is neither shown nor news. Show more opens the whole
+    // message as Markdown with the sub-agent's agent, model and effort under it. Show details puts these and the route on every card, and
+    // opens none. A kept worktree is one line without its folder, which Copy path has.
+    private void CheckCommsCards(string leadId, string childId)
+    {
+        var step = "";
+        void Must(bool held, string what) { if (!held) throw new InvalidOperationException("A card of Team Comms is not as expected at " + step + ": " + what + "."); }
+        Grid Last() => _commsList.Children.OfType<Grid>().Last();
+        static UIElementCollection Route(Grid card) => ((Grid)card.Children[0]).Children.OfType<RouteRow>().Single().Children;
+        static StackPanel Body(Grid card) => card.Children.OfType<StackPanel>().Single();
+        static StackPanel Foot(Grid card) => (StackPanel)Body(card).Children[^1];
+        static void Click(Grid card) => new Microsoft.UI.Xaml.Automation.Peers.HyperlinkButtonAutomationPeer((HyperlinkButton)Foot(card).Children[0]).Invoke();
+        static string Named(UIElement element) => Microsoft.UI.Xaml.Automation.AutomationProperties.GetName(element);
+        var agent = TeamAgentName("claude");
+
+        step = "a follow-up";
+        _preferences.TeamCommsDetails = false;
+        RenderComms();
+        var card = Last();
+        Must(Route(card) is [Border { Opacity: 1 }, TextBlock { Text: "→" }, Border { Opacity: 1 }, TextBlock { Text: "Wake" }], "its route is not the lead's icon, an arrow, the sub-agent's icon and its role");
+        Must(card.Children.Count == 2 && Body(card).Children is [TextBlock { Text: "Fixture line 40." }], "it is more than its header and its text");
+        Must(ReferenceEquals(card.Background, _theme.Transparent) && Named(card).Contains(" sent a message to Wake, ", StringComparison.Ordinal), "it is filled, or its name does not say who wrote to whom");
+        var sent = _comms.Of(leadId).Where(entry => entry is { Kind: CommsKind.Wake, Detail: WakeDetail.Sent }).Select(entry => entry.Id).ToHashSet();
+        bool WakesDrawn() => _commsList.Children.OfType<FrameworkElement>().Any(line => line.Tag is long id && sent.Contains(id));
+        Must(!WakesDrawn(), "a wake that was taken is shown");
+
+        step = "a reply";
+        _comms.Add(leadId, CommsKind.Reply, childId, "Wake", "**Approved.** It holds.\n\n```\ncode\n```\n\n## Open\n\n- The live smoke", turn: "turn_smoke", via: "transcript");
+        RenderComms();
+        card = Last();
+        Must(Route(card) is [Border, TextBlock { Text: "←" } arrow, Border, TextBlock { Text: "Wake", FontWeight.Weight: 600 }] && ReferenceEquals(arrow.Foreground, _theme.PanelAccent) && ReferenceEquals(card.Background, _theme.Layer),
+            "its arrow does not point at the lead, or it is not filled");
+        Must(Named(card).StartsWith("Wake replied to ", StringComparison.Ordinal), "its name does not say who replied");
+        Must(card.Children.Count == 2 && Body(card).Children[0] is TextBlock brief && brief.Inlines.OfType<Microsoft.UI.Xaml.Documents.Run>().ToList() is [{ Text: "Approved" } verdict, { Text: ". It holds." }] && ReferenceEquals(verdict.Foreground, _theme.SuccessInk),
+            "its summary or its verdict's ink is another");
+        Must(Foot(card).Children is [HyperlinkButton { Content: "Show more" }, TextBlock { Text: "· open items" }], "it offers no more, or does not say that something is open");
+
+        step = "Show more";
+        Click(card);
+        card = Last();
+        Must(Body(card).Children is [StackPanel { Children.Count: 4 }, TextBlock about, StackPanel] && about.Text.StartsWith(agent, StringComparison.Ordinal), "it is not the whole reply with its agent under it");
+        Must(Foot(card).Children is [HyperlinkButton { Content: "Show less" }], "it cannot be closed");
+        Click(card);
+        Must(Foot(Last()).Children.Count == 2, "it did not close");
+
+        // Fewer characters than a line holds, and more parts than a view draws.
+        step = "a message of very many parts";
+        var many = new CommsEntry(-1, DateTimeOffset.UtcNow, CommsKind.Reply, childId, "Wake", string.Concat(Enumerable.Repeat("- a\n", 1600))) { Brief = new CommsSummary("a", true) };
+        _commsOpened.Toggle(many.Id);
+        var parts = Body(MessageCard(many, "claude", "", null)).Children;
+        _commsOpened.Toggle(many.Id);
+        Must(!many.IsCut && parts is [StackPanel, TextBlock { Text: "Only part of it is shown. Copy has all of it." }, StackPanel], "it does not say that only part of it is shown");
+
+        step = "Show details";
+        _preferences.TeamCommsDetails = true;
+        RenderComms();
+        card = Last();
+        Must(card.Children.Count == 4 && card.Children.OfType<TextBlock>().ToList() is [var model, var tags] && model.Text.StartsWith(agent, StringComparison.Ordinal) && tags.Text.Contains("turn_smoke · transcript", StringComparison.Ordinal),
+            "the agent or the route is missing");
+        Must(Body(card).Children[0] is TextBlock, "it opened the message");
+        Must(sent.Count == 0 || WakesDrawn(), "a wake that was taken is not shown");
+
+        step = "a wake that was taken";
+        _preferences.TeamCommsDetails = false;
+        var (unseen, dot) = (_commsUnseen.ToArray(), _commsUnreadDot.Visibility);
+        _commsUnseen.Clear(); _commsUnreadDot.Visibility = Visibility.Collapsed;
+        OnCommsAdded("another lead", new CommsEntry(0, DateTimeOffset.UtcNow, CommsKind.Wake, "another lead", "", "Wake sent · 1 result", Detail: WakeDetail.Sent));
+        Must(_commsUnseen.Count == 0 && _commsUnreadDot.Visibility == Visibility.Collapsed, "it lit the dot");
+        OnCommsAdded("another lead", new CommsEntry(0, DateTimeOffset.UtcNow, CommsKind.Wake, "another lead", "", "Results wait.", Detail: WakeDetail.Held));
+        Must(_commsUnseen.Contains("another lead") && _commsUnreadDot.Visibility == Visibility.Visible, "one that is held did not");
+        _commsUnseen.Clear(); _commsUnseen.UnionWith(unseen); _commsUnreadDot.Visibility = dot;
+
+        step = "a kept worktree";
+        const string folder = @"C:\worktrees\wake";
+        var kept = (Grid)NoteCard(new CommsEntry(0, DateTimeOffset.UtcNow, CommsKind.Worktree, childId, "Wake", TeamCommsLog.WorktreeKeptWords("Wake", "uncommitted changes remain", folder), Detail: folder), latest: false);
+        Must(kept.Children.OfType<TextBlock>().First() is { Text: "Wake's worktree kept · uncommitted changes remain", TextWrapping: TextWrapping.NoWrap } && kept.Children.OfType<Button>().Single() is var copy && Named(copy) == "Copy path",
+            "it is not one line with Copy path");
     }
 
     // Team Comms' roster and its filter, on a narrow side panel with more sub-agents than fit, one of them failed and one waiting on a

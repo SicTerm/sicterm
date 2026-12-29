@@ -12,13 +12,17 @@ namespace Sic.App.Controls;
 
 /// <summary>
 /// A Markdown text (<see cref="SafeMarkdown"/>) in WinUI's own text elements and the theme's colors: no browser, and nothing loaded. Its links open in the
-/// default browser, and are asked of <see cref="SafeLink"/> once more here.
+/// default browser, and are asked of <see cref="SafeLink"/> once more here. A compact one is for a narrow panel: smaller and closer together, its tables
+/// as wide as they need, which scroll as code does.
 /// </summary>
 internal sealed class MarkdownView
 {
     /// <summary>The most elements one text is drawn with; what is past them is left out, and <see cref="Whole"/> says so.</summary>
     private const int MostElements = 1500;
+    /// <summary>The most width a compact table's column takes before its text wraps.</summary>
+    private const double CompactColumn = 200;
     private readonly Theme _theme;
+    private readonly bool _compact;
     private int _elements;
 
     internal StackPanel Root { get; }
@@ -26,12 +30,14 @@ internal sealed class MarkdownView
     /// <summary>Everything in the text is shown.</summary>
     internal bool Whole { get; private set; }
 
-    internal MarkdownView(MarkdownDocument document, Theme theme)
+    internal MarkdownView(MarkdownDocument document, Theme theme, bool compact = false)
     {
-        _theme = theme;
+        (_theme, _compact) = (theme, compact);
         Whole = !document.Truncated;
-        Root = Blocks(document.Blocks, 10);
+        Root = Blocks(document.Blocks, compact ? 6 : 10);
     }
+
+    private double BodySize => _compact ? 12.5 : 14;
 
     private bool Room()
     {
@@ -56,41 +62,44 @@ internal sealed class MarkdownView
         switch (block)
         {
             case MarkdownHeading heading:
-                var title = Text(heading.Content, heading.Level switch { 1 => 20, 2 => 16, _ => 14 });
+                var title = Text(heading.Content, heading.Level switch { 1 => _compact ? 15 : 20, 2 => _compact ? 14 : 16, _ => _compact ? 13 : 14 });
                 title.FontFamily = _theme.Display; title.FontWeight = FontWeights.SemiBold;
-                title.Margin = new Thickness(0, 6, 0, 0);
+                title.Margin = new Thickness(0, _compact ? 2 : 6, 0, 0);
                 AutomationProperties.SetHeadingLevel(title, heading.Level switch { 1 => AutomationHeadingLevel.Level2, 2 => AutomationHeadingLevel.Level3, _ => AutomationHeadingLevel.Level4 });
                 return title;
-            case MarkdownParagraph paragraph: return Text(paragraph.Content, 14);
+            case MarkdownParagraph paragraph: return Text(paragraph.Content, BodySize);
             case MarkdownRule: return _theme.Divider();
             case MarkdownCodeBlock code:
                 return new Border
                 {
-                    Background = _theme.Layer, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = new Thickness(10, 8, 10, 8),
-                    Child = new ScrollViewer
-                    {
-                        HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                        Content = new TextBlock { Text = code.Text, FontFamily = Theme.Mono, Foreground = _theme.Text, IsTextSelectionEnabled = true }.Sized(12)
-                    }
+                    Background = _theme.Layer, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4), Padding = _compact ? new Thickness(8, 5, 8, 6) : new Thickness(10, 8, 10, 8),
+                    Child = Sideways(new TextBlock { Text = code.Text, FontFamily = Theme.Mono, Foreground = _theme.Text, IsTextSelectionEnabled = true }.Sized(_compact ? 11.5 : 12))
                 };
             case MarkdownQuote quote:
-                return new Border { BorderBrush = _theme.StrokeStrong, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(12, 0, 0, 0), Child = Blocks(quote.Content, 8) };
+                return new Border { BorderBrush = _theme.StrokeStrong, BorderThickness = new Thickness(3, 0, 0, 0), Padding = new Thickness(_compact ? 8 : 12, 0, 0, 0), Child = Blocks(quote.Content, _compact ? 5 : 8) };
             case MarkdownList list: return List(list);
             case MarkdownTable table: return Table(table);
             default: return new Grid();
         }
     }
 
+    /// <summary>What may be wider than its place, scrolled sideways alone: the wheel goes on to the page around it.</summary>
+    private static ScrollViewer Sideways(FrameworkElement content) => new()
+    {
+        HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        Content = content
+    };
+
     private StackPanel List(MarkdownList list)
     {
-        var stack = new StackPanel { Spacing = 4 };
+        var stack = new StackPanel { Spacing = _compact ? 3 : 4 };
         for (var index = 0; index < list.Items.Length && Room(); index++)
         {
-            var line = new Grid { ColumnSpacing = 8 };
-            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 16 });
+            var line = new Grid { ColumnSpacing = _compact ? 6 : 8 };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = _compact ? 12 : 16 });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var mark = new TextBlock { Text = list.Ordered ? ((long)list.Start + index) + "." : "•", FontFamily = Theme.Body, Foreground = _theme.TextSecondary, HorizontalAlignment = HorizontalAlignment.Right }.Sized(14);
-            var content = Blocks(list.Items[index].Content, 4);
+            var mark = new TextBlock { Text = list.Ordered ? ((long)list.Start + index) + "." : "•", FontFamily = Theme.Body, Foreground = _theme.TextSecondary, HorizontalAlignment = HorizontalAlignment.Right }.Sized(BodySize);
+            var content = Blocks(list.Items[index].Content, _compact ? 3 : 4);
             Grid.SetColumn(content, 1);
             line.Children.Add(mark); line.Children.Add(content);
             stack.Children.Add(line);
@@ -103,6 +112,7 @@ internal sealed class MarkdownView
         var grid = new Grid();
         for (var column = 0; column < table.Alignments.Length; column++)
         {
+            if (_compact) { grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto }); continue; }
             // Each column's share by its longest text, so that a narrow one of numbers leaves its room to the others.
             var longest = table.Rows.Select(row => row[column]).Prepend(table.Header[column]).Max(cell => SafeMarkdown.ToPlainText(new([new MarkdownParagraph(cell.Content)])).Length);
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Math.Clamp(longest, 6, 40), GridUnitType.Star) });
@@ -115,15 +125,16 @@ internal sealed class MarkdownView
             for (var column = 0; column < table.Alignments.Length; column++)
             {
                 _elements++;
-                var text = Text(rows[row][column].Content, 13);
+                var text = Text(rows[row][column].Content, _compact ? 12 : 13);
+                if (_compact) text.MaxWidth = CompactColumn * TextSizes.Scale;
                 if (row == 0) text.FontWeight = FontWeights.SemiBold;
                 text.TextAlignment = table.Alignments[column] switch { MarkdownAlignment.Center => TextAlignment.Center, MarkdownAlignment.Right => TextAlignment.Right, _ => TextAlignment.Left };
-                var cell = new Border { Child = text, Padding = new Thickness(8, 5, 8, 6), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, row == 0 ? 0 : 1, 0, 0) };
+                var cell = new Border { Child = text, Padding = _compact ? new Thickness(6, 3, 6, 4) : new Thickness(8, 5, 8, 6), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, row == 0 ? 0 : 1, 0, 0) };
                 Grid.SetRow(cell, row); Grid.SetColumn(cell, column);
                 grid.Children.Add(cell);
             }
         }
-        return new Border { Child = grid, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4) };
+        return new Border { Child = _compact ? Sideways(grid) : grid, BorderBrush = _theme.Stroke, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(4) };
     }
 
     private TextBlock Text(ImmutableArray<MarkdownInline> content, double size)

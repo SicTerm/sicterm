@@ -228,6 +228,7 @@ internal sealed partial class MainWindow
         _ = Task.Run(() => ServeTeamPipeAsync(_teamPipe, host, _lifetime.Token));
         _ = Task.Run(() => PruneTaskFilesAsync(_options.DataDirectory, _lifetime.Token));
         _comms.Added += OnCommsAdded;
+        _comms.Dropped += _commsOpened.Drop;
     }
 
     /// <summary>Old task files go at start and every hour after (TaskFiles.PruneAll): a week in the data folder, a day under %TEMP%.</summary>
@@ -1176,7 +1177,7 @@ internal sealed partial class MainWindow
         Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile.Id}, {role}" + (worktree is null ? "" : $", worktree {worktree.Branch}") + ")");
         _commsAgents[paneId] = lead.Descriptor.AgentId;
         _commsAgents[pane.Descriptor.Id] = definition.Id;
-        _comms.Add(paneId, CommsKind.Task, pane.Descriptor.Id, role, task, profile: profile.Id, turn: turn, model: effort.ModelLabel, detail: effort.Label, via: worktree is null ? "task file" : "task file · worktree " + worktree.Branch);
+        _comms.Add(paneId, CommsKind.Task, pane.Descriptor.Id, role, task, profile: profile.Id, turn: turn, model: effort.ModelLabel, detail: effort.Label, via: worktree is null ? "task file" : "task file · worktree " + worktree.Branch, summary: summary);
         var response = new JsonObject
         {
             ["pane"] = TeamPaneName(pane.Descriptor.Id), ["turn"] = turn, ["host"] = target.ToString(), ["profile"] = profile.Id, ["agent"] = definition.Id, ["role"] = role,

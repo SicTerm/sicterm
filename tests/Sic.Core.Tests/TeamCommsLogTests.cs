@@ -181,6 +181,135 @@ public sealed class TeamCommsLogTests
     public void Metadata_NamesTheAgentModelAndEffortWithTheirQualifiers(string? verified, string? requested, string? effort, string expected) =>
         Assert.Equal(expected, CommsLayout.Metadata("Codex", verified, requested, effort));
 
+    [Theory]
+    // An alias, a date, an effort, a provider or a context window is the same model.
+    [InlineData("claude-opus-5-5", "opus", false)]
+    [InlineData("claude-opus-5-5-20260901", "claude-opus-5-5", false)]
+    [InlineData("claude-opus-5-5", "claude-opus-5-5-high", false)]
+    [InlineData("claude-opus-5.5", "Claude-Opus-5-5[1m]", false)]
+    [InlineData("gpt-6.3-astra", "openai/gpt-6.3-astra#high", false)]
+    [InlineData("claude-opus-5-5", "default", false)]
+    [InlineData("claude-opus-5-5", null, false)]
+    [InlineData(null, "claude-opus-5-5", false)]
+    [InlineData("claude-sonnet-5-5", "claude-opus-5-5", true)]
+    [InlineData("claude-opus-4-6", "claude-opus-5-5", true)]
+    [InlineData("claude-sonnet-5-5", "opus", true)]
+    [InlineData("gpt-6-mini", "gpt-6", true)]
+    public void IsOtherModel_OnlyWhereItIsCertain(string? verified, string? requested, bool other) => Assert.Equal(other, CommsLayout.IsOtherModel(verified, requested));
+
+    [Theory]
+    [InlineData("claude-opus-5-5", "opus", "high requested", null)]
+    [InlineData("claude-sonnet-5-5", "claude-opus-5-5", "high", "Model is claude-sonnet-5-5, not claude-opus-5-5 as requested")]
+    [InlineData(null, "claude-opus-5-5", "max unavailable", "Effort max unavailable")]
+    [InlineData("b-2", "a-1", "max unavailable", "Model is b-2, not a-1 as requested · Effort max unavailable")]
+    public void Warning_NamesWhatIsNotAsAsked(string? verified, string? requested, string? effort, string? expected) => Assert.Equal(expected, CommsLayout.Warning(verified, requested, effort));
+
+    [Theory]
+    [InlineData(CommsKind.Task, "Codex gave a task to Reviewer")]
+    [InlineData(CommsKind.Message, "Codex sent a message to Reviewer")]
+    [InlineData(CommsKind.Reply, "Reviewer replied to Codex")]
+    public void Spoken_SaysWhoToWhom(CommsKind kind, string expected) => Assert.Equal(expected, CommsLayout.Spoken(kind, "Codex", "Reviewer"));
+
+    [Fact]
+    public void CutWords_SayWhatCopyHas()
+    {
+        var log = new TeamCommsLog();
+        var whole = log.Add("lead", CommsKind.Reply, "a", "Builder", new string('x', TeamCommsLog.MaxText));
+        var cut = log.Add("lead", CommsKind.Reply, "a", "Builder", new string('x', TeamCommsLog.MaxText + 1));
+        Assert.Null(CommsLayout.CutWords(whole, drawn: true, copied: true));
+        Assert.Equal("Only the first 8,000 characters are shown. Copy has all of it.", CommsLayout.CutWords(cut, drawn: true, copied: true));
+        Assert.Equal("Only the first 8,000 characters are shown.", CommsLayout.CutWords(cut, drawn: true, copied: false));
+        // Not all of what the line holds is drawn: then the line's own bound is not what is shown.
+        Assert.Equal("Only part of it is shown. Copy has all of it.", CommsLayout.CutWords(whole, drawn: false, copied: true));
+        Assert.Equal("Only part of the first 8,000 characters is shown. Copy has all of it.", CommsLayout.CutWords(cut, drawn: false, copied: true));
+        Assert.Equal("Only part of the first 8,000 characters is shown.", CommsLayout.CutWords(cut, drawn: false, copied: false));
+    }
+
+    [Fact]
+    public void OpenedCards_GoWithTheirLines()
+    {
+        var log = new TeamCommsLog();
+        var opened = new CommsOpened();
+        log.Dropped += opened.Drop;
+        CommsEntry Open(string lead)
+        {
+            var entry = log.Add(lead, CommsKind.Reply, "a", "Builder", "**Built.**");
+            opened.Toggle(entry.Id);
+            opened.Document(entry);
+            return entry;
+        }
+        var (first, second, other) = (Open("lead"), Open("lead"), Open("other"));
+        for (var i = 0; i < TeamCommsLog.MaxEntries - 1; i++) log.Add("lead", CommsKind.Message, "a", "Builder", "m");
+        // The oldest line is gone, and its card's state with it.
+        Assert.Equal((false, true, true), (opened.IsOpen(first.Id), opened.IsOpen(second.Id), opened.IsOpen(other.Id)));
+        Assert.Equal((2, 2), (opened.Open, opened.Documents));
+        Assert.Equal((false, true), (log.Holds(first.Id), log.Holds(second.Id)));
+        log.Forget("lead");
+        Assert.Equal((1, 1, true), (opened.Open, opened.Documents, opened.IsOpen(other.Id)));
+        log.Forget("other");
+        Assert.Equal((0, 0), (opened.Open, opened.Documents));
+    }
+
+    [Fact]
+    public void OpenedCards_HoldNoMoreThanTheirBounds()
+    {
+        var log = new TeamCommsLog();
+        var opened = new CommsOpened();
+        var entries = new List<CommsEntry>();
+        // Every line is live, on several leads.
+        for (var i = 0; i < CommsOpened.MostOpen + 50; i++) entries.Add(log.Add("lead" + i % 5, CommsKind.Reply, "a", "Builder", "**Built** " + i));
+        foreach (var entry in entries) { opened.Toggle(entry.Id); opened.Document(entry); }
+        Assert.Equal((CommsOpened.MostOpen, CommsOpened.MostDocuments), (opened.Open, opened.Documents));
+        Assert.Equal((false, true), (opened.IsOpen(entries[0].Id), opened.IsOpen(entries[^1].Id)));
+        // Kept while it is shown, read once; let go as it closes.
+        Assert.Same(opened.Document(entries[^1]), opened.Document(entries[^1]));
+        opened.Toggle(entries[^1].Id);
+        Assert.Equal((CommsOpened.MostOpen - 1, CommsOpened.MostDocuments - 1), (opened.Open, opened.Documents));
+    }
+
+    [Fact]
+    public void ARoutineWake_ShowsWithDetailsAlone_AndIsNeverCountedAsNew()
+    {
+        var log = new TeamCommsLog();
+        var first = log.Add("lead", CommsKind.Reply, "a", "Builder", "Built.");
+        var follow = new CommsFollow();
+        follow.Drawn([first.Id]);
+        follow.Moved(500, 500);
+        follow.Moved(0, 500);
+        var sent = log.Add("lead", CommsKind.Wake, "lead", "", "Wake sent · 1 result", detail: WakeDetail.Sent);
+        Assert.False(CommsLayout.Shows(sent, details: false));
+        Assert.True(CommsLayout.Shows(sent, details: true));
+        follow.Drawn(log.Of("lead").Where(entry => CommsLayout.Shows(entry, details: false)).Select(entry => entry.Id));
+        Assert.Equal(0, follow.Unseen);
+
+        // One held, or not taken, is news.
+        var held = log.Add("lead", CommsKind.Wake, "lead", "", "Results wait.", detail: WakeDetail.Held);
+        var stopped = log.Add("lead", CommsKind.Wake, "lead", "", "Auto-wake stopped.", detail: WakeDetail.NotTaken);
+        Assert.True(CommsLayout.Shows(held, details: false) && CommsLayout.Shows(stopped, details: false) && CommsLayout.Shows(first, details: false));
+        follow.Drawn(log.Of("lead").Where(entry => CommsLayout.Shows(entry, details: false)).Select(entry => entry.Id));
+        Assert.Equal(2, follow.Unseen);
+    }
+
+    [Theory]
+    [InlineData("Builder", "Kept worktree: uncommitted changes remain.", null, "Builder's worktree kept · uncommitted changes remain")]
+    [InlineData("", "In use", "Ubuntu", "The sub-agent's worktree kept · In use")]
+    public void WorktreeKeptLine_LeavesTheFolderOut(string role, string reason, string? distribution, string expected)
+    {
+        const string path = @"C:\Users\Someone\worktrees\a. Folder: b";
+        var words = TeamCommsLog.WorktreeKeptWords(role, reason, path, distribution);
+        Assert.Equal(expected, TeamCommsLog.WorktreeKeptLine(new TeamCommsLog().Add("lead", CommsKind.Worktree, "a", role, words, detail: path)));
+        Assert.Equal(words, TeamCommsLog.WorktreeKeptLine(new TeamCommsLog().Add("lead", CommsKind.Worktree, "a", role, words)));
+    }
+
+    [Fact]
+    public void ATakeover_IsSaidInItsFirstSentence()
+    {
+        var turns = new ChildTurns(TurnSignal.StopHook);
+        turns.TakeOver();
+        var entry = Assert.Single(new TeamCommsLog().Observe("lead", "child", "Dr. No", turns));
+        Assert.Equal(("Dr. No is under the user's control.", "Its lead can still read the conversation but cannot send to the pane or close it."), CommsSummary.FirstSentence(entry.Text, entry.Role.Length));
+    }
+
     // One line of a lead and five, each 50 wide with 4 between: 320 holds all six, and 260 four of them with a count of 40.
     [Theory]
     // Room for all of them: none is hidden, whatever they need.
