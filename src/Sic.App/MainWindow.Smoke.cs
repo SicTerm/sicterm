@@ -4014,7 +4014,7 @@ internal sealed partial class MainWindow
             await _smokeTimings.SectionAsync("calm", () => CheckCalmLooksAsync(data));
             await _smokeTimings.SectionAsync("send-selection", () => CheckSendSelectionAsync(data));
             await _smokeTimings.SectionAsync("notices", () => SmokeNoticesAsync(data));
-            await _smokeTimings.SectionAsync("views", () => CheckViewFlipsAsync(data));
+            await _smokeTimings.SectionAsync("views", () => CheckPaneViewsAsync(data));
             // Getting set up (MainWindow.Setup.cs; November 27, 2026), on gaps this run stands in for, since the smoke's PC has
             // PowerShell 7 and the fixture agents. The launch notice is one sentence with a Set up button; the home panel has a row
             // for PowerShell 7 and each agent with Install, or Start a session once found; each agent card in Settings that was not
@@ -5948,6 +5948,7 @@ internal sealed partial class MainWindow
             [SettingsTabs.Agents] = new() { ["Allow YOLO (unrestricted) mode"] = "box in New session, unticked for each session", ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
             [SettingsTabs.Terminal] = new()
             {
+                ["Default pane view"] = "newly opened agent sessions",
                 ["Extra arguments"] = "Agents start without them",
                 ["Scrollback lines per pane"] = "terminal history each pane keeps",
                 ["Let programs copy without a click or key"] = "asks you to click Copy first",

@@ -65,7 +65,7 @@ internal sealed partial class MainWindow
         TeamWake.HoldsAfterTurn(WakeFactsOf(leadId, team, lead) with { Carrier = null, Failed = false, Unverified = false, Stopped = false }, team.WakeLedger, DateTimeOffset.UtcNow) is null,
         [.. _paneTeams.Where(entry => entry.Value.LeadId == leadId && entry.Value.Turns is not null && PaneById(entry.Key) is { Closing: false })
             .SelectMany(entry => entry.Value.Turns!.PendingTurns.Where(pending => !WaitAny.Ended(pending.Status)).Select(pending => new WakeKey(entry.Key, entry.Value.Generation, pending.Turn.Id)))],
-        [.. ReadyResultsOf(leadId).Where(result => !result.Value.Restored).Select(result => result.Key)],
+        [.. ReadyResultsOf(leadId).Where(result => !result.Value.Restored).Select(result => result.Key), .. AttentionOf(leadId)],
         key => IsHere(leadId, team, key.ChildPaneId));
 
     /// <summary><paramref name="answer"/> to a lead's <paramref name="method"/>, with what the lead must do itself so that it can be woken (<see cref="IWakeCarrier.NoteAsync"/>). Its carrier knows what it has open before the lead reads it.</summary>

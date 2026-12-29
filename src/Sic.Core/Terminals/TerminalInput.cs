@@ -33,6 +33,13 @@ public readonly record struct TerminalInput(string Data, bool FromUser, bool Whe
     /// </summary>
     public string LogKind => $"{KindWord}, {Data.Length switch { <= 1 => "1 character", <= 8 => "2 to 8 characters", _ => "over 8 characters" }}, {(FromKey ? "from a key press" : "not from a key press")}";
 
+    /// <summary>
+    /// Whether it is one of the keys a prompt is answered with, by itself: Enter, an arrow, a digit, y or n. It says nothing of there being a prompt: each of them
+    /// is typed into an agent at work as well (<see cref="Teams.ChildTurns.UserInput(UserKey, Func{bool})"/>). Escape is none of them: with no prompt it stops the agent's turn.
+    /// </summary>
+    public bool MayAnswer => FromUser && !Wheel && Source == InputSource.Typing
+        && (Data is ['\r'] or [>= '0' and <= '9'] or ['y' or 'Y' or 'n' or 'N'] || Data.Length > 1 && KindWord == "arrow");
+
     private string KindWord
     {
         get
@@ -68,6 +75,17 @@ public readonly record struct TerminalInput(string Data, bool FromUser, bool Whe
 
     /// <summary>Keys, pastes, drops and completed program clicks take control (a sub-agent's click only during a send, <see cref="Teams.TeamPolicy.InputCounts"/>). Browsing and selection leave it with the lead.</summary>
     public bool TakesControl => CompletedClick || (TouchesDraft && !Wheel);
+}
+
+/// <summary>What is known of a key as it is pressed, all of one moment, for whose it is (<see cref="Teams.ChildTurns.UserInput(UserKey, Func{bool})"/>) and for whether an Enter sent a request.</summary>
+/// <param name="MayAnswer">It is one of the keys a prompt is answered with, and nothing else stands in the line it goes to (<see cref="UserSubmissions.MayAnswer"/>).</param>
+/// <param name="Prompt">What the program had said of its own state (<see cref="OutputWatch.Prompt"/>); null where that is not known.</param>
+/// <param name="Run">The run of the pane it was pressed in.</param>
+/// <param name="Session">The conversation the pane was in; null while that is not known.</param>
+public readonly record struct UserKey(bool MayAnswer = false, PromptSnapshot? Prompt = null, long Run = 0, string? Session = null)
+{
+    /// <summary>Whether the program waits for the user, by its own report; null when it has said nothing.</summary>
+    public bool? Waits => Prompt is { State: not null } prompt ? prompt.Waits : null;
 }
 
 /// <summary>

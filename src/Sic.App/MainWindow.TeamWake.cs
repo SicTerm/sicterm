@@ -165,7 +165,8 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Everything a wake of the lead is decided from, as it stands now, with what its carrier last said and what its budget last was.</summary>
-    private WakeFacts WakeFactsOf(string leadId, PaneTeam team, SessionPane lead)
+    /// <param name="prompts">With the prompts it is to be told of (<see cref="ChildTurns.Attention"/>), which are no results.</param>
+    private WakeFacts WakeFactsOf(string leadId, PaneTeam team, SessionPane lead, bool prompts = true)
     {
         LearnConversation(leadId, team);
         return new WakeFacts
@@ -176,7 +177,18 @@ internal sealed partial class MainWindow
             Blocked = lead.PresenceState == PaneState.Blocked, Failed = team.LeadFailed,
             Carrier = team.Carrier is null ? new(WakeReason.AttendedOnly) : team.CarrierHold, Budget = team.WakeBudget,
             Says = team.LeadRests ? DateTimeOffset.UtcNow - team.LeadRestedAt >= HeldResults.After ? LeadSays.Rests : LeadSays.Nothing : lead.Presence.Reported == ProgramState.Working ? LeadSays.Works : LeadSays.Nothing
-        }.In(team.Carrier?.Conversation, team.WakeLedger, [.. ReadyResultsOf(leadId).Select(result => (result.Key, result.Value.Restored, _paneTeams.GetValueOrDefault(result.Key.ChildPaneId)?.LeadConversation))]);
+        }.In(team.Carrier?.Conversation, team.WakeLedger, [.. ReadyResultsOf(leadId).Select(result => (result.Key, result.Value.Restored, _paneTeams.GetValueOrDefault(result.Key.ChildPaneId)?.LeadConversation)),
+            .. prompts ? AttentionOf(leadId).Select(key => (key, false, _paneTeams.GetValueOrDefault(key.ChildPaneId)?.LeadConversation)) : []]);
+    }
+
+    /// <summary>The prompts of <paramref name="leadId"/>'s sub-agents it is to be woken for, each with a key of its own beside its turn's; none of a turn it waits on, whose wait tells it.</summary>
+    private List<WakeKey> AttentionOf(string leadId)
+    {
+        var keys = new List<WakeKey>();
+        foreach (var (id, child) in _paneTeams)
+            if (child.LeadId == leadId && !child.Safety.Retired && child.Turns?.Attention is { } attention && PaneById(id) is { Closing: false }
+                && !_wakeWaits.Contains(new WakeKey(id, child.Generation, attention.Turn))) keys.Add(new WakeKey(id, child.Generation, attention.Key));
+        return keys;
     }
 
     /// <summary>What the lead's carrier says now, kept with the lead.</summary>
@@ -267,7 +279,7 @@ internal sealed partial class MainWindow
         var results = wake.Keys.Where(key => children.GetValueOrDefault(key.ChildPaneId)?.Turns is not null).Select(key => (Child: children[key.ChildPaneId], key.TurnId)).ToList();
         Diagnostics.Log($"teams: waking {leadId} for {wake.Keys.Count} results{(wake.Message.Pressed ? ", on a click" : "")}");
         try { unsent = await team.Carrier!.WakeAsync(wake.Message, still, state => DispatcherQueue.TryEnqueue(() => WakeBecame(leadId, team, wake, state)),
-            () => team.DirectOn && _preferences.AllowAgentTeams && results.Exists(result => !result.Child.Safety.Retired && result.Child.Turns!.AwaitsCollection(result.TurnId))); }
+            () => team.DirectOn && _preferences.AllowAgentTeams && results.Exists(result => !result.Child.Safety.Retired && result.Child.Turns!.StillOwed(result.TurnId))); }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             Diagnostics.Log($"teams: whether {leadId} was woken is not known: " + exception.Message);

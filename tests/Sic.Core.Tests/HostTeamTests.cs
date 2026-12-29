@@ -1194,6 +1194,26 @@ public sealed class HostTeamTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AQuestionAnsweredThereBetweenTwoLooks_IsTold_WithTimesOfThisPC()
+    {
+        var at = new DateTimeOffset(DateTimeOffset.UtcNow.Ticks / 10_000_000 * 10_000_000, TimeSpan.Zero);
+        var reads = Reads("claude");
+        var working = new TurnRecord("turn_1", TurnStatus.Working, at);
+        Record(Transcript, User("Review.", at.AddSeconds(-20)));
+        var none = await reads.QuestionsAsync(working);
+        Assert.Equal(((bool?)false, 0), (none.Open, none.Answered.Count));
+        Record(Transcript,
+            JsonSerializer.Serialize(new { type = "assistant", timestamp = There(at.AddSeconds(-4)), message = new { id = "m1", role = "assistant", content = new[] { new { type = "tool_use", id = "toolu_1", name = "AskUserQuestion", input = new { } } } } }),
+            JsonSerializer.Serialize(new { type = "user", timestamp = There(at.AddSeconds(-2)), message = new { role = "user", content = new[] { new { type = "tool_result", tool_use_id = "toolu_1", content = "Both" } } } }));
+        var read = await reads.QuestionsAsync(working);
+        // By the host's own clock both are three minutes ahead of this.
+        Assert.Equal(((bool?)false, new AnsweredQuestion(at.AddSeconds(-4), at.AddSeconds(-2))), (read.Open, Assert.Single(read.Answered)));
+        Assert.True(read.TookKeyAt(at.AddSeconds(-3)));
+        Assert.False(read.TookKeyAt(at.AddSeconds(3)));
+        Assert.False(await reads.QuestionAsync(working));
+    }
+
+    [Fact]
     public async Task ACodexSessionThere_IsFoundAgainByItsPaneAndMarker_WithoutTheBriefsWholePath()
     {
         const string other = "21234567-89ab-4def-8123-456789abcdef";

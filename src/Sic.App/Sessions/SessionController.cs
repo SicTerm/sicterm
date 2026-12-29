@@ -1,3 +1,4 @@
+using Sic.Core.Sessions.Live;
 using Sic.Core.Sessions.Runtime;
 using Sic.Core.Terminals;
 
@@ -42,4 +43,30 @@ internal sealed class SessionController(string? conversation)
 
     /// <summary>The pane is linked to <paramref name="session"/>, or to none (<see cref="SessionRunTracker.InConversation"/>).</summary>
     internal bool InConversation(string? session) => _runs.InConversation(session);
+
+    private long _activation;
+
+    /// <summary>The reading of the pane's conversation while its app view is seen; null for all the rest of the time, when nothing is read.</summary>
+    internal HybridFeedLease? Feed { get; private set; }
+
+    /// <summary>
+    /// Begins to read <paramref name="target"/> for the pane's app view, in place of any reading before it. On the window's thread, as all of the reading's own is.
+    /// </summary>
+    /// <param name="now">What the pane would have read at the moment of asking; null for nothing. Another target than this one voids the reading.</param>
+    /// <param name="open">Finds the source (<see cref="HybridLiveSourceFactory.Open"/>).</param>
+    internal HybridFeedLease ActivateFeed(HybridLiveTarget target, Func<HybridLiveTarget?> now, Func<HybridLiveTarget, HybridLiveSource?>? open = null, TimeProvider? time = null)
+    {
+        ReleaseFeed();
+        // A change of the view alone moves no stamp, so each activation has a number of its own as well.
+        return Feed = new HybridFeedLease(target, ++_activation, open ?? (wanted => HybridLiveSourceFactory.Open(wanted)),
+            lease => ReferenceEquals(Feed, lease) && lease.Generation == _activation && IsCurrentStamp(lease.Target.Stamp) && now() == lease.Target, time);
+    }
+
+    /// <summary>The app view is covered or out of sight, or there is nothing it may read: the reader stops at once, and nothing is looked at from then on.</summary>
+    internal void ReleaseFeed()
+    {
+        var gone = Feed;
+        Feed = null;
+        gone?.Dispose();
+    }
 }

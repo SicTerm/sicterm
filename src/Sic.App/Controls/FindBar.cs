@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 
@@ -99,6 +101,20 @@ internal sealed class FindBar : Grid
     }
 
     internal bool IsOpen => Visibility == Visibility.Visible;
+
+    /// <summary>One of its controls has the keyboard.</summary>
+    internal bool HasKeyboard => Children.OfType<Control>().Any(part => part.FocusState != FocusState.Unfocused);
+
+    /// <summary>Whether an app view lies over the open bar and its terminal: the bar keeps its room and its search, and takes no key, no Tab and no press; a screen reader does not find it.</summary>
+    internal void Cover(bool covered)
+    {
+        IsHitTestVisible = !covered;
+        foreach (var part in Children)
+        {
+            if (part is Control control) control.IsEnabled = !covered;
+            if (covered) AutomationProperties.SetAccessibilityView(part, AccessibilityView.Raw); else part.ClearValue(AutomationProperties.AccessibilityViewProperty);
+        }
+    }
 
     /// <summary>What the count reads once the wheel has paused the search (terminal.ts, the wheel), until the next search.</summary>
     internal const string PausedText = "Scrolled; F3 finds again";

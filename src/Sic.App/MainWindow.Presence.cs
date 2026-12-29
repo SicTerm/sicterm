@@ -152,8 +152,7 @@ internal sealed partial class MainWindow
     /// the selected one in such a window; a turn that ends there is being watched, so it neither asks for attention nor rings
     /// the chime (<see cref="PresenceTracker.Selected"/>).
     /// </summary>
-    internal bool WindowInView => (_options.SmokeTest ? _smokeWindowActive : _windowActive || _frontKeepsWatched) && AppWindow.IsVisible
-        && AppWindow.Presenter is not Microsoft.UI.Windowing.OverlappedPresenter { State: Microsoft.UI.Windowing.OverlappedPresenterState.Minimized };
+    internal bool WindowInView => (_options.SmokeTest ? _smokeWindowActive : _windowActive || _frontKeepsWatched) && WindowShown;
 
     /// <summary>For the smoke: makes the window count as active or not, whatever Windows says.</summary>
     internal void SetSmokeWindowActive(bool active) { _smokeWindowActive = active; RefreshInView(); }
@@ -203,11 +202,16 @@ internal sealed partial class MainWindow
         // Activation and visibility changes still arrive while the window closes, after the panes have gone.
         if (_closing) return;
         var host = SelectedHost;
-        var inView = WindowInView;
+        // A window beside the active one is seen too: an app view is read there (SessionPane.InSight).
+        var (inView, shown) = (WindowInView, WindowShown);
         var now = DateTimeOffset.UtcNow;
         foreach (var open in _open.Values)
         {
-            foreach (var item in open.Panes) item.Presence.Selected(inView && ReferenceEquals(open, host), now);
+            foreach (var item in open.Panes)
+            {
+                item.Presence.Selected(inView && ReferenceEquals(open, host), now);
+                item.InSight(shown && ReferenceEquals(open, host));
+            }
             RefreshPresence(open);
             // A Needs you dot holds still in view and blinks out of it, which a change of view alone decides.
             if (open.Presence is PaneState.Blocked or PaneState.Error) RefreshBlink();

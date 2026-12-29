@@ -2,6 +2,7 @@ using System.Text.Json;
 using Sic.Core.Agents;
 using Sic.Core.Alerts;
 using Sic.Core.Appearance;
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Shell;
 using Sic.Core.State;
 using Sic.Core.Teams;
@@ -851,6 +852,9 @@ internal sealed partial class MainWindow
         blink.Toggled += async (_, _) => await ApplyTerminalOptionsAsync(preferences => preferences.CursorBlink = blink.IsOn);
         RegisterSetting(SettingsTabs.Terminal, "Cursor blink", blink, "Whether the terminal cursor blinks", "caret flash");
         page.Children.Add(blink);
+        page.Children.Add(ChoiceBox(SettingsTabs.Terminal, "Default pane view", [nameof(ViewMode.Terminal), nameof(ViewMode.App)], static word => word, () => _preferences.DefaultPaneView.ToString(), SetDefaultPaneView,
+            "How a new agent session is shown: its terminal, or its conversation as an app", "app view terminal view mode conversation transcript chat default",
+            "How newly opened agent sessions start. Switch any pane with the button in its header.\n\nApp shows the conversation over the terminal, for Claude Code so far."));
         // PowerShell, a card like an agent's (MainWindow.Setup.cs); under Agents until it joined the terminal's settings.
         var count = page.Children.Count;
         BuildShellSection(page);
@@ -1149,7 +1153,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+B", "Back to the previous pane, in any workspace"), ("Ctrl+Shift+P", "Search open panes to switch to"),
             ("Ctrl+F4 or Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
-            ("Ctrl+Shift+E", "Open the current folder in File Explorer")
+            ("Ctrl+Shift+E", "Open the current folder in File Explorer"), ("Ctrl+Shift+Y", "Copy finished reply")
         ]),
         ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("F3", "Find next (with Shift, the previous one)"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link"), ("Ctrl+wheel", "Font size, in every terminal"), ("Ctrl+Shift+wheel", "Terminal opacity (Frosted or Clear chrome)")]),
         ("Window",
@@ -1294,6 +1298,13 @@ internal sealed partial class MainWindow
     internal void SetAlwaysExitCleanly(bool on)
     {
         _preferences.AlwaysExitCleanly = on;
+        SavePreferences();
+    }
+
+    /// <summary>Settings → Default pane view. Saved at once; the next agent session opened starts so, and no open pane changes.</summary>
+    internal void SetDefaultPaneView(string view)
+    {
+        _preferences.DefaultPaneView = ViewModes.Parse(view);
         SavePreferences();
     }
 

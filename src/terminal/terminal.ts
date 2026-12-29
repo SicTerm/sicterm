@@ -338,6 +338,7 @@ const shortcutFor = (event: KeyboardEvent): string | null => {
       case 'J': return 'next-wanted';
       case 'B': return 'previous-pane';
       case 'P': return 'pane-list';
+      case 'Y': return 'copy-reply';
       case 'C': return 'copy';
       case 'V': return 'paste';
       case 'K': return 'search';

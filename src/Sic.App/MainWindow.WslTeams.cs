@@ -23,6 +23,9 @@ internal sealed partial class MainWindow
     /// <summary>How often a sub-agent's question is looked for, and how long what was seen of it holds.</summary>
     private static readonly TimeSpan HostQuestionEvery = TimeSpan.FromSeconds(2), HostQuestionLife = TimeSpan.FromSeconds(5);
 
+    /// <summary>How often while a key waits to be settled (SettleKey), which it does for <see cref="ChildTurns.UnsureGrace"/> alone.</summary>
+    private static readonly TimeSpan HostQuestionForKey = TimeSpan.FromMilliseconds(500);
+
     private static bool Elsewhere(PaneTeam child) => child.RunsOn is { IsLocal: false };
 
     private TeamHost TeamHostOf(HostTarget host) => new(_bridges, host, stop => _bridges.ClockSampleAsync(host, stop));
@@ -209,7 +212,7 @@ internal sealed partial class MainWindow
     private bool HostQuestionShown(string childId, PaneTeam child, TurnRecord open)
     {
         WatchHostQuestion(childId, child);
-        return child.HostQuestion is { Open: true } seen && seen.Turn == open.Id && DateTimeOffset.UtcNow - seen.At <= HostQuestionLife;
+        return child.HostQuestion is { } seen && seen.Read.Open == true && seen.Turn == open.Id && DateTimeOffset.UtcNow - seen.At <= HostQuestionLife;
     }
 
     /// <summary>
@@ -230,7 +233,7 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Keeps up what is known of a question of the sub-agent's own for as long as a turn is open that it could be of: read every two seconds
-    /// while its pane is the one with the keyboard, or while a question was last seen open, and over the bridge there is.
+    /// while its pane is the one with the keyboard, or while a question was last seen open, sooner while a key waits to be settled, and over the bridge there is.
     /// </summary>
     private void WatchHostQuestion(string childId, PaneTeam child)
     {
@@ -244,10 +247,11 @@ internal sealed partial class MainWindow
                 var last = DateTimeOffset.MinValue;
                 while (!_closing && _paneTeams.GetValueOrDefault(childId) == child && MayAsk(child) is { } open && PaneById(childId) is { IsRunning: true } pane)
                 {
-                    if (DateTimeOffset.UtcNow - last >= HostQuestionEvery && (_activePane == pane || child.HostQuestion is { Open: true }) && ReadsOf(childId, child) is { } reads)
+                    var settles = child.Turns?.UnsureSince is not null;
+                    if (DateTimeOffset.UtcNow - last >= (settles ? HostQuestionForKey : HostQuestionEvery) && (settles || _activePane == pane || child.HostQuestion?.Read.Open == true) && ReadsOf(childId, child) is { } reads)
                     {
                         last = DateTimeOffset.UtcNow;
-                        try { child.HostQuestion = await Task.Run(() => reads.QuestionAsync(open, _lifetime.Token), _lifetime.Token) is { } shown ? (open.Id, shown, last) : null; }
+                        try { child.HostQuestion = (open.Id, await Task.Run(() => reads.QuestionsAsync(open, _lifetime.Token), _lifetime.Token), last); }
                         catch (IOException) { child.HostQuestion = null; }
                     }
                     await Task.Delay(250, _lifetime.Token);

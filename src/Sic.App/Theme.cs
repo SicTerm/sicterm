@@ -35,6 +35,8 @@ internal sealed class Theme
     internal SolidColorBrush Rail { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush RailText { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Panel { get; } = new(Microsoft.UI.Colors.Transparent);
+    /// <summary>What an app view of a session is drawn on: the panel over the window's base, opaque under a frosted or clear chrome too, since the session's terminal lies under it.</summary>
+    internal SolidColorBrush AppCanvas { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Layer { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Hover { get; } = new(Microsoft.UI.Colors.Transparent);
     internal SolidColorBrush Pressed { get; } = new(Microsoft.UI.Colors.Transparent);
@@ -205,6 +207,8 @@ internal sealed class Theme
         StripSurface = Over(Rail.Color, Base.Color);
         StripDark = Luminance(StripSurface) < 0.4;
         BarEdge.Color = Stroke.Color; PanelEdge.Color = Stroke.Color;
+        // Before the panel is made part-clear.
+        AppCanvas.Color = Over(Panel.Color, Base.Color);
         if (Frosted)
         {
             var railAlpha = Sic.Core.Appearance.BarOpacity.RailAlpha(BarOpacity);

@@ -23,9 +23,13 @@ public sealed record JsonlLiveOptions
 /// <para>Each look opens the file anew, letting the agent write, replace and delete it meanwhile, and checks that it still is the one read: that it is no shorter than
 /// what was read, was created at the same time, and holds the same bytes at its start and just before where the reading stands. If not, or once a record
 /// names another conversation, a <see cref="SourceReset"/> is given and the transcript is read anew.</para>
+/// <para>One made for a conversation that is known (<paramref name="expectedSessionId"/>) gives that one alone: what the transcript holds of another is passed over, along
+/// with what names none after it, and a <see cref="SourceUnavailable"/> says so. What was given before stands. Begun in the middle of a long transcript, it gives nothing
+/// before a record that names the conversation: whose the unnamed ones before that are, nothing there tells.</para>
 /// <para>What a look found is held until it is given, so a reading that is stopped in the middle of it is taken up there by the next one.</para>
 /// </summary>
-public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveRecordDecoder decoder, JsonlLiveOptions? options = null, TimeProvider? time = null) : ILiveEventSource
+public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveRecordDecoder decoder, JsonlLiveOptions? options = null, TimeProvider? time = null,
+    string? expectedSessionId = null) : ILiveEventSource
 {
     /// <summary>How many bytes at the file's start, and before where the reading stands, are kept to know the file by.</summary>
     internal const int MarkBytes = 512;
@@ -52,6 +56,11 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
     private bool _skipping;
     private long _tooLong;
     private string? _conversation;
+    /// <summary>The last record that named a conversation named another than the one expected.</summary>
+    private bool _foreign;
+    /// <summary>The reading began in the middle of the transcript, and no record has named the conversation expected yet.</summary>
+    private bool _unverified;
+    private bool Withheld => _foreign || _unverified;
     private int _failures;
     private bool _told;
 
@@ -73,6 +82,8 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
     /// <summary>The lines passed over since the reading began: those that could not be read, and those too long.</summary>
     public int MalformedLines { get; private set; }
     public int OversizeLines { get; private set; }
+    /// <summary>The records passed over since then as another conversation's, or as of none that is known.</summary>
+    public int ForeignRecords { get; private set; }
 
     /// <summary>The agent has exited: the transcript is read once more, up to its length then, and the events end.</summary>
     public void Finish() => _finish.TrySetResult();
@@ -157,7 +168,7 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
 
     private void Forget()
     {
-        (_known, _skipping, _tooLong, _conversation) = (false, false, 0, null);
+        (_known, _skipping, _tooLong, _conversation, _foreign, _unverified) = (false, false, 0, null, false, false);
         (ReadOffset, CommittedOffset) = (0, 0);
         (_head, _tail) = ([], []);
         _partial.SetLength(0);
@@ -192,6 +203,7 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
         _head = Bytes(stream, 0, (int)Math.Min(MarkBytes, ReadOffset));
         _tail = Bytes(stream, ReadOffset - _head.Length, _head.Length);
         _skipping = true;
+        _unverified = expectedSessionId is not null;
     }
 
     private void Read(FileStream stream, long length, List<LiveChange> changes)
@@ -248,7 +260,7 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
             {
                 OversizeLines++;
                 var id = "oversize:" + CommittedOffset;
-                changes.Add(new(null, null, new BlockChanged(id, BlockKind.Notice, BlockChange.Finish, $"A record of {_tooLong / 1048576.0:N1} MiB is not shown.")));
+                if (!Withheld) changes.Add(new(null, null, new BlockChanged(id, BlockKind.Notice, BlockChange.Finish, $"A record of {_tooLong / 1048576.0:N1} MiB is not shown.")));
             }
             (_skipping, _tooLong) = (false, 0);
             return;
@@ -269,9 +281,11 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
             var json = Utf8.IsValid(line) ? line.ToArray() : Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(line));
             using var document = JsonDocument.Parse(json);
             var record = document.RootElement;
-            if (decoder.SessionIdOf(record) is { } conversation)
+            var named = decoder.SessionIdOf(record);
+            if (IsForeign(named, changes)) return;
+            if (named is { } conversation)
             {
-                if (_conversation is not null && _conversation != conversation)
+                if (_conversation is not null && !string.Equals(_conversation, conversation, StringComparison.OrdinalIgnoreCase))
                 {
                     // What came before is another conversation's, and void: this one begins here.
                     changes.Clear();
@@ -283,6 +297,21 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
             decoder.Decode(record, CommittedOffset, changes);
         }
         catch (JsonException) { MalformedLines++; }
+    }
+
+    /// <summary>Whether a record is another conversation's than the one expected, which is told at the first of them, or may be.</summary>
+    private bool IsForeign(string? named, List<LiveChange> changes)
+    {
+        if (expectedSessionId is null) return false;
+        if (named is not null)
+        {
+            var before = _foreign;
+            _foreign = !string.Equals(named, expectedSessionId, StringComparison.OrdinalIgnoreCase);
+            if (!_foreign) _unverified = false;
+            else if (!before) changes.Add(new(null, null, new SourceUnavailable("The transcript goes on with another conversation.")));
+        }
+        if (Withheld) ForeignRecords++;
+        return Withheld;
     }
 
     public ValueTask DisposeAsync()

@@ -282,6 +282,69 @@ public sealed class JsonlLiveReaderTests : IDisposable
         Assert.Equal((length, length), (reader.ReadOffset, reader.CommittedOffset));
     }
 
+    private const string Foreign = "0f6c1d52-6f0e-4d0a-9a54-9b2f6d0a7c11";
+
+    private JsonlLiveReader ReaderOf(string expected) => new(_path, Stamp, new ClaudeLiveDecoder(), expectedSessionId: expected);
+
+    [Fact]
+    public void Read_OfATranscriptThatHoldsAnotherConversation_GivesNothingOfIt()
+    {
+        Append(User("Theirs", Foreign) + "\n" + User("Theirs too", Foreign) + "\n");
+        var reader = ReaderOf(Session);
+        var told = Assert.Single(Look(reader));
+        Assert.IsType<SourceUnavailable>(told.Payload);
+        Assert.Equal((2, 0), (reader.ForeignRecords, reader.MalformedLines));
+        Assert.Empty(_shown.Snapshot().Blocks);
+        Assert.NotNull(_shown.Snapshot().Unavailable);
+        // The pane's own is given as soon as there is any of it.
+        Append(User("Ours") + "\n");
+        Look(reader);
+        Assert.Equal(["Ours"], Texts(BlockKind.UserText));
+        Assert.Null(_shown.Snapshot().Unavailable);
+    }
+
+    [Fact]
+    public void Read_OfATranscriptThatGoesOnWithAnotherConversation_KeepsWhatItGave_AndTakesNothingOfTheOther()
+    {
+        Append(User("Ours") + "\n");
+        // An id is the same in capitals.
+        var reader = ReaderOf(Session.ToUpperInvariant());
+        Look(reader);
+        // In one look, and in the next one, with a record between them that names no conversation.
+        Append(User("Theirs", Foreign) + "\n{\"type\":\"user\",\"uuid\":\"n\",\"message\":{\"role\":\"user\",\"content\":\"Whose\"}}\n");
+        var told = Look(reader);
+        Append(User("Theirs too", Foreign) + "\n");
+        Assert.Empty(Look(reader));
+        Assert.IsType<SourceUnavailable>(Assert.Single(told).Payload);
+        Assert.Equal(["Ours"], Texts(BlockKind.UserText));
+        Assert.Equal(3, reader.ForeignRecords);
+        // Nor is the pane's own another one for being written in capitals.
+        Append(User("Ours again") + "\n" + User("And again", Session.ToUpperInvariant()) + "\n");
+        Assert.DoesNotContain(Look(reader), live => live.Payload is SourceReset);
+        Assert.Equal(["Ours", "Ours again", "And again"], Texts(BlockKind.UserText));
+    }
+
+    [Fact]
+    public void Read_BegunInTheMiddleOfATranscript_GivesNothingBeforeARecordThatNamesTheConversation()
+    {
+        static string Unnamed(string text) => JsonSerializer.Serialize(new { type = "user", uuid = "n-" + text, message = new { role = "user", content = text } }) + "\n";
+        // Whose the unnamed ones are was said before the part that is read; one of them is too long to be shown.
+        var end = Unnamed("Whose") + Unnamed(new string('x', 2000)) + Unnamed("Whose too");
+        Append(User("Theirs", Foreign) + "\n" + new string(' ', 5000) + "\n" + end);
+        JsonlLiveOptions options = new() { SnapshotBytes = end.Length + 10, LineBytes = 1000 };
+        var reader = new JsonlLiveReader(_path, Stamp, new ClaudeLiveDecoder(), options, expectedSessionId: Session);
+        Assert.Empty(Look(reader));
+        Assert.Equal((2, 1), (reader.ForeignRecords, reader.OversizeLines));
+        // One of the pane's own tells it, and what names none after that is its own too.
+        Append(User("Ours") + "\n" + Unnamed("Ours as well"));
+        Look(reader);
+        Assert.Equal(["Ours", "Ours as well"], Texts(BlockKind.UserText));
+        // Read from its start, or for no conversation in particular, a transcript is given as before.
+        Assert.Contains(new JsonlLiveReader(_path, Stamp, new ClaudeLiveDecoder(), options).Poll(), live => live.Payload is BlockChanged { Text: "Whose too" });
+        File.WriteAllText(_path, Unnamed("First") + User("Ours") + "\n");
+        Assert.Contains(ReaderOf(Session).Poll(), live => live.Payload is BlockChanged { Text: "First" });
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(-1)]

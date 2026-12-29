@@ -137,7 +137,7 @@ public static class TeamSkill
         "- To work with, review with or hand work to another coding agent (Antigravity, Claude Code, Codex, Grok, OpenCode), always start it with spawn; never run that agent's own command in a shell.\n" +
         "- spawn and send return a turn id. Call wait with it to collect the result. still_working is a normal answer: while ls shows auto_wake.available: true, end your turn; otherwise call wait again.\n" +
         "- wait returns the sub-agent's reply when its turn ends. Read it, check it, and follow up with send if needed. Without a pane, or with several in panes, it returns the first result ready from any of them.\n" +
-        "- blocked means the sub-agent waits on the user (a permission or a question). Only the user answers it, and SicTerm shows them the prompt. wait holds through it and returns the reply when the turn ends; if it answers blocked at its limit, do as for still_working.\n" +
+        "- blocked means the sub-agent waits on the user (a permission or a question). Only the user answers it, and SicTerm shows them the prompt. wait holds through it and returns the reply when the turn ends; if it answers blocked at its limit, do as for still_working. The one kind it answers at once, and only once, is quota_upgrade: the sub-agent asks for an upgrade at its usage limit; tell the user.\n" +
         "- " + WakeRule + "\n" +
         "- " + StayRule + "\n" +
         "- taken_over means the user is working with the sub-agent directly. Leave it alone until the user hands it back.\n" +

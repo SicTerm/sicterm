@@ -301,6 +301,9 @@ internal sealed partial class MainWindow
         // dropped into one (MoveTabInto), and the tab it was made in is gone by then.
         pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); SettleRuntimeIfRunning(pane); };
         pane.Presence.Selected(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowInView, DateTimeOffset.UtcNow);
+        // Its app view (SessionPane.AppMode.cs): read while it is seen, and the view chosen for the pane is kept.
+        pane.InSight(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowShown);
+        pane.ViewModeChanged += _ => SaveLayout();
         pane.PresenceChanged += _ => { if (HostOf(pane) is { } owner) RefreshPresence(owner); };
         pane.SplitRequested += async (source, direction) => await SplitAsync(HostOf(source), source, direction);
         pane.KeepEvenRequested += (source, on) => { if (HostOf(source) is { } home) SetKeepEven(home, on); };
@@ -334,6 +337,8 @@ internal sealed partial class MainWindow
         WireConsult(pane);
         // Text picked in its terminal, for another pane's prompt (MainWindow.SendSelection.cs).
         WireSendSelection(pane);
+        // Its agent's finished replies, for the clipboard (MainWindow.CleanCopy.cs).
+        WireCleanCopy(pane);
         pane.ProgramCopyRefused += (source, characters) => Notify(InfoBarSeverity.Warning, "Not copied",
             CopyingProgram(source) + " tried to copy " + Characters(characters) + ", over the 1 MB limit. Shift+drag selects the text for copying instead.");
         // The placeholder page, once: with the saved conversation when the pane has one, else the page for a shell or an unlinked pane.

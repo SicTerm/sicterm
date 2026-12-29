@@ -107,7 +107,8 @@ public sealed class AnyWait(WakeWaits waits, string lead) : IDisposable
 
     /// <summary>
     /// <see cref="WaitAny.First"/> with its sub-agent, at once or as soon as there is one; null after <paramref name="timeout"/>. A prompt for the user, a
-    /// takeover or a change without a result in any of them does not end it.
+    /// takeover or a change without a result in any of them does not end it, but for a prompt the lead is to be told of (<see cref="ChildTurns.Attention"/>):
+    /// with no result ready, that turn is given, still open.
     /// </summary>
     /// <exception cref="TeamRefusal">It was ended (<see cref="End"/>).</exception>
     public async Task<(string Id, ChildTurns Child, string Turn)?> NextAsync(TimeSpan timeout, CancellationToken cancellationToken = default)
@@ -126,12 +127,17 @@ public sealed class AnyWait(WakeWaits waits, string lead) : IDisposable
                 // Another wait may have been quicker: then the next one.
                 foreach (var ready in WaitAny.Over(_members.Select(member => member.Turns)))
                     if ((_found = ready.Child.Reserve(ready.Turn, alone: true)) is not null) return (_members.Find(member => member.Turns == ready.Child)!.Id, ready.Child, ready.Turn);
+                foreach (var member in _members)
+                    if (member.Turns.Attention is { } attention && (_found = member.Turns.ReserveAttention(attention.Turn)) is not null) return (member.Id, member.Turns, attention.Turn);
             }
             if (late) return null;
             late = await Task.WhenAny(changed, deadline).ConfigureAwait(false) == deadline;
             if (late) cancellationToken.ThrowIfCancellationRequested();
         }
     }
+
+    /// <summary>The prompt <see cref="NextAsync"/> gave last, which is kept for the answer to it; null when it gave a result, or nothing.</summary>
+    public AttentionHold? Kept => Volatile.Read(ref _found) as AttentionHold;
 
     /// <summary>Lets go of the result it found last. Outside the lock: the other waits are told.</summary>
     private void Let() => Interlocked.Exchange(ref _found, null)?.Dispose();

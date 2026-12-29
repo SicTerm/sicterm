@@ -378,7 +378,10 @@ public static class TranscriptTail
     /// <see cref="QuestionSince"/>, and null when no question was seen but one may be there: the transcript could not be read, or a record of it could
     /// not, one still being written among them.
     /// </summary>
-    internal static bool? QuestionKnown(string tool, TranscriptSource source, TurnExpectation? from, int tailBytes = 128 * 1024) =>
+    internal static bool? QuestionKnown(string tool, TranscriptSource source, TurnExpectation? from, int tailBytes = 128 * 1024) => QuestionsKnown(tool, source, from, tailBytes).Open;
+
+    /// <summary><see cref="QuestionKnown"/>, with the questions there that were answered.</summary>
+    internal static QuestionRead QuestionsKnown(string tool, TranscriptSource source, TurnExpectation? from, int tailBytes = 128 * 1024) =>
         ReadQuestion(tool, source, tailBytes, from is not { } start || (start.Stamp is { } stamp && Stamp(tool, source) != stamp) ? null : start.Baseline);
 
     /// <summary>
@@ -388,12 +391,62 @@ public static class TranscriptTail
     /// </summary>
     public static bool QuestionFor(string tool, TranscriptSource source, TurnRecord turn, int tailBytes = 128 * 1024) => QuestionSince(tool, source, QuestionFrom(tool, turn), tailBytes);
 
+    /// <summary><see cref="QuestionFor"/>, with the questions of the turn that were answered: one may come and go between two looks.</summary>
+    public static QuestionRead QuestionsFor(string tool, TranscriptSource source, TurnRecord turn) => QuestionsKnown(tool, source, QuestionFrom(tool, turn));
+
     /// <summary>Where the questions of <paramref name="turn"/> are looked for from; null when that is not known.</summary>
     internal static TurnExpectation? QuestionFrom(string tool, TurnRecord turn) =>
         turn.Expect ?? (turn.SelfStartLate || turn.SelfStart is { Stamp: null } && FileBacked(tool) ? null : turn.SelfStart);
 
     /// <summary>What the agent's newest work failed on, by the end of its transcript (<see cref="TurnFailure"/>); null when it did not, or goes on.</summary>
     public static string? Failure(string tool, TranscriptSource source) => tool == "codex" ? NewestFailure(Parse(tool, ReadTail(source.Path, FailureBytes).Select(line => (line, (long?)null)))) : null;
+
+    /// <summary>
+    /// For Antigravity: the words of the error in the transcript's newest whole record and when that was written, when it is one of agy's own (source SYSTEM, type
+    /// ERROR_MESSAGE) written since <paramref name="turn"/> began; null otherwise. One such record was seen, of another error, which the agent went on after: only as the last
+    /// does it say anything. agy dates by the whole second: of the second the turn began in, only one behind where the transcript ended then counts.
+    /// </summary>
+    internal static (string Words, DateTimeOffset At)? AgyError(TranscriptSource source, TurnRecord turn)
+    {
+        try
+        {
+            foreach (var line in ReadTail(source.Path, FailureBytes).Reverse())
+            {
+                try
+                {
+                    using var document = JsonDocument.Parse(line);
+                    var root = document.RootElement;
+                    if (String(root, "source") is null) continue;
+                    if (String(root, "source") != "SYSTEM" || String(root, "type") != "ERROR_MESSAGE" || String(root, "error") is not { } words || Time(String(root, "created_at")) is not { } at) return null;
+                    return at >= turn.StartedAt || at.ToUnixTimeSeconds() == turn.StartedAt.ToUnixTimeSeconds() && turn.Expect is not null && AgySince(source, turn).Any(since => since.Trim() == line.Trim())
+                        ? (words, at) : null;
+                }
+                // The last line may still be being written: what it says is not known yet.
+                catch (JsonException) { return null; }
+            }
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// For Antigravity: whether one record since <paramref name="turn"/> began, other than an error of agy's own, has each of <paramref name="words"/>. They are then on
+    /// the screen because the agent read or wrote them. Null when the transcript cannot be read.
+    /// </summary>
+    internal static bool? AgyQuotes(TranscriptSource source, TurnRecord turn, IReadOnlyList<string> words)
+    {
+        try
+        {
+            // Words of agy's own have nothing JSON writes in another way but the apostrophe.
+            string[] sought = [.. words.Select(word => word.Split('\'').MaxBy(part => part.Length)!)];
+            return AgySince(source, turn).Any(line => sought.All(word => line.Contains(word, StringComparison.OrdinalIgnoreCase)) && !line.Contains("\"ERROR_MESSAGE\"", StringComparison.Ordinal));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>The records of Antigravity's transcript since <paramref name="turn"/> began; all of them when where that was is not known, or the file is another by now.</summary>
+    private static IEnumerable<string> AgySince(TranscriptSource source, TurnRecord turn) => (turn.Expect ?? turn.SelfStart) is { } from && !(from.Stamp is { } stamp && Stamp("agy", source) != stamp)
+        ? LinesFrom(source.Path, from.Baseline) : LinesFrom(source.Path, 0);
 
     /// <summary>What little may follow a turn's end before the next one begins fits in this many times over.</summary>
     private const int FailureBytes = 64 * 1024;
@@ -806,16 +859,38 @@ public static class TranscriptTail
     /// its cut-off (turn_aborted, Claude Code's interrupt line) or the next request closes it. With <paramref name="from"/>, only
     /// the transcript from that offset on is read (the lead's open turn's baseline), so a question of an earlier turn never counts.
     /// </summary>
-    public static bool QuestionOpen(string tool, TranscriptSource source, int tailBytes = 256 * 1024, long? from = null) => ReadQuestion(tool, source, tailBytes, from) == true;
+    public static bool QuestionOpen(string tool, TranscriptSource source, int tailBytes = 256 * 1024, long? from = null) => ReadQuestion(tool, source, tailBytes, from).Open == true;
 
     /// <summary>Whether an agent asks questions of its own that its transcript alone shows.</summary>
     public static bool Asks(string tool) => tool is "claude" or "codex" or "agy";
 
-    private static bool? ReadQuestion(string tool, TranscriptSource source, int tailBytes, long? from)
+    /// <summary>The question a transcript stands at as it is read through, and those answered on the way.</summary>
+    private sealed class Asking
     {
-        if (!Asks(tool)) return false;
-        var (open, unread) = (false, false);
-        string? waitingFor = null;
+        /// <summary>How many answered ones are kept: only one of this moment is asked about.</summary>
+        private const int Most = 8;
+        private DateTimeOffset? _at;
+
+        public bool Open { get; private set; }
+        /// <summary>The call whose result is its answer; null where a message is.</summary>
+        public string? Call { get; private set; }
+        public List<AnsweredQuestion> Answered { get; } = [];
+
+        public void Ask(string? call, DateTimeOffset? at) => (Open, Call, _at) = (true, call, at);
+
+        /// <param name="answered">When, for one that was answered; null for one that is only over.</param>
+        public void Close(DateTimeOffset? answered = null)
+        {
+            if (Open && _at is { } asked && answered is { } at) Answered.Add(new(asked, at));
+            if (Answered.Count > Most) Answered.RemoveAt(0);
+            (Open, Call, _at) = (false, null, null);
+        }
+    }
+
+    private static QuestionRead ReadQuestion(string tool, TranscriptSource source, int tailBytes, long? from)
+    {
+        if (!Asks(tool)) return new(false, []);
+        var (asking, unread) = (new Asking(), false);
         try
         {
             // What is left of a record that began before the offset is no record of the part that is read.
@@ -831,14 +906,17 @@ public static class TranscriptTail
                     switch (tool)
                     {
                         case "claude":
-                            ClaudeQuestion(root, ref open, ref waitingFor);
+                            ClaudeQuestion(root, asking);
                             break;
                         case "codex":
-                            CodexQuestion(root, ref open, ref waitingFor);
+                            CodexQuestion(root, asking);
                             break;
                         default:
-                            // Each step is the newest until the next: only an ask_question call as the last step is open.
-                            if (String(root, "source") is not null) open = String(root, "source") == "MODEL" && String(root, "type") == "PLANNER_RESPONSE" && CallsTool(root, "ask_question");
+                            // Each step is the newest until the next: only an ask_question call as the last step is open. The agent's own step after it has the answer.
+                            if (String(root, "source") is not { } by) break;
+                            var stepAt = Time(String(root, "created_at"));
+                            asking.Close(by == "MODEL" ? stepAt : null);
+                            if (by == "MODEL" && String(root, "type") == "PLANNER_RESPONSE" && CallsTool(root, "ask_question")) asking.Ask(null, stepAt);
                             break;
                     }
                 }
@@ -846,52 +924,51 @@ public static class TranscriptTail
                 catch (InvalidOperationException) { }
             }
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
-        return open ? true : unread ? null : false;
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return new(null, []); }
+        return new(asking.Open ? true : unread ? null : false, asking.Answered);
     }
 
     private static readonly string[] ClaudeQuestionTools = ["AskUserQuestion", "ExitPlanMode"];
 
-    private static void ClaudeQuestion(JsonElement line, ref bool open, ref string? waitingFor)
+    private static void ClaudeQuestion(JsonElement line, Asking asking)
     {
         var type = String(line, "type");
         if (type is not ("assistant" or "user") || !line.TryGetProperty("message", out var message)) return;
         if (line.TryGetProperty("isSidechain", out var side) && side.ValueKind == JsonValueKind.True) return;
+        var at = Time(String(line, "timestamp"));
         if (type == "user")
         {
             // A new request, or an interrupt (Esc on the question cancels it), closes it.
-            if (String(message, "content") is { } said) { if (ClaudePrompt(line, said) || ClaudeInterrupt(said)) { open = false; waitingFor = null; } return; }
-            var asked = waitingFor;
-            if (message.TryGetProperty("content", out var results) && results.ValueKind == JsonValueKind.Array
-                && results.EnumerateArray().Any(block => (asked is not null && String(block, "type") == "tool_result" && String(block, "tool_use_id") == asked)
-                    || (String(block, "type") == "text" && ClaudeInterrupt(String(block, "text"))))) { open = false; waitingFor = null; }
+            if (String(message, "content") is { } said) { if (ClaudePrompt(line, said) || ClaudeInterrupt(said)) asking.Close(); return; }
+            if (!message.TryGetProperty("content", out var results) || results.ValueKind != JsonValueKind.Array) return;
+            if (results.EnumerateArray().Any(block => String(block, "type") == "text" && ClaudeInterrupt(String(block, "text")))) asking.Close();
+            else if (asking.Call is { } asked && results.EnumerateArray().Any(block => String(block, "type") == "tool_result" && String(block, "tool_use_id") == asked)) asking.Close(at);
             return;
         }
         if (!message.TryGetProperty("content", out var blocks) || blocks.ValueKind != JsonValueKind.Array) return;
         foreach (var block in blocks.EnumerateArray())
-            if (String(block, "type") == "tool_use" && String(block, "name") is { } name && ClaudeQuestionTools.Contains(name) && String(block, "id") is { } id) { open = true; waitingFor = id; }
+            if (String(block, "type") == "tool_use" && String(block, "name") is { } name && ClaudeQuestionTools.Contains(name) && String(block, "id") is { } id) asking.Ask(id, at);
     }
 
-    private static void CodexQuestion(JsonElement line, ref bool open, ref string? waitingFor)
+    private static void CodexQuestion(JsonElement line, Asking asking)
     {
         if (!line.TryGetProperty("payload", out var payload)) return;
         var type = String(line, "type");
         var kind = String(payload, "type");
+        var at = Time(String(line, "timestamp"));
+        // Called without waiting (request_user_input_async), its output says only that it was taken; the answer is a user message.
         if (type == "response_item" && kind is "function_call" or "custom_tool_call" && String(payload, "name") is { } name && name.StartsWith("request_user_input", StringComparison.Ordinal))
-        {
-            open = true;
-            // Called without waiting (request_user_input_async), its output says only that it was taken; the answer is a user message.
-            waitingFor = name == "request_user_input" ? String(payload, "call_id") : null;
-        }
-        else if (type == "response_item" && kind is "function_call_output" or "custom_tool_call_output" && waitingFor is not null && String(payload, "call_id") == waitingFor) { open = false; waitingFor = null; }
+            asking.Ask(name == "request_user_input" ? String(payload, "call_id") : null, at);
+        else if (type == "response_item" && kind is "function_call_output" or "custom_tool_call_output" && asking.Call is { } asked && String(payload, "call_id") == asked) asking.Close(at);
         // A wake and the turn it begins answer no question.
-        else if (type == "event_msg" && (kind == "task_started" && String(TranscriptReader.Property(payload, "turn_attribution"), "turn_trigger") == "queue" || CodexWakeSaid(payload))) { }
+        else if (type == "event_msg" && (kind == "task_started" && String(TranscriptReader.Property(payload, "turn_attribution"), "turn_trigger") == "queue" || Teams.CodexWake.IdOf(CodexUserSaid(payload)) is not null)) { }
         else if (type == "event_msg" && (kind is "user_message" or "task_started" or "task_complete" or "turn_aborted"
-            || kind == "item_completed" && String(TranscriptReader.Property(payload, "item"), "type") == "UserMessage")) { open = false; waitingFor = null; }
+            || kind == "item_completed" && String(TranscriptReader.Property(payload, "item"), "type") == "UserMessage"))
+            asking.Close(CodexUserSaid(payload)?.TrimStart().StartsWith(CodexQuestionReply, StringComparison.Ordinal) == true ? at : null);
     }
 
-    private static bool CodexWakeSaid(JsonElement payload) => Teams.CodexWake.IdOf(String(payload, "message")
-        ?? (TranscriptReader.Property(TranscriptReader.Property(payload, "item"), "content") is { ValueKind: JsonValueKind.Array } parts && parts.GetArrayLength() == 1 ? String(parts[0], "text") : null)) is not null;
+    private static string? CodexUserSaid(JsonElement payload) => String(payload, "message")
+        ?? (TranscriptReader.Property(TranscriptReader.Property(payload, "item"), "content") is { ValueKind: JsonValueKind.Array } parts && parts.GetArrayLength() == 1 ? String(parts[0], "text") : null);
 
     /// <summary>Whether an Antigravity step calls the named tool.</summary>
     private static bool CallsTool(JsonElement step, string name) =>

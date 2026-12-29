@@ -610,6 +610,7 @@ internal sealed partial class MainWindow
         var line = new Grid { ColumnSpacing = 6 };
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var leadWords = _theme.BodyText(leadName, 12, 600);
         var roleWords = _theme.BodyText(role, 12, 600);
         var (leadTile, childTile) = (_theme.AgentTile(ToolOfAgent(leadAgent), 16), _theme.AgentTile(ToolOfAgent(childAgent), 16));
@@ -626,6 +627,7 @@ internal sealed partial class MainWindow
         time.Sized(11);
         ToolTipService.SetToolTip(time, entry.At.ToLocalTime().ToString("f"));
         Grid.SetColumn(time, 1); line.Children.Add(time);
+        if (CommsCopyButton(entry) is { } copyReply) { Grid.SetColumn(copyReply, 2); line.Children.Add(copyReply); }
         card.Children.Add(line);
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(card, names + ", " + time.Text);
         if (metadata.Length > 0)

@@ -32,7 +32,7 @@ internal sealed partial class MainWindow
         var keys = _root.KeyboardAccelerators.Select(accelerator => (accelerator.Key, accelerator.Modifiers)).ToList();
         const VirtualKeyModifiers both = VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift;
         Must(keys.Distinct().Count() == keys.Count, "two of the window's shortcuts share a key");
-        foreach (var key in new[] { VirtualKey.B, VirtualKey.P, VirtualKey.K, VirtualKey.T, VirtualKey.W, VirtualKey.D, VirtualKey.R, VirtualKey.F, VirtualKey.E, VirtualKey.S, VirtualKey.A, VirtualKey.Z, VirtualKey.M, VirtualKey.J, VirtualKey.Tab })
+        foreach (var key in new[] { VirtualKey.B, VirtualKey.P, VirtualKey.K, VirtualKey.T, VirtualKey.W, VirtualKey.D, VirtualKey.R, VirtualKey.F, VirtualKey.E, VirtualKey.S, VirtualKey.A, VirtualKey.Z, VirtualKey.M, VirtualKey.J, VirtualKey.Y, VirtualKey.Tab })
             Must(keys.Contains((key, both)), "Ctrl+Shift+" + key + " is not among the window's shortcuts");
 
         var home = _workspace!;

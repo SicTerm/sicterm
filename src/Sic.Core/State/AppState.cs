@@ -593,7 +593,7 @@ public sealed class AppPreferences : IJsonStateMigration
     public Dictionary<string, int> TeamBudgets { get; set; } = new(StringComparer.Ordinal);
     /// <summary>
     /// The view a new agent session, or a conversation opened, starts in (<see cref="SavedPane.ViewMode"/>): a terminal by default, and for any word this SicTerm
-    /// does not know. Not in Settings; written only when it is another.
+    /// does not know. Settings → Terminal &amp; Shell → Default pane view; written only when it is another.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault), JsonConverter(typeof(ViewModeConverter))]
     public ViewMode DefaultPaneView { get; set => field = value == ViewMode.App ? ViewMode.App : ViewMode.Terminal; }

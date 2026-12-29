@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using Sic.Core.Sessions;
+using Sic.Core.Shell;
 using Sic.Core.Teams;
 
 namespace Sic.Core.Consult;
@@ -287,8 +288,6 @@ public sealed partial record ConsultPacket(string Body, ConsultContext Context, 
     /// <summary>The cut nearest to <paramref name="at"/> that leaves no half of a character.</summary>
     private static int Whole(string text, int at) => at > 0 && at < text.Length && char.IsHighSurrogate(text[at - 1]) ? at - 1 : at;
 
-    private const string HiddenMark = "[hidden by SicTerm]";
-
     /// <summary>
     /// A text as it may be shared, whole: without control characters, which could stand within a key, and then without keys. Only after that is it cut anywhere,
     /// since half a key is not known for one.
@@ -299,30 +298,5 @@ public sealed partial record ConsultPacket(string Body, ConsultContext Context, 
     /// <paramref name="text"/> without what is plainly a key, a token or a password: the forms the well-known services give theirs, a private key's block,
     /// and a value set by such a name. It cannot find every one, and the preview shows what goes.
     /// </summary>
-    internal static (string Text, int Count) Hide(string text)
-    {
-        var count = 0;
-        try
-        {
-            text = Known().Replace(text, _ => { count++; return HiddenMark; });
-            return (Named().Replace(text, match => { count++; return match.Groups["name"].Value + HiddenMark; }), count);
-        }
-        // Not looked through is not shared.
-        catch (RegexMatchTimeoutException) { return (HiddenMark, 1); }
-    }
-
-    [GeneratedRegex("""
-        -----BEGIN[ A-Z]*PRIVATE\ KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY-----|\z)
-        | \b(?:sk|pk|rk)[-_](?:ant-|proj-|live[-_]|test[-_])?[A-Za-z0-9_-]{20,}
-        | \b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,})
-        | \bxox[abeoprs]-[A-Za-z0-9-]{10,}
-        | \b(?:AKIA|ASIA)[0-9A-Z]{16}\b
-        | \bAIza[0-9A-Za-z_-]{35}
-        | \beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
-        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex Known();
-
-    // A value with a digit in it, so that code which only names a type or another variable is left as it is.
-    [GeneratedRegex("""(?<name>\b[A-Za-z0-9_-]{0,40}(?:api[_-]?key|secret|passw(?:or)?d|token|authorization)["']?\s*(?:=|:)\s*(?:bearer\s+)?["']?)(?=[^\s"',;]{0,200}[0-9])[^\s"',;(){}<>]{8,}""", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
-    private static partial Regex Named();
+    internal static (string Text, int Count) Hide(string text) => SecretScanner.Hide(text);
 }

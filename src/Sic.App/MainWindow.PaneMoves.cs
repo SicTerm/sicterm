@@ -49,7 +49,7 @@ internal sealed partial class MainWindow
         target.Saved = identity;
         SetTree(target, tree);
         var now = DateTimeOffset.UtcNow;
-        foreach (var pane in moved) pane.Presence.Selected(WindowInView, now);
+        foreach (var pane in moved) { pane.Presence.Selected(WindowInView, now); pane.InSight(WindowShown); }
         RefreshPresence(target); RefreshTabStatus(target); PaintTab(target);
         var focus = moved.MaxBy(pane => pane.LastActive)!;
         SetActivePane(focus);
@@ -139,6 +139,7 @@ internal sealed partial class MainWindow
         SetTree(target, joined);
         _tabs.SelectedItem = target.Item;
         pane.Presence.Selected(WindowInView, DateTimeOffset.UtcNow);
+        pane.InSight(WindowShown);
         RefreshPresence(target); RefreshTabStatus(target); PaintTab(target);
         SetActivePane(pane);
         pane.FocusInput();

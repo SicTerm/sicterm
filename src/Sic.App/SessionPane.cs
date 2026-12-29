@@ -21,6 +21,14 @@ namespace Sic.App;
 
 internal enum PaneStatus { Idle, Starting, Running, Exited, Failed }
 
+/// <summary>An Enter of the user's in a pane, all of the moment it was pressed (<see cref="SessionPane.UserEntered"/>).</summary>
+/// <param name="Submitted">What the line it ended held, as their keys tell.</param>
+/// <param name="Outcome">What the key was to a sub-agent's turns (<see cref="SessionPane.KeyOutcome"/>).</param>
+/// <param name="Waits">The program had said that it waits for an answer.</param>
+/// <param name="At">When, taken before the agent was given the key.</param>
+/// <param name="From">For Antigravity, where its transcript ended then.</param>
+internal sealed record UserEnter(DraftSubmit Submitted, UserKey Key, InputOutcome? Outcome, bool Waits, DateTimeOffset At, AgyPromptPosition? From, RunKey Run);
+
 /// <summary>A start refused because the pane already holds a terminal, running or still starting. The message is the short form; the rest is for <see cref="StartConflict"/>.</summary>
 /// <summary>What the catalog holds of a placeholder pane's conversation (SessionPane.Record).</summary>
 internal enum PlaceholderRecord
@@ -288,6 +296,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal event Action<SessionPane>? MoveOutRequested;
     /// <summary>The window adds items that depend on the pane's current workspace and team.</summary>
     internal event Action<SessionPane, MenuFlyout>? ExtendingMenu;
+    /// <summary>The newest finished reply of the saved conversation, asked for on the placeholder page: nothing is resumed for it (MainWindow.CleanCopy.cs).</summary>
+    internal event Action<SessionPane>? CopyReplyRequested;
     /// <summary>This pane's conversation pinned to the top of Sessions, or unpinned while it is there (<see cref="IsPinned"/>); the pane stays.</summary>
     internal event Action<SessionPane>? PinRequested;
     /// <summary>This pane's conversation pinned to the top of Sessions and this pane alone closed.</summary>
@@ -718,7 +728,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _folderButton = _theme.IconButton("", "Open the working folder in File Explorer (Ctrl+Shift+E)", 22, 11, chrome.HeaderInk);
         _folderButton.Click += async (_, _) => await OpenFolderAsync();
         UpdateFolderButton();
-        var find = _theme.IconButton("", "Find in terminal (Ctrl+Shift+F)", 22, 11, chrome.HeaderInk);
+        var find = _findButton = _theme.IconButton("", "Find in terminal (Ctrl+Shift+F)", 22, 11, chrome.HeaderInk);
         find.Click += (_, _) => OpenFind();
         _splitButton = _theme.IconButton("", "Split this pane: a new session to its right or below it", 22, 11, chrome.HeaderInk);
         var splits = new MenuFlyout { Placement = FlyoutPlacementMode.Bottom };
@@ -734,7 +744,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         AutomationProperties.SetName(_consultButton, "Consult another agent");
         _consultButton.Visibility = Visibility.Collapsed;
         _consultButton.Click += (_, _) => ConsultRequested?.Invoke(this, _consultButton);
-        tools.Children.Add(_folderButton); tools.Children.Add(find); tools.Children.Add(_splitButton); tools.Children.Add(_consultButton);
+        tools.Children.Add(_folderButton); tools.Children.Add(find); tools.Children.Add(_viewButton = MakeViewButton()); tools.Children.Add(_splitButton); tools.Children.Add(_consultButton);
         _menuButton = _theme.IconButton("\uE712", "More", 22, 11, chrome.HeaderInk);
         AutomationProperties.SetName(_menuButton, "More pane actions");
         _menuButton.Visibility = Visibility.Collapsed;
@@ -823,13 +833,18 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal event Action<SessionPane, ChildControl>? TeamControlRequested;
     /// <summary>Whether the first click into this pane is for focus alone, evaluated on each focusing press.</summary>
     internal Func<bool>? ConsumeFocusingClick { get; set; }
-    /// <summary>The user sent a key, a paste, a drop or a mouse click to the terminal: which of them, and its kind for the log (<see cref="TerminalInput.LogKind"/>), never what it said.</summary>
-    internal event Action<SessionPane, InputSource, string>? UserTyped;
+    /// <summary>The user sent a key, a paste, a drop or a mouse click to the terminal: which of them, its kind for the log (<see cref="TerminalInput.LogKind"/>), never what it said, and what was known as it was pressed.</summary>
+    internal event Action<SessionPane, InputSource, string, UserKey>? UserTyped;
     /// <summary>
     /// The user pressed Enter in the pane, with what the line it submits held as their keys tell (<see cref="DraftLine"/>): a request of
-    /// theirs may have been submitted (SicTeams' hand-back reads it). An Enter on an empty line submits nothing.
+    /// theirs may have been submitted (SicTeams' hand-back reads it). An Enter on an empty line submits nothing, nor does one at a prompt the program had reported. Whose it
+    /// is was told for the key (<see cref="KeyOutcome"/>); what it says of the pane's conversation (<see cref="Proof"/>) is for whoever is told, which may have to wait.
     /// </summary>
-    internal event Action<SessionPane, DraftSubmit>? UserEntered;
+    internal event Action<SessionPane, UserEnter>? UserEntered;
+    /// <summary>What the key now being taken in was to the sub-agent's turns, set by whoever puts it to them (<see cref="UserTyped"/>); null for one that was not.</summary>
+    internal InputOutcome? KeyOutcome { get; set; }
+    /// <summary>The newest of the program's reports that was handed on (<see cref="ProgramReported"/>), numbered as the one a key was pressed on (<see cref="UserKey.Prompt"/>), which may be ahead of it.</summary>
+    internal PromptSnapshot Heard { get; private set; } = PromptSnapshot.None;
     /// <summary>The program reported its state (OSC 7501).</summary>
     internal event Action<SessionPane, ProgramStatus>? ProgramReported;
     /// <summary>The program gave the terminal a title, each as it came.</summary>
@@ -1374,9 +1389,21 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         RowDefinitions[0].Height = bottom ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
         RowDefinitions[2].Height = bottom ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
         SetRow(_header, bottom ? 2 : 0);
-        SetRow(_frame, bottom ? 0 : 2);
+        PlaceFrame();
         _header.BorderThickness = bottom ? new Thickness(0, 1, 0, 0) : new Thickness(0, 0, 0, 1);
         if (_splitButton.Flyout is MenuFlyout splits) splits.Placement = bottom ? FlyoutPlacementMode.Top : FlyoutPlacementMode.Bottom;
+    }
+
+    /// <summary>
+    /// The terminal's place, beside the find bar's row; and over that row too while an app view covers both (<see cref="CoverFind"/>), with the terminal kept out of it,
+    /// so that its size does not change.
+    /// </summary>
+    private void PlaceFrame()
+    {
+        var find = _findCovered ? RowDefinitions[1].ActualHeight : 0;
+        SetRow(_frame, _headerAtBottom ? 0 : _findCovered ? 1 : 2);
+        SetRowSpan(_frame, _findCovered ? 2 : 1);
+        _views.TerminalInset = _headerAtBottom ? new Thickness(0, 0, 0, find) : new Thickness(0, find, 0, 0);
     }
 
     /// <summary>
@@ -1838,6 +1865,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             fresh.Click += (_, _) => { fresh.IsEnabled = false; StartNewHereRequested?.Invoke(this); };
             actions.Children.Add(fresh);
         }
+        if (Descriptor.AgentId != "shell" && Descriptor.SessionId is not null && !again && !ShowsRemovedConversation)
+        {
+            var copyReply = Theme.TextButton("Copy finished reply", "The newest finished reply, from the agent's own record of the conversation. Nothing is resumed.");
+            copyReply.Click += (_, _) => CopyReplyRequested?.Invoke(this);
+            actions.Children.Add(copyReply);
+        }
         page.Children.Add(actions);
         page.Children.Add(_theme.Divider());
 
@@ -1850,6 +1883,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             if (loading) _ = FillTranscriptAsync(conversation!, transcript, loadBody!);
         }
         _views.ShowPreview(new ScrollViewer { Content = page, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Background = _theme.PaneFill, Padding = new Thickness(0, _noticeScroll.ActualHeight, 0, 0) });
+        // The terminal has gone, after a start that failed too, and with it the app view: nothing is read for it from here on.
+        RefreshAppView();
     }
 
     /// <summary>A notice on the placeholder page: an icon in the given ink, the text beside it, and a control after the text when one is given, all inside a bordered band.</summary>
@@ -2005,6 +2040,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             // Nor what the old one copied.
             _programCopy = null;
             _turnsHeard = 0;
+            Heard = PromptSnapshot.None;
             void Feed(Action<PresenceTracker, DateTimeOffset> feed) { feed(Presence, DateTimeOffset.UtcNow); PresenceChanged?.Invoke(this); }
             var submissions = Submissions = new UserSubmissions(tool, AgySubmissionSource);
             // The input box's line as the user's own keys tell its shape, never its text (UserEntered); not followed in a shell.
@@ -2020,10 +2056,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                     if (!TypedInto) { TypedInto = true; RenderPin(); }
                 }
                 else if (input.Data.Length > 0) Presence.Sent(DateTimeOffset.UtcNow);
-                RecordUserInput(input);
-                // Clicks, the wheel and mouse reports never touch the line; Escape and navigation keys are passed over by DraftLine.
-                var submitted = submissions.Feed(input);
-                if (input.IsUserInput && input.Enter) { Proof.Entered(submitted, Presence.Reported == ProgramState.Blocked, at, submissions.EnteredFrom); UserEntered?.Invoke(this, submitted); }
+                // Read once, for whose the sub-agent is and for whether an Enter sent a request: the program's own newest word, which may be on its way to this thread still.
+                var key = new UserKey(submissions.MayAnswer(input), view.Watch?.Prompt, run.Generation, Descriptor.SessionId);
+                var waits = key.Waits ?? Presence.Reported == ProgramState.Blocked;
+                RecordUserInput(input, key);
+                // Clicks, the wheel and mouse reports never touch the line; Escape and navigation keys are passed over by DraftLine. Nor does the answer to a prompt the program did not report.
+                var submitted = submissions.Feed(input, waits || KeyOutcome == InputOutcome.BlockedAssist && key.MayAnswer);
+                if (input.IsUserInput && input.Enter) UserEntered?.Invoke(this, new(submitted, key, KeyOutcome, waits, at, submissions.EnteredFrom, run));
             };
             // A terminal taken away after a failed start still reports its own closing; the pane has moved on.
             view.Exited += code =>
@@ -2051,6 +2090,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.StatusReported += body =>
             {
                 if (!Its() || ProgramStatus.Parse(body) is not { } status) return;
+                if (status.Id is null) Heard = Heard.After(status);
                 Feed((tracker, now) => tracker.Report(status, now));
                 if (IsCurrentRun(run)) ProgramReported?.Invoke(this, status);
             };
@@ -2140,6 +2180,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         PresenceState = Presence.State(now);
         RefreshStateWords();
         RefreshStatusMark();
+        RefreshAppView();
         return PresenceState;
     }
 
@@ -2263,16 +2304,6 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private void ShowFolderTip() =>
         ToolTipService.SetToolTip(_path, SeparateCopies.Label(Descriptor.FolderKey) is { } copy ? copy + "\n" + Descriptor.WorkingDirectory : Descriptor.WorkingDirectory);
 
-    /// <summary>
-    /// Shows the pane's session so from now on, and has it saved so; the caller saves the layout. The session runs on as it is, in the same run. A shell is a
-    /// terminal whatever is asked for. Nothing in the window offers this yet.
-    /// </summary>
-    internal void ShowAs(ViewMode mode)
-    {
-        Descriptor = Descriptor with { ViewMode = mode };
-        _views.Show(Descriptor.ViewMode);
-    }
-
     internal void UpdateIdentity(SavedPane descriptor)
     {
         descriptor = SavedTeam.Kept(Descriptor, descriptor);
@@ -2283,6 +2314,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         Controller.InConversation(descriptor.SessionId);
         Descriptor = descriptor;
         _views.Show(descriptor.ViewMode);
+        RefreshAppView();
         if (sessionChanged) IdentityChanged?.Invoke(this);
         RefreshName();
         RefreshFolderMark();
@@ -2321,7 +2353,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     internal void OpenFind()
     {
-        if (Terminal is null) return;
+        if (Terminal is null || AppShown) return;
         _find.Open();
     }
 
@@ -2331,15 +2363,16 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// </summary>
     internal void FindStep(bool backward)
     {
-        if (Terminal is null) return;
+        if (Terminal is null || AppShown) return;
         if (_find.IsOpen && _find.Query.Length > 0) _find.Step(backward);
         else _find.Open();
     }
 
-    private void RecordUserInput(TerminalInput input)
+    private void RecordUserInput(TerminalInput input, UserKey key)
     {
+        KeyOutcome = null;
         UserInput.Record(input);
-        if (input.TakesControl) UserTyped?.Invoke(this, input.Source, input.LogKind);
+        if (input.TakesControl) UserTyped?.Invoke(this, input.Source, input.LogKind, key);
     }
 
     private async void HandleShortcut(string name, string? text)
@@ -2357,7 +2390,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                     if (!await PasteFromClipboardAsync(asPath: false) && Terminal is { IsRunning: true } terminal)
                     {
                         // The clipboard key goes straight to the program, as before, outside presence and pinning.
-                        RecordUserInput(new("\x16", FromUser: true, Source: InputSource.Paste));
+                        RecordUserInput(new("\x16", FromUser: true, Source: InputSource.Paste), new(MayAnswer: false, terminal.Watch?.Prompt, CurrentRunKey.Generation, Descriptor.SessionId));
                         await terminal.WriteAsync("\x16");
                     }
                     break;
@@ -2434,7 +2467,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             {
                 closed = true;
                 if (sendTo is not null) { SendOnceClosed(); return; }
-                if (ReferenceEquals(Terminal, terminal) && terminal.IsRunning && Editor is null && !_find.IsOpen) await ReturnKeyboardAsync(terminal);
+                if (ReferenceEquals(Terminal, terminal) && terminal.IsRunning && Editor is null && (!_find.IsOpen || _findCovered)) await ReturnKeyboardAsync(terminal);
             }
             catch (Exception exception) { Diagnostics.Log("pane menu closed: " + exception.Message); }
         };
@@ -2455,7 +2488,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         foreach (var words in _cutWords)
             ToolTipService.SetToolTip(AddItem(menu, TabLabels.Lines(words, 56), "\uE7BA", true, () => { CopyToClipboard(words); return Task.CompletedTask; }), "Copy");
         if (_cutWords.Count > 0) menu.Items.Add(new MenuFlyoutSeparator());
-        if (Terminal is not null) AddItem(menu, "Find…", "\uE721", true, () => { OpenFind(); return Task.CompletedTask; }, "Ctrl+Shift+F");
+        AddViewItems(menu);
+        if (Terminal is not null && !AppShown) AddItem(menu, "Find…", "\uE721", true, () => { OpenFind(); return Task.CompletedTask; }, "Ctrl+Shift+F");
         AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, OpenFolderAsync, "Ctrl+Shift+E");
         if (_linkWanted) AddItem(menu, "Link to a saved conversation…", "\uE71B", true, () => _link(this));
         if (_leadWanted) AddItem(menu, "Sub-agents…", PeopleGlyph, true, () => { LeadRosterRequested?.Invoke(this, _header); return Task.CompletedTask; });
@@ -2650,6 +2684,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (status != PaneStatus.Running) ShowHostNotice(null, null);
         RefreshConsultButton();
         RefreshStatusMark();
+        RefreshAppView();
         StatusChanged?.Invoke();
     }
 
@@ -2693,6 +2728,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         var first = !_disposed;
         _disposed = true;
+        CloseAppView();
         // Asked for now, while the terminal is still there; a shell that has ended has nothing left to end, and one whose supervisor
         // cannot be reached is ended by its terminal's end.
         if (first && IsRunning && Descriptor.Host is not null && EndOnHost is { } end)

@@ -3,6 +3,13 @@ using System.Text.RegularExpressions;
 
 namespace Sic.Core.Terminals;
 
+/// <summary>A line as it was drawn (<see cref="DrawnText.Lines"/>): its text without its mark and what stands around, whether it is marked as a list's chosen one or an input, and in which row it is.</summary>
+public readonly record struct DrawnLine(int Row, string Text, bool Marked)
+{
+    /// <summary>When its newest letter was drawn, as a count that only grows: the same words drawn again are later.</summary>
+    public long At { get; init; }
+}
+
 /// <summary>
 /// The text a program has drawn since a moment (<see cref="Restart"/>), put together from its output alone. The page's own screen cannot say it: a
 /// tab that was never shown has none, and a hidden one is behind by as much as a minute, since the browser holds back its timers. What was on the
@@ -62,6 +69,25 @@ public sealed partial class DrawnText
             }
             foreach (var known in _asked) asked.Remove(known);
             return (lines, asked.Count > 0 || marked > (_stands?.At ?? 0), !_frame);
+        }
+    }
+
+    /// <summary>
+    /// The lines with text in the <paramref name="around"/> rows before the cursor and after it, from the top: where a program that draws in place has its
+    /// input and its prompts, while what it wrote before has moved up. Settled is false in the middle of a frame.
+    /// </summary>
+    public (IReadOnlyList<DrawnLine> Lines, bool Settled) Lines(int around = 60)
+    {
+        lock (_gate)
+        {
+            var lines = new List<DrawnLine>();
+            foreach (var (at, row) in _rows)
+            {
+                if (at < _row - around) continue;
+                if (at > _row + around) break;
+                if (Read(row) is { Text.Length: > 0 } line) lines.Add(new(at, line.Text, line.Marked) { At = line.At });
+            }
+            return (lines, !_frame);
         }
     }
 

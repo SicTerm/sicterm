@@ -297,6 +297,7 @@ internal sealed partial class MainWindow
         }
         FreezeTeamRecords();
         _closing = true;
+        _recentCopies.Dispose();
         // A notice's slide or hold under way ends here: a continuation that reached its storyboard after the window closed
         // ended SicTerm with an access violation (October 19, 2026).
         RestNotice();

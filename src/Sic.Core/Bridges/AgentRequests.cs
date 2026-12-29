@@ -72,8 +72,9 @@ public sealed record HistoryRecord(string Type)
 /// <param name="Source">Where the catalog says the conversation is, for a tool that keeps each in a file of its own; it must lie where that tool keeps them.</param>
 /// <param name="Known">The catalog holds the conversation.</param>
 /// <param name="Mark">For <see cref="Created"/> of a Codex lead, the mark of its launch (<see cref="TeamSkill.NewMark"/>): the answer then says whose each one is, and which others were written since (<see cref="TranscriptAnswer.Others"/>).</param>
+/// <param name="Count">For <see cref="FinishedReplies"/>, how many are asked for.</param>
 public sealed record TranscriptRequest(string Operation, HistoryAgent Agent, string? Session = null, string? Source = null, bool Known = false, string? Folder = null,
-    DateTimeOffset? From = null, IReadOnlyList<string>? Exclude = null, string? Mark = null)
+    DateTimeOffset? From = null, IReadOnlyList<string>? Exclude = null, string? Mark = null, int? Count = null)
 {
     /// <summary>Whether exactly this conversation can be resumed (<see cref="ResumeSource"/>).</summary>
     public const string Check = "check";
@@ -83,6 +84,8 @@ public sealed record TranscriptRequest(string Operation, HistoryAgent Agent, str
     public const string Created = "created";
     /// <summary>Whether a Grok session id is in use.</summary>
     public const string Taken = "taken";
+    /// <summary>The newest replies a conversation's agent finished, each whole (<see cref="FinishedReplyReader"/>).</summary>
+    public const string FinishedReplies = "finished-replies";
 }
 
 /// <summary>What a transcript's record says of a message beside its words (<see cref="TranscriptMessage"/>).</summary>
@@ -110,8 +113,9 @@ public sealed record TranscriptLine(string Role, string Text, DateTimeOffset? At
 /// <param name="Problem">It could not be read this time, and why; nothing else is said then.</param>
 /// <param name="Complete">For <see cref="TranscriptRequest.Created"/>: the list is not missing any.</param>
 /// <param name="Others">For a <see cref="TranscriptRequest.Mark"/>, the conversations written since that did not begin there since; null from a helper that does not know marks.</param>
+/// <param name="Finished">For <see cref="TranscriptRequest.FinishedReplies"/>.</param>
 public sealed record TranscriptAnswer(string? Problem = null, string? Verdict = null, bool? Complete = null, bool? Taken = null, IReadOnlyList<HistoryHead>? Conversations = null, IReadOnlyList<TranscriptLine>? Messages = null,
-    IReadOnlyList<HistoryHead>? Others = null)
+    IReadOnlyList<HistoryHead>? Others = null, FinishedReplyResult? Finished = null)
 {
     public override string ToString() => nameof(TranscriptAnswer) + " { " + (Problem ?? Verdict) + " }";
 }
@@ -368,10 +372,29 @@ internal static class AgentRequests
                     return Created(agent, folder, from, request.Exclude?.ToHashSet(StringComparer.OrdinalIgnoreCase), files);
                 case TranscriptRequest.Taken when agent.ToolId == "grok" && request.Session is { } session:
                     return new(Taken: GrokHistoryReader.IdTaken(agent.HistoryDirectory, session));
+                case TranscriptRequest.FinishedReplies when request.Session is { } session && AgentLaunchBuilder.IsExactSessionId(agent.ToolId, session):
+                    return new(Finished: Fitting(FinishedReplyReader.Read(agent.ToolId, agent.HistoryDirectory, session, SourceOf(agent, request.Source, files), request.Count ?? 1)));
                 default: return new(Problem: "Not something SicTerm asks.");
             }
         }
         catch (Exception exception) when (HistoryReader.IsSourceError(exception)) { return new(Problem: Cut(exception.Message)); }
+    }
+
+    /// <summary>
+    /// As many of the replies as one line of an answer holds, the newest first. A reply is given whole or not at all: the oldest are left out, and when not even
+    /// the newest fits, the answer says so and has none.
+    /// </summary>
+    internal static FinishedReplyResult Fitting(FinishedReplyResult found)
+    {
+        while (true)
+        {
+            try { _ = BridgeLines.LineOf(new TranscriptAnswer(Finished: found)); return found; }
+            catch (ArgumentException) when (found.Replies.Count > 0)
+            {
+                found = found.Replies.Count > 1 ? found with { Replies = [.. found.Replies.SkipLast(1)], HasEarlier = true }
+                    : new(FinishedReplyStatus.TooLong, [], found.NewerWorkInProgress, found.HasEarlier);
+            }
+        }
     }
 
     /// <summary><see cref="ResumeSource.Check"/>, with the catalog's record made of what was sent of it.</summary>

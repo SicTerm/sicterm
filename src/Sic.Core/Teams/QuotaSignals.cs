@@ -12,8 +12,8 @@ public sealed record QuotaHint(string Pool, DateTimeOffset ResetsAt);
 public enum LimitLook { None, TakeOff, ReadPlan }
 
 /// <summary>
-/// How SicTerm tells that a sub-agent stopped at its usage limit, from typed signals alone: never the screen, never words an agent
-/// or a provider wrote. Formats as read from the installed agents, read-only, on December 19, 2026:
+/// How SicTerm tells that a sub-agent stopped at its usage limit, from typed signals: never words an agent or a provider wrote, and never the screen but
+/// Antigravity's, which has no other sign. Formats as read from the installed agents, read-only, on December 19, 2026:
 /// <list type="bullet">
 /// <item>Claude Code 2.1.353: the StopFailure hook, run in place of Stop when a turn ends on an API error, with the error's type
 /// in <c>error</c> (<see cref="ClaudeErrors"/>). <c>rate_limit</c> is the usage limit; any other type ends the turn as error.</item>
@@ -23,7 +23,8 @@ public enum LimitLook { None, TakeOff, ReadPlan }
 /// <c>usage_limit_exceeded</c> (read on December 23, 2026), with no report that the agent is at rest, so the rollout is watched for one while a turn is
 /// open (<see cref="TurnFailure"/>). The pool and its reset are of the plan's windows, which the rollout carries with each token count
 /// (<see cref="FromCodexFailure"/>). Without such an end, a window used to 100 is taken once the sub-agent has stopped (<see cref="FromCodexRollout"/>).</item>
-/// <item>Antigravity: no typed signal is known. Its and Claude Code's windows are kept for the account as a
+/// <item>Antigravity 1.5.30: no typed signal is known, and its transcript only stops, so its screen is followed while a turn is open, for its own whole message or
+/// its prompt for an upgrade alone (<see cref="AgyQuotaWatch"/>, December 28, 2026). Its and Claude Code's windows are kept for the account as a
 /// whole, not for one session, so they never decide a sub-agent's stop; they only advise <c>ls</c> and <c>spawn</c>.</item>
 /// </list>
 /// </summary>

@@ -415,8 +415,16 @@ public sealed class TeamHost(IHostStreams hosts, HostTarget host, Func<Cancellat
 
         public async Task<bool?> OverAsync(DateTimeOffset stoppedAt, CancellationToken cancellationToken) => (await AskAsync(ChildAsk.Over, (ask, times) => ask with { Since = times.NoEarlier(stoppedAt) }, cancellationToken).ConfigureAwait(false)).Reply.Over;
 
-        public async Task<bool?> QuestionAsync(TurnRecord turn, CancellationToken cancellationToken) =>
-            (await AskAsync(ChildAsk.Question, (ask, _) => ask with { Expect = TranscriptTail.QuestionFrom(who.Tool, turn) }, cancellationToken).ConfigureAwait(false)).Reply.Question;
+        public async Task<bool?> QuestionAsync(TurnRecord turn, CancellationToken cancellationToken) => (await QuestionsAsync(turn, cancellationToken).ConfigureAwait(false)).Open;
+
+        public async Task<QuestionRead> QuestionsAsync(TurnRecord turn, CancellationToken cancellationToken)
+        {
+            var (reply, times) = await AskAsync(ChildAsk.Question, (ask, _) => ask with { Expect = TranscriptTail.QuestionFrom(who.Tool, turn) }, cancellationToken).ConfigureAwait(false);
+            var answered = new List<AnsweredQuestion>();
+            foreach (var question in reply.Answered ?? [])
+                if (question is not null && times.Here(question.AskedAt) is { } asked && times.Here(question.AnsweredAt) is { } at) answered.Add(new(asked, at));
+            return new(reply.Question, answered);
+        }
 
         /// <exception cref="OldHelperException">The helper there does not know the question.</exception>
         public async Task<RejoinRead?> RejoinAsync(IReadOnlyList<SavedTurn> turns, CancellationToken cancellationToken)

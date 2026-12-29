@@ -39,6 +39,9 @@ public sealed class DraftLine
     /// <summary>The line holds characters the user typed or pasted.</summary>
     public bool HasText => _spaces.Count > 0;
 
+    /// <summary>How many characters it holds.</summary>
+    public int Length => _spaces.Count;
+
     /// <summary>
     /// One input of the user's, as sent to the terminal (<see cref="TerminalInput.Data"/>). With <paramref name="enter"/>, it ends
     /// with the line's submission (a trailing carriage return or line feed is that Enter, not text): what was submitted, and the

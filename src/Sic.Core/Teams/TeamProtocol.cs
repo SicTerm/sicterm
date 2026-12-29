@@ -161,6 +161,9 @@ public static class TeamProtocol
         var next = answer.Status switch
         {
             WaitAnswer.StillWorking => SameTurnNext,
+            WaitAnswer.Blocked when answer is { AsksForUpgrade: true, Repeats: true } => "The sub-agent still shows the prompt at its usage limit that the user alone answers. SicTerm tells you of it once, in another answer: do not tell the user again. " + SameTurnNext,
+            WaitAnswer.Blocked when answer.AsksForUpgrade => "The sub-agent is at its usage limit and shows a prompt for another plan, credits or another model, which the user alone answers; tell the user in one line. "
+                + "The turn is still open, and you are told of this prompt once. " + SameTurnNext,
             WaitAnswer.Blocked => "The sub-agent waits on the user, who alone answers it; SicTerm shows the prompt in its pane and in Team Comms. " + SameTurnNext,
             WaitAnswer.TakenOver => "The user is working with the sub-agent. Leave it until the user hands it back; then wait again with the same turn: the reply comes as done, with takeover saying what the user did.",
             WaitAnswer.Done when answer is { Takeover: TurnTakeover.Redirected, UserMessages: null } =>

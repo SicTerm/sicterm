@@ -140,9 +140,13 @@ internal sealed partial class MainWindow
         /// <summary>For a sub-agent on another host, where its transcript was last found there, or its Stop hook said it is: a hint, checked at each read.</summary>
         public string? HostTranscript { get; set; }
         /// <summary>For a sub-agent on another host, what its transcript last said of a question of its own (MainWindow.WslTeams.cs).</summary>
-        public (string Turn, bool Open, DateTimeOffset At)? HostQuestion { get; set; }
+        public (string Turn, QuestionRead Read, DateTimeOffset At)? HostQuestion { get; set; }
         /// <summary>1 while the transcript of its open turn is watched for an end no report tells of (WatchFailure).</summary>
         public int FailureWatched;
+        /// <summary>1 while a key that may have answered a prompt is looked into (SettleKey).</summary>
+        public int KeySettling;
+        /// <summary>For Antigravity, what its screen has shown of its usage limit (WatchAgyQuota).</summary>
+        public AgyQuotaWatch AgyQuota { get; } = new();
         /// <summary>1 while <see cref="HostQuestion"/> is kept up.</summary>
         public int QuestionWatched;
         /// <summary>For a Claude Code sub-agent on another host, the looks for a Stop whose report was lost.</summary>
@@ -376,12 +380,14 @@ internal sealed partial class MainWindow
                 _waitCalls.Add(call);
                 return (child.Turns!, turnId, Math.Clamp(hold, 1, TeamLaunch.MaxWaitSeconds), child, waitHold, reserved, id);
             });
+            // Of several waits on the turn, the one that is to tell the lead of an upgrade prompt has it to itself.
+            AttentionHold? prompt = null;
             try
             {
                 // Direct may be off by the time there is an answer, and one joined again its lead's no more, whose wait ends with the join, as it does once the lead is in another
                 // conversation: nothing is told or counts as told before that was looked at.
                 using var held = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, waited.Joined is null ? CancellationToken.None : waited.TokenLifetime.Token, call.Left);
-                try { await turns.WaitAsync(turn, TimeSpan.FromSeconds(seconds), held.Token, collect: false).ConfigureAwait(false); }
+                try { await turns.WaitAsync(turn, TimeSpan.FromSeconds(seconds), held.Token, collect: false, claim: own => prompt = own).ConfigureAwait(false); }
                 catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
                 return await OnUi(async () =>
                 {
@@ -391,7 +397,11 @@ internal sealed partial class MainWindow
                     CheckConversation(call, waited);
                     CheckWaitingLead(paneId);
                     cancellationToken.ThrowIfCancellationRequested();
-                    return WithReceipt(receipt, TeamProtocol.WithRulesNote(WaitReply(call, waited, turns.Answer(turn, collect: !receipt)), RulesNoteOf(call)), waitedId, waited);
+                    // The prompt it was kept for may be gone, and another there.
+                    prompt = turns.KeepAttention(prompt, turn);
+                    var result = turns.Answer(turn, collect: !receipt);
+                    var tells = turns.TellsPrompt(prompt, receipt, ref result);
+                    return WithReceipt(receipt, TeamProtocol.WithRulesNote(WaitReply(call, waited, result), RulesNoteOf(call)), waitedId, waited, tells);
                 });
             }
             finally
@@ -400,6 +410,7 @@ internal sealed partial class MainWindow
                 // Ended at once, on any thread, however the wait ended (answer, timeout, cancellation or error).
                 key.Dispose();
                 kept?.Dispose();
+                prompt?.Dispose();
                 // After the wait, whatever it answered: what it left uncollected is looked at again for a wake.
                 // Nor does the reading of a reply raise a change of the turns, which its record is to have too.
                 DispatcherQueue.TryEnqueue(() => { _waitCalls.Remove(call); CountWait(paneId, -1); QueueWakeScan(paneId); NoteTeam(waitedId); });
@@ -599,6 +610,7 @@ internal sealed partial class MainWindow
                 {
                     var turn = new JsonObject { ["turn"] = pending.Turn.Id, ["status"] = pending.Status, ["origin"] = pending.Turn.Self ? "self" : "lead" };
                     if (pending.Turn.Follows is { } follows) turn["follows"] = follows;
+                    if (pending is { Status: WaitAnswer.Blocked, Turn.BlockedKind: { } waitsFor }) turn["kind"] = waitsFor;
                     return (JsonNode)turn;
                 })])
             };
@@ -1409,6 +1421,7 @@ internal sealed partial class MainWindow
     private PaneTeam AddChild(string leadId, string paneId, string tool, TeamProfile? profile, string role, DateTimeOffset now, TeamWorktree? worktree = null, SpawnEffort? effort = null, string? briefs = null, string? calledIn = null)
     {
         var turns = new ChildTurns(AgentAdapters.Of(tool).TurnSignal);
+        if (PaneById(paneId) is { } its) turns.Conversation = () => its.Descriptor.SessionId;
         var child = new PaneTeam
         {
             Token = TeamIds.NewToken(), Tool = tool, LeadId = leadId, LeadConversation = calledIn ?? LeadIsIn(leadId), Profile = profile, Role = role, Turns = turns, LaunchedAt = now, Worktree = worktree, Effort = effort,
@@ -1653,6 +1666,16 @@ internal sealed partial class MainWindow
         CheckSendLimits(paneId, child, provider);
         var charge = ChargeSend(paneId);
         var expect = new TurnExpectation(marker, baseline ?? 0, stamp);
+        // What the program says, as it is read and before this thread is told of it: a prompt there is never answered by this message's Enter.
+        var output = terminal.Watch;
+        // The reports this thread has been told of are the turns' to judge (ChildTurns.State): only a prompt newer than those is one it cannot know.
+        var guard = new EnterGuard(output, child.Tool == "agy" ? child.AgyQuota : null);
+        guard.Heard(pane.Heard);
+        // For Antigravity, what its screen has shown of a limit until now, which is not this turn's. One followed only from here on has not shown what stands there.
+        var followed = child.Tool == "agy" ? output?.Screen : null;
+        if (child.Tool == "agy" && output is not null && followed is null && !Elsewhere(child)) output.Screen = new DrawnText();
+        bool Before() => child.AgyQuota.Before(followed!.Lines(), child.Turns!.Current is { } earlier ? new AgyQuotaRecords(FindTranscript(childId, child), earlier) : null);
+        var based = followed is null || Before();
         try
         {
             if (SendCalledOff(freezes)) throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm is closing; the message was not sent.");
@@ -1664,6 +1687,11 @@ internal sealed partial class MainWindow
             await Task.Delay(AgentExit.EnterPause);
             var recorded = await recording;
             if (_sendEnterPause is { } rest) await rest();
+            // Output nothing has read yet may hold a prompt.
+            for (var look = 0; output is { Held: true } && look < 10; look++) await Task.Delay(100);
+            // It was in the middle of a frame before.
+            if (!based) Before();
+            guard.Heard(pane.Heard);
             // Its line is left to the exit command, which clears the input box itself.
             if (SendCalledOff(freezes)) throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm is closing; the message was not sent.");
             // The last moment before Enter: the state, and the send cap and budget once more (a reading or a setting may have
@@ -1676,6 +1704,10 @@ internal sealed partial class MainWindow
             else if (child.Turns!.State is not ChildState.Idle || cancellationToken.IsCancellationRequested || child.Turns.Control != ChildControl.Lead || !pane.IsRunning)
                 refused = new TeamRefusal(child.Turns.Control == ChildControl.User ? TeamRefusal.TakenOver : child.Turns.State == ChildState.Blocked ? TeamRefusal.Blocked : TeamRefusal.Busy,
                     "The sub-agent's state changed before the message was sent; it was not sent.");
+            // The window may not have been told of it yet.
+            else if (!guard.Free())
+                refused = new TeamRefusal(guard.Asks ? TeamRefusal.Blocked : TeamRefusal.Unavailable, guard.Asks ? "The sub-agent began to wait on the user before the message was sent; it was not sent."
+                    : "The sub-agent's output could not be read in time to tell whether it waits on the user; the message was not sent. Send again shortly.");
             else if (!recorded) refused = new TeamRefusal(TeamRefusal.Unavailable, "The message could not be saved with the sub-agent's record, so it was not sent.");
             // Work of the sub-agent's own took the number meanwhile, and ended.
             else if (child.SendingRequest is { } sending && sending.Number != child.Turns.LastTurn + 1)
@@ -1712,8 +1744,9 @@ internal sealed partial class MainWindow
             NoteNotSent(childId, child);
             return true;
         }
-        bool entered;
-        try { entered = await terminal.WriteAsync("\r"); }
+        GuardedWrite pressed;
+        // Looked at once more with the pane's input held, right before the byte.
+        try { pressed = await terminal.WriteGuardedAsync("\r", guard.Free); }
         catch (Exception exception)
         {
             if (Unsent())
@@ -1723,9 +1756,22 @@ internal sealed partial class MainWindow
             }
             // Written before it failed (a flush, say), and taken: the turn is the agent's.
             Diagnostics.Log($"teams: {childId} took {turn} although its Enter reported a failure: " + exception.Message);
-            entered = true;
+            pressed = GuardedWrite.Written;
         }
-        if (!entered)
+        if (pressed == GuardedWrite.RejectedBeforeWrite)
+        {
+            // Not a byte went, so there is no such turn, whatever the sub-agent has shown since: a prompt that came up at this moment is of its own.
+            if (!child.Turns.Withdraw(turn, unwritten: true)) Diagnostics.Log($"teams: {childId} {turn} is over although its Enter was not written");
+            UnchargeSend(paneId, charge);
+            NoteNotSent(childId, child);
+            var clear = AgentInput.ClearDraft(child.Tool, pane.Descriptor.Host);
+            if (pane.IsRunning && pane.IsCurrentRun(run) && clear is not null) await terminal.WriteAsync(clear);
+            throw new TeamRefusal(!pane.IsRunning || !pane.IsCurrentRun(run) ? TeamRefusal.Exited : guard.Asks ? TeamRefusal.Blocked : TeamRefusal.Unavailable,
+                (!pane.IsRunning || !pane.IsCurrentRun(run) ? "The sub-agent's session stopped before the message was sent; it was not sent." : guard.Asks
+                    ? "The sub-agent began to wait on the user before the message was sent; it was not sent." : "The message's Enter could not be written just now; it was not sent. Send again shortly.")
+                + (clear is null ? " The typed line was left in its input box." : ""));
+        }
+        if (pressed != GuardedWrite.Written)
         {
             if (Unsent()) throw new TeamRefusal(TeamRefusal.Exited, "The sub-agent's session stopped before the message was sent; it was not sent.");
             Diagnostics.Log($"teams: {childId} took {turn} although its Enter was not written");
@@ -1738,8 +1784,10 @@ internal sealed partial class MainWindow
             for (var retry = 1; retry <= SendEnterRetries; retry++)
             {
                 await Task.Delay(AgentExit.EnterRetry, cancellationToken);
+                // What the first one led to may be half drawn, or be an upgrade prompt that is not counted as one yet.
+                for (var look = 0; look < 10 && !guard.FreeAgain() && !guard.Asks; look++) await Task.Delay(100, cancellationToken);
                 if (child.Turns.State != ChildState.Starting || child.Turns.Control != ChildControl.Lead || !pane.IsRunning || !pane.IsCurrentRun(run) || SendCalledOff(freezes)) break;
-                await terminal.WriteAsync("\r");
+                if (await terminal.WriteGuardedAsync("\r", guard.FreeAgain) == GuardedWrite.RejectedBeforeWrite) break;
                 Diagnostics.Log($"teams: {childId} had not begun {turn}; Enter pressed again ({retry} of {SendEnterRetries})");
             }
         }
@@ -1914,6 +1962,19 @@ internal sealed partial class MainWindow
         if (Elsewhere(child)) return HostQuestionShown(childId, child, open);
         if (FindTranscript(childId, child) is not { } transcript) return false;
         try { return TranscriptTail.QuestionFor(child.Tool, transcript, open); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    /// <summary>
+    /// <see cref="QuestionShown"/>, for a key pressed at <paramref name="key"/> that waits to be settled: also a question that was open then and has been answered since, which no look may
+    /// have seen open.
+    /// </summary>
+    private bool QuestionTookKey(string childId, PaneTeam child, DateTimeOffset key)
+    {
+        if (MayAsk(child) is not { } open) return false;
+        if (Elsewhere(child)) return HostQuestionShown(childId, child, open) || child.HostQuestion is { } seen && seen.Turn == open.Id && seen.Read.Answered.Any(question => question.OpenAt(key));
+        if (FindTranscript(childId, child) is not { } transcript) return false;
+        try { return TranscriptTail.QuestionsFor(child.Tool, transcript, open).TookKeyAt(key); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 
@@ -2483,6 +2544,73 @@ internal sealed partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// Antigravity says nowhere but on its screen that it stopped at its usage limit, or asks for an upgrade there: that is followed in what it draws, shown or not, for as
+    /// long as a turn is open and the lead's (<see cref="AgyQuotaWatch"/>). What was drawn before its first turn is not known, nor needed.
+    /// </summary>
+    private void WatchAgyQuota(string childId, PaneTeam child)
+    {
+        if (child is not { Tool: "agy", LeadId: not null } || Elsewhere(child) || Open() is null || Interlocked.Exchange(ref child.FailureWatched, 1) == 1) return;
+        _ = Watch();
+
+        TurnRecord? Open() => child.Turns is { Control: ChildControl.Lead, Current: { Status: TurnStatus.Working or TurnStatus.Blocked } open } ? open : null;
+
+        async Task Watch()
+        {
+            try
+            {
+                while (!_closing && _paneTeams.GetValueOrDefault(childId) == child && Open() is { } turn)
+                {
+                    if (PaneById(childId)?.Terminal?.Watch is { } output)
+                    {
+                        var drawn = output.Screen ??= new DrawnText();
+                        var (turns, source) = (child.Turns!, FindTranscript(childId, child));
+                        var pool = AgyQuotaWatch.PoolOf(turns.Model ?? child.Effort?.Model ?? child.Profile?.Model, _limitReadings.GetValueOrDefault("gemini"), KeptAgyGroups());
+                        var did = await Task.Run(() =>
+                        {
+                            var generation = turns.EndGeneration;
+                            return child.AgyQuota.Look(turns, turn, generation, drawn.Lines(), new AgyQuotaRecords(source, turn), pool);
+                        }, child.TokenLifetime.Token);
+                        if (did is not null) Diagnostics.Log($"teams: {childId} {turn.Id}: {did}, by its screen or its transcript");
+                    }
+                    await Task.Delay(AgyQuotaWatch.Every, child.TokenLifetime.Token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("teams: the usage limit of " + childId + " is not looked for: " + exception.Message); }
+            finally { Interlocked.Exchange(ref child.FailureWatched, 0); }
+        }
+    }
+
+    /// <summary>
+    /// A key that prompts are answered with went into a sub-agent at work that has shown none (<see cref="InputOutcome.Unsure"/>): a prompt is looked for, in what the
+    /// agent reports and in its transcript, for <see cref="ChildTurns.UnsureGrace"/>. With none, or when its turn ends first, the user has taken the sub-agent over, and is told so.
+    /// </summary>
+    /// <param name="asks">Its agent asks questions of its own that only its transcript, or its screen, shows.</param>
+    private async void SettleKey(string childId, PaneTeam child, bool asks)
+    {
+        if (Interlocked.Exchange(ref child.KeySettling, 1) == 1) return;
+        try
+        {
+            while (!_closing && _paneTeams.GetValueOrDefault(childId) == child)
+            {
+                var key = child.Turns!.UnsureSince;
+                var outcome = child.Turns.SettleUnsure(asks && key is { } pressed && (child.AgyQuota.Showing || QuestionTookKey(childId, child, pressed)), key);
+                if (outcome == InputOutcome.TakeOver)
+                {
+                    Diagnostics.Log(TeamPolicy.TakeoverLine(childId, InputSource.Typing, "key with no prompt found"));
+                    NotifyBriefly("You took over " + (child.Role is { Length: > 0 } role ? role : "the sub-agent"), "Your key went to a sub-agent at work that showed no prompt. Hand back in its header returns it to its lead.");
+                }
+                // It was an answer: no text of the next line's.
+                if (outcome is null or InputOutcome.BlockedAssist && child.Turns.Control == ChildControl.Lead) PaneById(childId)?.Submissions?.Answered();
+                if (outcome != InputOutcome.Unsure) return;
+                await Task.Delay(250, child.TokenLifetime.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally { Interlocked.Exchange(ref child.KeySettling, 0); }
+    }
+
     /// <summary>When ConfirmTurnEnd looks at the transcript after a turn's end is reported, in milliseconds after each look before.</summary>
     private static readonly int[] FirstLooks = [300, 1000, 2000, 4000, 8000];
 
@@ -2559,6 +2687,7 @@ internal sealed partial class MainWindow
         WatchBackgroundWork(childId, child);
         WatchHostQuestion(childId, child);
         WatchFailure(childId, child);
+        WatchAgyQuota(childId, child);
         // A result the lead has not collected may be ready for a wake, or one a wake was for collected or taken over.
         QueueWakeScan(lead);
     }
@@ -2584,7 +2713,7 @@ internal sealed partial class MainWindow
             }
             if (status.Id is not null || _paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
             var before = turns.EndGeneration;
-            turns.Reported(status.State, status.Kind);
+            turns.Reported(status.State, status.Kind, source.Heard, source.CurrentRunKey.Generation);
             // At rest with no Stop reported: it is on its way, or was lost. A state said again is no news.
             if (turns.EndGeneration != before) FindLostStop(source.Descriptor.Id, child, now: false);
             // Where it began, when not known as it began: none, or a file position with no stamp, which marks nothing.
@@ -2593,7 +2722,7 @@ internal sealed partial class MainWindow
             ConfirmTurnEnd(source.Descriptor.Id, child);
             CheckQuota(source.Descriptor.Id, child);
         };
-        pane.UserTyped += (source, input, kind) =>
+        pane.UserTyped += (source, input, kind, key) =>
         {
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is not { Turns: { } turns } child) return;
             if (input == InputSource.Click) child.ClickedAt = Environment.TickCount64;
@@ -2603,23 +2732,37 @@ internal sealed partial class MainWindow
             // A key that would take the sub-agent over is first checked against a question of its own its transcript shows open
             // (Codex's request_user_input asks without reporting blocked): answering it helps the lead's turn. Only the transcript
             // since the lead's open turn was sent is read, so a question of an earlier turn never counts.
-            bool Asked() => QuestionShown(source.Descriptor.Id, child);
+            // An upgrade prompt of Antigravity's is on its screen for some looks before it counts, and this key may put it away before the first: the screen is read as it is now.
+            bool Asked() => child.AgyQuota.Takes(key, source.Terminal?.Watch?.Screen?.Lines(), () => new AgyQuotaRecords(FindTranscript(source.Descriptor.Id, child), turns.Current!)) || QuestionShown(source.Descriptor.Id, child);
             Func<bool>? question = child.LeadId is not null && child.Tool is "claude" or "codex" or "agy" ? Asked : null;
-            var outcome = turns.UserInput(question);
+            // A message on its way types into the same line: a key among it is no answer that may be waited on.
+            var outcome = turns.UserInput(child.SendStep == SendStep.None ? key : key with { MayAnswer = false }, question);
+            source.KeyOutcome = outcome;
             if (outcome == InputOutcome.TakeOver) Diagnostics.Log(TeamPolicy.TakeoverLine(source.Descriptor.Id, input, kind));
+            else if (outcome == InputOutcome.Unsure) SettleKey(source.Descriptor.Id, child, question is not null);
         };
         // An Enter after a line typed while the sub-agent is the user's: a request of their own may be running, which the hand-back
         // waits on (ChildTurns.UserSubmitted); an Enter on an empty line, or at a prompt, is none. Any other line, in a lead too, may have
-        // moved the pane to another conversation. Whether it answers a prompt is asked once, for both.
-        pane.UserEntered += (source, submitted) =>
+        // moved the pane to another conversation. Whose it is was told once, for the key, and all of that goes by it: one still looked into (SettleKey) waits with it.
+        pane.UserEntered += (source, enter) =>
         {
-            var (id, at) = (source.Descriptor.Id, DateTimeOffset.UtcNow);
+            var id = source.Descriptor.Id;
             var child = _paneTeams.GetValueOrDefault(id) is { Turns: not null } known ? known : null;
-            var answers = new Lazy<bool>(() => LeadSession.Waits(source.Presence.Reported, child is null ? null : () => QuestionShown(id, child)));
-            child?.Turns!.UserSubmitted(submitted, () => answers.Value);
-            if (!LeadSession.Submits(submitted, () => answers.Value)) return;
-            _submittedAt[id] = (at, source.Submissions?.EnteredFrom);
-            QueueJoins();
+            bool Answers() => LeadSession.Waits(enter.Key.Prompt?.State ?? source.Presence.Reported, child is null ? null : () => QuestionShown(id, child));
+            void Sent()
+            {
+                // A turn can end, and settle it, on any thread.
+                if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(Sent); return; }
+                if (!source.IsCurrentRun(enter.Run)) return;
+                source.Proof.Entered(enter.Submitted, enter.Waits, enter.At, enter.From);
+                if (enter.Submitted == DraftSubmit.Empty) return;
+                _submittedAt[id] = (enter.At, enter.From);
+                QueueJoins();
+            }
+            // What Antigravity's screen says of a limit now is no answer to what this sends, if it sends anything.
+            var stood = child is { Tool: "agy" } && enter.Submitted != DraftSubmit.Empty ? child.AgyQuota.Entered(source.Terminal?.Watch?.Screen?.Lines()) : null;
+            if (child is not null) child.Turns!.UserEntered(enter.Key, enter.Outcome, enter.Submitted, Answers, () => { stood?.Invoke(); Sent(); });
+            else if (enter.Submitted == DraftSubmit.Empty || LeadSession.Submits(enter.Submitted, Answers)) Sent();
         };
         pane.ProcessExited += (_, _) => QueueJoins();
         pane.ProcessExited += (source, run) => TeamEndedWith(source, run)?.Carrier?.End();
@@ -2702,7 +2845,7 @@ internal sealed partial class MainWindow
         // One restored or opened from Sessions has its session already, and may never change it.
         _hostCreations.Take(pane.Descriptor);
         pane.IdentityChanged += changed => _hostCreations.Take(changed.Descriptor);
-        pane.UserTyped += (source, _, _) =>
+        pane.UserTyped += (source, _, _, _) =>
         {
             // A lead that does not say where it is has no sub-agent joined again once it is used (JoinEnded).
             if (_paneTeams.GetValueOrDefault(source.Descriptor.Id) is { LeadId: null } typedInto && !LeadTells(typedInto)

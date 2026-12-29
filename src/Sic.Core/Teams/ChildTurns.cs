@@ -106,7 +106,12 @@ public enum InputOutcome
     /// <summary>The user took the sub-agent over: the lead's sends and close are refused until it is handed back.</summary>
     TakeOver,
     /// <summary>The user already had it.</summary>
-    AlreadyUser
+    AlreadyUser,
+    /// <summary>
+    /// It is a key prompts are answered with, into a sub-agent at work that has shown no prompt: the prompt may only not have been told of yet. The lead keeps
+    /// control until that is known, <see cref="ChildTurns.UnsureGrace"/> at most (<see cref="ChildTurns.SettleUnsure"/>).
+    /// </summary>
+    Unsure
 }
 
 /// <summary>A <c>wait</c>'s answer: the turn's state, and its reply once it has one.</summary>
@@ -117,7 +122,7 @@ public enum InputOutcome
 /// <param name="LaterTurn">The newest turn the sub-agent began on its own after this one ended, when only such turns followed it.</param>
 /// <param name="MoreExpected">The agent said work it started was still running as the turn ended: a hint only.</param>
 public sealed record WaitAnswer(string Status, string Turn, string? Reply = null, string? Kind = null, string? Model = null, QuotaStop? Stop = null,
-    string? Takeover = null, IReadOnlyList<string>? UserMessages = null, string? LaterTurn = null, bool MoreExpected = false)
+    string? Takeover = null, IReadOnlyList<string>? UserMessages = null, string? LaterTurn = null, bool MoreExpected = false, bool Repeats = false)
 {
     public const string Done = "done", Blocked = "blocked", Exited = "exited", TakenOver = "taken_over", Interrupted = "interrupted", StillWorking = "still_working",
         Quota = "quota", Error = "error";
@@ -136,6 +141,15 @@ public sealed record WaitAnswer(string Status, string Turn, string? Reply = null
     /// sub-agent's process ended, and is not shown to have finished; or it had, and its reply is not found again.
     /// </summary>
     public const string SicTermRestarted = "sicterm_restarted", SessionEnded = "session_ended", ReplyUnavailable = "reply_unavailable";
+
+    /// <summary>
+    /// The <see cref="Kind"/> of a blocked turn that stopped at the sub-agent's usage limit and asks there for another plan, credits or another model
+    /// (<see cref="AgyQuotaScreen"/>). Unlike any other prompt its lead is told of it at once, once (<see cref="ChildTurns.Attention"/>).
+    /// </summary>
+    public const string QuotaUpgrade = "quota_upgrade";
+
+    /// <summary>Whether the answer is of such a prompt; with <see cref="Repeats"/>, of one the lead was told of, or is being told of, by another answer.</summary>
+    public bool AsksForUpgrade => Status == Blocked && Kind == QuotaUpgrade;
 
     /// <summary>The kinds an interrupted turn's answer names.</summary>
     internal static bool IsInterruptKind(string? word) => word is AgentEnded or NoReply or EndedByLead or EndedByUser or SicTermRestarted or SessionEnded or ReplyUnavailable;
@@ -192,6 +206,9 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// <summary>How long after an answer to a prompt the user's keys still count as that answer (an Enter after the y, arrows in a menu).</summary>
     public static readonly TimeSpan AssistGrace = TimeSpan.FromSeconds(3);
 
+    /// <summary>How long a key that may answer a prompt nothing has told of yet waits for word of one (<see cref="InputOutcome.Unsure"/>).</summary>
+    public static readonly TimeSpan UnsureGrace = TimeSpan.FromSeconds(3);
+
     private readonly Func<DateTimeOffset> _clock = clock ?? (() => DateTimeOffset.UtcNow);
     private readonly List<TurnRecord> _turns = [];
     private readonly List<TaskCompletionSource> _waiters = [];
@@ -200,7 +217,46 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     private readonly object _gate = new();
     private ProgramState? _reported;
     private bool _exited;
+    /// <summary>What the agent said it waits for, with <see cref="_reported"/> blocked.</summary>
+    private string? _reportedKind;
     private DateTimeOffset _assistUntil = DateTimeOffset.MinValue;
+
+    /// <summary>One prompt the user answers: of one run of the pane, one conversation, one turn, by its number (<see cref="PromptSnapshot.Prompt"/>). Only a conversation that is not known yet fits any.</summary>
+    private readonly record struct Answered(long Run, string? Session, string? Turn, long Prompt)
+    {
+        public bool Fits(Answered key) => Run == key.Run && Turn == key.Turn && Prompt == key.Prompt
+            && SameConversation(Session, key.Session);
+    }
+
+    private static bool SameConversation(string? one, string? other) => one is null || other is null || string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The conversation the sub-agent's pane is in now, null while that is not known. A key that waits (<see cref="InputOutcome.Unsure"/>) was the answer to a prompt found later only
+    /// in the conversation it was pressed in. Asked inside the lock and from any thread, so it does no more than read.
+    /// </summary>
+    public Func<string?>? Conversation { get; set; }
+
+    /// <summary>The prompt <see cref="_assistUntil"/> is for: the grace of one is none for another, nor for another turn, conversation or run.</summary>
+    private Answered _assistFor;
+
+    /// <summary>The first of the keys that may have answered a prompt nothing has told of, until it is known, and the line an Enter among them sent.</summary>
+    /// <param name="For">What it was pressed in, with the number of the last prompt before it.</param>
+    /// <param name="Version">The program's newest report as it was pressed (<see cref="PromptSnapshot.Version"/>): only a later one can be of the prompt it answered.</param>
+    /// <param name="Own">What is to be done of each Enter among them once they turn out to be the user's own (<see cref="UserEntered"/>).</param>
+    private sealed record UnsureKey(Answered For, long Version, DateTimeOffset At, DateTimeOffset Until, (DraftSubmit Kind, Submission Sent)? Line = null)
+    {
+        public IReadOnlyList<Action> Own { get; init; } = [];
+    }
+    private UnsureKey? _unsure;
+    /// <summary>The turn ended with such a key unsettled, and the user has the sub-agent for it: <see cref="SettleUnsure"/> is still to say so.</summary>
+    private bool _takenLate;
+    /// <summary>Of <see cref="UnsureKey.Own"/>, what is due, outside the lock (<see cref="Raise"/>).</summary>
+    private readonly List<Action> _due = [];
+    /// <summary>The program's report <see cref="_reported"/> is of, when that is known.</summary>
+    private PromptSnapshot? _said;
+
+    /// <summary>The upgrade prompt shown in the open turn (<see cref="UpgradeShown"/>), and the last one the lead was told of.</summary>
+    private (string Turn, long Instance)? _upgrade, _upgradeTold;
     private bool _workedSinceTurnBegan;
     private bool _readDuringTakeover;
     /// <summary>The user took the sub-agent over after its turn stopped at its limit: it is the user's to rescue, not stopped.</summary>
@@ -342,6 +398,7 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
                 if (_exited) return ChildState.Exited;
                 if (QuotaStoppedLocked) return ChildState.Quota;
                 var turnOpen = _turns.Count > 0 && _turns[^1].Status == TurnStatus.Working;
+                if (_upgrade is not null) return ChildState.Blocked;
                 return _reported switch
                 {
                     ProgramState.Blocked => ChildState.Blocked,
@@ -576,20 +633,26 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// and nothing changes, once it is not the latest turn, has ended otherwise, or the agent showed it took it (work, a Stop, a
     /// request of the user's own): the caller then keeps the send, and its charge.
     /// </summary>
-    public bool Withdraw(string turnId)
+    /// <param name="unwritten">
+    /// It is certain that no byte of its Enter was written: whatever the agent showed since is not of that message, and takes nothing away from it. Work or a prompt
+    /// reported meanwhile is then the sub-agent's own, as after any turn.
+    /// </param>
+    public bool Withdraw(string turnId, bool unwritten = false)
     {
         lock (_gate)
         {
             if (_turns.Count == 0 || _turns[^1] is not { Self: false } turn || turn.Id != turnId) return false;
-            var open = turn.Status == TurnStatus.Working && Control == ChildControl.Lead;
+            var open = (turn.Status == TurnStatus.Working || unwritten && turn.Status == TurnStatus.Blocked) && Control == ChildControl.Lead;
             var held = turn is { Status: TurnStatus.Interrupted, EndedBy: "taken_over" } && Control == ChildControl.User;
-            if (!(open || held) || _acceptedSinceBegin || (_lastStopAt is { } stopped && stopped >= turn.StartedAt) || _submissions.Count > 0
-                || _takeoverQuota is not null || _takeoverError is not null) return false;
+            if (!(open || held) || !unwritten && (_acceptedSinceBegin || (_lastStopAt is { } stopped && stopped >= turn.StartedAt) || _submissions.Count > 0
+                || _takeoverQuota is not null || _takeoverError is not null)) return false;
+            (ProgramState State, string? Kind, PromptSnapshot? Said)? since = (open && _acceptedSinceBegin && _reported is { } last && last is ProgramState.Working or ProgramState.Blocked) ? (last, _reportedKind, _said) : null;
             _turns.RemoveAt(_turns.Count - 1);
             (_quotaRescued, _workedSinceTurnBegan, _stopSinceTurnBegan, _reported, _boundary) = _beforeBegin;
             if (held) _reported = null;
             ClearTurnLocked();
             _endGeneration++;
+            if (since is { } own) ReportedLocked(own.State, own.Kind, _clock(), own.Said);
         }
         Raise();
         return true;
@@ -723,6 +786,9 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     public HandBackRead? ReadTakeover(string tool, TranscriptSource source, TurnExpectation expect, Sic.Core.Sessions.GrokSession? snapshot = null) =>
         TranscriptTail.AfterTakeover(tool, source, expect, Submitted(), snapshot);
 
+    /// <summary>How many requests of the user's own the transcript is still to have for the turn (<see cref="TryEndFailed"/>), and when the newest was sent.</summary>
+    internal (int Count, DateTimeOffset? Last) Outstanding { get { lock (_gate) return (_submissions.Count, LastSubmittedAt); } }
+
     /// <summary>The user's submissions during the takeover, as they are now.</summary>
     internal IReadOnlyList<Submission> Submitted() { lock (_gate) return _uncertain is { } pending ? [.. _submissions, pending] : [.. _submissions]; }
 
@@ -781,14 +847,16 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// The agent reported its state (OSC 7501, or the host's reading of it). Work or a prompt reported after the latest turn ended,
     /// while the lead drives the sub-agent, is work it began on its own: a turn of its own (<see cref="TurnRecord.Self"/>).
     /// </summary>
-    public void Reported(ProgramState state, string? kind = null)
+    /// <param name="said">Which of the program's reports it is (<see cref="PromptSnapshot"/>), as this one may have waited behind keys pressed on a newer one.</param>
+    /// <param name="run">The run of the pane it is of, as a key has it (<see cref="UserKey.Run"/>).</param>
+    public void Reported(ProgramState state, string? kind = null, PromptSnapshot? said = null, long run = 0)
     {
         lock (_gate)
         {
             // Said for as long as its background work goes on, whether the turn is over, was continued by a hook, or another has begun: the transcript
             // tells (ShowOver). Not while the user has the sub-agent, nor while a request of theirs is open.
             if (state == ProgramState.Working && _tasksReported && Control == ChildControl.Lead && !_reopened && _submissions.Count == 0 && _uncertain is null) return;
-            ReportedLocked(state, kind, _clock());
+            ReportedLocked(state, kind, _clock(), said, run);
         }
         Raise();
     }
@@ -853,13 +921,16 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         return true;
     }
 
-    private void ReportedLocked(ProgramState state, string? kind, DateTimeOffset at)
+    private void ReportedLocked(ProgramState state, string? kind, DateTimeOffset at, PromptSnapshot? said = null, long run = 0)
     {
         _tasksReported = false;
         var now = state == ProgramState.Clear ? (ProgramState?)null : state;
         if (now != _reported) _endGeneration++;
         var was = _reported;
-        _reported = now;
+        (_reported, _reportedKind, _said) = (now, state == ProgramState.Blocked ? kind : null, said);
+        // The prompt a key may have been for: it was, and what follows it is the answer still. Not one the program had put away again before that key, whose report only comes now.
+        if (state == ProgramState.Blocked && _unsure is { } unsure && (said is null || said.Version > unsure.Version && run == unsure.For.Run)
+            && StillInLocked(unsure) && _turns is [.., { } latest] && latest.Id == unsure.For.Turn) ConfirmLocked(unsure, said?.Prompt ?? unsure.For.Prompt);
         if (state is ProgramState.Done or ProgramState.Idle) _lastRestAt = _clock();
         // A request the user submitted: taken up once work is reported after it, ended at the rest after that work.
         if (state is ProgramState.Working or ProgramState.Blocked)
@@ -888,7 +959,9 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
             && SelfBeginLocked(state == ProgramState.Working ? TurnStatus.Working : TurnStatus.Blocked, state == ProgramState.Blocked ? kind : null, at)) { }
         else if (_turns.Count > 0 && _turns[^1] is { } turn && turn.Status is TurnStatus.Working or TurnStatus.Blocked)
         {
-            if (state == ProgramState.Working) { _workedSinceTurnBegan = true; _turns[^1] = turn with { Status = TurnStatus.Working, BlockedKind = null }; }
+            // An upgrade prompt is on the screen, whatever the agent goes on saying of itself (UpgradeGone).
+            if (_upgrade is not null) { if (state is ProgramState.Working or ProgramState.Blocked) _workedSinceTurnBegan = true; }
+            else if (state == ProgramState.Working) { _workedSinceTurnBegan = true; _turns[^1] = turn with { Status = TurnStatus.Working, BlockedKind = null }; }
             else if (state == ProgramState.Blocked) { _workedSinceTurnBegan = true; _turns[^1] = turn with { Status = TurnStatus.Blocked, BlockedKind = kind }; }
             else if (state is ProgramState.Done or ProgramState.Idle && turn.Status == TurnStatus.Blocked) _turns[^1] = turn with { Status = TurnStatus.Working, BlockedKind = null };
         }
@@ -990,6 +1063,12 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         Submission submission;
         lock (_gate)
         {
+            // Whether the sub-agent is the user's is not known yet, and so the line is kept with the key: a request of theirs once it is (TakeOverLocked), else an answer.
+            if (_unsure is { } unsure && Control == ChildControl.Lead)
+            {
+                _unsure = unsure with { Line = LineOf(unsure, submitted) };
+                return;
+            }
             if (!Counts() || _takenOverAt is not { } start) return;
             // An agent that reports nothing never shows it is at rest: the lead's request it was taken over on may still run.
             submission = new Submission(start, _clock(), Queued: _reported == ProgramState.Working || (Signal == TurnSignal.Transcript && _reported is null));
@@ -998,21 +1077,57 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         lock (_gate)
         {
             if (!Counts() || _takenOverAt != submission.Start) return;
-            if (submitted == DraftSubmit.Uncertain)
-            {
-                // At most one held: the newest, whether the agent works or rests. Work it begins next makes it a request; a rest with no
-                // work begun after it, or a line of text, drops it. Work already under way is not its.
-                _uncertain = submission;
-                return;
-            }
-            _uncertain = null;
-            _submissions.Add(submission);
-            _submittedWhileWorking = submission.Queued;
-            _restAfterQueuedAt = null;
-            // Its own work is what comes after: work under way now is an earlier request's, and its end is not this one's.
-            _workedSinceSubmitted = false;
-            _endGeneration++;
+            CountLocked(submitted, submission);
         }
+    }
+
+    private (DraftSubmit Kind, Submission Sent)? LineOf(UnsureKey unsure, DraftSubmit submitted) => submitted == DraftSubmit.Empty ? unsure.Line : (submitted, new Submission(unsure.At, _clock(), Queued: true));
+
+    /// <summary>
+    /// The user pressed Enter: whose it is was told once, for the key itself (<see cref="UserInput(UserKey, Func{bool})"/>), and what it sent goes by that. The answer to a prompt
+    /// sends nothing. One whose key waits for a prompt to be found waits with it, and is dropped or carried out as that turns out. Any other is the user's own, and is
+    /// theirs at once.
+    /// </summary>
+    /// <param name="outcome">What the key was; null when it was not put to the turns.</param>
+    /// <param name="submitted">What the line held as their keys tell.</param>
+    /// <param name="answers">Whether the sub-agent waits for an answer, by its report or its transcript; asked only for a line that would count.</param>
+    /// <param name="own">What else is to be done once the Enter is the user's own, outside the lock and on any thread.</param>
+    public void UserEntered(UserKey key, InputOutcome? outcome, DraftSubmit submitted, Func<bool> answers, Action own)
+    {
+        if (outcome == InputOutcome.Unsure)
+            lock (_gate)
+            {
+                if (_unsure is { } unsure)
+                {
+                    _unsure = unsure with { Line = LineOf(unsure, submitted), Own = [.. unsure.Own, own] };
+                    return;
+                }
+                // Settled in between: an answer, unless the user has the sub-agent for it.
+                if (Control == ChildControl.Lead) return;
+            }
+        else if (outcome == InputOutcome.BlockedAssist && (key.MayAnswer || State == ChildState.Blocked)) return;
+        if (submitted != DraftSubmit.Empty && answers()) return;
+        UserSubmitted(submitted);
+        own();
+    }
+
+    /// <summary>A line of the user's own counts (<see cref="UserSubmitted"/>).</summary>
+    private void CountLocked(DraftSubmit submitted, Submission submission)
+    {
+        if (submitted == DraftSubmit.Uncertain)
+        {
+            // At most one held: the newest, whether the agent works or rests. Work it begins next makes it a request; a rest with no
+            // work begun after it, or a line of text, drops it. Work already under way is not its.
+            _uncertain = submission;
+            return;
+        }
+        _uncertain = null;
+        _submissions.Add(submission);
+        _submittedWhileWorking = submission.Queued;
+        _restAfterQueuedAt = null;
+        // Its own work is what comes after: work under way now is an earlier request's, and its end is not this one's.
+        _workedSinceSubmitted = false;
+        _endGeneration++;
     }
 
     /// <summary>
@@ -1113,9 +1228,17 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// <summary>What every end of the lead's turn clears: the reopening, a held takeover stop, the assist grace.</summary>
     private void SettledLocked()
     {
+        var unsure = _unsure;
         ClearTurnLocked();
         // The model that ended it stays with the turn: taken here, as it ends, and never after.
         if (_turns.Count > 0 && _turns[^1] is { Status: not (TurnStatus.Working or TurnStatus.Blocked), Model: null } ended) _turns[^1] = ended with { Model = Model };
+        // The turn is over, and no prompt was told of for the user's keys in it: they were the user's own, with whatever line they sent, and the user is told so (SettleUnsure).
+        if (unsure is not null && !_exited && _turns is [.., { Status: not (TurnStatus.Working or TurnStatus.Blocked) } over] && over.Id == unsure.For.Turn)
+        {
+            _unsure = unsure;
+            TakeOverLocked();
+            _takenLate = true;
+        }
     }
 
     /// <summary>What every end of the lead's turn clears (<see cref="SettledLocked"/>), without touching the turn itself.</summary>
@@ -1125,6 +1248,8 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         _takeoverQuota = null;
         _takeoverQuotaLast = null;
         _assistUntil = DateTimeOffset.MinValue;
+        _unsure = null;
+        if (_upgrade is not null) (_upgrade, _wakeVersion) = (null, _wakeVersion + 1);
         _submissions.Clear();
         _uncertain = null;
         _submittedWhileWorking = false;
@@ -1430,32 +1555,114 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// <paramref name="questionShown"/> reads that from the transcript, and is asked only for a key that would otherwise take the
     /// sub-agent over, outside the lock. Otherwise the user takes it over, and a turn of the lead's still working is the lead's no longer.
     /// </summary>
-    public InputOutcome UserInput(Func<bool>? questionShown = null)
+    public InputOutcome UserInput(Func<bool>? questionShown = null) => UserInput(default, questionShown);
+
+    /// <summary>
+    /// The same with what was known of the key as it was pressed. What the program had said by then (<see cref="UserKey.Waits"/>) counts before what the window
+    /// has been told, in both directions: the report of a prompt may be on its way here still, and so may the one that it is answered. While the prompt stands,
+    /// each key of the answer renews the grace, however long the answer takes. Once it is gone the grace is for keys prompts are answered with alone
+    /// (<see cref="UserKey.MayAnswer"/>): text, Escape or a paste is no longer an answer. Such a key into a turn at work that shows no prompt is
+    /// <see cref="InputOutcome.Unsure"/>; any other takes the sub-agent over at once, with the keys before it.
+    /// </summary>
+    public InputOutcome UserInput(UserKey key, Func<bool>? questionShown = null)
     {
         var asked = false;
         if (questionShown is not null)
         {
             bool takes;
             // Only for the lead's open turn: a question read from the transcript says nothing once the turn is over.
-            lock (_gate) takes = OutcomeLocked(_clock(), asked: false) == InputOutcome.TakeOver && _turns.Count > 0 && _turns[^1].Status is TurnStatus.Working or TurnStatus.Blocked;
+            lock (_gate)
+            {
+                PromptSinceLocked(key);
+                takes = OutcomeLocked(_clock(), key, asked: false) is InputOutcome.TakeOver or InputOutcome.Unsure && _turns.Count > 0 && _turns[^1].Status is TurnStatus.Working or TurnStatus.Blocked;
+            }
             if (takes) asked = questionShown();
         }
         InputOutcome outcome;
         lock (_gate)
         {
             var now = _clock();
-            outcome = OutcomeLocked(now, asked);
-            if (outcome == InputOutcome.TakeOver) TakeOverLocked();
-            // The grace runs from the first key of an answer, and later keys within it do not renew it: a stream of keys after the
+            PromptSinceLocked(key);
+            outcome = OutcomeLocked(now, key, asked);
+            if (outcome == InputOutcome.TakeOver)
+            {
+                // The time of a key that waited was up as this one was pressed, which alone would have waited too: that is said as at the time's end.
+                _takenLate = _unsure is not null && key.MayAnswer;
+                TakeOverLocked();
+            }
+            else if (outcome == InputOutcome.Unsure) _unsure ??= new(AnsweredLocked(key), key.Prompt?.Version ?? 0, now, now + UnsureGrace);
+            // The grace runs from the last key while the prompt stood, and keys after it do not renew it: a stream of keys after the
             // prompt has gone takes the sub-agent over once the grace is out.
-            else if (outcome == InputOutcome.BlockedAssist && now >= _assistUntil) _assistUntil = now + AssistGrace;
+            else if (outcome == InputOutcome.BlockedAssist)
+            {
+                var shown = asked || WaitsLocked(key);
+                // A key that waits went to this prompt as well. Not one of another run, turn or conversation, with the line it sent: that is settled for itself.
+                if (shown && _unsure is { } unsure && (unsure.For with { Prompt = 0 }).Fits(AnsweredLocked(key) with { Prompt = 0 }) && StillInLocked(unsure)) _unsure = null;
+                if (shown || now >= _assistUntil) (_assistUntil, _assistFor) = (now + AssistGrace, AnsweredLocked(key));
+            }
         }
         Raise();
         return outcome;
     }
 
-    /// <summary>What a key does now (<see cref="UserInput"/>); <paramref name="asked"/>: the sub-agent shows a question of its own.</summary>
-    private InputOutcome OutcomeLocked(DateTimeOffset now, bool asked)
+    /// <summary>
+    /// Settles a key that may have answered a prompt (<see cref="InputOutcome.Unsure"/>), once it was looked for everywhere it may show: with
+    /// <paramref name="asked"/>, the transcript shows a question open, and it was the answer. With none by the end of <see cref="UnsureGrace"/>, the user takes the
+    /// sub-agent over as of that key, and a line sent with it is a request of theirs; so they did when the turn ended first, which this then says once. Null when
+    /// nothing is held any more: a prompt was reported, or the user has the sub-agent. <see cref="InputOutcome.Unsure"/> while there is time left.
+    /// </summary>
+    /// <param name="key">The key the look was for (<see cref="UnsureSince"/>): a question found for one says nothing of another. Null for whichever waits.</param>
+    public InputOutcome? SettleUnsure(bool asked = false, DateTimeOffset? key = null)
+    {
+        InputOutcome outcome;
+        lock (_gate)
+        {
+            if (_takenLate)
+            {
+                _takenLate = false;
+                return InputOutcome.TakeOver;
+            }
+            if (_unsure is not { } unsure || Control == ChildControl.User) return null;
+            var now = _clock();
+            if (asked && (key is null || key == unsure.At) && StillInLocked(unsure))
+            {
+                ConfirmLocked(unsure, unsure.For.Prompt);
+                outcome = InputOutcome.BlockedAssist;
+            }
+            else if (now < unsure.Until) return InputOutcome.Unsure;
+            else
+            {
+                TakeOverLocked();
+                outcome = InputOutcome.TakeOver;
+            }
+        }
+        Raise();
+        return outcome;
+    }
+
+    /// <summary>When the key that waits (<see cref="InputOutcome.Unsure"/>) was pressed, the first of them; null when none does.</summary>
+    public DateTimeOffset? UnsureSince { get { lock (_gate) return _unsure?.At; } }
+
+    /// <summary>The sub-agent is in the conversation still that <paramref name="unsure"/> was pressed in, as far as either is known.</summary>
+    private bool StillInLocked(UnsureKey unsure) => SameConversation(unsure.For.Session, Conversation?.Invoke());
+
+    /// <summary>The key that waited was the answer to prompt <paramref name="prompt"/> of the run, the conversation and the turn it was pressed in: the grace is for that one alone.</summary>
+    private void ConfirmLocked(UnsureKey unsure, long prompt) => (_unsure, _assistUntil, _assistFor) = (null, _clock() + AssistGrace, unsure.For with { Prompt = prompt });
+
+    /// <summary>A prompt came up after the key that waits and before <paramref name="key"/>, answered already or not: the one before was for it, though its report is on its way here still.</summary>
+    private void PromptSinceLocked(UserKey key)
+    {
+        if (_unsure is { } unsure && key.Prompt is { } seen && key.Run == unsure.For.Run && seen.Prompt > unsure.For.Prompt
+            && SameConversation(unsure.For.Session, key.Session) && StillInLocked(unsure)) ConfirmLocked(unsure, seen.Prompt);
+    }
+
+    /// <summary>Whether the sub-agent waits on a prompt, as far as was known when <paramref name="key"/> was pressed.</summary>
+    private bool WaitsLocked(UserKey key) => _upgrade is not null || (key.Waits ?? _reported == ProgramState.Blocked);
+
+    private Answered AnsweredLocked(UserKey key) => new(key.Run, key.Session, _turns.Count == 0 ? null : _turns[^1].Id, key.Prompt?.Prompt ?? 0);
+
+    /// <summary>What a key does now (<see cref="UserInput(UserKey, Func{bool})"/>); <paramref name="asked"/>: the sub-agent shows a question of its own.</summary>
+    private InputOutcome OutcomeLocked(DateTimeOffset now, UserKey key, bool asked)
     {
         // Before the sub-agent has reported anything of its first turn it is still starting, and what the user types answers
         // its own startup questions (a folder's trust, an update): help, as with a prompt. OpenCode reports idle as
@@ -1465,8 +1672,119 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         // Stopped at its limit, whatever it shows: a keystroke there is the user's rescue (a model switched in the pane), never
         // help with the lead's turn, which is over.
         if (QuotaStoppedLocked) return InputOutcome.TakeOver;
-        if (!_exited && (_reported == ProgramState.Blocked || starting || now < _assistUntil || asked)) return InputOutcome.BlockedAssist;
+        var answers = key.MayAnswer || key == default;
+        if (!_exited && (WaitsLocked(key) || starting || answers && now < _assistUntil && _assistFor.Fits(AnsweredLocked(key)) || asked)) return InputOutcome.BlockedAssist;
+        // The window shows a prompt still that the program has put away this moment: a key prompts are answered with was for that one.
+        var putAway = _reported == ProgramState.Blocked && key.Waits == false;
+        if (!_exited && key.MayAnswer && putAway && _unsure is null && _said is { } said && said.Prompt == key.Prompt!.Prompt) return InputOutcome.BlockedAssist;
+        // Only in a turn at work, where a prompt comes up: a key into a sub-agent at rest, or one a message is on its way to, answers none.
+        if (!_exited && key.MayAnswer && _workedSinceTurnBegan && (_reported is null or ProgramState.Working || putAway) && _turns is [.., { Status: TurnStatus.Working or TurnStatus.Blocked }]
+            && !(now >= _unsure?.Until)) return InputOutcome.Unsure;
         return InputOutcome.TakeOver;
+    }
+
+    /// <summary>
+    /// The sub-agent's screen shows that <paramref name="expectedTurnId"/> stopped at its usage limit and that it asks there for an upgrade, credits or another
+    /// model (<see cref="AgyQuotaWatch"/>): the turn waits on the user, as <see cref="WaitAnswer.QuotaUpgrade"/>, until <see cref="UpgradeGone"/>, whatever the agent
+    /// reports of itself meanwhile. Nothing is over: a model switched there goes on with the turn. Only while that turn is the latest and open, the lead drives
+    /// the sub-agent, it waits on no permission, and nothing that bears on it has changed since <paramref name="endGeneration"/>.
+    /// </summary>
+    /// <param name="instance">Which such prompt it is: the lead is told of each once, whoever has had the sub-agent in between.</param>
+    public bool UpgradeShown(string expectedTurnId, long endGeneration, long instance)
+    {
+        lock (_gate)
+        {
+            if (_exited || Control != ChildControl.Lead || _upgrade is not null || endGeneration != _endGeneration || _turns is not [.., { Status: TurnStatus.Working or TurnStatus.Blocked } turn]
+                || turn.Id != expectedTurnId || turn is { Status: TurnStatus.Blocked, BlockedKind: "permission" }) return false;
+            _upgrade = (turn.Id, instance);
+            _turns[^1] = turn with { Status = TurnStatus.Blocked, BlockedKind = WaitAnswer.QuotaUpgrade };
+            if (_unsure is { } unsure && StillInLocked(unsure)) ConfirmLocked(unsure, unsure.For.Prompt);
+            _endGeneration++;
+            _wakeVersion++;
+        }
+        Raise();
+        return true;
+    }
+
+    /// <summary>That prompt is gone, with the turn still open: it is at work, or waits, as the agent last said.</summary>
+    public bool UpgradeGone(string expectedTurnId)
+    {
+        lock (_gate)
+        {
+            if (_upgrade is not { } shown || shown.Turn != expectedTurnId || _turns is not [.., { Status: TurnStatus.Blocked } turn] || turn.Id != expectedTurnId) return false;
+            var waits = _reported == ProgramState.Blocked;
+            _turns[^1] = turn with { Status = waits ? TurnStatus.Blocked : TurnStatus.Working, BlockedKind = waits ? _reportedKind : null };
+            _upgrade = null;
+            _endGeneration++;
+            _wakeVersion++;
+        }
+        Raise();
+        return true;
+    }
+
+    /// <summary>
+    /// The upgrade prompt the lead has not been told of, for a wait under way or a wake: its turn, which stays open and is not collected, and a key that no
+    /// other prompt of the sub-agent has. Null without one, and while the user has the sub-agent.
+    /// </summary>
+    public (string Turn, string Key)? Attention { get { lock (_gate) return AttentionLocked; } }
+
+    private (string Turn, string Key)? AttentionLocked => _upgrade is { } shown && Control == ChildControl.Lead && !_exited && !(_upgradeTold is { } told && told == shown)
+        ? (shown.Turn, shown.Turn + "#" + WaitAnswer.QuotaUpgrade + "-" + shown.Instance.ToString(System.Globalization.CultureInfo.InvariantCulture)) : null;
+
+    /// <summary>The lead is told of <see cref="Attention"/> in <paramref name="turnId"/> with this; false when it was already, or there is none.</summary>
+    /// <param name="key">Only when it is that prompt still; null for whichever there is.</param>
+    public bool TellAttention(string turnId, string? key = null)
+    {
+        lock (_gate)
+        {
+            if (AttentionLocked is not { } attention || attention.Turn != turnId || key is not null && attention.Key != key) return false;
+            _upgradeTold = _upgrade;
+            _wakeVersion++;
+            return true;
+        }
+    }
+
+    /// <summary>Whether <paramref name="key"/>, what a wake is for, is still to be told: a turn's result (<see cref="AwaitsCollection"/>), or a prompt (<see cref="Attention"/>).</summary>
+    public bool StillOwed(string key) => AwaitsCollection(key) || Attention?.Key == key;
+
+    /// <summary>Keeps <see cref="Attention"/> for one answer, as <see cref="Reserve"/> keeps a result; null when there is none, or another has it.</summary>
+    /// <param name="alone">Off for the receipt of the answer that has it (<see cref="WaitReceipts.Give"/>), which keeps it beyond that answer.</param>
+    /// <param name="key">Only when it is that prompt still; null for whichever there is.</param>
+    public AttentionHold? ReserveAttention(string turnId, bool alone = true, string? key = null)
+    {
+        lock (_gate) return AttentionLocked is { } attention && attention.Turn == turnId && (key is null || attention.Key == key) && !(alone && _reserved.ContainsKey(attention.Key))
+            ? KeepAttentionLocked(attention) : null;
+    }
+
+    private AttentionHold KeepAttentionLocked((string Turn, string Key) attention)
+    {
+        _reserved[attention.Key] = _reserved.GetValueOrDefault(attention.Key) + 1;
+        return new AttentionHold(attention.Turn, attention.Key, new Reservation(this, attention.Key));
+    }
+
+    /// <summary>
+    /// What keeps the prompt there is now for an answer about to be made: <paramref name="kept"/> while it is that one still. Of one that is gone it is let go of, and the prompt that
+    /// came in its place is kept, unless another answer has that; null when there is none to tell of.
+    /// </summary>
+    public AttentionHold? KeepAttention(AttentionHold? kept, string turnId)
+    {
+        if (kept is not null && Attention?.Key == kept.Key) return kept;
+        kept?.Dispose();
+        return ReserveAttention(turnId);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="result"/> is to tell the lead of an upgrade prompt: the key of that prompt, when it is the very one that is <paramref name="kept"/> for this answer. It is told
+    /// with the answer when that asks for no <paramref name="receipt"/>, else once the receipt is back. Null for any other answer, which says that the lead is told of the prompt in another.
+    /// </summary>
+    public string? TellsPrompt(AttentionHold? kept, bool receipt, ref WaitAnswer result)
+    {
+        if (!result.AsksForUpgrade) return null;
+        bool tells;
+        lock (_gate)
+            tells = kept is not null && kept.Turn == result.Turn && AttentionLocked is { } attention && attention.Key == kept.Key && (receipt || TellAttention(kept.Turn, kept.Key));
+        result = result with { Repeats = !tells };
+        return tells ? kept!.Key : null;
     }
 
     /// <summary>Take over, from the pane header: the user drives the sub-agent until Hand back.</summary>
@@ -1596,11 +1914,16 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _over, 1) != 0) return;
+            TaskCompletionSource[] waiters;
             lock (turns._gate)
             {
                 if (--turns._reserved[turn] > 0) return;
                 turns._reserved.Remove(turn);
+                waiters = turns._waiters.ToArray();
+                turns._waiters.Clear();
             }
+            // A wait on the turn alone passed over a prompt that was kept for another answer, which may not have arrived.
+            foreach (var waiter in waiters) waiter.TrySetResult();
             turns.Freed?.Invoke();
         }
     }
@@ -1623,10 +1946,15 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
     /// Waits for <paramref name="turnId"/> to end: its reply, the process's exit, an interrupt or a takeover. A prompt for the
     /// user does not end the wait, so a lead stays in its tool call while the user answers in the sub-agent's pane and hears the
     /// turn's end at once. After <paramref name="timeout"/>, the answer then: <see cref="WaitAnswer.StillWorking"/>, or
-    /// <see cref="WaitAnswer.Blocked"/> with its kind while the prompt still waits, either answered by waiting again.
+    /// <see cref="WaitAnswer.Blocked"/> with its kind while the prompt still waits, either answered by waiting again. A prompt the lead is
+    /// to be told of (<see cref="Attention"/>) answers at once, the first time, and leaves the turn open.
     /// </summary>
     /// <param name="collect">Whether the answer counts as given to the lead (<see cref="Answer"/>); not where it is told only after another look.</param>
-    public async Task<WaitAnswer> WaitAsync(string turnId, TimeSpan timeout, CancellationToken cancellationToken = default, bool collect = true)
+    /// <param name="claim">
+    /// Where it does not: given, inside the lock, what keeps that prompt for this answer alone (<see cref="ReserveAttention"/>), to be disposed once the answer is made. Without it called, the
+    /// answer tells of no such prompt; another wait on the same turn goes on meanwhile.
+    /// </param>
+    public async Task<WaitAnswer> WaitAsync(string turnId, TimeSpan timeout, CancellationToken cancellationToken = default, bool collect = true, Action<AttentionHold>? claim = null)
     {
         var deadline = Task.Delay(timeout, cancellationToken);
         while (true)
@@ -1636,6 +1964,12 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
             {
                 var answer = AnswerLocked(turnId, collect);
                 if (answer.Status is not (WaitAnswer.StillWorking or WaitAnswer.Blocked)) return answer;
+                if (AttentionLocked is { } attention && attention.Turn == turnId && !_reserved.ContainsKey(attention.Key))
+                {
+                    if (collect) TellAttention(turnId);
+                    else claim?.Invoke(KeepAttentionLocked(attention));
+                    return answer;
+                }
                 changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _waiters.Add(changed);
             }
@@ -1681,7 +2015,8 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
             TurnStatus.Void => new(status, turn.Id, Kind: WaitAnswer.NoReply, Model: model, LaterTurn: later),
             TurnStatus.Interrupted => new(status, turn.Id, Kind: WaitAnswer.IsInterruptKind(turn.EndedBy) ? turn.EndedBy : null, Model: model, Takeover: turn.Takeover,
                 UserMessages: turn.UserMessages, LaterTurn: later),
-            TurnStatus.Blocked when Control != ChildControl.User => new(status, turn.Id, Kind: turn.BlockedKind, Model: model),
+            TurnStatus.Blocked when Control != ChildControl.User => new(status, turn.Id, Kind: turn.BlockedKind, Model: model,
+                Repeats: turn.BlockedKind == WaitAnswer.QuotaUpgrade && !(AttentionLocked is { } attention && !_reserved.ContainsKey(attention.Key))),
             _ => new(status, turn.Id, Model: model)
         };
     }
@@ -1706,24 +2041,36 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         if (QuotaStoppedLocked) _quotaRescued = true;
         // A prompt reported before its own record ended the turn is the user's now, and no report may follow of it (TryEndFailed).
         if (_reported == ProgramState.Blocked && _turns.Count > 0 && _turns[^1] is { Status: TurnStatus.Quota, Quota.Source: QuotaSource.Log }) _reported = null;
-        var now = _clock();
+        var (now, unsure) = (_clock(), _unsure);
+        // It began with the first key no prompt was found for.
+        var from = unsure?.At ?? now;
         // A queued submission can outlive a later unqueued one, so check every outstanding window.
         for (var i = 0; i < _submissions.Count; i++)
             if (_submissions[i].Until > now) _submissions[i] = _submissions[i] with { Until = now };
         if (_uncertain is { } pending && pending.Until > now) _uncertain = pending with { Until = now };
-        _takenOverAt = now;
+        _takenOverAt = from;
         Control = ChildControl.User;
         _wakeVersion++;
         _endGeneration++;
         _assistUntil = DateTimeOffset.MinValue;
+        (_unsure, _upgrade) = (null, null);
         if (_turns.Count > 0 && _turns[^1].Status is TurnStatus.Working or TurnStatus.Blocked)
-            _turns[^1] = _turns[^1] with { Status = TurnStatus.Interrupted, EndedAt = _clock(), EndedBy = "taken_over" };
+            _turns[^1] = _turns[^1] with { Status = TurnStatus.Interrupted, EndedAt = from, EndedBy = "taken_over" };
+        if (unsure?.Line is { } line && _turns is [.., { Status: TurnStatus.Interrupted, EndedBy: "taken_over", Expect: not null }]) CountLocked(line.Kind, line.Sent);
+        if (unsure is not null) _due.AddRange(unsure.Own);
     }
 
     private void Raise()
     {
         TaskCompletionSource[] waiters;
-        lock (_gate) { waiters = _waiters.ToArray(); _waiters.Clear(); }
+        Action[] due;
+        lock (_gate)
+        {
+            (waiters, due) = (_waiters.ToArray(), _due.ToArray());
+            _waiters.Clear();
+            _due.Clear();
+        }
+        foreach (var own in due) own();
         foreach (var waiter in waiters) waiter.TrySetResult();
         Changed?.Invoke();
     }

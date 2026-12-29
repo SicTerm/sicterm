@@ -115,6 +115,8 @@ public sealed record ChildReply(string? Path = null)
     public QuotaLine? Quota { get; init; }
     /// <summary>Whether a question of its own is open; null when that is not known.</summary>
     public bool? Question { get; init; }
+    /// <summary>With <see cref="Question"/>, the questions of its own that were answered; null for none, and from an earlier SicTerm.</summary>
+    public IReadOnlyList<AnsweredQuestion>? Answered { get; init; }
     /// <summary>What its newest work failed on (<see cref="TurnFailure"/>); null when it did not.</summary>
     public string? Failure { get; init; }
     /// <summary>For <see cref="ChildAsk.After"/>, whether what failed also began after that place.</summary>
@@ -375,7 +377,8 @@ internal static class HostWork
             case ChildAsk.Quota when ask.Since is { } began && Enum.TryParse<QuotaSuspicion>(ask.Why, out var why) && Enum.IsDefined(why):
                 return found with { Read = true, Quota = QuotaSignals.Read(ask.Tool, source, began, why, ask.NoReply == true, DateTimeOffset.UtcNow) is { } stop ? new(stop.Pool, stop.ResetsAt) : null };
             case ChildAsk.Question:
-                return found with { Question = TranscriptTail.QuestionKnown(ask.Tool, source, ask.Expect) };
+                var questions = TranscriptTail.QuestionsKnown(ask.Tool, source, ask.Expect);
+                return found with { Question = questions.Open, Answered = questions.Answered is { Count: > 0 } answered ? answered : null };
             case ChildAsk.Stop when ask.Tool == "claude":
                 return found with { StoppedAt = TranscriptTail.StopHookRan(source) };
             case ChildAsk.Over when ask is { Tool: "claude", Since: { } stopped }:
@@ -406,7 +409,7 @@ internal static class HostWork
 
     /// <summary>A text as long as a line can hold, and marked where it was cut.</summary>
     private static string? Bounded(string? text, int most = AgentRequests.TextPart / 2) => text is null || text.Length <= most ? text
-        : text[..(char.IsHighSurrogate(text[most - 1]) ? most - 1 : most)] + "\n[cut: the reply is longer than SicTerm passes on]";
+        : text[..(char.IsHighSurrogate(text[most - 1]) ? most - 1 : most)] + CommsReply.CutMark;
 }
 
 /// <summary>

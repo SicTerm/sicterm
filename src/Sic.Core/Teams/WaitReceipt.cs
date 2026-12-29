@@ -42,7 +42,8 @@ public sealed class WaitReceipts(WakeWaits waits, Action<string>? released = nul
 
     /// <summary>What a receipt stands for.</summary>
     /// <param name="Turns">The turns of the launch it is of; a later one in the same pane has its own.</param>
-    public sealed record Given(string Lead, string Pane, ChildTurns Turns, string Turn);
+    /// <param name="Attention">The prompt the answer told of in an open turn (<see cref="ChildTurns.Attention"/>), which then counts in place of the turn; null for a result.</param>
+    public sealed record Given(string Lead, string Pane, ChildTurns Turns, string Turn, string? Attention = null);
 
     private readonly ConcurrentDictionary<string, (Given Given, IDisposable Hold, IDisposable Reserved)> _given = new(StringComparer.Ordinal);
 
@@ -52,11 +53,21 @@ public sealed class WaitReceipts(WakeWaits waits, Action<string>? released = nul
     /// did not hear.
     /// </summary>
     /// <param name="launch">The sub-agent's launch, as a wake names it (<see cref="WakeKey"/>).</param>
-    public JsonObject Give(JsonObject answer, string lead, string pane, long launch, ChildTurns turns)
+    /// <param name="tells">The key of the prompt in the open turn that the answer tells the lead of (<see cref="ChildTurns.TellsPrompt"/>), null for none: while that is the prompt there is, it has a receipt for that, and until it is back no other answer and no wake tells of it.</param>
+    public JsonObject Give(JsonObject answer, string lead, string pane, long launch, ChildTurns turns, string? tells = null)
     {
-        if ((string?)answer["status"] is not { } status || !WaitAny.Ended(status) || (string?)answer["turn"] is not { } turn || !turns.AwaitsCollection(turn)) return answer;
+        if ((string?)answer["status"] is not { } status || (string?)answer["turn"] is not { } turn) return answer;
+        string? attention = null;
+        IDisposable reserved;
+        if (tells is not null)
+        {
+            if (turns.ReserveAttention(turn, alone: false, key: tells) is not { } kept) return answer;
+            (attention, reserved) = (kept.Key, kept);
+        }
+        else if (WaitAny.Ended(status) && turns.AwaitsCollection(turn)) reserved = turns.Reserve(turn)!;
+        else return answer;
         var id = TeamIds.NewToken();
-        _given[id] = (new(lead, pane, turns, turn), waits.Hold(new WakeKey(pane, launch, turn), lead), turns.Reserve(turn)!);
+        _given[id] = (new(lead, pane, turns, turn, attention), waits.Hold(new WakeKey(pane, launch, turn), lead), reserved);
         _ = ExpireAsync(id);
         answer[WaitReceipt.Field] = new JsonObject { ["id"] = id };
         return answer;
@@ -68,7 +79,7 @@ public sealed class WaitReceipts(WakeWaits waits, Action<string>? released = nul
         if (receipt["id"] is not JsonValue value || !value.TryGetValue<string>(out var id)) return null;
         if (!_given.TryGetValue(id, out var known) || known.Given.Lead != lead || !_given.TryRemove(id, out _)) return null;
         // Counted before the hold ends, so no wake falls in between.
-        var counted = known.Given.Turns.Collect(known.Given.Turn);
+        var counted = known.Given.Attention is { } prompt ? known.Given.Turns.TellAttention(known.Given.Turn, prompt) : known.Given.Turns.Collect(known.Given.Turn);
         known.Hold.Dispose();
         known.Reserved.Dispose();
         return counted ? known.Given : null;

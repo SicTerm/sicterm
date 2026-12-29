@@ -12,7 +12,8 @@ internal sealed partial class MainWindow
     private WaitReceipts Receipts => LazyInitializer.EnsureInitialized(ref _waitReceipts, () => new(_wakeWaits, leadId => DispatcherQueue.TryEnqueue(() => QueueWakeScan(leadId))));
 
     /// <summary><paramref name="answer"/> with a receipt, when the caller <paramref name="asked"/> for one and the answer's result is still to count as given.</summary>
-    private JsonObject WithReceipt(bool asked, JsonObject answer, string childId, PaneTeam child) => asked ? Receipts.Give(answer, child.LeadId!, childId, child.Generation, child.Turns!) : answer;
+    /// <param name="tells">The prompt in the open turn that it tells the lead of (<see cref="ChildTurns.TellsPrompt"/>); null for none.</param>
+    private JsonObject WithReceipt(bool asked, JsonObject answer, string childId, PaneTeam child, string? tells = null) => asked ? Receipts.Give(answer, child.LeadId!, childId, child.Generation, child.Turns!, tells) : answer;
 
     /// <summary>A receipt came back: that answer was written out to the lead, and its result counts as given, in the record of a sub-agent closed or let go of meanwhile too.</summary>
     private JsonNode WaitWritten(string leadId, JsonObject receipt)
@@ -24,7 +25,7 @@ internal sealed partial class MainWindow
         QueueCommsRefresh();
         QueueWakeScan(leadId);
         if (_paneTeams.GetValueOrDefault(given.Pane)?.Turns == given.Turns) NoteTeam(given.Pane);
-        else if (given.Turns.Turns.FirstOrDefault(turn => turn.Id == given.Turn)?.Expect?.Marker is { } marker)
+        else if (given.Attention is null && given.Turns.Turns.FirstOrDefault(turn => turn.Id == given.Turn)?.Expect?.Marker is { } marker)
         {
             _closedSubAgents.Read(marker);
             if (!RecordsHeld && PaneById(given.Pane) is { Descriptor.Team: { } record } pane && record.Read(marker) is var read && !ReferenceEquals(read, record))
@@ -174,11 +175,14 @@ internal sealed partial class MainWindow
                 cancellationToken.ThrowIfCancellationRequested();
                 var result = ready.Answer(turn, collect: !receipt);
                 // The user took it over at this moment: the turn is theirs until the hand-back.
-                if (!WaitAny.Ended(result.Status)) return null;
+                // A prompt the lead is to be told of leaves the turn open, and is told by one answer alone: this one, which the wait keeps it for.
+                var tells = ready.TellsPrompt(wait.Kept, receipt, ref result);
+                // Another prompt may have come in its place meanwhile: the wait looks again, and keeps that one.
+                if (!WaitAny.Ended(result.Status) && tells is null) return null;
                 var answer = WaitReply(call, child, result);
                 answer["pane"] = TeamPaneName(id);
                 told = id;
-                return WithReceipt(receipt, TeamProtocol.WithRulesNote(answer, RulesNoteOf(call)), id, child);
+                return WithReceipt(receipt, TeamProtocol.WithRulesNote(answer, RulesNoteOf(call)), id, child, tells);
             }
             // The time is up. What is told names sub-agents, so that they are the lead's is looked at here too.
             foreach (var (id, child) in any!.Taken.Where(taken => any.On(taken.Child) && (taken.Child.Joined is not null || IsElsewhere(call, taken.Child))).ToArray()) await StillAsync(id, child);

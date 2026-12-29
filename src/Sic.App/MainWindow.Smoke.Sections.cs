@@ -74,7 +74,7 @@ internal sealed partial class MainWindow
             case "interface": return SmokeInterfaceAloneAsync(data);
             case "send-selection": return CheckSendSelectionAsync(data);
             case "notices": return SmokeNoticesAsync(data);
-            case "views": return CheckViewFlipsAsync(data);
+            case "views": return CheckPaneViewsAsync(data);
             case "setup-guide": return OnAppearanceAsync(() => SmokeSetupGuideAsync(data));
             case "teams": return HeldAsync(section, async () => (await RunTeamSmokeAsync(data)).Held);
             case "agy-standby": return WithTeamsAsync(data, () => HeldAsync(section, () => CheckAgyAutoWakeAsync(data)));

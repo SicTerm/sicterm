@@ -78,6 +78,20 @@ internal sealed class PaneViewHost : IPaneViewHost
     /// <summary>Verification: how many terminals the pane has had.</summary>
     internal int Mounts { get; private set; }
 
+    /// <summary>
+    /// The room left free round the terminal alone, not round the app view over it. While that view lies over the find bar too, it is the bar's room, so that the
+    /// terminal has the size and the place it had beside it.
+    /// </summary>
+    internal Thickness TerminalInset
+    {
+        get;
+        set
+        {
+            field = value;
+            if (Terminal is not null) Terminal.Margin = value;
+        }
+    }
+
     public bool InputLoaded => _layers.Top switch
     {
         PaneLayer.App => _app!.Element.IsLoaded,
@@ -108,6 +122,7 @@ internal sealed class PaneViewHost : IPaneViewHost
     {
         if (ReferenceEquals(Terminal, terminal)) return;
         Clear();
+        terminal.Margin = TerminalInset;
         Layers.Children.Insert(0, terminal);
         Terminal = terminal;
         Mounts++;
@@ -163,7 +178,7 @@ internal sealed class PaneViewHost : IPaneViewHost
         catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("pane view: the keyboard could not be moved: " + exception.Message); }
     }
 
-    /// <summary>The app view there is for the session, null for none. None is offered to the user yet: only the smoke test gives a pane one.</summary>
+    /// <summary>The app view there is for the session, null for none: an agent's pane has one from the first time it is to be shown so (SessionPane.AppMode.cs).</summary>
     internal void UseAppSurface(IPaneAppSurface? surface)
     {
         if (ReferenceEquals(_app, surface)) return;

@@ -393,6 +393,7 @@ internal sealed partial class MainWindow
         var (saved, id, leadId, tool) = (pane.Descriptor, pane.Descriptor.Id, lead.Descriptor.Id, team.Child.Tool);
         var adapter = AgentAdapters.Of(tool);
         var turns = ChildTurns.Restore(adapter.TurnSignal, team, read, byHand);
+        turns.Conversation = () => pane.Descriptor.SessionId;
         var child = new PaneTeam
         {
             Token = start.Token, Tool = tool, LeadId = leadId, LeadConversation = team.Lead.SessionId, Profile = start.With.Profile, Effort = start.With.Effort, Role = team.Role, Turns = turns, LaunchedAt = start.At, RunsOn = saved.RunsOn, Run = pane.CurrentRunKey,

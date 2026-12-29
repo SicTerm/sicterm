@@ -238,6 +238,7 @@ internal sealed partial class MainWindow : Window
         _indexer = CreateIndexer();
         // The control pipe for agent teams (MainWindow.Teams.cs), one per data folder; it closes with the window.
         StartTeamServer();
+        WireCommsCopies();
         CreateUpdates();
         BuildShell();
         Content = _root;
@@ -1149,6 +1150,8 @@ internal sealed partial class MainWindow : Window
         // The pane used before this one, and the list of open panes (MainWindow.PaneSwitcher.cs).
         Add(VirtualKey.B, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-pane");
         Add(VirtualKey.P, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "pane-list");
+        // The focused pane's newest finished reply, from its agent's own record (MainWindow.CleanCopy.cs).
+        Add(VirtualKey.Y, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "copy-reply");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control, "next-tab");
         Add(VirtualKey.Tab, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, "previous-tab");
         // VK_OEM_PLUS and VK_OEM_MINUS: Windows Terminal's own pair for a split into columns and into rows.

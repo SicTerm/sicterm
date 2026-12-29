@@ -32,7 +32,7 @@ internal sealed partial class MainWindow
         HeldNotice? notice = null;
         if (team.Held.Look(ready.Keys, busy, now))
         {
-            var facts = team.Held.Shown(WakeFactsOf(leadId, team, lead), now);
+            var facts = team.Held.Shown(WakeFactsOf(leadId, team, lead, prompts: false), now);
             notice = HeldNotice.Of(team.Wake, facts, now - ready.Where(result => facts.Ready.Count == 0 || facts.Ready.ContainsKey(result.Key)).Min(result => result.Value.EndedAt ?? now), now);
         }
         if (notice == team.HeldShown) return;

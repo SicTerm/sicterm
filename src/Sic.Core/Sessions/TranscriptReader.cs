@@ -38,7 +38,14 @@ public static class TranscriptReader
     {
         if (agent.Host is not null) return null;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var reader = new StreamReader(stream);
+        return ReadSessionId(agent.ToolId, stream);
+    }
+
+    /// <summary>The same of a transcript that is open, from its start: the file that is read is then the one whose ID was checked, whatever stands at its path since. The stream stays open.</summary>
+    internal static string? ReadSessionId(string tool, Stream stream)
+    {
+        stream.Seek(0, SeekOrigin.Begin);
+        using var reader = new StreamReader(stream, leaveOpen: true);
         bool valid = false, damaged = false;
         while (reader.ReadLine() is { } line)
         {
@@ -50,14 +57,14 @@ public static class TranscriptReader
             if (Property(row, "isSidechain").ValueKind == System.Text.Json.JsonValueKind.True ||
                 Property(row, "isMeta").ValueKind == System.Text.Json.JsonValueKind.True) continue;
             string? id = null;
-            if (agent.ToolId == "claude") id = Text(row, "sessionId");
-            else if (agent.ToolId == "codex" && Text(row, "type") == "session_meta")
+            if (tool == "claude") id = Text(row, "sessionId");
+            else if (tool == "codex" && Text(row, "type") == "session_meta")
             {
                 var payload = Property(row, "payload");
                 id = Text(payload, "id") ?? Text(payload, "session_id");
             }
             if (id is null) continue;
-            if (!AgentLaunchBuilder.IsExactSessionId(agent.ToolId, id)) break;
+            if (!AgentLaunchBuilder.IsExactSessionId(tool, id)) break;
             return id;
         }
         throw NoId(valid, damaged);

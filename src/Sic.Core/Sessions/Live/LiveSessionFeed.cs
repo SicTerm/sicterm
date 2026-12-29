@@ -21,6 +21,9 @@ public sealed class LiveSessionFeed : IDisposable
 
     public SessionStamp Session { get; }
 
+    /// <summary>The number of the last event taken; 0 before the first.</summary>
+    public long Sequence { get { lock (_gate) return _sequence; } }
+
     /// <summary>
     /// Takes one event, and gives it back with the feed's own number, as the subscribers get it. Null, with no number used, for one that
     /// changes nothing, that is of another run or conversation, or that comes after the feed was closed.

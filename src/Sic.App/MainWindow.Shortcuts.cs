@@ -53,6 +53,7 @@ internal sealed partial class MainWindow
                 case "next-wanted": GoToNextWanted(); break;
                 case "previous-pane": GoBackToPreviousPane(); break;
                 case "pane-list": await ShowPaneSwitcherAsync(); break;
+                case "copy-reply": if (SelectedHost is { } copying) await CopyReplyAsync(FocusedPane(copying)); break;
                 // From a terminal's page, which only sends these toward a pane.
                 case "focus-left": MovePaneFocus(PaneDirection.Left); break;
                 case "focus-right": MovePaneFocus(PaneDirection.Right); break;

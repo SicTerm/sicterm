@@ -107,6 +107,25 @@ public sealed class HostHistory(IHostStreams hosts)
     }
 
     /// <summary>
+    /// The newest finished replies of a conversation, read there by <see cref="FinishedReplyReader"/>, over the bridge there is: none is made for it, and a
+    /// host that is stopped stays so. Their times are of the host's clock.
+    /// </summary>
+    public async Task<FinishedReplyResult> FinishedRepliesAsync(AgentDefinition agent, Conversation entry, int count = 1, CancellationToken cancellationToken = default)
+    {
+        var host = HostOf(agent);
+        count = Math.Clamp(count, 1, FinishedReplyReader.Most);
+        try
+        {
+            var answer = await ReadAsync(new(TranscriptRequest.FinishedReplies, Named(agent), entry.SessionId, PathOn(host, entry.SourcePath), Known: true, Count: count), host, cancellationToken).ConfigureAwait(false);
+            // Of that conversation, no more than were asked for, each with words, or nothing of it is used.
+            return answer.Finished is { Replies: { } replies } found && Enum.IsDefined(found.Status) && (found.Status == FinishedReplyStatus.Ready) == (replies.Count > 0) && replies.Count <= count
+                && replies.All(reply => reply is not null && string.Equals(reply.SessionId, entry.SessionId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(reply.Markdown))
+                ? found : FinishedReplyResult.Without(FinishedReplyStatus.Unavailable);
+        }
+        catch (HostUnavailableException exception) { return FinishedReplyResult.Without(exception.IsOffline ? FinishedReplyStatus.Offline : FinishedReplyStatus.Unavailable); }
+    }
+
+    /// <summary>
     /// The conversations an agent that names its own began in <paramref name="folder"/>, a folder of its host's, since a time; and whether that
     /// is all of them. An answer that did not come is none, and not all.
     /// </summary>

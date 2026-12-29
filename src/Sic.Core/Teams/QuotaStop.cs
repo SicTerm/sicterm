@@ -6,7 +6,7 @@ namespace Sic.Core.Teams;
 
 /// <summary>
 /// What told SicTerm a sub-agent stopped at its usage limit: a typed hook report (Claude Code's StopFailure), a typed record in
-/// the agent's own log (OpenCode's failed idle), or the sub-agent's own session reading of its plan's windows (Codex's rollout).
+/// the agent's own log (OpenCode's failed idle; Antigravity's own message counts as one, though only its screen may have it, <see cref="AgyQuotaWatch"/>), or the sub-agent's own session reading of its plan's windows (Codex's rollout).
 /// </summary>
 public enum QuotaSource { Hook, Log, Limits }
 

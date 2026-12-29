@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+
 namespace Sic.Core.Teams;
 
 /// <summary>What one line of Team Comms says happened.</summary>
@@ -57,10 +60,29 @@ public static class WakeDetail
 public sealed record CommsEntry(long Id, DateTimeOffset At, CommsKind Kind, string ChildId, string Role, string Text,
     string? Profile = null, string? Turn = null, string? Via = null, string? Model = null, string? Detail = null)
 {
+    /// <summary>For a reply, what it was as it came; null when that was not noted.</summary>
+    public ReplyOrigin? Origin { get; init; }
+
     /// <summary>Whether it is a message between agents (a task, a follow-up, a reply), not a note about a sub-agent.</summary>
     public bool IsMessage => Kind is CommsKind.Task or CommsKind.Message or CommsKind.Reply;
 
     public string TaskCaption => Kind != CommsKind.Task ? "" : " · task" + (Model is { } model ? " · model " + model : "") + (Detail is null ? "" : " · effort " + Detail);
+}
+
+/// <summary>
+/// Which reply a line of Team Comms shows, noted as the line was added: turns are counted anew for a sub-agent begun again in the same pane, and its pane may be in
+/// another conversation by the time the line is used.
+/// </summary>
+/// <param name="Digest">Of the whole reply, of which the line may hold only the start.</param>
+/// <param name="Conversation">The conversation the reply was written in, as the catalog names it; null when that was not known for certain.</param>
+public sealed record ReplyOrigin(string Digest, string? Conversation)
+{
+    public static ReplyOrigin Of(string reply, string? conversation) => new(DigestOf(reply), conversation);
+
+    /// <summary>Whether <paramref name="reply"/> is that very reply, to the last character.</summary>
+    public bool Is(string reply) => DigestOf(reply) == Digest;
+
+    private static string DigestOf(string reply) => Convert.ToHexStringLower(SHA256.HashData(MemoryMarshal.AsBytes(reply.AsSpan())));
 }
 
 /// <summary>
@@ -87,18 +109,23 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
     private sealed class Seen
     {
         public Dictionary<string, TurnStatus> Turns { get; } = new(StringComparer.Ordinal);
+        /// <summary>The turns whose prompt for an upgrade, shown now, was told.</summary>
+        public HashSet<string> Upgrades { get; } = new(StringComparer.Ordinal);
         public ChildControl Control { get; set; } = ChildControl.Lead;
         public bool Exited { get; set; }
     }
+
+    /// <summary>Tells the conversation a sub-agent is in, by its pane, as the catalog names it: null when it is not known for certain. Asked as a reply comes (<see cref="ReplyOrigin.Conversation"/>).</summary>
+    public Func<string, string?>? ConversationOf { get; set; }
 
     /// <summary>Raised after a line is added, with the lead it belongs to, outside the lock.</summary>
     public event Action<string, CommsEntry>? Added;
 
     /// <summary>Adds a line to <paramref name="leadId"/>'s comms and returns it.</summary>
     public CommsEntry Add(string leadId, CommsKind kind, string childId, string role, string text, string? profile = null, string? turn = null,
-        string? via = null, string? model = null, string? detail = null)
+        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null)
     {
-        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail);
+        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin };
         lock (_gate)
         {
             entry = entry with { Id = ++_next };
@@ -149,7 +176,11 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
             {
                 var before = seen.Turns.GetValueOrDefault(turn.Id, TurnStatus.Working);
                 seen.Turns[turn.Id] = turn.Status;
-                if (turn.Status == before) continue;
+                // A prompt for an upgrade is news of its own, told once, also where another prompt was shown before it.
+                var asks = false;
+                if (turn is { Status: TurnStatus.Blocked, BlockedKind: WaitAnswer.QuotaUpgrade }) asks = seen.Upgrades.Add(turn.Id);
+                else seen.Upgrades.Remove(turn.Id);
+                if (turn.Status == before && !asks) continue;
                 switch (turn.Status)
                 {
                     case TurnStatus.Done:
@@ -180,7 +211,8 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
                     : (CommsKind.HandedBack, who + " is back under its lead's control.", null, null, null, null));
             }
         }
-        return [.. pending.Select(item => Add(leadId, item.Kind, childId, role, item.Text, turn: item.Turn, via: item.Via, model: item.Model, detail: item.Detail))];
+        return [.. pending.Select(item => Add(leadId, item.Kind, childId, role, item.Text, turn: item.Turn, via: item.Via, model: item.Model, detail: item.Detail,
+            origin: item.Kind == CommsKind.Reply ? ReplyOrigin.Of(item.Text, ConversationOf?.Invoke(childId)) : null))];
     }
 
     /// <summary>A sub-agent was joined to its lead again: how its turns and its control stand is no news, only what changes from here on (<see cref="Observe"/>).</summary>
@@ -255,6 +287,7 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
         "permission" => "a permission prompt",
         "question" => "a question",
         "auth" => "a sign-in",
+        WaitAnswer.QuotaUpgrade => "an upgrade prompt at its usage limit",
         _ => "a prompt"
     };
 

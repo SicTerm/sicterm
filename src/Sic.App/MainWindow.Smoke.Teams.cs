@@ -614,7 +614,7 @@ internal sealed partial class MainWindow
             await lifePane.Terminal.WriteAsync("STATUS:state=blocked:kind=question\r");
             var asked = secondTurn is not null && await EventuallyAsync(() => lifeTeam.Turns.State == ChildState.Blocked && lifePane.TeamShown.Waiting == TeamCommsLog.WaitingLabel(_preferences.TeamUserName));
             var typed = 0;
-            void Typed(SessionPane _, InputSource __, string ___) => typed++;
+            void Typed(SessionPane _, InputSource __, string ___, UserKey ____) => typed++;
             lifePane.UserTyped += Typed;
             await lifePane.Terminal.PressKeyAsync("Enter");
             var assisted = await EventuallyAsync(() => typed > 0) && lifeTeam.Turns.Control == ChildControl.Lead && lifeTeam.Turns.Current?.Id == secondTurn;
