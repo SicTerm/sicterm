@@ -416,11 +416,10 @@ internal sealed partial class MainWindow
         RenderCommsRoster(lead);
         RenderCommsTasks(lead);
         var entries = lead is null ? [] : _comms.Of(lead).Where(entry => CommsLayout.Shows(entry, _preferences.TeamCommsDetails)).ToList();
-        if (entries.Count == 0)
+        // With a lead the feed stays empty until there is something to show.
+        if (lead is null)
         {
-            var empty = _theme.Caption(lead is null
-                ? "No agent in this tab directs others. The Direct switch in an agent's pane header lets it start sub-agents."
-                : TeamAgentName(leadAgent ?? "") + " may direct sub-agents. What it sends them, and what they answer, shows here.");
+            var empty = _theme.Caption("No agent in this tab directs others. The Direct switch in an agent's pane header lets it start sub-agents.");
             empty.TextWrapping = TextWrapping.Wrap; empty.TextTrimming = TextTrimming.None; empty.Margin = new Thickness(4, 10, 4, 0);
             _commsList.Children.Add(empty);
         }

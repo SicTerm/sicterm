@@ -19,10 +19,10 @@ public sealed class RecentCopiesTests : IDisposable
     private IEnumerable<string> Kept => _copies.Entries.Select(copy => copy.Markdown);
 
     [Fact]
-    public void TheNewestEightAreKept_NewestFirst()
+    public void TheNewestFiveAreKept_NewestFirst()
     {
         for (var i = 1; i <= 10; i++) Assert.Equal(RecentCopyOutcome.Kept, Record("reply " + i));
-        Assert.Equal(Enumerable.Range(3, 8).Reverse().Select(i => "reply " + i), Kept);
+        Assert.Equal(Enumerable.Range(6, 5).Reverse().Select(i => "reply " + i), Kept);
     }
 
     [Fact]
@@ -183,12 +183,12 @@ public sealed class RecentCopiesTests : IDisposable
     {
         var markdown = CleanCopy.Normalize("\r\n# Title\r\n\r\nSome **bold** <b>text</b>\u001b[31m.\r\n");
         Assert.Equal("# Title\n\nSome **bold** <b>text</b>.", markdown);
-        Assert.Equal(new CleanCopyContent(markdown, null), CleanCopy.Of(markdown, CleanCopyFormat.Markdown));
+        Assert.Equal(new CleanCopyContent(markdown, null, CleanCopyFormat.Markdown), CleanCopy.Of(markdown, CleanCopyFormat.Markdown));
         var plain = CleanCopy.Of(markdown, CleanCopyFormat.Plain);
         Assert.Equal("Title\n\nSome bold <b>text</b>.", plain.Text);
-        Assert.Null(plain.Html);
+        Assert.Equal((null, CleanCopyFormat.Plain), (plain.Html, plain.Format));
         var formatted = CleanCopy.Of(markdown, CleanCopyFormat.Formatted);
-        Assert.Equal(plain.Text, formatted.Text);
+        Assert.Equal((plain.Text, CleanCopyFormat.Formatted), (formatted.Text, formatted.Format));
         Assert.Contains("<strong>bold</strong>", formatted.Html);
         Assert.DoesNotContain("<b>", formatted.Html);
     }
@@ -232,10 +232,18 @@ public sealed class RecentCopiesTests : IDisposable
     }
 
     [Fact]
-    public void AReplyTooLongToFormat_IsCopiedWholeAsItsMarkdown()
+    public void AReplyTooLongToFormat_IsCopiedWholeAsItsMarkdown_AndSaysSo()
     {
         var markdown = string.Concat(Enumerable.Repeat("word ", MarkdownLimits.Input / 5 + 10)) + "end";
-        foreach (var format in Enum.GetValues<CleanCopyFormat>()) Assert.Equal(new CleanCopyContent(markdown, null), CleanCopy.Of(markdown, format));
+        foreach (var format in Enum.GetValues<CleanCopyFormat>()) Assert.Equal(new CleanCopyContent(markdown, null, CleanCopyFormat.Markdown), CleanCopy.Of(markdown, format));
+    }
+
+    [Fact]
+    public void AReplyWhoseHtmlAloneIsTooLong_IsCopiedAsPlainText_AndSaysSo()
+    {
+        // Each quote is one character as text and six in HTML.
+        var markdown = new string('"', MarkdownLimits.Output / 5);
+        Assert.Equal(new CleanCopyContent(markdown, null, CleanCopyFormat.Plain), CleanCopy.Of(markdown, CleanCopyFormat.Formatted));
     }
 
     [Fact]

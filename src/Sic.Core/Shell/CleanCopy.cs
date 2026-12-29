@@ -14,7 +14,8 @@ public enum CleanCopyFormat
 }
 
 /// <summary>One copy as it goes on the clipboard: its text, and its HTML fragment where it has one.</summary>
-public sealed record CleanCopyContent(string Text, string? Html)
+/// <param name="Format">What it is, which for a long reply may not be what was asked for (<see cref="CleanCopy.Of"/>).</param>
+public sealed record CleanCopyContent(string Text, string? Html, CleanCopyFormat Format)
 {
     // A conversation's text is nobody's to log.
     public override string ToString() => nameof(CleanCopyContent) + " { " + Text.Length + " }";
@@ -32,19 +33,19 @@ public static class CleanCopy
 
     /// <summary>
     /// <paramref name="markdown"/> (<see cref="Normalize"/>) in a format. A reply longer than <see cref="MarkdownLimits"/> lets be read is copied as its Markdown
-    /// whichever was asked for: whole, rather than formatted and cut.
+    /// whichever was asked for: whole, rather than formatted and cut. One whose HTML alone would be too long is copied as plain text.
     /// </summary>
     public static CleanCopyContent Of(string markdown, CleanCopyFormat format)
     {
-        if (format == CleanCopyFormat.Markdown) return new(markdown, null);
+        if (format == CleanCopyFormat.Markdown) return new(markdown, null, CleanCopyFormat.Markdown);
         var document = SafeMarkdown.Parse(markdown);
         var plain = SafeMarkdown.ToPlainText(document);
-        if (document.Truncated || plain.Length >= MarkdownLimits.Output) return new(markdown, null);
+        if (document.Truncated || plain.Length >= MarkdownLimits.Output) return new(markdown, null, CleanCopyFormat.Markdown);
         // Its last line has an end of its own, which a terminal would take for Enter.
         plain = plain.TrimEnd('\n');
-        if (format == CleanCopyFormat.Plain) return new(plain, null);
+        if (format == CleanCopyFormat.Plain) return new(plain, null, CleanCopyFormat.Plain);
         var html = SafeMarkdown.ToHtmlFragment(document);
-        return new(plain, html.Length >= MarkdownLimits.Output ? null : html);
+        return html.Length >= MarkdownLimits.Output ? new(plain, null, CleanCopyFormat.Plain) : new(plain, html, CleanCopyFormat.Formatted);
     }
 
     /// <summary>

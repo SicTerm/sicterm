@@ -30,13 +30,13 @@ public enum RecentCopyOutcome
 }
 
 /// <summary>
-/// The replies copied with Clean Copy in this window, newest first, to copy again in any format. They are in memory only and nothing of them is ever written: they
+/// The replies copied with Clean Copy in this window, newest first, to copy again. They are in memory only and nothing of them is ever written: they
 /// go when the window closes, when their conversation is deleted, thirty minutes after they were copied, or when the user clears them. Only an explicit copy of a
 /// reply is recorded here, never a selection, a program's own copy or anything read from the clipboard.
 /// </summary>
 public sealed class RecentCopies : IDisposable
 {
-    public const int MostEntries = 8;
+    public const int MostEntries = 5;
     /// <summary>The most bytes of UTF-8 one entry may have, and all of them together.</summary>
     public const int MostBytesEach = 128 * 1024, MostBytes = 512 * 1024;
     public static readonly TimeSpan KeptFor = TimeSpan.FromMinutes(30);

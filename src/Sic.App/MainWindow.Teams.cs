@@ -556,6 +556,9 @@ internal sealed partial class MainWindow
     private async Task<JsonNode> ListAsync(LeadCall call, JsonObject parameters, CancellationToken cancellationToken)
     {
         var paneId = call.Lead;
+        // Read while the carrier is asked, and none for a sub-agent, which starts nothing.
+        var models = TeamCallerOf(paneId) is { IsChild: false } caller
+            ? SpawnModels.ReadAsync(SpawnModels.Agents(caller.Host, Profiles, _preferences.Agents), _consultModels, cancellationToken: cancellationToken) : Task.FromResult<JsonObject?>(null);
         if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null, DirectOn: true } team)
         {
             // With usage limits hidden nothing says that a reading will follow the turn's end, so none of before it promises a wake.
@@ -564,8 +567,9 @@ internal sealed partial class MainWindow
             if (WaitReceipt.Asked(parameters) && !await SeeContextNowAsync(paneId, team, cancellationToken)) parameters["full"] = true;
             cancellationToken.ThrowIfCancellationRequested();
         }
+        var known = await models;
         Settle(call);
-        return List(call, parameters);
+        return List(call, parameters, known);
     }
 
     /// <summary>
@@ -579,7 +583,8 @@ internal sealed partial class MainWindow
         TimeProvider.System, cancellationToken);
 
     /// <param name="parameters">ls's own: whether it asks for everything (<see cref="RulesDelivery.AsksForAll"/>), and whether its caller sends the receipt back.</param>
-    private JsonNode List(LeadCall call, JsonObject? parameters = null)
+    /// <param name="models">The models known of the agents here (<see cref="SpawnModels"/>); null leaves them out.</param>
+    private JsonNode List(LeadCall call, JsonObject? parameters = null, JsonObject? models = null)
     {
         var paneId = call.Lead;
         var caller = TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
@@ -655,6 +660,7 @@ internal sealed partial class MainWindow
                 return (JsonNode)item;
             })])
         };
+        if (models is not null) answer[SpawnModels.Field] = models;
         if (apart.Length > 0) answer["not_joined"] = new JsonArray(apart);
         // The whole rules, live as Settings → SicTeams has them, for leads that never read the server's instructions or read
         // them before a change; last, so the short facts above come first in any view that cuts a long answer. Left out, with the

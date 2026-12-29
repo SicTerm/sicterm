@@ -16,7 +16,7 @@ namespace Sic.App;
 /// </summary>
 internal sealed partial class MainWindow
 {
-    private const string CopyGlyph = "\uE8C8", RecentGlyph = "\uE81C";
+    private const string CopyGlyph = "\uE8C8", MoreGlyph = "\uE712";
     private const string CopyReplyKeys = "Ctrl+Shift+Y";
 
     /// <summary>The replies copied in this window, until it closes.</summary>
@@ -31,52 +31,55 @@ internal sealed partial class MainWindow
     private void WireCleanCopy(SessionPane pane)
     {
         pane.CopyReplyRequested += async source => await CopyReplyAsync(source);
-        pane.ExtendingMenu += AddCopyItems;
+        pane.AddingCopyItems += AddCopyItems;
     }
 
     // ---- the menu ----
 
+    /// <summary>The pane's reply with its formatting, and one list with the rest. A shell has neither.</summary>
     private void AddCopyItems(SessionPane source, MenuFlyout menu)
     {
         if (source.Descriptor.AgentId == "shell") return;
         var linked = source.Descriptor is { SessionId: not null, RemovedFromSicTerm: false };
-        var copy = CopyItem("Copy finished reply", () => CopyReplyAsync(source));
+        var copy = CopyItem("Copy last reply", () => CopyReplyAsync(source));
         copy.Icon = new FontIcon { Glyph = CopyGlyph, FontFamily = Theme.Icons };
         copy.KeyboardAcceleratorTextOverride = CopyReplyKeys;
         copy.IsEnabled = linked;
+        ToolTipService.SetToolTip(copy, "Copy the last completed reply with formatting.");
         menu.Items.Add(copy);
-        var formats = new MenuFlyoutSubItem { Text = "Copy as…", Icon = new FontIcon { Glyph = CopyGlyph, FontFamily = Theme.Icons }, IsEnabled = linked };
-        foreach (var (name, format) in CopyFormats) formats.Items.Add(CopyItem(name, () => CopyReplyAsync(source, format)));
-        formats.Items.Add(new MenuFlyoutSeparator());
-        formats.Items.Add(CopyItem("Copy without saving", () => CopyReplyAsync(source, keep: false)));
-        menu.Items.Add(formats);
-        menu.Items.Add(RecentCopiesItem());
+        menu.Items.Add(MoreCopyItem(source, linked));
     }
 
-    private static readonly (string Name, CleanCopyFormat Format)[] CopyFormats =
-        [("Formatted", CleanCopyFormat.Formatted), ("Markdown", CleanCopyFormat.Markdown), ("Plain text", CleanCopyFormat.Plain)];
-
-    /// <summary>The replies copied lately, each in every format, as they are when the menu opens.</summary>
-    private MenuFlyoutSubItem RecentCopiesItem()
+    /// <summary>The other formats, and the replies copied lately as they are when the menu opens. The latter are any pane's, so they are there in one that is not linked too.</summary>
+    private MenuFlyoutSubItem MoreCopyItem(SessionPane source, bool linked)
     {
-        var recent = new MenuFlyoutSubItem { Text = "Recent copies", Icon = new FontIcon { Glyph = RecentGlyph, FontFamily = Theme.Icons } };
+        var more = new MenuFlyoutSubItem { Text = "More copy options", Icon = new FontIcon { Glyph = MoreGlyph, FontFamily = Theme.Icons } };
+        var markdown = CopyItem("Copy last reply as Markdown", () => CopyReplyAsync(source, CleanCopyFormat.Markdown));
+        var plain = CopyItem("Copy last reply as plain text", () => CopyReplyAsync(source, CleanCopyFormat.Plain));
+        markdown.IsEnabled = plain.IsEnabled = linked;
+        more.Items.Add(markdown);
+        more.Items.Add(plain);
+        more.Items.Add(new MenuFlyoutSeparator());
         var kept = _recentCopies.Entries;
-        foreach (var entry in kept)
+        if (kept.Count > 0)
         {
-            var one = new MenuFlyoutSubItem { Text = entry.Agent + " · " + CleanCopy.Preview(entry.Markdown, 48) };
-            ToolTipService.SetToolTip(one, "Copied " + entry.CopiedAt.ToLocalTime().ToString("t"));
-            foreach (var (name, format) in CopyFormats) one.Items.Add(CopyItem(name, () => CopyAgainAsync(entry.Id, format)));
-            recent.Items.Add(one);
+            more.Items.Add(new MenuFlyoutItem { Text = "Recent copies", IsEnabled = false });
+            foreach (var entry in kept)
+            {
+                var again = CopyItem(entry.Agent + " · " + CleanCopy.Preview(entry.Markdown, 48), () => CopyAgainAsync(entry.Id));
+                ToolTipService.SetToolTip(again, "Copied " + entry.CopiedAt.ToLocalTime().ToString("t"));
+                more.Items.Add(again);
+            }
+            more.Items.Add(new MenuFlyoutSeparator());
+            var clear = new MenuFlyoutItem { Text = "Clear recent copies" };
+            clear.Click += (_, _) => _recentCopies.Clear();
+            more.Items.Add(clear);
         }
-        if (kept.Count == 0) recent.Items.Add(new MenuFlyoutItem { Text = _recentCopies.Enabled ? "No recent copies" : "History is off", IsEnabled = false });
-        recent.Items.Add(new MenuFlyoutSeparator());
-        var clear = new MenuFlyoutItem { Text = "Clear all", IsEnabled = kept.Count > 0 };
-        clear.Click += (_, _) => _recentCopies.Clear();
-        recent.Items.Add(clear);
-        var off = new ToggleMenuFlyoutItem { Text = "Disable history", IsChecked = !_recentCopies.Enabled };
-        off.Click += (_, _) => _recentCopies.Enabled = !off.IsChecked;
-        recent.Items.Add(off);
-        return recent;
+        var keep = new ToggleMenuFlyoutItem { Text = "Keep recent copies", IsChecked = _recentCopies.Enabled };
+        keep.Click += (_, _) => _recentCopies.Enabled = keep.IsChecked;
+        ToolTipService.SetToolTip(keep, "Replies you copy stay here for up to 30 minutes, in memory only. Turning this off clears existing entries.");
+        more.Items.Add(keep);
+        return more;
     }
 
     private static MenuFlyoutItem CopyItem(string text, Func<Task> copy)
@@ -93,8 +96,7 @@ internal sealed partial class MainWindow
     /// Copies the newest finished reply of the pane's conversation. With a newer turn that has none (it runs, failed or was stopped), the notice says the reply is
     /// an earlier one. Nothing is started for it: no agent, and no distribution that is stopped.
     /// </summary>
-    /// <param name="keep">Whether it goes among the recent copies.</param>
-    private Task CopyReplyAsync(SessionPane pane, CleanCopyFormat format = CleanCopyFormat.Formatted, bool keep = true) => CopyingAsync(async copying =>
+    private Task CopyReplyAsync(SessionPane pane, CleanCopyFormat format = CleanCopyFormat.Formatted) => CopyingAsync(async copying =>
     {
         var agent = AgentName(pane.Descriptor.AgentId);
         var (read, refused) = await FinishedReplyOfAsync(pane);
@@ -103,7 +105,7 @@ internal sealed partial class MainWindow
         var earlier = !found.NewerWorkInProgress ? null : "The newest turn has no finished reply. This one is from before it" + (reply.EndedAt is { } ended ? ", " + ended.ToLocalTime().ToString("g") : "") + ".";
         // It was read where its agent keeps it, just now: a deletion before that is over.
         _recentCopies.Returned(read.Origin.Key!);
-        await PutReplyAsync(copying, read.Origin with { Agent = agent }, reply.Markdown, format, keep, earlier, reply.Woken ? "It answers a wake from SicTerm." : null);
+        await PutReplyAsync(copying, read.Origin with { Agent = agent }, reply.Markdown, format, earlier, reply.Woken ? "It answers a wake from SicTerm." : null);
     });
 
     /// <summary>Where a reply that is being copied is from.</summary>
@@ -206,7 +208,7 @@ internal sealed partial class MainWindow
         // The conversation it was written in, never the one its pane is in now. One deleted before leaves the card, which may be copied and is not kept.
         var key = entry.Origin?.Conversation;
         var deleted = key is not null && _recentCopies.IsDeleted(key);
-        await PutReplyAsync(copying, new(key, agent, () => key is null || _recentCopies.IsDeleted(key) == deleted), whole, CleanCopyFormat.Formatted, keep: true);
+        await PutReplyAsync(copying, new(key, agent, () => key is null || _recentCopies.IsDeleted(key) == deleted), whole, CleanCopyFormat.Formatted);
     });
 
     /// <summary>
@@ -221,11 +223,11 @@ internal sealed partial class MainWindow
 
     // ---- the clipboard ----
 
-    private Task CopyAgainAsync(long id, CleanCopyFormat format) => CopyingAsync(async copying =>
+    private Task CopyAgainAsync(long id) => CopyingAsync(async copying =>
     {
         if (_recentCopies.Find(id) is not { } copy) { NotifyBriefly("Not copied", "It is no longer among the recent copies."); return; }
         // Cleared, or its conversation deleted, while it is made ready: it is not put back.
-        await PutReplyAsync(copying, new(copy.Source, copy.Agent, () => _recentCopies.Find(id) is not null), copy.Markdown, format, keep: true);
+        await PutReplyAsync(copying, new(copy.Source, copy.Agent, () => _recentCopies.Find(id) is not null), copy.Markdown, CleanCopyFormat.Formatted);
     });
 
     /// <summary>One copy under way: which it is, and what the clipboard held as it was asked for.</summary>
@@ -255,7 +257,7 @@ internal sealed partial class MainWindow
     /// </summary>
     /// <param name="earlier">What to say when it is not the newest turn's reply; null when it is.</param>
     /// <param name="note">Anything else there is to say of it.</param>
-    private async Task PutReplyAsync(Copying copying, CopyOrigin origin, string reply, CleanCopyFormat format, bool keep, string? earlier = null, string? note = null)
+    private async Task PutReplyAsync(Copying copying, CopyOrigin origin, string reply, CleanCopyFormat format, string? earlier = null, string? note = null)
     {
         const string gone = "The pane went on, or the conversation was deleted, before the reply was ready.";
         var (markdown, content, verdict, exists) = await Task.Run(() =>
@@ -273,15 +275,18 @@ internal sealed partial class MainWindow
             NotifyBriefly("Not copied", origin.Stands() ? "Something else was copied meanwhile." : gone);
             return;
         }
-        var outcome = keep ? _recentCopies.Record(origin.Key, origin.Agent, markdown, verdict) : RecentCopyOutcome.Off;
+        var outcome = _recentCopies.Record(origin.Key, origin.Agent, markdown, verdict);
         var hidden = verdict switch
         {
             SecretVerdict.Clear when outcome == RecentCopyOutcome.NoSource => "It is not in Recent copies: which conversation it is from is not known for certain.",
             SecretVerdict.Clear when outcome == RecentCopyOutcome.Deleted => "It is not in Recent copies: its conversation was deleted.",
+            SecretVerdict.Clear when outcome == RecentCopyOutcome.TooLong => "It is too long to keep in Recent copies.",
             SecretVerdict.Found => "It seems to hold a key or a password, so it is not in Recent copies or the Windows clipboard history.",
             SecretVerdict.Unread => "It could not be checked for keys in time, so it is not in Recent copies or the Windows clipboard history.",
             _ => null
         };
-        NotifyBriefly(earlier is null ? "Reply copied" : "Earlier reply copied", string.Join(" ", new[] { earlier, note, hidden }.OfType<string>()));
+        // What was made, not what was asked for: a long reply may not be had in every format.
+        var made = content.Format switch { CleanCopyFormat.Markdown => " as Markdown", CleanCopyFormat.Plain => " as plain text", _ => "" };
+        NotifyBriefly((earlier is null ? "Reply copied" : "Earlier reply copied") + made, string.Join(" ", new[] { earlier, note, hidden }.OfType<string>()));
     }
 }

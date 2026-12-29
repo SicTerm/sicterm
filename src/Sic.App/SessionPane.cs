@@ -296,6 +296,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal event Action<SessionPane>? MoveOutRequested;
     /// <summary>The window adds items that depend on the pane's current workspace and team.</summary>
     internal event Action<SessionPane, MenuFlyout>? ExtendingMenu;
+    /// <summary>The window adds what copies the agent's reply (MainWindow.CleanCopy.cs), a group of its own on either menu; nothing for a shell.</summary>
+    internal event Action<SessionPane, MenuFlyout>? AddingCopyItems;
     /// <summary>The newest finished reply of the saved conversation, asked for on the placeholder page: nothing is resumed for it (MainWindow.CleanCopy.cs).</summary>
     internal event Action<SessionPane>? CopyReplyRequested;
     /// <summary>This pane's conversation pinned to the top of Sessions, or unpinned while it is there (<see cref="IsPinned"/>); the pane stays.</summary>
@@ -1878,7 +1880,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         }
         if (Descriptor.AgentId != "shell" && Descriptor.SessionId is not null && !again && !ShowsRemovedConversation)
         {
-            var copyReply = Theme.TextButton("Copy finished reply", "The newest finished reply, from the agent's own record of the conversation. Nothing is resumed.");
+            var copyReply = Theme.TextButton("Copy last reply", "The agent's last finished reply, from its own record of the conversation. Nothing is resumed.");
             copyReply.Click += (_, _) => CopyReplyRequested?.Invoke(this);
             actions.Children.Add(copyReply);
         }
@@ -2464,6 +2466,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         AddItem(menu, "Paste", "", true, () => PasteFromClipboardAsync(asPath: false));
         AddItem(menu, "Paste as path", "", true, () => PasteFromClipboardAsync(asPath: true));
         menu.Items.Add(new MenuFlyoutSeparator());
+        AddCopyGroup(menu);
         AddItem(menu, "Find…", "", true, () => { OpenFind(); return Task.CompletedTask; });
         AddItem(menu, "Clear scrollback", "", true, async () => { await terminal.ClearAsync(); await ReturnKeyboardAsync(terminal); });
         AddItem(menu, "Open folder in File Explorer", "", CanOpenFolder, OpenFolderAsync, "Ctrl+Shift+E");
@@ -2511,8 +2514,17 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             menu.Items.Add(direct);
         }
         menu.Items.Add(new MenuFlyoutSeparator());
+        AddCopyGroup(menu);
         AddPaneItems(menu);
         menu.ShowAt(at, position is { } point ? new FlyoutShowOptions { Position = point } : new FlyoutShowOptions());
+    }
+
+    /// <summary>The window's copy items and the separator after them; neither where it adds none. It follows a separator.</summary>
+    private void AddCopyGroup(MenuFlyout menu)
+    {
+        var before = menu.Items.Count;
+        AddingCopyItems?.Invoke(this, menu);
+        if (menu.Items.Count > before) menu.Items.Add(new MenuFlyoutSeparator());
     }
 
     /// <summary>

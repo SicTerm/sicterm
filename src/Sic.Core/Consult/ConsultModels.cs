@@ -49,6 +49,8 @@ public sealed class ConsultModels(Func<AgentDefinition, CancellationToken, IRead
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly ConcurrentDictionary<string, (IReadOnlyList<ConsultModel> Models, DateTimeOffset At)> _found = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<string>> _remembered = new(StringComparer.Ordinal);
+    /// <summary>The reads of <see cref="DiscoverAsync"/> that have not ended, one for a home at the most.</summary>
+    private readonly Dictionary<string, Task<IReadOnlyList<ConsultModel>>> _reading = new(StringComparer.Ordinal);
 
     /// <summary>The host, the tool and its home: the same tool elsewhere, or with another home, may have other models.</summary>
     private static string KeyOf(AgentDefinition agent) => agent.RunsOn + "|" + (agent.Host is null ? LocalAgents.HomeKey(agent) : agent.ToolId + "|" + agent.HistoryKey);
@@ -97,6 +99,38 @@ public sealed class ConsultModels(Func<AgentDefinition, CancellationToken, IRead
         return Listed(agent, models);
     }
 
+    /// <summary>
+    /// What the agent itself keeps on this PC, and the names Claude Code always takes: nothing the user typed for a second opinion or set in Settings, so it may be told to
+    /// another agent (<see cref="SpawnModels"/>). What is not read within <paramref name="patience"/> is left out. The read goes on to <see cref="Deadline"/> for the next to ask,
+    /// and one that hangs past it is joined, never begun beside. Nothing for an agent on another host.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled: the answer is not wanted any more.</exception>
+    public async Task<IReadOnlyList<ConsultModel>> DiscoverAsync(AgentDefinition agent, TimeSpan patience, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (agent.Host is not null) return [];
+        IReadOnlyList<ConsultModel> found = [];
+        try { found = await Reading(agent).WaitAsync(patience, _time, cancellationToken).ConfigureAwait(false); }
+        catch (TimeoutException) { }
+        return Offered(agent.ToolId, [.. Families(agent.ToolId), .. found], found);
+    }
+
+    /// <summary>The read of the agent's home that is under way, else a new one. It is no caller's own, so none can cancel it for the others.</summary>
+    private Task<IReadOnlyList<ConsultModel>> Reading(AgentDefinition agent)
+    {
+        var key = KeyOf(agent);
+        lock (_reading)
+        {
+            if (_reading.TryGetValue(key, out var under)) return under;
+            return _reading[key] = Task.Run(() =>
+            {
+                using var late = new CancellationTokenSource(Deadline, _time);
+                try { return Look(agent, late.Token); }
+                finally { lock (_reading) _reading.Remove(key); }
+            });
+        }
+    }
+
     /// <summary>What was found lately, else what is there. Claude Code's is looked for each time: which models it has is its account's, and another may have signed in to the same home since.</summary>
     private IReadOnlyList<ConsultModel> Look(AgentDefinition agent, CancellationToken stop)
     {
@@ -121,12 +155,20 @@ public sealed class ConsultModels(Func<AgentDefinition, CancellationToken, IRead
         IEnumerable<ConsultModel> all = [
             .. remembered.Select(id => new ConsultModel(id)),
             new(SpawnEffort.PinOf(agent.ToolId, agent.Arguments)),
-            // The family names, which Claude Code takes for the newest of each: they are no versions, so they do not go stale.
-            .. agent.ToolId == "claude" ? new ConsultModel[] { new("opus"), new("sonnet"), new("haiku") } : [],
+            .. Families(agent.ToolId),
             .. found];
+        return [ConsultModel.AgentDefault, .. Offered(agent.ToolId, all, found)];
+    }
+
+    /// <summary>The family names, which Claude Code takes for the newest of each: they are no versions, so they do not go stale. None for another tool.</summary>
+    private static ConsultModel[] Families(string tool) => tool == "claude" ? [new("opus"), new("sonnet"), new("haiku")] : [];
+
+    /// <summary>Those of <paramref name="all"/> that can be suggested, each once, by the names <paramref name="found"/> has for them.</summary>
+    private static IReadOnlyList<ConsultModel> Offered(string tool, IEnumerable<ConsultModel> all, IReadOnlyList<ConsultModel> found)
+    {
         var names = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var model in found) if (model is { Id: { } id, Name: { } name }) names.TryAdd(id, name);
-        return [ConsultModel.AgentDefault, .. all.Where(model => IsOffered(agent.ToolId, model.Id)).DistinctBy(model => model.Id, StringComparer.Ordinal).Take(Most)
+        return [.. all.Where(model => IsOffered(tool, model.Id)).DistinctBy(model => model.Id, StringComparer.Ordinal).Take(Most)
             .Select(model => model with { Name = names.GetValueOrDefault(model.Id!) })];
     }
 }

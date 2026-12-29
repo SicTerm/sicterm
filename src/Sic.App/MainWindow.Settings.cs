@@ -1154,7 +1154,7 @@ internal sealed partial class MainWindow
             ("Ctrl+Shift+B", "Back to the previous pane, in any workspace"), ("Ctrl+Shift+P", "Search open panes to switch to"),
             ("Ctrl+F4 or Ctrl+Shift+W", "Close the pane, or the tab when it is the last one"),
             ("Ctrl+Shift+Z", "Zoom the pane over the others, and back"),
-            ("Ctrl+Shift+E", "Open the current folder in File Explorer"), ("Ctrl+Shift+Y", "Copy finished reply")
+            ("Ctrl+Shift+E", "Open the current folder in File Explorer"), ("Ctrl+Shift+Y", "Copy last reply")
         ]),
         ("Terminal", [("Ctrl+Shift+F", "Find in terminal"), ("F3", "Find next (with Shift, the previous one)"), ("Ctrl+C", "Copy when text is selected"), ("Ctrl+V, Ctrl+Shift+V or Shift+Insert", "Paste"), ("Ctrl+click", "Open a link"), ("Ctrl+wheel", "Font size, in every terminal"), ("Ctrl+Shift+wheel", "Terminal opacity (Frosted or Clear chrome)")]),
         ("Window",
