@@ -59,7 +59,7 @@ public static class AgyStopHook
                 var left = sheet.Left.Contains(ended.Conversation, StringComparer.OrdinalIgnoreCase);
                 // Not a lead, or nothing open; a wake is on its way already; or a command waits.
                 if (!sheet.Open || sheet.Work == StandbyWork.None || sheet.Work == StandbyWork.Elsewhere && !left || sheet.Wakes(DateTimeOffset.UtcNow) || StandbyCommand.Waits(dataDirectory, id, ended.Conversation)) return Nothing;
-                var turn = ended.Transcript is { } transcript ? AgyTurn.Read(transcript) : default;
+                var turn = ended.Transcript is { } transcript ? AgyTurn.Read(transcript, IssuedWakes.In(dataDirectory, ended.Conversation)) : default;
                 var (known, late) = (turn.State != AgyTurnState.Unknown, DateTime.UtcNow >= ends);
                 // Stopped by the user before this turn, which something else began: by the transcript, or by SicTerm where that has nothing of it.
                 if (turn.User is { Stopped: true } || sheet.Stopped(ended.Conversation, turn)) return Nothing;

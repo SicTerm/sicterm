@@ -41,7 +41,7 @@ internal sealed partial class MainWindow
             var pane = lead.Descriptor with { SessionId = team.Conversation.SessionId ?? lead.Descriptor.SessionId };
             var (data, launchedAt, process, others, mark) = (_options.DataDirectory, team.LaunchedAt, lead.AgentProcess, OtherSessionsOf(lead), team.LeadMark);
             return await Task.Run(() => LeadSession.Current(pane, "agy", data, launchedAt, process, others, mark, certain: true) is { } session
-                ? new AgySeen(session, AgyTurn.Read(TranscriptTail.AgyTranscript(pane.HistoryDirectory, session))) : (AgySeen?)null);
+                ? new AgySeen(session, AgyTurn.Read(TranscriptTail.AgyTranscript(pane.HistoryDirectory, session), IssuedWakes.In(data, session))) : (AgySeen?)null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }

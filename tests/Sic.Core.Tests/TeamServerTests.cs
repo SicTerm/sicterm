@@ -274,6 +274,103 @@ public sealed class TeamServerTests
         }
     }
 
+    /// <summary>An answer of ls that left the rules out and has a list alone is written without its receipt, which then goes back as any other's does; one that left all out has none to send.</summary>
+    [Fact]
+    public async Task Mcp_SendsTheReceiptOfAListAlone_AndNoneForAnAnswerThatLeftAllOut()
+    {
+        var answers = new Queue<JsonObject>(
+        [
+            new() { ["profiles"] = new JsonArray(), ["models_state"] = RulesDelivery.Unchanged, ["rules_state"] = RulesDelivery.Unchanged, ["rules"] = null, [WaitReceipt.Field] = new JsonObject { ["rules"] = "r1" } },
+            new() { ["profiles_state"] = RulesDelivery.Unchanged, ["models_state"] = RulesDelivery.Unchanged, ["rules_state"] = RulesDelivery.Unchanged, ["rules"] = null }
+        ]);
+        var receipts = new List<string>();
+        const string call = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"ls\",\"arguments\":{}}}";
+        for (var i = 0; i < 2; i++)
+        {
+            var server = new TeamMcpServer((_, _, _) => Task.FromResult<JsonNode?>(answers.Dequeue()), "test", written: (receipt, _) => { receipts.Add(receipt.ToJsonString()); return Task.CompletedTask; });
+            var output = new StringWriter();
+            // Input that stays open until the answer is written: a client that is going is sent no receipt for.
+            await server.RunAsync(new OneCall(call, () => output.ToString().Length > 0 && server.InFlight == 0), output, CancellationToken.None);
+            var text = TeamProtocol.Parse(output.ToString())!["result"]!["content"]![0]!["text"]!.GetValue<string>();
+            Assert.DoesNotContain(WaitReceipt.Field, text);
+            Assert.Equal(i == 0, text.Contains("\"profiles\"", StringComparison.Ordinal));
+            Assert.Equal(["{\"rules\":\"r1\"}"], receipts);
+        }
+    }
+
+    /// <summary>
+    /// The next ls is asked of SicTerm only once the answer to the one before was written and its receipt sent, so what it leaves out is there already. Nothing else waits for it, and one
+    /// that is cancelled, waiting or at work, keeps none back.
+    /// </summary>
+    [Fact]
+    public async Task Mcp_CallsOfLs_GoOneAfterAnother_AndNothingElseWaitsForThem()
+    {
+        var (events, lines) = (new System.Collections.Concurrent.ConcurrentQueue<string>(), System.Threading.Channels.Channel.CreateUnbounded<string>());
+        TaskCompletionSource<JsonNode?>[] answers = [new(), new(), new(), new()];
+        var receipt = new TaskCompletionSource();
+        var asked = 0;
+        var server = new TeamMcpServer((name, _, token) =>
+        {
+            if (name != TeamProtocol.List) return Task.FromResult<JsonNode?>(new JsonObject());
+            var call = asked++;
+            events.Enqueue("asked " + call);
+            return answers[call].Task.WaitAsync(token);
+        }, "test", written: async (_, _) => { events.Enqueue("receipt"); await receipt.Task; });
+        var output = new StringWriter();
+        var serving = server.RunAsync(new Lines(lines.Reader), TextWriter.Synchronized(output), CancellationToken.None);
+        void Call(int id, string tool) => lines.Writer.TryWrite(TeamProtocol.Request(id, "tools/call", new JsonObject { ["name"] = tool, ["arguments"] = new JsonObject() }));
+        void Cancel(int id) => lines.Writer.TryWrite("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":" + id + "}}");
+        async Task Until(Func<bool> so, string what)
+        {
+            for (var i = 0; i < 2000 && !so(); i++) await Task.Delay(10);
+            Assert.True(so(), what + ": " + string.Join(", ", events) + " " + output);
+        }
+        bool Answered(int id) => output.ToString().Contains("\"id\":" + id + ",", StringComparison.Ordinal);
+
+        Call(1, TeamProtocol.List);
+        await Until(() => asked == 1, "The first");
+        Call(2, TeamProtocol.List);
+        Call(3, TeamProtocol.List);
+        // Another tool's call, taken up after those two, is answered beside them.
+        Call(4, TeamProtocol.Read);
+        await Until(() => Answered(4), "Another tool");
+        Cancel(2);
+        await Until(() => server.InFlight == 2, "The cancelled one that waited");
+        Assert.Equal(["asked 0"], events);
+        answers[0].SetResult(new JsonObject { [WaitReceipt.Field] = new JsonObject { ["rules"] = "r1" } });
+        await Until(() => events.Contains("receipt"), "The receipt");
+        await Task.Delay(50);
+        Assert.Equal(["asked 0", "receipt"], events);
+        Assert.True(Answered(1));
+        receipt.SetResult();
+        await Until(() => asked == 2, "The next");
+        // One cancelled at work lets the next go.
+        Call(5, TeamProtocol.List);
+        Cancel(3);
+        await Until(() => asked == 3, "The one after it");
+        answers[2].SetResult(new JsonObject());
+        await Until(() => Answered(5), "The last");
+        lines.Writer.Complete();
+        await serving.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.False(Answered(2) || Answered(3));
+    }
+
+    private sealed class Lines(System.Threading.Channels.ChannelReader<string> lines) : TextReader
+    {
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken) => await lines.WaitToReadAsync(cancellationToken) && lines.TryRead(out var line) ? line : null;
+    }
+
+    private sealed class OneCall(string line, Func<bool> answered) : TextReader
+    {
+        private bool _given;
+        public override async ValueTask<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            if (!_given) { _given = true; return line; }
+            for (var i = 0; i < 1000 && !answered(); i++) await Task.Delay(10, cancellationToken);
+            return null;
+        }
+    }
+
     [Fact]
     public void Tools_Contract_NamesArgumentsRequiredAndReadOnlyHints()
     {

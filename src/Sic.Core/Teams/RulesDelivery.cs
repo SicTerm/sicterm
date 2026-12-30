@@ -30,9 +30,12 @@ public enum RulesDue
 /// sub-agent's brief. SicTerm is told of no compaction by most agents, so it goes by the context readings it has for the pane's
 /// header, alike for all: the tokens in use fall by a third or more only when a conversation is compacted. Without readings
 /// (usage limits not shown, an agent that reports none) a compaction is not seen. So ls leaves the rules out only where one would have been
-/// (<see cref="TryLeaveOut"/>), and gives them whole wherever that is not certain. Not thread-safe: the window's thread alone uses it.
+/// (<see cref="TryLeaveOut"/>), and gives them whole wherever that is not certain. The profiles and models it lists go the same way, each by itself, and
+/// only beside rules that are left out (<see cref="Tell"/>). Not thread-safe: the window's thread alone uses it.
 /// </summary>
-public sealed class RulesDelivery(SavedRules? saved = null)
+/// <param name="saved">What was saved with the pane.</param>
+/// <param name="resumed">The pane's conversations may be older than this, though nothing was saved of them: it was started again, or with a conversation there was.</param>
+public sealed class RulesDelivery(SavedRules? saved = null, bool resumed = false)
 {
     /// <summary>What is left of the most tokens in use, at most, after a compaction. An agent that only drops old tool output stays above it, as a rule.</summary>
     public const double LeftAfterCompaction = 2.0 / 3;
@@ -73,12 +76,47 @@ public sealed class RulesDelivery(SavedRules? saved = null)
     /// <summary>The conversation <see cref="Compactions"/> is of: that of the readings, whichever one the rules were given in.</summary>
     private string? _countedIn = saved?.CompactedIn;
 
-    /// <summary>Rules in an answer of ls that is not known to be written out yet.</summary>
+    /// <summary>The fingerprints of an answer's lists (<see cref="PrintOf"/>); null for one it does not have.</summary>
+    private readonly record struct Lists(string? Profiles, string? Models)
+    {
+        /// <summary>These without each that <paramref name="other"/> has another of.</summary>
+        public Lists Without(Lists other) => new(Differ(Profiles, other.Profiles) ? null : Profiles, Differ(Models, other.Models) ? null : Models);
+        private static bool Differ(string? one, string? other) => one is not null && other is not null && one != other;
+    }
+    /// <summary>The lists the agent is known to have, in this run of SicTerm alone: they are never saved. They hold only while its rules do (<see cref="_kept"/>).</summary>
+    private Lists _lists;
+    /// <summary>
+    /// The conversations ls listed models to: once none are found any more, each has to be told so. When it is not known which one was, there were more than are kept
+    /// (<see cref="MostKept"/>), or the pane had any before this, of which only the last is saved and that only with rules, any may be one of them.
+    /// </summary>
+    private readonly HashSet<string> _modelsTold = new(StringComparer.OrdinalIgnoreCase);
+    private bool _modelsToldToAny = resumed || saved is not null;
+
+    /// <summary>Rules, or changed lists alone, in an answer of ls that is not known to be written out yet.</summary>
+    /// <param name="Version">The rules'; null for an answer that left them out and has a list alone.</param>
     /// <param name="Caller">The conversation that called; null when that was not certain.</param>
     /// <param name="Linked">The one the pane was linked to then.</param>
     /// <param name="Seen">There was a reading of that conversation not long before, to compare the next with: without one a compaction before that next one would not show.</param>
-    private sealed record Offered(string Id, string Version, string? Caller, string? Linked, string? Profiles, bool Seen, long Breaks);
+    /// <param name="Lists">What it lists, by fingerprint.</param>
+    /// <param name="Sure">Those of them the agent has once it is written out: not one that an answer still on its way has another of, since that one may arrive last.</param>
+    private sealed record Offered(string Id, string? Version, string? Caller, string? Linked, string? Profiles, bool Seen, long Breaks, DateTimeOffset At, Lists Lists, Lists Sure)
+    {
+        /// <summary>This as it counts beside <paramref name="other"/>, which may arrive after it.</summary>
+        public Offered Beside(Offered other) => !MayBeSame(Caller, other.Caller) ? this
+            : this with { Sure = Sure.Without(other.Lists), Seen = Seen && (Version is null || other.Version is null || (Version == other.Version && Profiles == other.Profiles)) };
+    }
+    /// <summary>The last one offered, which alone counts.</summary>
     private Offered? _offered;
+    /// <summary>All answers whose receipt is not back, the oldest first. Calls overlap, so an older one may be written out after a newer; one with no receipt to come is among them too.</summary>
+    private readonly List<Offered> _open = [];
+    /// <summary>When the newest of those that are no longer kept in mind went out. What it had is not known any more, so it may differ in anything.</summary>
+    private DateTimeOffset? _droppedAt;
+    /// <summary>The last receipt that came back: the same one again says nothing new.</summary>
+    private string? _lastBack;
+    /// <summary>How long an answer may be on its way. After that it was written out or never will be, whether its receipt came or not, and what is offered then arrives after it.</summary>
+    public static readonly TimeSpan OnItsWay = WaitReceipts.Hold;
+    /// <summary>The most answers, and conversations, that are kept in mind.</summary>
+    public const int MostKept = 32;
     /// <summary>The version of the profiles ls listed with the rules given.</summary>
     private string? _profiles;
 
@@ -108,20 +146,71 @@ public sealed class RulesDelivery(SavedRules? saved = null)
     /// <param name="caller">The conversation that calls; null while that is not certain, and then no later ls leaves them out for this answer.</param>
     /// <param name="profiles">The version of the profiles it lists.</param>
     /// <param name="linked">The conversation the pane is linked to, which the <c>rules_note</c> goes by where the caller's is not certain.</param>
-    public string Offer(string version, string? caller, DateTimeOffset now, string? profiles = null, string? linked = null)
+    public string Offer(string version, string? caller, DateTimeOffset now, string? profiles = null, string? linked = null) => Offer(version, caller, now, profiles, linked, default);
+
+    private string Offer(string version, string? caller, DateTimeOffset now, string? profiles, string? linked, Lists lists)
     {
-        _offered = new(TeamIds.NewToken(), version, caller, linked, profiles, _live && Same(_last?.Session, caller) && IsFresh(now), _breaks);
         _kept = false;
         _toldAt = now;
-        return _offered.Id;
+        return Send(new(TeamIds.NewToken(), version, caller, linked, profiles, _live && Same(_last?.Session, caller) && IsFresh(now), _breaks, now, lists, lists));
     }
 
-    /// <summary>The answer of <paramref name="id"/> was written out: its rules are given. False, and nothing changes, for any but the last one offered, and for one a compaction came after.</summary>
+    /// <summary>An answer goes out, beside those that may still be on their way.</summary>
+    private string Send(Offered offered)
+    {
+        var sent = _open.Where(other => offered.At - other.At < OnItsWay).Aggregate(offered, (one, other) => one.Beside(other));
+        if (_droppedAt is { } dropped && offered.At - dropped < OnItsWay) sent = Unsure(sent);
+        Keep(sent);
+        _offered = sent;
+        return sent.Id;
+    }
+
+    private void Keep(Offered sent)
+    {
+        _open.Add(sent);
+        if (_open.Count <= MostKept) return;
+        _droppedAt = _open[0].At;
+        _open.RemoveAt(0);
+    }
+
+    /// <summary><paramref name="offered"/> beside an answer that nothing is known of: once it is written out, nothing of it is counted on.</summary>
+    private static Offered Unsure(Offered offered) => offered with { Sure = default, Seen = false };
+
+    /// <summary>
+    /// The answer of <paramref name="id"/> was written out: its rules are given, or, where it left them out, the lists it has. False, and nothing is given, for any but the last one
+    /// offered, and for one a compaction came after. One that is not the last may have been written out after it: what the two do not agree on is given again, and all is after one that
+    /// is no longer kept in mind.
+    /// </summary>
     public bool Accept(string id)
     {
-        if (_offered is not { } offered || offered.Id != id) return false;
-        Given(offered.Version, offered.Caller ?? offered.Linked);
+        if (_open.Find(open => open.Id == id) is not { } written)
+        {
+            if (id == _lastBack) return false;
+            (_lists, _kept) = (default, false);
+            if (_offered is { } last) _offered = Unsure(last);
+            return false;
+        }
+        _open.Remove(written);
+        _lastBack = id;
+        if (_offered is not { } offered || offered.Id != id)
+        {
+            _offered = _offered?.Beside(written);
+            if (!MayBeSame(Saved?.Session, written.Caller)) return false;
+            _lists = _lists.Without(written.Lists);
+            if (written.Version is { } older && (older != Saved?.Version || written.Profiles != _profiles)) _kept = false;
+            return false;
+        }
+        if (offered.Version is not { } version)
+        {
+            _offered = null;
+            // After a break everything is given again. Without one the rules stay as given as they were, and so does what the next reading is compared with.
+            if (!_kept) return false;
+            _lists = new(offered.Sure.Profiles ?? _lists.Profiles, offered.Sure.Models ?? _lists.Models);
+            return true;
+        }
+        Given(version, offered.Caller ?? offered.Linked);
         _profiles = offered.Profiles;
+        _lists = offered.Sure;
         // What became of them in a break since is not known, however late the receipt.
         _kept = offered.Seen && offered.Breaks == _breaks;
         return true;
@@ -139,6 +228,93 @@ public sealed class RulesDelivery(SavedRules? saved = null)
         _toldAt = now;
         return true;
     }
+
+    /// <summary>The fields of ls's lists that may be left out, beside <see cref="SpawnModels.Field"/>, and of what is said in the place of each.</summary>
+    public const string ProfilesField = "profiles", ProfilesState = "profiles_state", ModelsState = "models_state";
+
+    /// <summary>
+    /// ls's <paramref name="answer"/> to a directing lead whose caller sends the receipt back: with the posture and the rules, or without them (<see cref="TryLeaveOut"/>). Only beside
+    /// rules left out is a list left out too, the profiles and the models each by itself: one the agent is known to have just as it is now. Whatever is given goes with a
+    /// receipt. Lists alone leave what is known of the rules as it is, received or not. A conversation that was told of models, or may have been, is told when there are none any
+    /// more, by an empty list.
+    /// </summary>
+    /// <param name="caller">The conversation that calls; null while that is not certain, and then all is given.</param>
+    /// <param name="all">Everything was asked for (<see cref="AsksForAll"/>).</param>
+    /// <param name="linked">The conversation the pane is linked to.</param>
+    public JsonObject Tell(JsonObject answer, string? posture, string rules, string? caller, DateTimeOffset now, bool all = false, string? linked = null)
+    {
+        TellOfModels(answer, caller);
+        var (version, profiles, lists) = (VersionOf(rules), ProfilesVersion(answer), ListsOf(answer));
+        string id;
+        if (all || !TryLeaveOut(version, caller, now, profiles))
+        {
+            PutIn(answer, posture, rules, leftOut: false);
+            id = Offer(version, caller, now, profiles, linked, lists);
+        }
+        else
+        {
+            if (LeaveOut(answer, ProfilesField, ProfilesState, lists.Profiles, _lists.Profiles)) lists = lists with { Profiles = null };
+            if (LeaveOut(answer, SpawnModels.Field, ModelsState, lists.Models, _lists.Models)) lists = lists with { Models = null };
+            PutIn(answer, posture, rules, leftOut: true);
+            if (lists == default) return answer;
+            // Until this answer is known to have arrived, which of the two the agent has last is not.
+            _lists = new(lists.Profiles is null ? _lists.Profiles : null, lists.Models is null ? _lists.Models : null);
+            id = Send(new(TeamIds.NewToken(), null, caller, linked, null, true, _breaks, now, lists, lists));
+        }
+        answer[WaitReceipt.Field] = new JsonObject { ["rules"] = id };
+        return answer;
+    }
+
+    private static bool LeaveOut(JsonObject answer, string field, string state, string? now, string? had)
+    {
+        if (now is null || now != had) return false;
+        answer.Remove(field);
+        answer[state] = Unchanged;
+        return true;
+    }
+
+    /// <summary>
+    /// ls gave <paramref name="answer"/> whole and with no receipt to come back, as while Direct is off or in a shell: when it arrives, and which lists the agent has last, is not known,
+    /// and the next answer that may leave them out has them. A conversation that may have been told of models is told here too when there are none any more.
+    /// </summary>
+    /// <param name="version">The version of the rules in it; null without any.</param>
+    /// <param name="caller">The conversation that calls; null while that is not certain.</param>
+    public void Listed(JsonObject answer, string? version, string? caller, DateTimeOffset now)
+    {
+        TellOfModels(answer, caller);
+        var lists = ListsOf(answer);
+        Keep(new(TeamIds.NewToken(), version, caller, null, ProfilesVersion(answer), false, _breaks, now, lists, default));
+        // What went to another conversation says nothing of what this one has.
+        if (MayBeSame(Saved?.Session, caller)) _lists = default;
+        if (_offered is { } offered && MayBeSame(offered.Caller, caller)) _offered = offered with { Sure = default };
+    }
+
+    /// <summary>
+    /// The models of <paramref name="answer"/>, whichever way it is given: its conversation is one that was told of some when it lists any. With none, it says so by an empty list to a
+    /// conversation that was told of some, or may have been, and nothing to any other.
+    /// </summary>
+    private void TellOfModels(JsonObject answer, string? caller)
+    {
+        if (answer[SpawnModels.Field] is JsonObject { Count: > 0 })
+        {
+            if (caller is null || (_modelsTold.Count >= MostKept && !_modelsTold.Contains(caller))) _modelsToldToAny = true;
+            else _modelsTold.Add(caller);
+        }
+        else if (_modelsToldToAny || (caller is null ? _modelsTold.Count > 0 : _modelsTold.Contains(caller))) answer[SpawnModels.Field] = new JsonObject();
+        else answer.Remove(SpawnModels.Field);
+    }
+
+    private static Lists ListsOf(JsonObject answer) => new(PrintOf(answer[ProfilesField]), PrintOf(answer[SpawnModels.Field]));
+
+    /// <summary>A list's fingerprint, by every field it has: a profile's hosts and a limit reached too. Null for none.</summary>
+    private static string? PrintOf(JsonNode? list) => list is null ? null : VersionOf(list.ToJsonString());
+
+    /// <summary>
+    /// The version of the profiles by what ls lists of each, whether agents may start it as Settings and the agents found have it: not the hosts it runs on, nor a limit
+    /// reached. Another one has the rules given again; those two change the list alone.
+    /// </summary>
+    public static string ProfilesVersion(JsonObject answer) => VersionOf(string.Join("\n", (answer[ProfilesField] as JsonArray ?? []).OfType<JsonObject>()
+        .Select(profile => string.Join("|", new[] { "id", "name", "agent", "permission_mode", "model", "agents_may_start" }.Select(field => profile[field]?.ToJsonString())))));
 
     /// <summary>Whether there are readings, but the newest is too old to go by, or from before the last ls: the one of the response that calls may be on its way.</summary>
     public bool WantsNewer(DateTimeOffset now) => _live && !(IsFresh(now) && _last!.At > _toldAt);
@@ -178,6 +354,9 @@ public sealed class RulesDelivery(SavedRules? saved = null)
     private bool IsFresh(DateTimeOffset now) => _last?.At is { } at && at <= now && now - at <= Fresh;
 
     private static bool Same(string? one, string? other) => one is not null && string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether the two may be one conversation: not when both are known and are not.</summary>
+    private static bool MayBeSame(string? one, string? other) => one is null || other is null || Same(one, other);
 
     /// <summary>A reading of the pane's context window came in.</summary>
     public void Read(ContextReading? reading)
@@ -245,7 +424,7 @@ public sealed class RulesDelivery(SavedRules? saved = null)
 
     /// <summary>
     /// ls's <c>posture</c> and <c>rules</c>, last in <paramref name="answer"/>: both whole, or, with <paramref name="leftOut"/>, both null with a <c>rules_state</c>
-    /// and a <c>rules_hint</c> that say why and how to have them again. Not a <c>rules_note</c>, which has a lead call ls. Everything else in the answer is live, and stays as it is.
+    /// and a <c>rules_hint</c> that say why and how to have them again. Not a <c>rules_note</c>, which has a lead call ls. Everything else in the answer stays as it is.
     /// </summary>
     /// <param name="rules">The rules as they are now; null for a pane that does not direct, which has no state of them either.</param>
     public static JsonObject PutIn(JsonObject answer, string? posture, string? rules, bool leftOut)
@@ -257,11 +436,11 @@ public sealed class RulesDelivery(SavedRules? saved = null)
         return answer;
     }
 
-    /// <summary>ls's <c>rules_state</c> when it leaves the posture and the rules out, and the <c>rules_hint</c> beside it.</summary>
+    /// <summary>ls's <c>rules_state</c>, <see cref="ProfilesState"/> and <see cref="ModelsState"/> for what it leaves out, and the <c>rules_hint</c> beside them.</summary>
     public const string Unchanged = "unchanged",
-        UnchangedHint = "The posture and rules ls gave earlier in this conversation still apply. If they are not in view, call ls with full: true.";
+        UnchangedHint = "The posture and rules ls gave earlier in this conversation still apply, and so do its profiles and models where profiles_state or models_state is unchanged. If any of them is not in view, call ls with full: true.";
 
-    /// <summary>Whether ls was asked for the posture and rules whole (<c>full</c>). Anything but a plain no counts as yes.</summary>
+    /// <summary>Whether ls was asked for everything whole (<c>full</c>). Anything but a plain no counts as yes.</summary>
     public static bool AsksForAll(JsonObject parameters) => parameters["full"] is { } full && full.GetValueKind() != System.Text.Json.JsonValueKind.False;
 
     /// <summary>What a lead's header says of its conversation after many compactions; null before. About how many, since they are only noticed (<see cref="Compactions"/>).</summary>

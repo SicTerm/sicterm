@@ -313,7 +313,7 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
             _loaded.TrySetResult();
             _initialization = InitializeAsync();
             try { await _initialization; }
-            catch (Exception exception) { _ready.TrySetException(exception); Failed?.Invoke(exception); }
+            catch (Exception exception) { LoseView(exception); }
         };
     }
 
@@ -362,6 +362,18 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         return environment.Exception?.GetBaseException() is not WebViewRuntimeMissingException;
     }
 
+    /// <summary>Why the terminal can be shown no more, whatever its program does: its page never loaded, or is gone with its browser. Null while it can, after an error the page goes on from too.</summary>
+    internal Exception? ViewFailure { get; private set; }
+
+    /// <summary>The page is lost for good (<see cref="ViewFailure"/>). One that goes as its terminal is closed is no failure.</summary>
+    private void LoseView(Exception exception)
+    {
+        if (_disposal is not null) return;
+        ViewFailure ??= exception;
+        _ready.TrySetException(exception);
+        Failed?.Invoke(exception);
+    }
+
     private async Task InitializeAsync()
     {
         var environment = await EnvironmentAsync(_browserDirectory);
@@ -385,9 +397,16 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         core.NavigationCompleted += (_, args) =>
         {
             if (args.IsSuccess) return;
-            var exception = new InvalidOperationException("The terminal page failed to load: " + args.WebErrorStatus);
-            _ready.TrySetException(exception);
-            Failed?.Invoke(exception);
+            LoseView(new InvalidOperationException("The terminal page failed to load: " + args.WebErrorStatus));
+        };
+        CoreWebView2ProcessFailedKind? failedLast = null;
+        core.ProcessFailed += (_, args) =>
+        {
+            var kind = args.ProcessFailedKind;
+            // A page that does not answer is reported every few seconds for as long as it does not.
+            if (kind != failedLast) Diagnostics.Log($"terminal: a browser process failed ({kind}, process {ProcessId})");
+            failedLast = kind;
+            if (WebViewRuntime.EndsPage(kind.ToString())) LoseView(new InvalidOperationException(WebViewRuntime.PageGone));
         };
         core.WebMessageReceived += HandleMessage;
         core.Navigate(Page);
@@ -421,8 +440,9 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
                     break;
                 case "renderer-error":
                     var rendererError = new InvalidOperationException("Terminal renderer: " + message.GetProperty("message").GetString());
-                    _ready.TrySetException(rendererError);
-                    Failed?.Invoke(rendererError);
+                    // One before the page was ready keeps it from ever being so; after that the page goes on.
+                    if (!Ready.IsCompletedSuccessfully) LoseView(rendererError);
+                    else Failed?.Invoke(rendererError);
                     break;
                 case "background":
                     if (ScreenBackground.Read(message, Palette.Background) is { } shown) SolidBackground.Color = Theme.Parse(shown);
@@ -1284,8 +1304,12 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         try { await run.Completion.WaitAsync(budget); return true; }
         catch (TimeoutException) { return false; }
     }
+    /// <summary>SicTerm itself ended the process, or is about to: how it exits says nothing of the program.</summary>
+    internal bool StopAsked { get; private set; }
+
     internal async Task StopAsync()
     {
+        StopAsked = true;
         if (_run is { } run) await run.StopAsync();
     }
     /// <summary>Once, however many callers ask: a tab closing while the app quits disposes its panes from both paths.</summary>

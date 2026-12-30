@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -25,11 +26,15 @@ public sealed record JsonlLiveOptions
 /// names another conversation, a <see cref="SourceReset"/> is given and the transcript is read anew.</para>
 /// <para>One made for a conversation that is known (<paramref name="expectedSessionId"/>) gives that one alone: what the transcript holds of another is passed over, along
 /// with what names none after it, and a <see cref="SourceUnavailable"/> says so. What was given before stands. Begun in the middle of a long transcript, it gives nothing
-/// before a record that names the conversation: whose the unnamed ones before that are, nothing there tells.</para>
+/// before a record that names the conversation: whose the unnamed ones before that are, nothing there tells. With <paramref name="namedFirst"/> that holds from a transcript's
+/// very start too, each time it is read anew: for an agent that names the conversation once, and not in each record. What follows such a record is the conversation's by it
+/// alone, so each look first makes sure that the first and the last of them still stand as they were read, and reads the transcript anew if not.</para>
+/// <para><paramref name="check"/> is given each file as it was opened, before anything is read of it, and throws an <see cref="IOException"/> for one that is not to be read:
+/// for a transcript that is known by its place alone, where a link put there since would lead elsewhere.</para>
 /// <para>What a look found is held until it is given, so a reading that is stopped in the middle of it is taken up there by the next one.</para>
 /// </summary>
 public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveRecordDecoder decoder, JsonlLiveOptions? options = null, TimeProvider? time = null,
-    string? expectedSessionId = null) : ILiveEventSource
+    string? expectedSessionId = null, bool namedFirst = false, Action<FileStream>? check = null) : ILiveEventSource
 {
     /// <summary>How many bytes at the file's start, and before where the reading stands, are kept to know the file by.</summary>
     internal const int MarkBytes = 512;
@@ -58,9 +63,11 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
     private string? _conversation;
     /// <summary>The last record that named a conversation named another than the one expected.</summary>
     private bool _foreign;
-    /// <summary>The reading began in the middle of the transcript, and no record has named the conversation expected yet.</summary>
+    /// <summary>No record has named the conversation expected yet, and the reading began in the middle of the transcript, or takes nothing before one does.</summary>
     private bool _unverified;
     private bool Withheld => _foreign || _unverified;
+    /// <summary>For a transcript whose unnamed records are taken by those that name the conversation: the first and the last of these, by their place and their hash.</summary>
+    private (long At, long Length, byte[] Hash)? _firstName, _lastName;
     private int _failures;
     private bool _told;
 
@@ -74,6 +81,10 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(options.Interval, TimeSpan.Zero, nameof(options.Interval));
         return options;
     }
+
+    /// <summary>The transcript is longer than what the reading began with, since its last reset. On any thread.</summary>
+    internal bool StartsLate => _startsLate;
+    private volatile bool _startsLate;
 
     /// <summary>Where the file stands after what was read of it, and after the last whole line of that.</summary>
     public long ReadOffset { get; private set; }
@@ -137,6 +148,7 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
         try
         {
             using var stream = new FileStream(path, new FileStreamOptions { Mode = FileMode.Open, Access = FileAccess.Read, Share = FileShare.ReadWrite | FileShare.Delete, BufferSize = 0 });
+            check?.Invoke(stream);
             var there = stream.Length;
             // Elsewhere the time may be that of the last change, and the bytes alone tell the file.
             var created = OperatingSystem.IsWindows() ? File.GetCreationTimeUtc(stream.SafeFileHandle).Ticks : 0;
@@ -168,9 +180,11 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
 
     private void Forget()
     {
+        _startsLate = false;
         (_known, _skipping, _tooLong, _conversation, _foreign, _unverified) = (false, false, 0, null, false, false);
         (ReadOffset, CommittedOffset) = (0, 0);
         (_head, _tail) = ([], []);
+        (_firstName, _lastName) = (null, null);
         _partial.SetLength(0);
         decoder.Reset();
     }
@@ -180,7 +194,41 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
     {
         if (length < ReadOffset) return "The transcript was cut short.";
         if (created != _created || !Holds(stream, 0, _head) || !Holds(stream, ReadOffset - _tail.Length, _tail)) return "The transcript was replaced.";
+        // Written over in place, it may be another conversation's by now though all of that is as it was.
+        if (!Stands(stream, _firstName) || _lastName?.At != _firstName?.At && !Stands(stream, _lastName)) return "The transcript was rewritten.";
+        // So may the beginning of a line whose rest is still to come: the two would make a record that never stood there.
+        if (!IsHeld(stream)) return "The transcript was rewritten.";
         return null;
+    }
+
+    /// <summary>Whether what was read of the line that has no end yet still stands in the file, all of it.</summary>
+    private bool IsHeld(FileStream stream)
+    {
+        var held = _partial.GetBuffer().AsSpan(0, (int)_partial.Length);
+        if (held.Length > 0) stream.Seek(CommittedOffset, SeekOrigin.Begin);
+        while (held.Length > 0)
+        {
+            var read = stream.Read(_buffer, 0, Math.Min(held.Length, _buffer.Length));
+            if (read == 0 || !held[..read].SequenceEqual(_buffer.AsSpan(0, read))) return false;
+            held = held[read..];
+        }
+        return true;
+    }
+
+    /// <summary>Whether a record that named the conversation is there still, byte for byte.</summary>
+    private bool Stands(FileStream stream, (long At, long Length, byte[] Hash)? name)
+    {
+        if (name is not { } known) return true;
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        stream.Seek(known.At, SeekOrigin.Begin);
+        for (var left = known.Length; left > 0;)
+        {
+            var read = stream.Read(_buffer, 0, (int)Math.Min(left, _buffer.Length));
+            if (read == 0) return false;
+            hash.AppendData(_buffer, 0, read);
+            left -= read;
+        }
+        return hash.GetHashAndReset().AsSpan().SequenceEqual(known.Hash);
     }
 
     private static bool Holds(FileStream stream, long at, byte[] expected) => Bytes(stream, at, expected.Length).AsSpan().SequenceEqual(expected);
@@ -197,13 +245,14 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
     private void Open(FileStream stream, long length, long created)
     {
         (_known, _created) = (true, created);
+        _unverified = expectedSessionId is not null && (namedFirst || length > _options.SnapshotBytes);
         if (length <= _options.SnapshotBytes) return;
+        _startsLate = true;
         // From the byte before, so that a line which begins just there is not taken for the rest of one.
         ReadOffset = CommittedOffset = length - _options.SnapshotBytes - 1;
         _head = Bytes(stream, 0, (int)Math.Min(MarkBytes, ReadOffset));
         _tail = Bytes(stream, ReadOffset - _head.Length, _head.Length);
         _skipping = true;
-        _unverified = expectedSessionId is not null;
     }
 
     private void Read(FileStream stream, long length, List<LiveChange> changes)
@@ -293,6 +342,12 @@ public sealed class JsonlLiveReader(string path, SessionStamp session, ILiveReco
                     decoder.Reset();
                 }
                 _conversation = conversation;
+                if (namedFirst)
+                {
+                    // The whole line as it was read, which is still held.
+                    _lastName = (CommittedOffset, _partial.Length, SHA256.HashData(_partial.GetBuffer().AsSpan(0, (int)_partial.Length)));
+                    _firstName ??= _lastName;
+                }
             }
             decoder.Decode(record, CommittedOffset, changes);
         }

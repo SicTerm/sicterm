@@ -128,8 +128,8 @@ public static class SicCommands
                     {
                         // From Antigravity's plugin, loaded by every agy session: tools only in a pane SicTerm equipped.
                         var offered = !options.Flag("plugin") || context is { Pipe.Length: > 0, Pane.Length: > 0, Token.Length: > 0 };
-                        // What an agent's tool answers reaches its model, so ls's answer here goes with a receipt, and may leave out rules the lead has.
-                        // In a shell it may be cut or read by a script, and has them each time.
+                        // What an agent's tool answers reaches its model, so ls's answer here goes with a receipt, and may leave out rules, profiles and models the lead has.
+                        // In a shell it may be cut or read by a script, and has all of them each time.
                         var server = new TeamMcpServer((name, args, token) =>
                             {
                                 if (name == TeamProtocol.List) args[WaitReceipt.Field] = true;
@@ -204,7 +204,7 @@ public static class SicCommands
 
     /// <summary>
     /// Sends back the receipt of an answer that was written out (<see cref="WaitReceipt"/>). One that does not get through is not sent again: a wait's
-    /// result stays pending, and it or ls's rules are only told once more.
+    /// result stays pending, and it or what ls gave is only told once more.
     /// </summary>
     private static async Task AckAsync(LazyClient client, JsonObject receipt, CancellationToken cancellationToken)
     {

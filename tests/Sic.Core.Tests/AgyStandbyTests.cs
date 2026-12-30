@@ -15,7 +15,7 @@ public sealed class AgyStandbyTests
     private static readonly DateTimeOffset T0 = new(2026, 12, 24, 5, 0, 0, TimeSpan.Zero);
 
     private static object User(string text) => new { source = "USER_EXPLICIT", type = "USER_INPUT", status = "DONE", created_at = "2026-12-24T05:00:00Z", content = "<USER_REQUEST>\n" + text + "\n</USER_REQUEST>" };
-    private static object Reply(string text, string status = "DONE") => new { source = "MODEL", type = "PLANNER_RESPONSE", status, created_at = "2026-12-24T05:00:05Z", content = text };
+    private static object Reply(string text, string status = "DONE", double at = 5) => new { source = "MODEL", type = "PLANNER_RESPONSE", status, created_at = T0.AddSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ"), content = text };
     private static object Calls(params string[] tools) => new { source = "MODEL", type = "PLANNER_RESPONSE", status = "DONE", tool_calls = tools.Select(name => new { name }) };
     private static object Output(string status = "DONE") => new { source = "MODEL", type = "GENERIC", status, content = "Created At" };
     /// <summary>What agy records of the waiting command, put in the background.</summary>
@@ -30,6 +30,9 @@ public sealed class AgyStandbyTests
 
     private static string Lines(params object[] steps) => string.Concat(steps.Select(step => JsonSerializer.Serialize(step) + "\n"));
     private static AgyTurn Turn(params object[] steps) => AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(steps)), out _);
+    /// <summary>The same in a conversation that SicTerm sent these wakes into on the user's click, a second before the first command ends.</summary>
+    private static AgyTurn Turn(WakeMessage[] issued, params object[] steps) => AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(steps)), out _, issued: Issued([.. issued.Select(wake => (wake, 8.0))]));
+    private static Func<string, DateTimeOffset?> Issued(params (WakeMessage Wake, double At)[] clicks) => id => clicks.Where(click => click.Wake.Id == id).Select(click => (DateTimeOffset?)T0.AddSeconds(click.At)).FirstOrDefault();
 
     public static TheoryData<AgyTurnState, object[]> Turns => new()
     {
@@ -69,7 +72,7 @@ public sealed class AgyStandbyTests
         var whole = AgyTurn.Of(Encoding.UTF8.GetBytes(text), out _);
         Assert.Equal((false, 0), whole.User);
         Assert.Equal(whole with { User = null, AskedAt = null, BeganAt = null }, AgyTurn.Of(Encoding.UTF8.GetBytes(text[10..]), out _, 10));
-        Assert.Equal(default, AgyTurn.Read(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
+        Assert.Equal(default, AgyTurn.Read(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), _ => null));
     }
 
     /// <summary>A lead with its carrier on real files, its transcript as the test says, and time as it says.</summary>
@@ -81,7 +84,7 @@ public sealed class AgyStandbyTests
         public Lead(params object[] steps)
         {
             (Host, Steps) = (new(_data, _pane), steps);
-            Carrier = new(Host, () => { Seen?.Invoke(); return Task.FromResult(Session is null ? (AgySeen?)null : new AgySeen(Session, AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(Steps) + (Torn ? "{\"source\":" : "")), out _))); }, () => Rests, Looks.Add, () => Now, TimeSpan.FromMilliseconds(5), () => Stop);
+            Carrier = new(Host, () => { Seen?.Invoke(); return Task.FromResult(Session is null ? (AgySeen?)null : new AgySeen(Session, AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(Steps) + (Torn ? "{\"source\":" : "")), out _, issued: IssuedWakes.In(_data, Session)))); }, () => Rests, Looks.Add, () => Now, TimeSpan.FromMilliseconds(5), () => Stop);
         }
 
         public StandbyHost Host { get; }
@@ -96,6 +99,7 @@ public sealed class AgyStandbyTests
         public DateTimeOffset Now { get; set; } = T0;
         public List<TimeSpan> Looks { get; } = [];
         public Action? Seen { get; set; }
+        public string Data => _data;
         public string SheetPath => Path.Combine(_data, "standby", _pane + ".json");
         internal StandbySheet Sheet => StandbySheet.Read(SheetPath)!;
         /// <summary>Its stops, but for when they were.</summary>
@@ -106,6 +110,14 @@ public sealed class AgyStandbyTests
             var run = Task.Factory.StartNew(() => StandbyCommand.Wait(_data, _pane, conversation, TimeSpan.FromMinutes(5), _stop.Token, TimeSpan.FromMilliseconds(100)), TaskCreationOptions.LongRunning);
             Assert.True(SpinWait.SpinUntil(() => Host.Waiting(conversation) || run.IsCompleted, TimeSpan.FromSeconds(15)));
             return run;
+        }
+
+        /// <summary>A wake of the user's click that SicTerm sent into <paramref name="conversation"/>.</summary>
+        public WakeMessage Clicked(double at, string conversation = AgyStandbyTests.Session)
+        {
+            var wake = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+            Assert.True(IssuedWakesTests.Send(_data, conversation, wake, T0.AddSeconds(at)));
+            return wake;
         }
 
         public async Task<string?> Holds() => (await Carrier.HoldsAsync(default))?.Reason;
@@ -250,9 +262,9 @@ public sealed class AgyStandbyTests
         {
             object[] rest = [Ended("done"), .. Enumerable.Range(0, 300).Select(_ => Reply(new string('x', 4000))), Reply("ok")];
             await File.WriteAllTextAsync(path, Lines([User("go"), Reply("one", "CANCELED"), .. rest]));
-            Assert.True(AgyTurn.Read(path).User?.Stopped);
+            Assert.True(AgyTurn.Read(path, _ => null).User?.Stopped);
             await File.WriteAllTextAsync(path, Lines([User("go"), Reply("one"), .. rest]));
-            Assert.False(AgyTurn.Read(path).User?.Stopped);
+            Assert.False(AgyTurn.Read(path, _ => null).User?.Stopped);
         }
         finally { File.Delete(path); }
     }
@@ -1020,14 +1032,225 @@ public sealed class AgyStandbyTests
     [Fact]
     public void AClickQuotedLater_IsNoClick()
     {
-        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true).Text;
-        bool Stopped(params object[] steps) => AgyTurn.Of(Encoding.UTF8.GetBytes(Lines([User("go"), Calls("run_command"), Runs(), Reply("one", "CANCELED"), .. steps])), out _).User is { Stopped: true };
+        var wake = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        var click = wake.Text;
+        bool Stopped(params object[] steps) => Turn([wake], [User("go"), Calls("run_command"), Runs(), Reply("one", "CANCELED"), .. steps]).User is { Stopped: true };
         Assert.False(Stopped(Ended(click), Reply("ok")));
         // In the words of before, too.
         Assert.False(Stopped(Ended(click.Replace(WakeMessage.Clicked, WakeMessage.ClickedBefore)), Reply("ok")));
         Assert.True(Stopped(Ended(click), Reply("two", "CANCELED"), Ended(click), Reply("ok")));
         // The first time too, from a command that is not the waiting one.
         Assert.True(Stopped(Ended(click, task: 9), Reply("ok")));
+    }
+
+    /// <summary>
+    /// A click of before a later stop, its words quoted after it, where the step they first came in lies before the part of the transcript that is read: nothing in the part tells that it is a second time, and it
+    /// undoes no stop. One made after the stop does.
+    /// </summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(1)]
+    public void AClickQuotedLater_IsNoClick_WhereItFirstCameBeforeThePartRead(int fillers)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonl");
+        var (old, next) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId(), Pressed: true));
+        AgyTurn After(params object[] steps)
+        {
+            File.WriteAllText(path, Lines([User("go"), Reply("one", "CANCELED"), Ended(old.Text), Reply("ok", at: 10), .. steps]));
+            return AgyTurn.Read(path, Issued((old, 8), (next, 25)));
+        }
+        try
+        {
+            Assert.True(After().User is { Stopped: false });
+            object[] later = [.. Enumerable.Range(0, fillers).Select(_ => Reply(new string('x', 4000), at: 11)), Asks("on", 9, at: 15), Reply("two", "CANCELED", at: 20)];
+            // Soon enough after the click to have been its own coming: the stop since is what tells.
+            Assert.True(After([.. later, Ended(old.Text, task: 9, at: 24), Reply("ok", at: 25)]).User is { Stopped: true });
+            Assert.True(After([.. later, Ended(old.Text + "\n" + next.Text, task: 9, at: 26), Reply("ok", at: 27)]) is { User.Stopped: false } turn && turn.Woken == next.Id);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>Nor does one say that the user wrote: SicTerm's own word of a stop, which the transcript leaves out, goes by the step in which they last did.</summary>
+    [Fact]
+    public void AClickQuotedLater_IsNoWordOfTheUsers()
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        AgyTurn Part(double at, params object[] before) => AgyTurn.Of(Encoding.UTF8.GetBytes("cut\n" + Lines([.. before, Ended(click.Text, at: at), Reply("ok", at: at)])), out _, 1000, Issued((click, 8)));
+        // After a message of the user's that came after the click.
+        Assert.Equal(7, Part(20, Asks("on", 7, at: 12)).Asked);
+        Assert.Equal(T0.AddSeconds(12), Part(20, Asks("on", 7, at: 12)).AskedAt);
+        // With nothing of the user's in the part, only the time it comes at tells.
+        Assert.True(Part(9).User is { Stopped: false });
+        Assert.Null(Part(8 + AgyTurn.ComesWithin.TotalSeconds + 1).User);
+        // Before the click was made, it is none either.
+        Assert.Null(Part(6).User);
+    }
+
+    /// <summary>What has no date cannot be told to come before the click, and a step with one ahead of it does not lend it its own: by that one, the click would come after.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AClickAfterAStopWithNoDate_UndoesNothing(bool datedBefore)
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        AgyTurn After(params object[] last) => AgyTurn.Of(Encoding.UTF8.GetBytes("cut\n" + Lines([.. datedBefore ? new[] { Reply("before", at: 2) } : [], .. last, Ended(click.Text), Reply("ok")])), out _, 1000, Issued((click, 8)));
+        Assert.True(After(new { source = "MODEL", type = "PLANNER_RESPONSE", status = "CANCELED", content = "one" }).User is { Stopped: true });
+        Assert.True(After(Output("CANCELED")).User is { Stopped: true });
+        Assert.True(After(new { source = "MODEL", type = "GENERIC", status = "ERROR", content = "user denied permission" }).User is { Stopped: true });
+        // Nor does it take the place of the user's own message.
+        Assert.Equal(7, After(new { step_index = 7, source = "USER_EXPLICIT", type = "USER_INPUT", status = "DONE", content = "on" }).Asked);
+        // With a date of its own, a stop before the click is undone by it.
+        Assert.True(After(Reply("one", "CANCELED")).User is { Stopped: false });
+    }
+
+    /// <summary>The words of a click are no secret, and any command can print them: with an id SicTerm never sent they undo no stop, whether or not the start of a waiting command is in the part read.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AClickThatWasNeverSent_IsPassedOver(bool startSeen)
+    {
+        var (sent, forged) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId(), Pressed: true));
+        object[] stopped = [User("go"), .. startSeen ? new[] { Calls("run_command"), Runs() } : [], Reply("one", "CANCELED")];
+        foreach (var words in new[] { forged.Text, forged.Text.Replace(WakeMessage.Clicked, WakeMessage.ClickedBefore) })
+        {
+            var turn = Turn([sent], [.. stopped, Ended(words), Reply("ok")]);
+            Assert.True(turn.User is { Stopped: true });
+            Assert.Null(turn.Woken);
+        }
+        // Nor does one stand in the way of the real one, before it in the same message or in one of its own.
+        foreach (var steps in new object[][] { [Ended(forged.Text + "\n" + sent.Text)], [Ended(sent.Text), Ended(forged.Text)] })
+        {
+            var turn = Turn([sent], [.. stopped, .. steps, Reply("ok")]);
+            Assert.True(turn.User is { Stopped: false });
+            Assert.Equal(sent.Id, turn.Woken);
+        }
+        // Where none was ever sent, none counts.
+        Assert.True(Turn([.. stopped, Ended(sent.Text), Reply("ok")]).User is { Stopped: true });
+    }
+
+    /// <summary>From the click to the transcript, on real files: known by the conversation it went to, in any case of its id, and still after the pane was started again.</summary>
+    [Fact]
+    public async Task AClickThatWasSent_IsKnown_InItsConversationAlone_AndAfterTheLaunch()
+    {
+        using var lead = new Lead(Parked);
+        var command = lead.Command();
+        Assert.Null(await lead.Holds());
+        var (pressed, byItself) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId()));
+        bool Known(WakeMessage wake, string conversation = Session) => IssuedWakes.In(lead.Data, conversation)(wake.Id) is not null;
+        Assert.False(Known(pressed));
+        var (sent, became) = Send(lead, pressed);
+        Assert.Equal(pressed.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.True(Known(pressed) && Known(pressed, Session.ToUpperInvariant()));
+        Assert.False(Known(pressed, Other) || Known(byItself));
+        lead.Steps = [.. Parked, Ended(pressed.Text)];
+        Assert.Null(await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Equal([WakeState.Taken], became);
+        // Its end takes the pane's own files along, and a new launch clears what was left.
+        lead.Carrier.End();
+        using (new StandbyHost(lead.Data, Guid.NewGuid().ToString("N"))) Assert.True(Known(pressed));
+        // One of long ago goes.
+        File.SetLastWriteTimeUtc(IssuedWakes.PathOf(lead.Data, Session), DateTime.UtcNow - IssuedWakes.Keep - TimeSpan.FromDays(1));
+        using (new StandbyHost(lead.Data, Guid.NewGuid().ToString("N"))) Assert.False(Known(pressed));
+    }
+
+    /// <summary>The sheet cannot be written, so the click's wake reaches nobody: its id counts for nothing, then or later, and the next click goes as ever.</summary>
+    [Fact]
+    public async Task AClickThatCouldNotBeSaid_LeavesNoIdBehind()
+    {
+        using var lead = new Lead(Parked);
+        var command = lead.Command();
+        Assert.Null(await lead.Holds());
+        var (lost, sent) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId(), Pressed: true));
+        using (new FileStream(lead.SheetPath, FileMode.Open, FileAccess.Read, FileShare.Read)) Assert.Equal(WakeReason.EvidenceChanged, await Send(lead, lost).Sent);
+        Assert.Null(IssuedWakes.In(lead.Data, Session)(lost.Id));
+        Assert.Equal(0, new FileInfo(IssuedWakes.PathOf(lead.Data, Session)).Length);
+        await lead.Holds();
+        Assert.False(command.IsCompleted);
+        Assert.True(lead.Host.Release(sent, Session));
+        Assert.Equal(sent.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        var known = IssuedWakes.In(lead.Data, Session);
+        Assert.True(known(sent.Id) is not null && known(lost.Id) is null);
+    }
+
+    /// <summary>
+    /// The click is said and cannot be noted as sent after all: the command, which has seen it, hands nothing on and waits for the next. The byte that would say so is locked, so the failure is the file's own.
+    /// </summary>
+    [Fact]
+    public async Task AClickThatIsNotNotedAsSent_IsNeverHandedOn()
+    {
+        using var lead = new Lead(Parked);
+        var command = lead.Command();
+        Assert.Null(await lead.Holds());
+        var (lost, sent) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId(), Pressed: true));
+        FileStream? locks = null;
+        var saw = false;
+        lead.Host.Published = () =>
+        {
+            locks = new FileStream(IssuedWakes.PathOf(lead.Data, Session), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!OperatingSystem.IsMacOS()) locks.Lock(0, 1);
+            // It looks every tenth of a second, whatever it is told.
+            saw = lead.Sheet.Wake == lost && !command.Wait(TimeSpan.FromMilliseconds(500));
+        };
+        Assert.Equal(WakeReason.EvidenceChanged, await Send(lead, lost).Sent);
+        locks!.Dispose();
+        Assert.True(saw);
+        Assert.Null(lead.Sheet.Wake);
+        Assert.Null(IssuedWakes.In(lead.Data, Session)(lost.Id));
+        await Task.Delay(300);
+        Assert.False(command.IsCompleted);
+        // Noted late, it is handed on then, and not before.
+        lead.Host.Published = () => saw = !command.Wait(TimeSpan.FromMilliseconds(300));
+        Assert.True(lead.Host.Release(sent, Session));
+        Assert.True(saw);
+        Assert.Equal(sent.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+    }
+
+    /// <summary>SicTerm ended between the two: what it left in the sheet never counts, however long the command looks.</summary>
+    [Fact]
+    public async Task AClickLeftPending_IsNeverHandedOn()
+    {
+        using var lead = new Lead(Parked);
+        var command = lead.Command();
+        var lost = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        using (IssuedWakes.Begin(lead.Data, Session, lost))
+        {
+            File.WriteAllText(lead.SheetPath, (lead.Sheet with { Wake = lost, WokenAt = DateTimeOffset.UtcNow, For = Session }).Json());
+            // Past its many quick looks too.
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            Assert.False(command.IsCompleted);
+        }
+        // By itself, a wake needs no note.
+        var next = new WakeMessage(WakeMessage.NewId());
+        Assert.True(lead.Host.Release(next, Session));
+        Assert.Equal(next.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+    }
+
+    /// <summary>Asked without the wakes that were sent, the transcript's words of a click are not believed.</summary>
+    [Fact]
+    public void ReadByItsPathAlone_NoClickCounts()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonl");
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        try
+        {
+            File.WriteAllText(path, Lines(User("go"), Reply("one", "CANCELED"), Ended(click.Text), Reply("ok")));
+            Assert.True(AgyTurn.Read(path).User is { Stopped: true });
+            Assert.True(AgyTurn.Read(path, Issued((click, 8))).User is { Stopped: false });
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>A click whose id cannot be noted is not sent: its own transcript would not be believed.</summary>
+    [Fact]
+    public async Task AClickThatCannotBeNoted_IsNotSent()
+    {
+        using var lead = new Lead(Parked);
+        var command = lead.Command();
+        Assert.Null(await lead.Holds());
+        Directory.CreateDirectory(IssuedWakes.PathOf(lead.Data, Session));
+        Assert.Equal(WakeReason.EvidenceChanged, await Send(lead, new(WakeMessage.NewId(), Pressed: true)).Sent);
+        Assert.Null(lead.Sheet.Wake);
+        Assert.False(command.IsCompleted);
     }
 
     [Fact]
@@ -1050,7 +1273,11 @@ public sealed class AgyStandbyTests
         lead.Steps = [.. lead.Steps, Ended(Wake.Text), Reply("ok")];
         await lead.Holds();
         Assert.Null(lead.Carrier.User.WroteAt);
-        lead.Steps = [.. lead.Steps, Ended(new WakeMessage(WakeMessage.NewId(), Pressed: true).Text), Reply("ok")];
+        // Nor is a click that SicTerm did not send there.
+        lead.Steps = [.. lead.Steps, Ended(new WakeMessage(WakeMessage.NewId(), Pressed: true).Text), Reply("ok"), Ended(lead.Clicked(19, Other).Text, at: 20), Reply("ok")];
+        await lead.Holds();
+        Assert.Null(lead.Carrier.User.WroteAt);
+        lead.Steps = [.. lead.Steps, Ended(lead.Clicked(19).Text, at: 20), Reply("ok")];
         await lead.Holds();
         Assert.Equal(new LeadUser(null, T0.AddMinutes(2)), lead.Carrier.User);
         // Not certain: none, and the next one's own once it is.
@@ -1100,7 +1327,7 @@ public sealed class AgyStandbyTests
         // The user's click says so in its own words.
         var pressed = new WakeMessage(WakeMessage.NewId(), Pressed: true);
         lead.Steps = [.. Parked, Ended(pressed.Text)];
-        Assert.Equal(pressed.Id, Turn(lead.Steps).Woken);
+        Assert.Equal(pressed.Id, Turn([pressed], lead.Steps).Woken);
     }
 
     [Fact]

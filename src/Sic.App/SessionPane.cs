@@ -253,11 +253,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// The pane's state as every surface shows it: its process, its agent and its team together (<see cref="SessionState"/>).
     /// <see cref="PresenceState"/> is the agent's own part, for what follows its turns (wakes, the chime, a turn's end).
     /// </summary>
-    internal SessionState Session => SessionState.Of(Status switch
+    internal SessionState Session => SessionState.Of(ProcessState, PresenceState, Presence.BlockedKind, _teamBadges switch { { QuotaStopped: true } => TeamHold.LimitReached, { Spine: SpineState.Blocked } => TeamHold.Waiting, { Held: not null } => TeamHold.Results, _ => TeamHold.None });
+    private SessionProcess ProcessState => Status switch
     {
         PaneStatus.Starting => SessionProcess.Starting, PaneStatus.Running => SessionProcess.Running, PaneStatus.Exited => SessionProcess.Exited, PaneStatus.Failed => SessionProcess.Failed,
         _ => SessionProcess.NotRunning
-    }, PresenceState, Presence.BlockedKind, _teamBadges switch { { QuotaStopped: true } => TeamHold.LimitReached, { Spine: SpineState.Blocked } => TeamHold.Waiting, { Held: not null } => TeamHold.Results, _ => TeamHold.None });
+    };
     /// <summary>The header's status word, for verification.</summary>
     internal string StatusText => _state.Text;
     /// <summary>The name the header shows, for verification.</summary>
@@ -859,6 +860,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal InputOutcome? KeyOutcome { get; set; }
     /// <summary>The newest of the program's reports that was handed on (<see cref="ProgramReported"/>), numbered as the one a key was pressed on (<see cref="UserKey.Prompt"/>), which may be ahead of it.</summary>
     internal PromptSnapshot Heard { get; private set; } = PromptSnapshot.None;
+    /// <summary>The run of the pane that <see cref="Heard"/> is of.</summary>
+    internal long HeardRun { get; private set; }
+    /// <summary>When the user last sent anything to the run of <see cref="HeardRun"/>.</summary>
+    internal Sic.Core.Alerts.RunInput RunInput { get; private set; } = new();
+    private bool _exitFailed;
+    /// <summary>How the pane needs the user to get it going again (<see cref="Sic.Core.Alerts.AttentionWatch.BreaksOf"/>).</summary>
+    internal Sic.Core.Alerts.PaneBreaks Breaks => Sic.Core.Alerts.AttentionWatch.BreaksOf(ProcessState, IsRunning, _exitFailed, outputLost: Terminal?.OutputFailure is not null, viewLost: Terminal?.ViewFailure is not null);
     /// <summary>The program reported its state (OSC 7501).</summary>
     internal event Action<SessionPane, ProgramStatus>? ProgramReported;
     /// <summary>The program gave the terminal a title, each as it came.</summary>
@@ -2138,6 +2146,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             _programCopy = null;
             _turnsHeard = 0;
             Heard = PromptSnapshot.None;
+            HeardRun = run.Generation;
+            RunInput = new();
+            _exitFailed = false;
             void Feed(Action<PresenceTracker, DateTimeOffset> feed) { feed(Presence, DateTimeOffset.UtcNow); PresenceChanged?.Invoke(this); }
             var submissions = Submissions = new UserSubmissions(tool, AgySubmissionSource);
             // The input box's line as the user's own keys tell its shape, never its text (UserEntered); not followed in a shell.
@@ -2165,6 +2176,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.Exited += code =>
             {
                 if (!ReferenceEquals(Terminal, view) || Controller.Exits.Ended(run, code) is var exit && exit == Sic.Core.Sessions.Runtime.RunExit.Stale) return;
+                _exitFailed = Sic.Core.Alerts.AttentionWatch.FailedExit(code, Descriptor.AgentId == "shell",
+                    asked: view.StopAsked || ExitedOnRequest || EndedByHost || Closing || _exit.Running, RunInput.Since);
                 // Why its last output is missing stays said.
                 SetStatus(PaneStatus.Exited, "Exited · " + code + (view.OutputFailure is { } lost ? " · Error: " + lost.Message : "")); Feed((tracker, now) => tracker.Exited(now));
                 // Its last output can take until the pane is being started again to come through. The window goes by the pane, whose team record, turns and
@@ -2188,8 +2201,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             {
                 if (!Its() || ProgramStatus.Parse(body) is not { } status) return;
                 if (status.Id is null) Heard = Heard.After(status);
-                Feed((tracker, now) => tracker.Report(status, now));
+                Presence.Report(status, DateTimeOffset.UtcNow);
+                // The team record first: a prompt after a turn's end begins a turn of the sub-agent's own, and what the window makes of the report is of that one (MainWindow.AttentionOf).
                 if (IsCurrentRun(run)) ProgramReported?.Invoke(this, status);
+                PresenceChanged?.Invoke(this);
             };
             view.ContextMenuRequested += request => { if (!Its()) return; Chosen = true; ShowContextMenu(request); };
             view.Shortcut += (name, text) => { if (Its()) HandleShortcut(name, text); };
@@ -2468,6 +2483,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private void RecordUserInput(TerminalInput input, UserKey key)
     {
         KeyOutcome = null;
+        if (input.IsUserInput) RunInput.Record(input.Enter);
         UserInput.Record(input);
         if (input.TakesControl) UserTyped?.Invoke(this, input.Source, input.LogKind, key);
     }

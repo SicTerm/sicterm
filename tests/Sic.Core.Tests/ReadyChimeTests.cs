@@ -99,9 +99,8 @@ public sealed class ReadyChimeTests
     [Fact]
     public void ChimesThatFallTogetherRingOnce()
     {
-        var first = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
-        Assert.True(ReadyChime.MayRing(null, first));
-        Assert.False(ReadyChime.MayRing(first, first + ReadyChime.Gap - TimeSpan.FromMilliseconds(1)));
-        Assert.True(ReadyChime.MayRing(first, first + ReadyChime.Gap));
+        Assert.True(ReadyChime.MayRing(null));
+        Assert.False(ReadyChime.MayRing(ReadyChime.Gap - TimeSpan.FromMilliseconds(1)));
+        Assert.True(ReadyChime.MayRing(ReadyChime.Gap));
     }
 }

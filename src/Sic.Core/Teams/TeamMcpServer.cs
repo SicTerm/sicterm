@@ -13,7 +13,8 @@ namespace Sic.Core.Teams;
 /// tools and gives no rules, so a session outside SicTerm carries nothing of it. The rules it gives at initialize come from
 /// <paramref name="rules"/> (SicTerm's, as Settings → SicTeams shapes them), or are <see cref="TeamSkill.Text"/> without it.
 /// Requests are answered side by side, each with its own cancellation, so a client that gives up on a long <c>wait</c>
-/// (<c>notifications/cancelled</c>) frees it at once and hears no answer to it, as MCP asks. An answer that came with a receipt
+/// (<c>notifications/cancelled</c>) frees it at once and hears no answer to it, as MCP asks. Only calls of ls go one after another: each answer may leave out what
+/// the one before it gave (<see cref="RulesDelivery"/>), so they arrive in the order SicTerm gave them. An answer that came with a receipt
 /// (<see cref="WaitReceipt"/>) goes without it, and <paramref name="written"/> has the receipt once the answer was written to a client still there.
 /// </summary>
 public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Task<JsonNode?>> call, string version, bool offered = true,
@@ -23,6 +24,8 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
     private volatile bool _inputEnded;
 
     private readonly SemaphoreSlim _write = new(1, 1);
+    /// <summary>Held by a call of ls from before SicTerm is asked until its answer was written and the receipt sent.</summary>
+    private readonly SemaphoreSlim _listing = new(1, 1);
     /// <summary>The requests being answered, by their id as JSON text, each with the source that cancels it.</summary>
     private readonly ConcurrentDictionary<string, CancellationTokenSource> _inFlight = new(StringComparer.Ordinal);
 
@@ -72,8 +75,8 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
     /// </summary>
     public static JsonArray Tools() =>
     [
-        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), the profiles it may start, the model ids known on this PC for each profile's agent (models, by agent: what spawn's model takes, so look there before searching docs or the web), and your open tasks (tasks); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now; with rules_state: unchanged, those it gave earlier in this conversation still apply. Call it before any task that will change files: Direct can change at any time.",
-            Properties(("full", "boolean", "Optional: true to have the posture and rules again when they are not in view."))),
+        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), the profiles it may start, the model ids known on this PC for each profile's agent (models, by agent: what spawn's model takes, so look there before searching docs or the web), and your open tasks (tasks); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now. What it gave earlier in this conversation and is unchanged is left out and still applies: posture and rules with rules_state: unchanged, profiles with profiles_state: unchanged, models with models_state: unchanged. Call it before any task that will change files: Direct can change at any time.",
+            Properties(("full", "boolean", "Optional: true to have the posture, rules, profiles and models again when they are not in view."))),
         Tool(TeamProtocol.Spawn, SpawnDescription,
             Properties(("profile", "string", "A profile id from ls."), ("role", "string", "A short role, such as Reviewer."), ("task", "string", "The task, as you would write it to a teammate."),
                 ("effort", "string", "Optional reasoning effort for this sub-agent. The result reports substitutions and unconfirmed requests."),
@@ -139,9 +142,9 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         await Task.WhenAll(running).ConfigureAwait(false);
     }
 
-    private static bool IsSpawn(JsonObject message) =>
-        message["method"] is JsonValue method && method.TryGetValue<string>(out var name) && name == "tools/call"
-        && message["params"] is JsonObject parameters && parameters["name"] is JsonValue tool && tool.TryGetValue<string>(out var called) && called == TeamProtocol.Spawn;
+    private static bool Calls(JsonObject message, string name) =>
+        message["method"] is JsonValue method && method.TryGetValue<string>(out var asked) && asked == "tools/call"
+        && message["params"] is JsonObject parameters && parameters["name"] is JsonValue tool && tool.TryGetValue<string>(out var called) && called == name;
 
     /// <summary>
     /// The answer line to one message; null for a notification, which has none. <c>notifications/cancelled</c> cancels the request
@@ -210,9 +213,15 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         var key = id.ToJsonString();
         using var cancel = CancellationTokenSource.CreateLinkedTokenSource(stop);
         var tracked = _inFlight.TryAdd(key, cancel);
-        var spawn = IsSpawn(message) && _spawns.TryAdd(cancel, 0);
+        var spawn = Calls(message, TeamProtocol.Spawn) && _spawns.TryAdd(cancel, 0);
+        var listing = false;
         try
         {
+            if (Calls(message, TeamProtocol.List))
+            {
+                await _listing.WaitAsync(cancel.Token).ConfigureAwait(false);
+                listing = true;
+            }
             var (answer, receipt) = await ReplyAsync(message, cancel.Token).ConfigureAwait(false);
             if (answer is null || cancel.IsCancellationRequested) return;
             await WriteAsync(output, answer, stop).ConfigureAwait(false);
@@ -222,6 +231,7 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
         finally
         {
+            if (listing) _listing.Release();
             if (tracked) _inFlight.TryRemove(new KeyValuePair<string, CancellationTokenSource>(key, cancel));
             if (spawn) _spawns.TryRemove(cancel, out _);
         }

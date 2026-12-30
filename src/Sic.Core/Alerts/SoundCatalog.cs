@@ -28,6 +28,9 @@ public static class SoundCatalog
 
     public static Sound Default => BuiltInSounds[0];
 
+    /// <summary>The sound of an agent that needs the user: the Ding, or the Glass where the Ding is what says that an agent is <paramref name="ready"/>, so the two are never one.</summary>
+    public static Sound Attention(string? ready) => BuiltInSounds.First(sound => sound.Id == (Sound.SameId(ready, "ding") ? "glass" : "ding"));
+
     /// <summary>
     /// Reads the user's sound files from <paramref name="folder"/> and puts them after the built-in sounds; a null folder, or one
     /// that does not exist, leaves the built-in sounds alone. Files are checked here and decoded when first played. Returns the

@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Sic.Core.Agents;
+using Sic.Core.Consult;
 using Sic.Core.Sessions;
 using Sic.Core.Sessions.Live;
 using Sic.Core.Sessions.Runtime;
+using Sic.Core.Terminals;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -162,7 +164,7 @@ public sealed class GrokLiveReaderTests : IDisposable
         Assert.Empty(Look(reader));
     }
 
-    private static void Junction(string link, string target)
+    internal static void Junction(string link, string target)
     {
         var start = new ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
         foreach (var argument in new[] { "/d", "/c", "mklink", "/J", link, target }) start.ArgumentList.Add(argument);
@@ -347,5 +349,139 @@ public sealed class GrokLiveReaderTests : IDisposable
         Assert.Empty(reads);
         Assert.Equal(["First", "Azure"], Texts);
         Assert.Equal(TurnOutcome.Completed, Assert.Single(_shown.Snapshot().Turns).Outcome);
+    }
+
+    private HybridLiveTarget Target(string? session = null) => new("grok", _home, session ?? _id, Stamp);
+
+    [Fact]
+    public async Task Open_GivesTheSessionFromItsAppearanceToTheAgentsExit()
+    {
+        Assert.Null(HybridLiveSourceFactory.Open(Target()));
+        // Made at Grok's start, with its database still to come.
+        var folder = Directory.CreateDirectory(Path.Combine(GrokHistoryReader.SessionsFolder(_home), _id)).FullName;
+        Assert.Null(HybridLiveSourceFactory.Open(Target()));
+        Directory.Delete(folder);
+        var fixture = Session(Running("First", "Az"));
+        Assert.Null(HybridLiveSourceFactory.Open(Target(CanonicalGuid.New())));
+        Assert.Null(HybridLiveSourceFactory.Open(Target("../" + _id)));
+        await using var source = HybridLiveSourceFactory.Open(Target(), new() { Interval = TimeSpan.FromMilliseconds(5) })!;
+        Assert.False(source.StartsLate);
+        await foreach (var live in source.Events.ReadAsync(CancellationToken.None))
+        {
+            _shown.Apply(live);
+            if (live.Payload is not BlockChanged { Kind: BlockKind.AssistantText, Change: BlockChange.Start }) continue;
+            // Written as the agent exits.
+            fixture.Publish([new("First", "Azure")]);
+            source.Finish();
+        }
+        Assert.Equal(["First", "Azure"], Texts);
+        Assert.Equal(TurnOutcome.Completed, Assert.Single(_shown.Snapshot().Turns).Outcome);
+    }
+
+    [Fact]
+    public async Task Open_OfALongSession_SaysThatItStartsLate()
+    {
+        Session([.. Enumerable.Range(0, 20).Select(i => new GrokFixtureTurn("Request " + i, new string('r', 1000)))]);
+        await using var source = HybridLiveSourceFactory.Open(Target(), new() { SnapshotBytes = 10_000 })!;
+        await foreach (var _ in source.Events.ReadAsync(CancellationToken.None)) break;
+        Assert.True(source.StartsLate);
+    }
+
+    [Fact]
+    public async Task Open_OfASessionThatCannotBeRead_TellsSo_AndShowsNothing()
+    {
+        var fixture = Session(new GrokFixtureTurn("First", "Done."));
+        // Its folder is the pane's, and what is in it says that it is another's.
+        fixture.WriteMeta(json => json["sessionId"] = CanonicalGuid.New());
+        await UnavailableAsync("another session");
+        fixture.WriteMeta(json => json["sessionId"] = _id);
+        File.WriteAllText(fixture.Database, new string('x', 8192));
+        File.Delete(fixture.Database + "-wal");
+        await UnavailableAsync("not a database");
+
+        async Task UnavailableAsync(string reason)
+        {
+            GrokHistoryReader.ForgetUnder(_home);
+            Assert.Empty(HybridLiveSourceFactory.Prompts(Target()));
+            await using var source = HybridLiveSourceFactory.Open(Target(), new() { FailuresTold = 1, Interval = TimeSpan.FromMilliseconds(1) })!;
+            source.Finish();
+            var events = new List<LiveEvent>();
+            await foreach (var live in source.Events.ReadAsync(CancellationToken.None)) events.Add(live);
+            Assert.Contains(reason, Assert.IsType<SourceUnavailable>(Assert.Single(events).Payload).Reason);
+        }
+    }
+
+    [Fact]
+    public void Prompts_AreThoseOfThePanesOwnSession_SoThatAnothersProveNothing()
+    {
+        var other = CanonicalGuid.New();
+        Assert.Empty(HybridLiveSourceFactory.Prompts(Target()));
+        var fixture = Session(new GrokFixtureTurn("First", "Done."));
+        var first = Assert.Single(HybridLiveSourceFactory.Prompts(Target()));
+        var proof = new PaneProof();
+        proof.Began("grok", _id, first.At!.Value.AddMinutes(-5));
+        proof.Entered(DraftSubmit.Text, blocked: false, first.At.Value.AddMilliseconds(1));
+        bool Proved() => proof.Holds(_id, HybridLiveSourceFactory.Prompts(Target()), TimeSpan.Zero);
+        GrokFixtureTurn[] turns = [new("First", "Done."), Running("Second", null)];
+        _fixtures.Add(GrokSessionFixture.Create(_home, other, turns, workspace: _home));
+        Assert.Equal(2, HybridLiveSourceFactory.Prompts(Target(other)).Count);
+        Assert.False(Proved());
+        fixture.Publish(turns);
+        Assert.Equal(["First", "Second"], HybridLiveSourceFactory.Prompts(Target()).Select(prompt => prompt.Text));
+        Assert.True(Proved());
+    }
+
+    [Fact]
+    public void Prompts_OfADatabaseDamagedSinceItWasRead_AreNotTakenFromMemory()
+    {
+        var fixture = Session(new GrokFixtureTurn("First", "Done."));
+        Assert.Equal(GrokReadStatus.Ready, GrokHistoryReader.Read(_home, _id, shown: true).Status);
+        Assert.Single(HybridLiveSourceFactory.Prompts(Target()));
+        // meta.json names the root that was verified all the while.
+        fixture.Tamper(fixture.Records[0]);
+        Assert.Equal(GrokReadStatus.Ready, GrokHistoryReader.Read(_home, _id, shown: true).Status);
+        Assert.Empty(HybridLiveSourceFactory.Prompts(Target()));
+    }
+
+    [Fact]
+    public void Read_NothingReachedThroughALinkIsRead()
+    {
+        var fixture = Session(new GrokFixtureTurn("First", "Done."));
+        var link = _home + "-link";
+        Junction(link, _home);
+        try { Refused(link); }
+        finally { Directory.Delete(link); }
+        // Each file of it. A junction in its place is as much a link, and any user may make one.
+        foreach (var file in new[] { "meta.json", "session.sqlite", "session.sqlite-wal", "session.sqlite-shm" })
+        {
+            var (path, away) = (Path.Combine(fixture.Folder, file), Path.Combine(_home, file));
+            var there = File.Exists(path);
+            if (there) File.Move(path, away);
+            Junction(path, _home);
+            Refused(_home);
+            Directory.Delete(path);
+            if (there) File.Move(away, path);
+        }
+        Look(Reader());
+        Assert.Equal(["First", "Done."], Texts);
+
+        void Refused(string home)
+        {
+            var reader = new GrokLiveReader(home, _id, Stamp, new() { FailuresTold = 1 });
+            Assert.Contains("link", Assert.IsType<SourceUnavailable>(Assert.Single(reader.Poll()).Payload).Reason);
+            Assert.Empty(HybridLiveSourceFactory.Prompts(Target() with { Home = home }));
+        }
+    }
+
+    [Fact]
+    public async Task Finish_OfASessionThatCannotBeRead_SaysSoAtLast_WithTheUsualSettings()
+    {
+        var fixture = Session(new GrokFixtureTurn("First", "Done."));
+        fixture.Tamper(fixture.Records[0]);
+        await using var source = HybridLiveSourceFactory.Open(Target())!;
+        source.Finish();
+        var events = new List<LiveEvent>();
+        await foreach (var live in source.Events.ReadAsync(CancellationToken.None)) events.Add(live);
+        Assert.IsType<SourceUnavailable>(Assert.Single(events).Payload);
     }
 }

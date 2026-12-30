@@ -3,11 +3,12 @@ using System.Text.Json.Nodes;
 using Sic.Core.Limits;
 using Sic.Core.Teams;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Sic.Core.Tests;
 
 /// <summary>The user's instructions from Settings → SicTeams reach a lead at its start and in ls, and both a lead and a sub-agent again after a change or a compaction.</summary>
-public sealed class RulesDeliveryTests
+public sealed class RulesDeliveryTests(ITestOutputHelper output)
 {
     private const string Session = "s1";
 
@@ -466,6 +467,423 @@ public sealed class RulesDeliveryTests
         Assert.True(RulesDelivery.UnchangedHint.Length * 20 < TeamSkill.LeadPosture.Length + TeamSkill.Text.Length);
     }
 
+    // ---- the profiles and models beside them ----
+
+    private const string Codex = """{"codex":[{"id":"gpt-6.2-sol","name":"GPT-6.2 Sol"}]}""";
+
+    /// <summary>ls's answer before the rules are put in: one profile, on <paramref name="hosts"/> and with a <paramref name="quota"/> if given, and <paramref name="models"/>, null for none found.</summary>
+    private static JsonObject Listing(string? models = Codex, string? quota = null, string hosts = "local", string mode = "Ask")
+    {
+        var profile = new JsonObject { ["id"] = "codex-ask", ["name"] = "Codex (ask)", ["agent"] = "codex", ["permission_mode"] = mode, ["model"] = "the agent's default", ["agents_may_start"] = true, ["hosts"] = new JsonArray(hosts) };
+        if (quota is not null) profile["quota"] = new JsonObject { ["pool"] = "codex", ["state"] = "reached", ["resets_at"] = quota };
+        var answer = new JsonObject { ["pane"] = "local:p1", ["direct"] = true, ["posture"] = null, ["children"] = new JsonArray(new JsonObject { ["pane"] = "local:p2", ["state"] = "idle" }), ["profiles"] = new JsonArray(profile) };
+        if (models is not null) answer["models"] = JsonNode.Parse(models);
+        return answer;
+    }
+
+    /// <summary>One ls after the response that calls it, its receipt sent back unless the answer was <paramref name="lost"/>.</summary>
+    private JsonObject Ls(RulesDelivery rules, JsonObject listing, bool lost = false, bool all = false, string? caller = Session, string text = "Rules.")
+    {
+        rules.Read(Reading(_used += 500, caller ?? Session));
+        var answer = rules.Tell(listing, "Lead.", text, caller, _now, all);
+        if (WaitReceipt.Take(answer) is { } receipt && !lost) Assert.True(rules.Accept((string)receipt["rules"]!));
+        return answer;
+    }
+
+    private long _used = 60_000;
+
+    /// <summary>What an answer has of the rules, the profiles and the models: whole, unchanged, none, or neither of those as it should be.</summary>
+    private static string Has(JsonObject answer)
+    {
+        string List(string field) => (answer.ContainsKey(field), (string?)answer[field + "_state"]) switch
+        {
+            (true, null) => answer[field] is JsonObject { Count: 0 } ? "empty" : "whole", (false, "unchanged") => "unchanged", (false, null) => "none", _ => "both"
+        };
+        var rules = (string?)answer["rules_state"] is not { } state ? (string?)answer["rules"] is not null && (string?)answer["posture"] is not null ? "whole" : "bad"
+            : answer["rules"] is null && answer["posture"] is null && (string?)answer["rules_hint"] == RulesDelivery.UnchangedHint ? state : "bad";
+        return rules + " " + List("profiles") + " " + List("models");
+    }
+
+    [Fact]
+    public void Lists_AreLeftOutOfARepeat_AndGivenAgainWhenAskedForAll()
+    {
+        var rules = new RulesDelivery();
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing())));
+        var repeat = Ls(rules, Listing());
+        Assert.Equal("unchanged unchanged unchanged", Has(repeat));
+        // What is live stays, and nothing is left to acknowledge.
+        Assert.True(repeat.ContainsKey("children") && (bool)repeat["direct"]!);
+        rules.Read(Reading(_used += 500));
+        Assert.False(rules.Tell(Listing(), "Lead.", "Rules.", Session, _now).ContainsKey(WaitReceipt.Field));
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing(), all: true)));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+        foreach (var word in new[] { "posture", "rules", "profiles", "models", "full: true" }) Assert.Contains(word, RulesDelivery.UnchangedHint);
+    }
+
+    [Fact]
+    public void EachList_IsGivenAgainByItself_WhenItChanged()
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        // A limit reached, another reset, and the limit gone; and another host.
+        foreach (var changed in new Func<JsonObject>[] { () => Listing(quota: "2026-12-27T12:00:00Z"), () => Listing(quota: "2026-12-27T14:00:00Z"), () => Listing(), () => Listing(hosts: "wsl:Ubuntu") })
+        {
+            var answer = Ls(rules, changed());
+            Assert.Equal("unchanged whole unchanged", Has(answer));
+            Assert.True(JsonNode.DeepEquals(changed()["profiles"], answer["profiles"]));
+            Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, changed())));
+        }
+        const string more = """{"codex":[{"id":"gpt-6.2-sol"},{"id":"new"}]}""";
+        Assert.Equal("unchanged unchanged whole", Has(Ls(rules, Listing(more, hosts: "wsl:Ubuntu"))));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(more, hosts: "wsl:Ubuntu"))));
+        Assert.Equal("unchanged whole whole", Has(Ls(rules, Listing())));
+        // What Settings has of a profile, or other rules, give everything again.
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing(mode: "Auto"))));
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing(mode: "Auto"), text: "Other rules.")));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(mode: "Auto"), text: "Other rules.")));
+    }
+
+    [Fact]
+    public void ModelsThatAreGone_AreToldByAnEmptyList_AndNoneFromTheStartByNothing()
+    {
+        var rules = new RulesDelivery();
+        Assert.Equal("whole whole none", Has(Ls(rules, Listing(null))));
+        Assert.Equal("unchanged unchanged none", Has(Ls(rules, Listing(null))));
+        Assert.Equal("unchanged unchanged whole", Has(Ls(rules, Listing())));
+        // Told until it arrived, then no more, and again with everything.
+        Assert.Equal("unchanged unchanged empty", Has(Ls(rules, Listing(null), lost: true)));
+        Assert.Equal("unchanged unchanged empty", Has(Ls(rules, Listing(null))));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(null))));
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), all: true)));
+        Assert.Equal("unchanged unchanged whole", Has(Ls(rules, Listing())));
+        // Gone as the rules changed too.
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), text: "Other rules.")));
+        // Another conversation was never told of any.
+        Assert.Equal("whole whole none", Has(Ls(rules, Listing(null), caller: "s2")));
+    }
+
+    [Fact]
+    public void AChangedList_CountsOnceItArrived_AndLeavesTheRulesAsTheyWereGiven()
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        var saved = rules.Saved;
+        const string reset = "2026-12-27T12:00:00Z";
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing(quota: reset), lost: true)));
+        // Not known to have arrived: it is given again, and so is the one before it, since either may be the last the agent has.
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing(quota: reset), lost: true)));
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing())));
+        // Those two may still be on their way, and arrive after it, until their time is over.
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing())));
+        _now += RulesDelivery.OnItsWay;
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing())));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+        Assert.Same(saved, rules.Saved);
+        // Only the last receipt counts, and once.
+        string Offered(JsonObject listing) { rules.Read(Reading(_used += 500)); return (string)rules.Tell(listing, "Lead.", "Rules.", Session, _now)[WaitReceipt.Field]!["rules"]!; }
+        var (first, second) = (Offered(Listing(quota: reset)), Offered(Listing(null, quota: reset)));
+        Assert.Equal((false, true, false), (rules.Accept(first), rules.Accept(second), rules.Accept(second)));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(null, quota: reset))));
+    }
+
+    [Fact]
+    public void AChangedList_DoesNotMoveWhatTheReadingsAreComparedWith()
+    {
+        var rules = new RulesDelivery();
+        rules.Read(Reading(100_000));
+        rules.Accept((string)rules.Tell(Listing(), "Lead.", "Rules.", Session, _now)[WaitReceipt.Field]!["rules"]!);
+        // Two small falls, with a list given between them: together they are one that may have taken the rules along.
+        rules.Read(Reading(98_000));
+        var list = rules.Tell(Listing(hosts: "wsl:Ubuntu"), "Lead.", "Rules.", Session, _now);
+        Assert.Equal("unchanged whole unchanged", Has(list));
+        Assert.True(rules.Accept((string)list[WaitReceipt.Field]!["rules"]!));
+        rules.Read(Reading(96_500));
+        Assert.Equal("whole whole whole", Has(rules.Tell(Listing(hosts: "wsl:Ubuntu"), "Lead.", "Rules.", Session, _now)));
+    }
+
+    [Theory]
+    [InlineData("gap")]
+    [InlineData("dropped")]
+    [InlineData("compacted")]
+    public void AReceiptOfAListAfterABreak_CountsNothing_AndAllIsGivenAgain(string how)
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        rules.Read(Reading(_used += 500));
+        var id = (string)rules.Tell(Listing(hosts: "wsl:Ubuntu"), "Lead.", "Rules.", Session, _now)[WaitReceipt.Field]!["rules"]!;
+        rules.Read(how switch { "gap" => null, "dropped" => Reading(_used -= 4_000), _ => Reading(_used = 20_000) });
+        Assert.False(rules.Accept(id));
+        Assert.Equal(how == "compacted" ? RulesDue.Compacted : RulesDue.None, rules.Due(RulesDelivery.VersionOf("Rules."), Session));
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing(hosts: "wsl:Ubuntu"))));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(hosts: "wsl:Ubuntu"))));
+    }
+
+    [Fact]
+    public void Lists_AreGiven_AfterARestart_InAnotherConversation_AndToACallerThatIsNotCertain()
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        var again = new RulesDelivery(rules.Saved);
+        Assert.Equal("whole whole whole", Has(Ls(again, Listing())));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(again, Listing())));
+        Assert.Equal("whole whole whole", Has(Ls(again, Listing(), caller: "s2")));
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing(), caller: null)));
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing())));
+        // One that sends no receipt, as in a shell, says nothing of what the agent has: the next has all.
+        rules.Given(RulesDelivery.VersionOf("Rules."), Session);
+        Assert.Equal("whole whole whole", Has(Ls(rules, Listing())));
+    }
+
+    [Fact]
+    public void Lists_GivenWithoutAReceipt_AsWhileDirectIsOff_AreForgotten_AndTheRulesAreNot()
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        rules.Listed(Listing(), null, Session, _now);
+        Assert.Equal("unchanged whole whole", Has(Ls(rules, Listing())));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+        // What went to another conversation says nothing of this one.
+        rules.Listed(Listing(hosts: "wsl:Ubuntu"), null, "s2", _now);
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+        // Nor does a receipt still on its way bring back what was given before.
+        rules.Read(Reading(_used += 500));
+        var id = (string)rules.Tell(Listing(hosts: "wsl:Ubuntu"), "Lead.", "Rules.", Session, _now)[WaitReceipt.Field]!["rules"]!;
+        rules.Listed(Listing(), null, Session, _now);
+        Assert.True(rules.Accept(id));
+        Assert.Equal("unchanged whole whole", Has(Ls(rules, Listing(hosts: "wsl:Ubuntu"))));
+        // Nor is it known which of the two arrives last, until the one without a receipt has had its time.
+        Assert.Equal("unchanged whole unchanged", Has(Ls(rules, Listing(hosts: "wsl:Ubuntu"))));
+        _now += RulesDelivery.OnItsWay;
+        Ls(rules, Listing(hosts: "wsl:Ubuntu"));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(hosts: "wsl:Ubuntu"))));
+    }
+
+    private const string Reset = "2026-12-27T12:00:00Z";
+
+    /// <summary>ls's answer to a call that overlaps others: the id of its receipt, which comes back when the test says so.</summary>
+    private string Overlapping(RulesDelivery rules, JsonObject listing, string text = "Rules.", bool all = false)
+    {
+        rules.Read(Reading(_used += 500));
+        return (string)rules.Tell(listing, "Lead.", text, Session, _now, all)[WaitReceipt.Field]!["rules"]!;
+    }
+
+    [Theory]
+    // The older answer written out last: its receipt comes after the newer one's, comes only once its time is over, or is lost.
+    [InlineData("last", false)]
+    [InlineData("late", false)]
+    [InlineData("lost", false)]
+    // Its receipt comes first, though the newer was on its way too.
+    [InlineData("first", false)]
+    // And where both have everything.
+    [InlineData("last", true)]
+    [InlineData("late", true)]
+    [InlineData("lost", true)]
+    [InlineData("first", true)]
+    public void OfTwoAnswersOnTheirWay_TheOlderMayArriveLast_SoWhatTheyDifferInIsGivenAgain(string older, bool all)
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing(hosts: "wsl:Ubuntu"));
+        var a = Overlapping(rules, Listing(), all: all);
+        // The limit was reached meanwhile. One that is late was offered long before, and is taken for lost until its receipt comes.
+        if (older == "late") _now += RulesDelivery.OnItsWay;
+        var b = Overlapping(rules, Listing(quota: Reset), all: all);
+        if (older == "first") Assert.False(rules.Accept(a));
+        Assert.True(rules.Accept(b));
+        if (older is "last" or "late") Assert.False(rules.Accept(a));
+        var next = Ls(rules, Listing(quota: Reset));
+        Assert.Equal("unchanged whole unchanged", Has(next));
+        Assert.Equal(Reset, (string?)next["profiles"]![0]!["quota"]!["resets_at"]);
+        if (older == "lost") { _now += RulesDelivery.OnItsWay; Ls(rules, Listing(quota: Reset)); }
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(quota: Reset))));
+    }
+
+    [Fact]
+    public void OfTwoAnswersOnTheirWay_WithOtherRules_NeitherIsCountedOn_AndWithTheSame_TheOrderIsNoMatter()
+    {
+        foreach (var late in new[] { false, true })
+        {
+            var rules = new RulesDelivery();
+            rules.Read(Reading(_used));
+            var a = Overlapping(rules, Listing(), "Old rules.");
+            if (late) _now += RulesDelivery.OnItsWay;
+            var b = Overlapping(rules, Listing());
+            Assert.Equal((true, false), (rules.Accept(b), rules.Accept(a)));
+            Assert.Equal("whole whole whole", Has(Ls(rules, Listing())));
+            Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+            // The same in both.
+            (a, b) = (Overlapping(rules, Listing(), all: true), Overlapping(rules, Listing(), all: true));
+            Assert.Equal((true, false), (rules.Accept(b), rules.Accept(a)));
+            Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing())));
+        }
+    }
+
+    [Fact]
+    public void ModelsThatAreGone_AreToldToEveryConversationThatHadThem()
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        Ls(rules, Listing(), caller: "s2");
+        // Back in the first, by itself and with everything asked for; one that never had any is not told.
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null))));
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), all: true)));
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), caller: "S2")));
+        Assert.Equal("whole whole none", Has(Ls(rules, Listing(null), caller: "s3")));
+        // Listed while Direct was off, or in a shell.
+        rules.Listed(Listing(), null, "s4", _now);
+        rules.Listed(Listing(null), null, "s5", _now);
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), caller: "s4")));
+        Assert.Equal("whole whole none", Has(Ls(rules, Listing(null), caller: "s5")));
+    }
+
+    [Fact]
+    public void ModelsThatAreGone_AreTold_WhereItIsNotKnownWhoHadThem()
+    {
+        // To a caller that was not certain, before or now.
+        var rules = new RulesDelivery();
+        rules.Listed(Listing(), null, null, _now);
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null))));
+        rules = new();
+        Ls(rules, Listing());
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), caller: null)));
+        // More conversations than are kept: the first is told still, and so is any other.
+        rules = new();
+        for (var i = 0; i <= RulesDelivery.MostKept; i++) rules.Listed(Listing(), null, "c" + i, _now);
+        foreach (var caller in new[] { "c0", "c" + RulesDelivery.MostKept, "new" }) Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null), caller: caller)));
+    }
+
+    [Fact]
+    public void ModelsThatAreGone_AreTold_AfterARestart_ToAnyConversationThePaneMayHaveHad()
+    {
+        // Only the last conversation is saved, and the one before it had them too.
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        Ls(rules, Listing(), caller: "s2");
+        Assert.Equal("s2", rules.Saved!.Session);
+        foreach (var caller in new[] { Session, "s2", null }) Assert.Equal("whole whole empty", Has(Ls(new RulesDelivery(rules.Saved), Listing(null), caller: caller)));
+        // Listed while Direct was off alone, nothing was saved: that the pane was resumed says it.
+        rules = new();
+        rules.Listed(Listing(), null, Session, _now);
+        Assert.Null(rules.Saved);
+        rules = new(rules.Saved, resumed: true);
+        Assert.Equal("whole whole empty", Has(Ls(rules, Listing(null))));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(null))));
+        // A new pane was told of none.
+        Assert.Equal("whole whole none", Has(Ls(new RulesDelivery(), Listing(null))));
+    }
+
+    [Fact]
+    public void ModelsThatAreGone_AreTold_WhileDirectIsOff_AlsoAfterARestart()
+    {
+        // As ls answers without a receipt: the models it says there are, null when it says nothing of them.
+        string? Off(RulesDelivery rules, string? models, string? caller = Session)
+        {
+            var answer = Listing(models);
+            rules.Listed(answer, null, caller, _now);
+            answer = RulesDelivery.PutIn(answer, null, null, leftOut: false);
+            Assert.True(answer.ContainsKey("rules") && answer["rules"] is null && answer.ContainsKey("profiles") && !answer.ContainsKey("models_state"));
+            return answer["models"]?.ToJsonString();
+        }
+        // Off all along: nothing is saved, and the pane is known to be resumed.
+        var rules = new RulesDelivery();
+        Assert.Equal(Codex, Off(rules, Codex));
+        Assert.Equal("{}", Off(rules, null));
+        Assert.Null(rules.Saved);
+        rules = new(rules.Saved, resumed: true);
+        foreach (var caller in new[] { Session, "s2", null }) Assert.Equal("{}", Off(rules, null, caller));
+        // On before the restart, and off after it.
+        rules = new();
+        Ls(rules, Listing());
+        Assert.Equal("{}", Off(new(rules.Saved), null));
+        // A new pane was told of none, and models there are stay as they are.
+        rules = new();
+        Assert.Null(Off(rules, null));
+        Assert.Null(Off(rules, null, caller: null));
+        Assert.Equal(Codex, Off(new(null, resumed: true), Codex));
+    }
+
+    [Theory]
+    [InlineData(RulesDelivery.MostKept - 2)]
+    [InlineData(RulesDelivery.MostKept - 1)]
+    [InlineData(RulesDelivery.MostKept)]
+    [InlineData(RulesDelivery.MostKept + 20)]
+    public void AReceiptThatComesAfterMoreAnswersThanAreKept_HasWhatItMayContradictGivenAgain(int between)
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        var old = Overlapping(rules, Listing(), all: true);
+        for (var i = 0; i < between; i++) Overlapping(rules, Listing(quota: Reset), all: true);
+        // All of them had their time, and the new list is counted on until the oldest answer turns out to have been written out last.
+        _now += RulesDelivery.OnItsWay;
+        Ls(rules, Listing(quota: Reset));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(quota: Reset))));
+        Assert.False(rules.Accept(old));
+        Assert.Equal(Reset, (string?)Ls(rules, Listing(quota: Reset))["profiles"]?[0]!["quota"]!["resets_at"]);
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(quota: Reset))));
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(RulesDelivery.MostKept + 20)]
+    public void AnAnswerStillOnItsWay_IsReckonedWith_ThoughMoreCameAfterItThanAreKept(int after)
+    {
+        var rules = new RulesDelivery();
+        Ls(rules, Listing());
+        rules.Read(Reading(_used += 500));
+        // All at one moment; the receipt of the first is lost, and it may be written out after the last.
+        string Offered(JsonObject listing) => (string)rules.Tell(listing, "Lead.", "Rules.", Session, _now, all: true)[WaitReceipt.Field]!["rules"]!;
+        Offered(Listing());
+        var last = "";
+        for (var i = 0; i < after; i++) last = Offered(Listing(quota: Reset));
+        Assert.True(rules.Accept(last));
+        Assert.True(Ls(rules, Listing(quota: Reset)).ContainsKey("profiles"));
+        _now += RulesDelivery.OnItsWay;
+        Ls(rules, Listing(quota: Reset));
+        Assert.Equal("unchanged unchanged unchanged", Has(Ls(rules, Listing(quota: Reset))));
+    }
+
+    [Fact]
+    public void ProfilesVersion_GoesByWhatSettingsHas_NotByHostsOrLimits()
+    {
+        var version = RulesDelivery.ProfilesVersion(Listing());
+        Assert.Equal(version, RulesDelivery.ProfilesVersion(Listing(quota: "2026-12-27T12:00:00Z", hosts: "wsl:Ubuntu")));
+        Assert.NotEqual(version, RulesDelivery.ProfilesVersion(Listing(mode: "Auto")));
+    }
+
+    [Fact]
+    public void ARepeat_IsFarSmaller_ThanTheFirst_AndThanOneWithItsLists()
+    {
+        // The built-in profiles, eight models for each agent and two sub-agents, written as an agent's tool call has them.
+        static JsonObject Full()
+        {
+            var profiles = TeamProfiles.Presented(TeamProfiles.Defaults());
+            return new JsonObject
+            {
+                ["pane"] = "local:p1", ["host"] = "local", ["direct"] = true, ["may_direct"] = true, ["why_not"] = null, ["posture"] = null, ["auto_wake"] = new JsonObject { ["available"] = true },
+                ["tasks"] = new JsonObject { ["open"] = new JsonArray() },
+                ["children"] = new JsonArray([.. Enumerable.Range(2, 2).Select(i => (JsonNode)new JsonObject
+                {
+                    ["pane"] = "local:p" + i, ["host"] = "local", ["role"] = "Reviewer", ["profile"] = "codex-ask", ["agent"] = "codex", ["state"] = "working", ["control"] = "lead", ["model"] = "gpt-6.2-sol",
+                    ["model_verified"] = true, ["turns"] = 1, ["folder"] = @"D:\Repos\thing", ["pending_turns"] = new JsonArray(new JsonObject { ["turn"] = "t1", ["status"] = "still_working", ["origin"] = "lead" })
+                })]),
+                ["profiles"] = new JsonArray([.. profiles.Select(profile => (JsonNode)new JsonObject
+                {
+                    ["id"] = profile.Id, ["name"] = profile.Name, ["agent"] = profile.Agent, ["permission_mode"] = profile.PermissionMode, ["model"] = "the agent's default", ["agents_may_start"] = true, ["hosts"] = new JsonArray("local")
+                })]),
+                ["models"] = new JsonObject(profiles.Select(profile => profile.Agent).Distinct().Select(agent => KeyValuePair.Create(agent,
+                    (JsonNode?)new JsonArray([.. Enumerable.Range(1, 8).Select(i => (JsonNode)new JsonObject { ["id"] = agent + "-model-" + i, ["name"] = "Model " + i })]))))
+            };
+        }
+        static int Size(JsonObject answer) => answer.ToJsonString(new JsonSerializerOptions { WriteIndented = true }).Length;
+        var (rules, text) = (new RulesDelivery(), TeamSkill.Build(TeamVoice.Default));
+        var first = Size(Ls(rules, Full(), text: text));
+        var repeat = Size(Ls(rules, Full(), text: text));
+        // What a repeat was while only the posture and the rules were left out.
+        var listed = Size(RulesDelivery.PutIn(Full(), "Lead.", text, leftOut: true));
+        output.WriteLine($"first {first}, repeat with its lists {listed}, repeat {repeat}: {1 - (double)repeat / listed:P0} less than with them, {1 - (double)repeat / first:P0} less than the first");
+        Assert.True(repeat < first * 0.15, $"{repeat} of {first}");
+        Assert.True(repeat < listed * 0.3, $"{repeat} of {listed}");
+    }
+
     [Theory]
     [InlineData("{}", false)]
     [InlineData("""{"full":false}""", false)]
@@ -480,7 +898,16 @@ public sealed class RulesDeliveryTests
         var ls = TeamMcpServer.Tools().OfType<JsonObject>().Single(tool => (string?)tool["name"] == TeamProtocol.List);
         Assert.Equal("boolean", (string?)ls["inputSchema"]!["properties"]!["full"]!["type"]);
         Assert.Empty(ls["inputSchema"]!["required"]!.AsArray());
-        Assert.Contains("rules_state: unchanged", (string?)ls["description"]);
+        foreach (var field in new[] { "rules", "profiles", "models" })
+        {
+            Assert.Contains(field + "_state: unchanged", (string?)ls["description"]);
+            Assert.Contains(field, (string?)ls["inputSchema"]!["properties"]!["full"]!["description"]);
+            // The rules say so too, for a lead whose client shows no more of a tool than its name.
+            Assert.Contains(field + "_state", TeamSkill.Text);
+        }
+        Assert.Contains("call ls with full: true", TeamSkill.Text);
+        // Antigravity's plugin does not repeat it: another word there would have every installed one called outdated.
+        Assert.DoesNotContain("_state", AgyPlugin.Rules);
     }
 
     // ---- how many compactions there were ----

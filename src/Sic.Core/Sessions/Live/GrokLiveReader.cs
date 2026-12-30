@@ -70,10 +70,12 @@ public sealed class GrokLiveReader : ILiveEventSource
     private string? _root;
     private int _reading, _failures;
     private bool _told;
+    private string? _why;
+    private volatile bool _startsLate;
 
     /// <summary>Follows session <paramref name="sessionId"/> of a Grok home, which need not be there yet.</summary>
     public GrokLiveReader(string grokHome, string sessionId, SessionStamp session, GrokLiveOptions? options = null, TimeProvider? time = null)
-        : this(session, stop => GrokHistoryReader.Read(grokHome, sessionId, stop), () => NamedRoot(grokHome, sessionId), options, time)
+        : this(session, stop => LinkedAt(grokHome, sessionId) is { } linked ? GrokRead.Unavailable(linked) : GrokHistoryReader.Read(grokHome, sessionId, stop), () => NamedRoot(grokHome, sessionId), options, time)
     {
         if (!CanonicalGuid.IsValid(sessionId)) throw new ArgumentException("The id is not a Grok session id.", nameof(sessionId));
     }
@@ -86,6 +88,9 @@ public sealed class GrokLiveReader : ILiveEventSource
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(_options.FailuresTold, nameof(options));
         _numbers = new LiveNumbering(session);
     }
+
+    /// <summary>The session holds turns before the first one the reading began with, since its last reset. On any thread.</summary>
+    internal bool StartsLate => _startsLate;
 
     /// <summary>The root of the last state that was verified; null before the first. A reading that was stopped may still have some of its events to give.</summary>
     public string? VerifiedRoot => _root;
@@ -124,7 +129,13 @@ public sealed class GrokLiveReader : ILiveEventSource
                 var began = _time.GetTimestamp();
                 var (events, read) = await Task.Run(() => Look(token), CancellationToken.None).ConfigureAwait(false);
                 foreach (var live in events) _waiting.Enqueue(live);
-                over = finishing && (_failures == 0 || ++last >= LastLooks);
+                over = finishing && !token.IsCancellationRequested && (_failures == 0 || ++last >= LastLooks);
+                // No look is had any more, and the last ones failed: that is said, however few they were.
+                if (over && _failures > 0 && !_told)
+                {
+                    _told = true;
+                    foreach (var live in _numbers.Take([new(null, null, new SourceUnavailable(_why ?? "The session cannot be read."))])) _waiting.Enqueue(live);
+                }
                 wait = Wait(read, _time.GetElapsedTime(began));
             }
         }
@@ -164,10 +175,11 @@ public sealed class GrokLiveReader : ILiveEventSource
                 (_failures, _told) = (0, false);
                 break;
             default:
+                _why = read.Status == GrokReadStatus.Missing ? "The session is not there." : read.Reason ?? "The session cannot be read.";
                 if (++_failures == _options.FailuresTold)
                 {
                     _told = true;
-                    changes.Add(new(null, null, new SourceUnavailable(read.Status == GrokReadStatus.Missing ? "The session is not there." : read.Reason ?? "The session cannot be read.")));
+                    changes.Add(new(null, null, new SourceUnavailable(_why)));
                 }
                 break;
         }
@@ -183,7 +195,8 @@ public sealed class GrokLiveReader : ILiveEventSource
             _turns.Clear();
             changes.Add(new(null, null, new SourceReset(reason)));
         }
-        var first = _turns.Count == 0 ? FirstShown(turns) : 0;
+        var first = 0;
+        if (_turns.Count == 0) _startsLate = (first = FirstShown(turns)) > 0;
         for (var i = _past.Count; i < turns.Count; i++)
         {
             var at = i - _past.Count;
@@ -289,6 +302,10 @@ public sealed class GrokLiveReader : ILiveEventSource
         changes.Add(new(told.Id, at, new TurnEnded(outcome, reason, ApprovalRejected: false)));
     }
 
+    /// <summary>Why nothing of the session is read: its folder, one above it, or a file of it is a link; null when none is.</summary>
+    internal static string? LinkedAt(string grokHome, string sessionId) => GrokHistoryReader.DatabasePath(grokHome, sessionId) is not { } database ? null
+        : new[] { database, database + "-wal", database + "-shm", Path.Combine(Path.GetDirectoryName(database)!, GrokSessionDecoder.MetaFile) }.Select(SqliteUntouched.Linked).FirstOrDefault(why => why is not null);
+
     /// <summary>
     /// The root meta.json names now, when all that <see cref="GrokHistoryReader"/> asks of a session before it reads the database holds: its folder is no
     /// link, meta.json names the folder's session and a native origin, and the database is there. Null otherwise, so that the session is read in full, which
@@ -299,7 +316,7 @@ public sealed class GrokLiveReader : ILiveEventSource
         try
         {
             if (GrokHistoryReader.DatabasePath(grokHome, sessionId) is not { } database || Path.GetDirectoryName(database) is not { } folder) return null;
-            if ((new DirectoryInfo(folder).Attributes & FileAttributes.ReparsePoint) != 0) return null;
+            if (LinkedAt(grokHome, sessionId) is not null) return null;
             var meta = GrokSessionDecoder.ReadMeta(folder);
             return string.Equals(meta.SessionId, Path.GetFileName(folder), StringComparison.Ordinal) && meta.Origin == GrokSessionDecoder.NativeOrigin && File.Exists(database) ? meta.Root : null;
         }

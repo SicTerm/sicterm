@@ -131,7 +131,7 @@ internal sealed partial class MainWindow
 
     // ---- the rules an agent has ----
 
-    private RulesDelivery RulesOf(SessionPane pane, PaneTeam team) => team.Rules ??= new(pane.Descriptor.Rules);
+    private RulesDelivery RulesOf(SessionPane pane, PaneTeam team) => team.Rules ??= new(pane.Descriptor.Rules, team.Resumed);
 
     private static string TeammateVersion(TeamVoice voice) => RulesDelivery.VersionOf(TeamSkill.Custom(voice.CustomTeammateInstructions));
 
@@ -148,28 +148,29 @@ internal sealed partial class MainWindow
     private string? RulesNoteOf(LeadCall call) => LeftBehind(call) ? null : RulesNoteOf(call.Lead, call.Caller(LeadIsIn(call.Lead)));
 
     /// <summary>
-    /// ls's <paramref name="answer"/> with the posture and the rules, or without them for a lead known to have them still (<see cref="RulesDelivery.TryLeaveOut"/>). They are
+    /// ls's <paramref name="answer"/> with the posture and the rules, or without them, and the profiles and models, for a lead known to have them still (<see cref="RulesDelivery.Tell"/>). They are
     /// given to the pane's own conversation, and not to one known to call from out of view, once the answer was written out: it goes with a receipt for that. A caller
     /// that sends none back, as <c>sic ls</c> in a shell, whose output may go anywhere, always gets them whole and has them count at once, for the <c>rules_note</c> alone.
     /// </summary>
     private JsonObject LeadRules(LeadCall call, JsonObject answer, string? posture, string? rules, JsonObject parameters)
     {
-        if (rules is null || LeftBehind(call) || PaneById(call.Lead) is not { } pane || _paneTeams.GetValueOrDefault(call.Lead) is not { } team) return RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
+        if (rules is null || LeftBehind(call) || PaneById(call.Lead) is not { } pane || _paneTeams.GetValueOrDefault(call.Lead) is not { } team)
+        {
+            // Its lists are given all the same, as while Direct is off. A sub-agent is told of no models, and its rules are not ls's.
+            if (PaneById(call.Lead) is { } told && _paneTeams.GetValueOrDefault(call.Lead) is { LeadId: null } own)
+                RulesOf(told, own).Listed(answer, rules is null ? null : RulesDelivery.VersionOf(rules), call.Caller(LeadIsIn(call.Lead)), DateTimeOffset.UtcNow);
+            return RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
+        }
         var given = RulesOf(pane, team);
         // Only where the caller or the lead's carrier says which conversation it is: the one the pane is linked to may be one it has left.
-        var (version, profiles, caller, receipt, now) = (RulesDelivery.VersionOf(rules), ProfilesVersion(answer), call.Caller(LeadIsIn(call.Lead)), WaitReceipt.Asked(parameters), DateTimeOffset.UtcNow);
-        if (receipt && !RulesDelivery.AsksForAll(parameters) && given.TryLeaveOut(version, caller, now, profiles)) return RulesDelivery.PutIn(answer, posture, rules, leftOut: true);
-        RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
-        if (receipt) answer[WaitReceipt.Field] = new JsonObject { ["rules"] = given.Offer(version, caller, now, profiles, linked: RulesSession(pane)) };
-        else KeepRules(pane, team, version, caller);
-        return answer;
+        var caller = call.Caller(LeadIsIn(call.Lead));
+        if (WaitReceipt.Asked(parameters)) return given.Tell(answer, posture, rules, caller, DateTimeOffset.UtcNow, RulesDelivery.AsksForAll(parameters), RulesSession(pane));
+        given.Listed(answer, RulesDelivery.VersionOf(rules), caller, DateTimeOffset.UtcNow);
+        KeepRules(pane, team, RulesDelivery.VersionOf(rules), caller);
+        return RulesDelivery.PutIn(answer, posture, rules, leftOut: false);
     }
 
-    /// <summary>The version of the profiles by what ls lists of each, whether agents may start it as Settings and the agents found have it: not the hosts it runs on, nor a limit reached.</summary>
-    private static string ProfilesVersion(JsonObject answer) => RulesDelivery.VersionOf(string.Join("\n", answer["profiles"]!.AsArray().OfType<JsonObject>()
-        .Select(profile => string.Join("|", new[] { "id", "name", "agent", "permission_mode", "model", "agents_may_start" }.Select(field => profile[field]?.ToJsonString())))));
-
-    /// <summary>The receipt of an answer of ls that had the rules came back: it was written out, and the lead has them.</summary>
+    /// <summary>The receipt of an answer of ls that had the rules, or a list that changed, came back: it was written out, and the lead has them.</summary>
     private JsonObject RulesWritten(string leadId, string id)
     {
         if (PaneById(leadId) is not { } pane || _paneTeams.GetValueOrDefault(leadId) is not { } team || !RulesOf(pane, team).Accept(id)) return new() { ["collected"] = false };

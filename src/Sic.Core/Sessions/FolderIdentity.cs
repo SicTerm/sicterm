@@ -36,22 +36,34 @@ public static class FolderIdentity
         try
         {
             using var handle = CreateFileW(Normalize(path), ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
-            if (handle.IsInvalid) return null;
-            var buffer = new char[512];
-            var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
-            if (length >= buffer.Length)
-            {
-                buffer = new char[length + 1];
-                length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
-            }
-            if (length == 0 || length >= buffer.Length) return null;
-            var final = new string(buffer, 0, (int)length);
-            if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) final = @"\\" + final[8..];
-            else if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) final = final[4..];
-            return Path.TrimEndingDirectorySeparator(final);
+            return handle.IsInvalid ? null : FinalPath(handle);
         }
         catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException) { return null; }
     }
+
+    private static string? FinalPath(SafeFileHandle handle)
+    {
+        var buffer = new char[512];
+        var length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+        if (length >= buffer.Length)
+        {
+            buffer = new char[length + 1];
+            length = GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, 0);
+        }
+        if (length == 0 || length >= buffer.Length) return null;
+        var final = new string(buffer, 0, (int)length);
+        if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) final = @"\\" + final[8..];
+        else if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) final = final[4..];
+        return Path.TrimEndingDirectorySeparator(final);
+    }
+
+    /// <summary>
+    /// Whether the file that is open stands at <paramref name="below"/> in <paramref name="folder"/> itself: reached there by no link, whatever the path it was opened by
+    /// leads to since, and under no second name (a hard link), of which nothing tells which is its own. The way to the folder may be a link. Windows only; false elsewhere.
+    /// </summary>
+    internal static bool StandsIn(SafeFileHandle file, string folder, string below) => OperatingSystem.IsWindows()
+        && Resolved(folder) is { } root && FinalPath(file) is { } at && string.Equals(at, Path.Join(root, below), StringComparison.OrdinalIgnoreCase)
+        && GetFileInformationByHandle(file, out var known) && known.Links == 1;
 
     /// <summary>A test's own ear for each path that is looked at on disk (<see cref="Resolved"/>).</summary>
     internal static Action<string>? Looked { get => s_looked.Value; set => s_looked.Value = value; }
@@ -86,6 +98,17 @@ public static class FolderIdentity
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    /// <summary>BY_HANDLE_FILE_INFORMATION, of which only the count of names is used.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileInformation
+    {
+        public uint Attributes, CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh, Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] path, uint length, uint flags);

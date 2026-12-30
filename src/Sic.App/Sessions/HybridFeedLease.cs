@@ -36,7 +36,7 @@ internal sealed class HybridFeedLease : IDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly TaskCompletionSource _finish = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly Lock _gate = new();
-    private HybridLiveSource? _source;
+    private volatile HybridLiveSource? _source;
     private volatile FeedPhase _phase = FeedPhase.Opening;
     private volatile int _misses;
     private volatile bool _startsLate, _disposed;
@@ -57,8 +57,8 @@ internal sealed class HybridFeedLease : IDisposable
     internal FeedPhase Phase => _phase;
     /// <summary>How many looks in a row have found no record.</summary>
     internal int Misses => _misses;
-    /// <summary>The conversation began before what is read of it.</summary>
-    internal bool StartsLate => _startsLate;
+    /// <summary>The conversation began before what is read of it, as the source has it now, or had it last.</summary>
+    internal bool StartsLate => _source is { } source ? source.StartsLate : _startsLate;
     /// <summary>Ends once nothing is read any more, and never fails.</summary>
     internal Task Completion { get; private set; } = Task.CompletedTask;
 
@@ -106,11 +106,11 @@ internal sealed class HybridFeedLease : IDisposable
                 {
                     if (!Hold(found)) break;
                     _misses = 0;
-                    _startsLate = found.StartsLate;
                     // A reader made anew begins at the beginning, and so does what is shown.
                     if (again) Publish(new SourceReset("The conversation is read again."));
                     Enter(FeedPhase.Reading);
                     ended = await ReadAsync(found, stop).ConfigureAwait(false);
+                    _startsLate = found.StartsLate;
                     lock (_gate) _source = null;
                 }
                 failures++;

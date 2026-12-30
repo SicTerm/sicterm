@@ -136,7 +136,7 @@ public sealed class CodexLiveNormalizer(SessionStamp session, string threadId) :
     }
 
     /// <summary>A name that is given alone, or as the one property of an object with its details.</summary>
-    private static string? Kind(JsonElement named) =>
+    internal static string? Kind(JsonElement named) =>
         named.ValueKind == JsonValueKind.Object ? named.EnumerateObject().Select(property => property.Name).FirstOrDefault() : LiveJson.Text(named);
 
     private void Delta(string? turn, string block, BlockKind kind, string? text)

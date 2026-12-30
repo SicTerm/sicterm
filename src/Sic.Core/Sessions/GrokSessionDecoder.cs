@@ -167,6 +167,9 @@ public static class GrokSessionDecoder
             if (Convert.ToInt64(version.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) != UserVersion)
                 throw new InvalidDataException("The session database's user_version is not one SicTerm reads.");
         }
+        // Real tables only: a view in the place of one could go on for ever.
+        if (SqliteHistory.KindOf(connection, "ItemTable") != "table" || SqliteHistory.KindOf(connection, "cursorDiskKV") != "table")
+            throw new InvalidDataException("The session database does not hold the tables SicTerm reads.");
         byte[] manifestBytes;
         using (var query = connection.CreateCommand())
         {

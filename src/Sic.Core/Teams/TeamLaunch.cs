@@ -129,6 +129,7 @@ public static class TeamSkill
         "- While Direct is on and the user asks you to run, launch, start or delegate work to agents, always use spawn, never your harness's built-in hidden subagent tool (Claude Code's Agent or Task tool, invoke_subagent or the like): only spawn's panes can be watched, taken over and read by the user.\n" +
         "- Built-in subagents stay for small internal helpers alone; never in place of agents the user asked for or work you delegate.\n" +
         "- Start one with spawn: a profile from Settings (ls lists them), a short role, and the task. Ask for a profile only by its id.\n" +
+        "- ls leaves out what it gave earlier in this conversation and is unchanged: the posture and rules (rules_state), profiles (profiles_state) and models (models_state). Those still apply; if any is not in view, call ls with full: true.\n" +
         "- " + HostRule + "\n" +
         "- " + SpawnEffort.Rule + " " + SpawnModel.Rule + "\n" +
         "- " + ParallelRule + "\n" +

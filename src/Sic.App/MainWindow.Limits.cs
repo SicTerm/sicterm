@@ -719,6 +719,8 @@ internal sealed partial class MainWindow
             if (team.KnownSession is not null) team.KnownSession = sessionId;
         }
         pane.UpdateIdentity(was with { SessionId = sessionId, Title = header?.Title ?? NewTitle(was.AgentId, was.WorkingDirectory), Unsaved = header is null });
+        // Only here: a link that is found, chosen or corrected is of the conversation the agent was in all along.
+        if (was.SessionId is not null) _attention.NewConversation(AttentionOf(pane));
         host.Saved = host.Saved with { Panes = host.Panes.Select(item => item.Descriptor).ToList() };
         host.Item.Tag = host.Saved;
         Diagnostics.Log("context window: pane " + was.Id + " followed its " + AgentName(was.AgentId) + " process from " + (was.SessionId ?? "no session") + " to " + sessionId);

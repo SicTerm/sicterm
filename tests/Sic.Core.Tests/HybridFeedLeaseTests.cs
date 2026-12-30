@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Threading.Channels;
 using Sic.App;
 using Sic.Core.Consult;
+using Sic.Core.Sessions;
 using Sic.Core.Sessions.Live;
 using Sic.Core.Sessions.Runtime;
 using Sic.Core.Teams;
@@ -390,6 +391,57 @@ public sealed class HybridFeedLeaseTests : IDisposable
         Assert.Equal((FeedPhase.Finished, "claude-fixture", false), (lease.Phase, model.Model, lease.StartsLate));
     }
 
+    /// <summary>A history that cannot be read at first, and then holds more than a reading begins with: that something came before is said once it is known.</summary>
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("opencode")]
+    [InlineData("grok")]
+    public async Task StartsLate_OfAHistoryThatCanBeReadOnlyLater_IsSaidThen(string tool)
+    {
+        var session = tool == "opencode" ? "ses_ef18561f8ffeGZqmbqg6IknrnW" : Session;
+        var target = Target() with { Tool = tool, Session = session };
+        string path;
+        Action mend;
+        GrokSessionFixture? grok = null;
+        if (tool == "claude")
+        {
+            path = Path.Combine(Directory.CreateDirectory(Path.Combine(_home, "projects", "fixture")).FullName, session + ".jsonl");
+            File.WriteAllLines(path, Enumerable.Range(0, 50).Select(i => JsonSerializer.Serialize(new { type = "user", uuid = "u" + i, sessionId = session, message = new { role = "user", content = new string('r', 1000) } })));
+        }
+        else if (tool == "grok") path = (grok = GrokSessionFixture.Create(_home, session, [.. Enumerable.Range(0, 50).Select(i => new GrokFixtureTurn("Request " + i, new string('r', 1000)))])).Database;
+        else
+        {
+            Directory.CreateDirectory(_home);
+            path = Path.Combine(_home, "opencode.db");
+            using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + path + ";Pooling=False");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $$"""
+                CREATE TABLE session_v2(id TEXT PRIMARY KEY,parent_id TEXT);
+                CREATE TABLE session_message(id TEXT PRIMARY KEY,session_id TEXT NOT NULL,type TEXT NOT NULL,seq INTEGER NOT NULL,time_created INTEGER,time_updated INTEGER,data TEXT NOT NULL);
+                INSERT INTO session_v2 VALUES('{{session}}',NULL);
+                WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50) INSERT INTO session_message SELECT 'u'||i,'{{session}}','user',i,1,1,json_object('text',printf('%.*c',1000,'r')) FROM n;
+                """;
+            command.ExecuteNonQuery();
+        }
+        // Held by another program for itself alone.
+        var held = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        mend = held.Dispose;
+        var (window, model) = (new Window(), new AppTranscriptModel());
+        var lease = _pane.ActivateFeed(target, () => target, wanted => HybridLiveSourceFactory.Open(wanted, new() { SnapshotBytes = 10_000, FailuresTold = 1, Interval = TimeSpan.FromMilliseconds(20) }));
+        using var binding = new AppFeedBinding(lease, model, window.Post, () => { });
+        lease.Start();
+        await window.UntilAsync(() => model.Unavailable is not null, "it says that it cannot be read");
+        Assert.False(lease.StartsLate);
+        mend();
+        await window.UntilAsync(() => model.Rows.Count > 0, "it is read");
+        Assert.True(lease.StartsLate);
+        lease.Finish();
+        await window.UntilAsync(() => binding.Completion.IsCompleted, "it ends");
+        Assert.True(lease.StartsLate);
+        grok?.Dispose();
+    }
+
     [Fact]
     public async Task Open_OfATranscriptThatGoesOnWithAnotherConversation_ShowsOnlyThePanesOwn()
     {
@@ -575,13 +627,13 @@ public sealed class HybridFeedLeaseTests : IDisposable
 
     [Theory]
     [InlineData("claude", true, true)]
-    [InlineData("codex", true, false)]
-    [InlineData("agy", true, false)]
-    [InlineData("opencode", true, false)]
-    [InlineData("grok", true, false)]
+    [InlineData("codex", true, true)]
+    [InlineData("agy", true, true)]
+    [InlineData("opencode", true, true)]
+    [InlineData("grok", true, true)]
     [InlineData("shell", false, false)]
     [InlineData(null, false, false)]
-    public void Factory_OffersEveryAgentAView_AndReadsClaudeCode(string? tool, bool offers, bool reads) =>
+    public void Factory_OffersEveryAgentAView_AndReadsThoseItHasAReaderFor(string? tool, bool offers, bool reads) =>
         Assert.Equal((offers, reads), (HybridLiveSourceFactory.Offers(tool), HybridLiveSourceFactory.Reads(tool)));
 
     private const int Told = HybridFeedLease.MissesTold;

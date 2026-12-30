@@ -29,6 +29,13 @@ public static class WebViewRuntime
     public const string BrowserFailed = "The WebView2 Runtime is installed, but its browser did not start.";
     /// <summary>A browser that neither came up nor failed in the time a Retry gives it.</summary>
     public static string BrowserTimedOut(TimeSpan limit) => "The WebView2 Runtime is installed, but its browser did not start within " + StartConflict.Elapsed(limit) + ".";
+    /// <summary>The browser drew a terminal, and the process of it that did is gone.</summary>
+    public const string PageGone = "The WebView2 process that shows this terminal ended.";
+    /// <summary>
+    /// Whether a page is gone for good with the process that failed, by the name of its CoreWebView2ProcessFailedKind: the browser's own, or the one that drew the page, which nothing loads again.
+    /// One that does not answer may yet, and the browser starts its helpers (graphics, network) again by itself.
+    /// </summary>
+    public static bool EndsPage(string failedKind) => failedKind is "BrowserProcessExited" or "RenderProcessExited";
     public const string FoundTitle = "WebView2 Runtime found";
     public const string Found = "Terminals can start now.";
 

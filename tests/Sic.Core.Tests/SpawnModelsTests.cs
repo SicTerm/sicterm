@@ -175,6 +175,35 @@ public sealed class SpawnModelsTests
     }
 
     [Fact]
+    public async Task Current_GoesByTheAgentsAsTheyAreAfterTheRead()
+    {
+        var looked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var models = new ConsultModels((agent, _) => { looked.Enqueue(agent.Id); return [new("of-" + Path.GetFileName(agent.HistoryDirectory))]; });
+        AgentDefinition codex = Agent("codex"), grok = Agent("grok"), agy = Agent("agy");
+        var moved = codex with { HistoryDirectory = Path.Combine(Path.GetTempPath(), "sicterm-no-home", "elsewhere") };
+        async Task<string> Current(IReadOnlyList<AgentDefinition> asked, params IReadOnlyList<AgentDefinition>[] later)
+        {
+            var (reading, i) = (SpawnModels.ReadAsync(asked, models), 0);
+            await reading;
+            looked.Clear();
+            var read = await SpawnModels.CurrentAsync(reading, asked, () => later[Math.Min(i++, later.Length - 1)], models);
+            return string.Join(" ", read?.Select(entry => entry.Key + "=" + string.Join(",", Ids(read, entry.Key))) ?? ["none"]);
+        }
+        // Nothing changed that a read goes by: there is no other.
+        Assert.Equal("codex=of-codex grok=of-grok", await Current([codex, grok], [codex with { Name = "Mine", Arguments = ["-x"] }, grok]));
+        Assert.Empty(looked);
+        // Switched off, switched on, or of another home while it was read.
+        Assert.Equal("codex=of-codex", await Current([codex, grok], [codex]));
+        Assert.Equal("codex=of-codex agy=of-agy", await Current([codex], [codex, agy]));
+        Assert.Equal("codex=of-elsewhere", await Current([codex], [moved]));
+        Assert.Equal("none", await Current([codex], later: [[]]));
+        // Once more during the second read: what is no longer so is left out.
+        Assert.Equal("codex=of-codex", await Current([codex], [codex, grok], [codex]));
+        Assert.Equal("grok=of-grok", await Current([codex], [codex, grok], [moved, grok]));
+        Assert.Equal("none", await Current([grok], [codex], []));
+    }
+
+    [Fact]
     public void TheTools_SayWhereTheModelsAre()
     {
         JsonNode ToolOf(string name) => TeamMcpServer.Tools().Single(tool => tool!["name"]!.GetValue<string>() == name)!;

@@ -66,6 +66,9 @@ public sealed record CommsEntry(long Id, DateTimeOffset At, CommsKind Kind, stri
     /// <summary>For a task, the lead's short summary of it; null when none was given.</summary>
     public string? Summary { get; init; }
 
+    /// <summary>For an upgrade prompt, which one of its turn's it is (<see cref="TurnRecord.Upgrade"/>): a line of the same one is added again after a takeover and a hand-back.</summary>
+    public long? Upgrade { get; init; }
+
     /// <summary>What a message's card says of it until it is opened, worked out once as the line was added; null for a note.</summary>
     public CommsSummary? Brief { get; init; }
 
@@ -135,10 +138,10 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
 
     /// <summary>Adds a line to <paramref name="leadId"/>'s comms and returns it.</summary>
     public CommsEntry Add(string leadId, CommsKind kind, string childId, string role, string text, string? profile = null, string? turn = null,
-        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null, string? summary = null)
+        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null, string? summary = null, long? upgrade = null)
     {
         // Of the whole text: what a reply leaves open stands at its end, which a long one's line may not hold.
-        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin, Summary = summary, Brief = CommsSummary.Of(kind, text, summary) };
+        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin, Summary = summary, Upgrade = upgrade, Brief = CommsSummary.Of(kind, text, summary) };
         long[] dropped = [];
         lock (_gate)
         {
@@ -195,7 +198,7 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
     {
         var records = turns.Turns;
         var control = turns.Control;
-        var pending = new List<(CommsKind Kind, string Text, string? Turn, string? Via, string? Model, string? Detail)>();
+        var pending = new List<(CommsKind Kind, string Text, string? Turn, string? Via, string? Model, string? Detail, long? Upgrade)>();
         lock (_gate)
         {
             if (!_seen.TryGetValue(childId, out var seen)) _seen[childId] = seen = new Seen();
@@ -212,20 +215,20 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
                 {
                     case TurnStatus.Done:
                         pending.Add((CommsKind.Reply, turn.Reply ?? "", turn.Id, (turn.EndedBy switch { "stop_hook" => "Stop hook", "status_and_transcript" => "transcript", var other => other })
-                            + (turn.Self ? " · begun by the sub-agent" : "") + (turn.Takeover is { } takeover ? " · " + takeover : ""), turns.Model, null));
+                            + (turn.Self ? " · begun by the sub-agent" : "") + (turn.Takeover is { } takeover ? " · " + takeover : ""), turns.Model, null, null));
                         break;
                     case TurnStatus.Blocked:
-                        pending.Add((CommsKind.Blocked, role + " waits on " + PromptWords(turn.BlockedKind) + ".", turn.Id, null, null, turn.BlockedKind));
+                        pending.Add((CommsKind.Blocked, role + " waits on " + PromptWords(turn.BlockedKind) + ".", turn.Id, null, null, turn.BlockedKind, asks ? turn.Upgrade : null));
                         break;
                     case TurnStatus.Quota:
-                        pending.Add((CommsKind.Quota, QuotaWords(role, turn.Quota?.ResetsAt, _clock()), turn.Id, turn.Quota?.SourceWord, null, turn.Quota?.Pool));
+                        pending.Add((CommsKind.Quota, QuotaWords(role, turn.Quota?.ResetsAt, _clock()), turn.Id, turn.Quota?.SourceWord, null, turn.Quota?.Pool, null));
                         break;
                     case TurnStatus.Error:
-                        pending.Add((CommsKind.TurnEnded, ErrorWords(role, turn.Error), turn.Id, turn.EndedBy == "stop_failure" ? "StopFailure hook" : turn.EndedBy, null, turn.Error));
+                        pending.Add((CommsKind.TurnEnded, ErrorWords(role, turn.Error), turn.Id, turn.EndedBy == "stop_failure" ? "StopFailure hook" : turn.EndedBy, null, turn.Error, null));
                         break;
                     case TurnStatus.Exited when !seen.Exited:
                         seen.Exited = true;
-                        pending.Add((CommsKind.Exited, role + " exited.", turn.Id, null, null, null));
+                        pending.Add((CommsKind.Exited, role + " exited.", turn.Id, null, null, null, null));
                         break;
                 }
             }
@@ -234,12 +237,12 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
                 seen.Control = control;
                 var who = string.IsNullOrWhiteSpace(role) ? "The sub-agent" : role;
                 pending.Add(control == ChildControl.User
-                    ? (CommsKind.TakenOver, who + " is under the user's control. Its lead can still read the conversation but cannot send to the pane or close it.", null, null, null, null)
-                    : (CommsKind.HandedBack, who + " is back under its lead's control.", null, null, null, null));
+                    ? (CommsKind.TakenOver, who + " is under the user's control. Its lead can still read the conversation but cannot send to the pane or close it.", null, null, null, null, null)
+                    : (CommsKind.HandedBack, who + " is back under its lead's control.", null, null, null, null, null));
             }
         }
         return [.. pending.Select(item => Add(leadId, item.Kind, childId, role, item.Text, turn: item.Turn, via: item.Via, model: item.Model, detail: item.Detail,
-            origin: item.Kind == CommsKind.Reply ? ReplyOrigin.Of(item.Text, ConversationOf?.Invoke(childId)) : null))];
+            origin: item.Kind == CommsKind.Reply ? ReplyOrigin.Of(item.Text, ConversationOf?.Invoke(childId)) : null, upgrade: item.Upgrade))];
     }
 
     /// <summary>A sub-agent was joined to its lead again: how its turns and its control stand is no news, only what changes from here on (<see cref="Observe"/>).</summary>

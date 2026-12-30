@@ -14,7 +14,7 @@ public static class SpawnModels
 {
     /// <summary>The field of ls's answer.</summary>
     public const string Field = "models";
-    /// <summary>The most ids of one agent: every ls carries them.</summary>
+    /// <summary>The most ids of one agent.</summary>
     public const int MostPerAgent = 16;
     /// <summary>How long ls waits for the agents' files. After that it goes by what is known without them.</summary>
     public static readonly TimeSpan Patience = TimeSpan.FromMilliseconds(500);
@@ -43,6 +43,28 @@ public static class SpawnModels
             (agent, await models.DiscoverAsync(agent, Patience, cancellationToken).ConfigureAwait(false)))).ConfigureAwait(false);
         return Json(found);
     }
+
+    /// <summary>
+    /// What <paramref name="reading"/>, a read of <paramref name="asked"/>, found, as of the agents a lead may start by now: Settings may have changed while the files were read, or
+    /// while ls waited for something else. Then those there are now are read, and of a change during that read only what is still so is listed; the next ls has the rest.
+    /// </summary>
+    /// <param name="eligible">The agents as they are now (<see cref="Agents"/>), looked up where the caller is, in the app the UI thread.</param>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled: the answer is not wanted any more.</exception>
+    public static async Task<JsonObject?> CurrentAsync(Task<JsonObject?> reading, IReadOnlyList<AgentDefinition> asked, Func<IReadOnlyList<AgentDefinition>> eligible, ConsultModels models,
+        CancellationToken cancellationToken = default)
+    {
+        var known = await reading;
+        var now = eligible();
+        if (now.Select(HomeOf).SequenceEqual(asked.Select(HomeOf))) return known;
+        known = await ReadAsync(now, models, cancellationToken);
+        if (known is null) return null;
+        var still = eligible().Select(HomeOf).ToHashSet();
+        foreach (var gone in now.Where(agent => !still.Contains(HomeOf(agent)))) known.Remove(gone.Id);
+        return known.Count > 0 ? known : null;
+    }
+
+    /// <summary>What an agent's models are read by. Anything else of it may change without another read.</summary>
+    private static (string Id, string Tool, string Home) HomeOf(AgentDefinition agent) => (agent.Id, agent.ToolId, agent.HistoryKey);
 
     /// <summary>
     /// <paramref name="found"/> by the agent's id, each model as its id and, where it has another one, its name. Agents of one tool may be of different accounts, so each has

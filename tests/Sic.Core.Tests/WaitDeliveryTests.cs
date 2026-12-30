@@ -47,6 +47,11 @@ public sealed class WaitDeliveryTests
         public string ServerName => "SicTerm test";
         /// <summary>What the lead has of the rules, for <c>ls</c>, with a reading of its context window.</summary>
         public RulesDelivery Rules { get; } = new();
+        /// <summary>The limit of the one profile ls lists; null while it is not reached.</summary>
+        public string? Quota { get; set; }
+        private JsonObject Listing() => new() { ["direct"] = true, ["profiles"] = new JsonArray(new JsonObject { ["id"] = "codex-ask", ["quota"] = Quota }), ["models"] = new JsonObject { ["codex"] = new JsonArray(new JsonObject { ["id"] = "gpt" }) } };
+        /// <summary>What ls answers one that sends the receipt back.</summary>
+        public JsonObject Tell(bool all = false) => Rules.Tell(Listing(), "Lead.", "The rules.", "s1", DateTimeOffset.UtcNow, all);
 
         public Host Start()
         {
@@ -77,11 +82,7 @@ public sealed class WaitDeliveryTests
             }
             if (method == TeamProtocol.List)
             {
-                var asks = WaitReceipt.Asked(parameters);
-                var leftOut = asks && !RulesDelivery.AsksForAll(parameters) && Rules.TryLeaveOut("v1", "s1", DateTimeOffset.UtcNow);
-                var listed = RulesDelivery.PutIn(new JsonObject { ["direct"] = true }, "Lead.", "The rules.", leftOut);
-                if (asks && !leftOut) listed[WaitReceipt.Field] = new JsonObject { ["rules"] = Rules.Offer("v1", "s1", DateTimeOffset.UtcNow) };
-                return listed;
+                return WaitReceipt.Asked(parameters) ? Tell(RulesDelivery.AsksForAll(parameters)) : RulesDelivery.PutIn(Listing(), "Lead.", "The rules.", leftOut: false);
             }
             Assert.Equal(TeamProtocol.Wait, method);
             var receipt = knowsReceipts && WaitReceipt.Asked(parameters);
@@ -348,21 +349,32 @@ public sealed class WaitDeliveryTests
         }
         var first = await Ls(1, "{}", calls: 2);
         Assert.Equal(("Lead.", "The rules.", false), ((string?)first["posture"], (string?)first["rules"], first.ContainsKey(WaitReceipt.Field)));
-        await Eventually(() => host.Rules.Due("v1", "s1") == RulesDue.None, "The receipt");
+        Assert.True(first.ContainsKey("profiles") && first.ContainsKey("models"));
+        await Eventually(() => host.Rules.Due(RulesDelivery.VersionOf("The rules."), "s1") == RulesDue.None, "The receipt");
         // The response that calls again.
         host.Rules.Read(InUse(61_000));
         var second = await Ls(2, "{}", calls: 3);
         Assert.Equal((true, null, RulesDelivery.Unchanged), ((bool?)second["direct"], (string?)second["rules"], (string?)second["rules_state"]));
-        Assert.Equal("The rules.", (string?)(await Ls(3, "{\"full\":true}", calls: 5))["rules"]);
+        Assert.Equal((false, RulesDelivery.Unchanged, false, RulesDelivery.Unchanged), (second.ContainsKey("profiles"), (string?)second["profiles_state"], second.ContainsKey("models"), (string?)second["models_state"]));
+        // A limit reached is told at once, by the profiles alone, and that answer has a receipt of its own.
+        host.Quota = "reached";
+        host.Rules.Read(InUse(62_000));
+        var third = await Ls(3, "{}", calls: 5);
+        Assert.Equal(("reached", null, RulesDelivery.Unchanged, RulesDelivery.Unchanged, false),
+            ((string?)third["profiles"]![0]!["quota"], (string?)third["rules"], (string?)third["rules_state"], (string?)third["models_state"], third.ContainsKey(WaitReceipt.Field)));
+        var all = await Ls(4, "{\"full\":true}", calls: 7);
+        Assert.True((string?)all["rules"] == "The rules." && all.ContainsKey("profiles") && all.ContainsKey("models"));
         input.Complete();
         Assert.Equal(0, await serving.WaitAsync(Plumbing));
-        Assert.Equal([TeamProtocol.List, TeamProtocol.WaitAck, TeamProtocol.List, TeamProtocol.List, TeamProtocol.WaitAck], host.Calls);
+        Assert.Equal([TeamProtocol.List, TeamProtocol.WaitAck, TeamProtocol.List, TeamProtocol.List, TeamProtocol.WaitAck, TeamProtocol.List, TeamProtocol.WaitAck], host.Calls);
         // In a shell they come each time, and count for nothing here.
         var shell = new Sink();
         Assert.Equal(0, await SicCommands.RunAsync(["ls"], Context(host.Pipe, new StringReader(""), shell), "test"));
         Assert.Contains("The rules.", shell.Text);
+        Assert.Contains("\"profiles\"", shell.Text);
+        Assert.Contains("\"models\"", shell.Text);
         Assert.DoesNotContain("receipt", shell.Text);
-        Assert.Equal(6, host.Calls.Count);
+        Assert.Equal(8, host.Calls.Count);
     }
 
     /// <summary>
@@ -405,7 +417,7 @@ public sealed class WaitDeliveryTests
         // Time for one that must not come.
         else await Task.Delay(500);
         Assert.Equal((reads ? 2 : 0, reads ? RulesDue.None : RulesDue.NotGiven, reads ? 0 : 1),
-            (host.Calls.Count(call => call == TeamProtocol.WaitAck), host.Rules.Due("v1", "s1"), child.PendingTurns.Count));
+            (host.Calls.Count(call => call == TeamProtocol.WaitAck), host.Rules.Due(RulesDelivery.VersionOf("The rules."), "s1"), child.PendingTurns.Count));
         input.Complete();
         var failure = await Record.ExceptionAsync(() => serving.WaitAsync(Plumbing));
         if (reads) Assert.Null(failure);
@@ -436,8 +448,9 @@ public sealed class WaitDeliveryTests
         await Assert.ThrowsAsync<IOException>(() => serving.WaitAsync(Plumbing));
         Assert.Equal([TeamProtocol.List], host.Calls);
         host.Rules.Read(InUse(61_000));
-        Assert.False(host.Rules.TryLeaveOut("v1", "s1", DateTimeOffset.UtcNow));
-        Assert.Equal(RulesDue.NotGiven, host.Rules.Due("v1", "s1"));
+        var next = host.Tell();
+        Assert.True((string?)next["rules"] == "The rules." && next.ContainsKey("profiles") && next.ContainsKey("models"));
+        Assert.Equal(RulesDue.NotGiven, host.Rules.Due(RulesDelivery.VersionOf("The rules."), "s1"));
     }
 
     [Fact]

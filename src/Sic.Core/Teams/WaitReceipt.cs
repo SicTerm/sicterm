@@ -9,8 +9,8 @@ namespace Sic.Core.Teams;
 /// ended turn's answer with a receipt beside it, and the turn stays pending until that receipt comes back (<see cref="TeamProtocol.WaitAck"/>).
 /// <c>sic mcp</c> and <c>sic wait</c> take the receipt out, write the answer, then send it. A call cancelled or cut off in between sends none, and
 /// the result is there to be asked for again. A <c>sic</c> that asks for no receipt has its answer count as given at once, and a SicTerm that knows of
-/// none gives none, so an older one of either works as before. SicTerm's own side is <see cref="WaitReceipts"/>. The rules in an answer of <c>ls</c> count as
-/// given in the same way, by a receipt of their own (<see cref="RulesDelivery.Offer"/>).
+/// none gives none, so an older one of either works as before. SicTerm's own side is <see cref="WaitReceipts"/>. The rules, profiles and models in an
+/// answer of <c>ls</c> count as given in the same way, by a receipt of their own (<see cref="RulesDelivery.Tell"/>).
 /// </summary>
 public static class WaitReceipt
 {

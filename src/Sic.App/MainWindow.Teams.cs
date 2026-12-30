@@ -129,6 +129,8 @@ internal sealed partial class MainWindow
         public int Sending;
         /// <summary>Whether its agent still has the rules it was given (RulesOf); null until first asked.</summary>
         public RulesDelivery? Rules { get; set; }
+        /// <summary>For a lead, whether this launch resumed a conversation or is not the pane's first: ls may have told its agent things that nothing here knows of.</summary>
+        public bool Resumed { get; init; }
         /// <summary>How far that send is, from its typing on: until its turn begins, a click counts as typing (<see cref="TeamPolicy.InputCounts"/>).</summary>
         public SendStep SendStep;
         /// <summary>When the user last clicked in its program (<see cref="Environment.TickCount64"/>), for the next send's wait.</summary>
@@ -557,8 +559,9 @@ internal sealed partial class MainWindow
     {
         var paneId = call.Lead;
         // Read while the carrier is asked, and none for a sub-agent, which starts nothing.
-        var models = TeamCallerOf(paneId) is { IsChild: false } caller
-            ? SpawnModels.ReadAsync(SpawnModels.Agents(caller.Host, Profiles, _preferences.Agents), _consultModels, cancellationToken: cancellationToken) : Task.FromResult<JsonObject?>(null);
+        IReadOnlyList<AgentDefinition> Eligible() => TeamCallerOf(paneId) is { IsChild: false } caller ? SpawnModels.Agents(caller.Host, Profiles, _preferences.Agents) : [];
+        var asked = Eligible();
+        var models = SpawnModels.ReadAsync(asked, _consultModels, cancellationToken);
         if (_paneTeams.GetValueOrDefault(paneId) is { LeadId: null, DirectOn: true } team)
         {
             // With usage limits hidden nothing says that a reading will follow the turn's end, so none of before it promises a wake.
@@ -567,7 +570,8 @@ internal sealed partial class MainWindow
             if (WaitReceipt.Asked(parameters) && !await SeeContextNowAsync(paneId, team, cancellationToken)) parameters["full"] = true;
             cancellationToken.ThrowIfCancellationRequested();
         }
-        var known = await models;
+        // Settings may have changed meanwhile.
+        var known = await SpawnModels.CurrentAsync(models, asked, Eligible, _consultModels, cancellationToken);
         Settle(call);
         return List(call, parameters, known);
     }
@@ -664,7 +668,7 @@ internal sealed partial class MainWindow
         if (apart.Length > 0) answer["not_joined"] = new JsonArray(apart);
         // The whole rules, live as Settings → SicTeams has them, for leads that never read the server's instructions or read
         // them before a change; last, so the short facts above come first in any view that cuts a long answer. Left out, with the
-        // posture, for a lead known to have them still: nothing else of the answer ever is.
+        // posture, for a lead known to have them still, and so are the profiles and the models: nothing else of the answer ever is.
         return LeadRules(call, answer, TeamSkill.Posture(directing), TeamSkill.LsRules(directing, TeamVoiceNow), parameters ?? []);
     }
 
@@ -1494,7 +1498,7 @@ internal sealed partial class MainWindow
         {
             Run = run,
             Token = TeamIds.NewToken(), Tool = definition.ToolId, Equipped = equipped, DirectOn = existing?.DirectOn ?? false,
-            Tools = equipped ? TeamToolsCheck.For(definition.ToolId) : null,
+            Tools = equipped ? TeamToolsCheck.For(definition.ToolId) : null, Resumed = resume || existing is not null,
             LaunchedAt = DateTimeOffset.UtcNow, Spawns = existing?.Spawns ?? [], Sends = existing?.Sends ?? [], SendCapShown = existing?.SendCapShown ?? false,
             // The wake charges, and the results a wake was for outlive the launch, so a relaunch neither resets the hourly cap nor wakes for the same again.
             WakeLedger = existing?.WakeLedger ?? new(), InputAtLaunch = pane.UserInput.Count, StatusLineAtLaunch = statusLine, Carrier = equipped ? WakeCarrierOf(pane, definition.ToolId) : null,
@@ -2687,7 +2691,10 @@ internal sealed partial class MainWindow
         if (_paneTeams.GetValueOrDefault(childId) != child) return;
         NoteTeam(childId);
         foreach (var entry in _comms.Observe(lead, childId, child.Role ?? "", turns))
+        {
             if (entry.Kind is CommsKind.Blocked or CommsKind.Quota) NotifyBlocked(childId, entry);
+            HearAttention(childId, entry);
+        }
         QueueCommsRefresh();
         // A turn whose end became pending by any path, or one a hand-back reopened, is read for at once.
         if (turns.Settling) ConfirmTurnEnd(childId, child);

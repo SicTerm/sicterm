@@ -299,7 +299,8 @@ internal sealed partial class MainWindow
         pane.StartNewHereRequested += async source => await StartNewHereAsync(source);
         // The pane's tab is looked up at each event rather than kept from here: a pane moves to another tab when its tab is
         // dropped into one (MoveTabInto), and the tab it was made in is gone by then.
-        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); SettleRuntimeIfRunning(pane); };
+        pane.StatusChanged += () => { if (HostOf(pane) is { } owner) RefreshTabStatus(owner); UpdateStatus(); RefreshConversationRows(); if (pane.IsRunning) WatchPresence(); SettleRuntimeIfRunning(pane); LookAtAttention(pane); };
+        pane.Disposed += gone => _attention.Forget(gone.Descriptor.Id);
         pane.Presence.Selected(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowInView, DateTimeOffset.UtcNow);
         // Its app view (SessionPane.AppMode.cs): read while it is seen, and the view chosen for the pane is kept.
         pane.InSight(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowShown);

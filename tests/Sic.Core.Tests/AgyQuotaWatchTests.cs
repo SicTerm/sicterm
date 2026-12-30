@@ -259,6 +259,36 @@ public sealed class AgyQuotaWatchTests : IDisposable
     }
 
     [Fact]
+    public void ThePrompt_CallsTheUserOnce_ThroughATakeoverAndAHandBack_AndTheNextOneAgain()
+    {
+        var turn = Begin();
+        var (log, alerts, calls) = (new TeamCommsLog(() => _now), new Sic.Core.Alerts.AttentionWatch(), 0);
+        void Hear() { foreach (var entry in log.Observe("lead", "child", "Builder", _turns)) if (alerts.Team(new("child", SubAgent: true, Turn: turn), entry)) calls++; }
+        Hear();
+        Draw(Upgrade);
+        Looks(3);
+        Hear();
+        Assert.Equal((ChildState.Blocked, 1), (_turns.State, calls));
+        _turns.TakeOver();
+        Hear();
+        _turns.HandBack();
+        Hear();
+        Looks(1);
+        Hear();
+        // It is told of in Team Comms again, with the number it had.
+        Assert.Equal(ChildState.Blocked, _turns.State);
+        Assert.Equal([1L, 1L], log.Of("lead").Where(entry => entry.Kind == CommsKind.Blocked).Select(entry => entry.Upgrade!.Value));
+        Assert.Equal(1, calls);
+        Draw("Working on it.");
+        Looks(2);
+        Hear();
+        Draw(Upgrade);
+        Looks(5);
+        Hear();
+        Assert.Equal(2, calls);
+    }
+
+    [Fact]
     public void AStaleGeneration_OrAnotherTurn_RaisesNothing()
     {
         var turn = Begin();

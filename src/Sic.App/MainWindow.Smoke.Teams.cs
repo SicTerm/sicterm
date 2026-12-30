@@ -1609,8 +1609,8 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// ls as an agent's tool calls it gives the posture and rules first, leaves them out of the next once that answer was written out, and gives them again when asked
-    /// for all or after a compaction; the lead's header tells of three. All at once, so that no reading of the pane's own falls in between.
+    /// ls as an agent's tool calls it gives the posture and rules first, with the profiles and models, leaves them out of the next once that answer was written out, and gives them
+    /// again when asked for all or after a compaction; models that changed or are gone come by themselves; the lead's header tells of three. All at once, so that no reading of the pane's own falls in between.
     /// </summary>
     private void CheckRulesLeftOut(string leadId, PaneTeam lead)
     {
@@ -1618,22 +1618,32 @@ internal sealed partial class MainWindow
         var (delivery, saved, context, note) = (lead.Rules, pane.Descriptor.Rules, pane.Context, pane.ContextNote);
         var session = LeadIsIn(leadId) ?? Guid.NewGuid().ToString("D");
         var used = 0L;
+        JsonObject? late = null;
         void InUse(long tokens)
         {
             var now = DateTimeOffset.UtcNow;
             pane.ShowContext(new ContextReading(session, null, 200_000, used = tokens, "Smoke", now) { UsedAt = now });
         }
-        string Ls(bool full = false, bool written = true)
+        string Ls(bool full = false, bool written = true, string? model = "smoke-1")
         {
             // The response that calls.
             InUse(used + 500);
             var parameters = new JsonObject { [WaitReceipt.Field] = true };
             if (full) parameters["full"] = true;
-            var answer = (JsonObject)List(new LeadCall(leadId, session, session), parameters);
-            if (WaitReceipt.Take(answer) is { } receipt && written) WaitWritten(leadId, receipt);
-            var live = Bool(answer, "direct") == true && Bool(answer, "may_direct") == true && answer["profiles"] is JsonArray { Count: > 0 } && answer["children"] is JsonArray { Count: > 0 } && answer.ContainsKey("auto_wake") && answer.ContainsKey("hosts");
-            return !live ? "not live" : Str(answer, "rules") == TeamSkill.Build(TeamVoiceNow) && Str(answer, "posture") == TeamSkill.LeadPosture && !answer.ContainsKey("rules_state") ? "whole"
-                : answer["rules"] is null && answer["posture"] is null && Str(answer, "rules_state") == RulesDelivery.Unchanged ? "left out" : "neither";
+            var models = model is null ? null : new JsonObject { ["codex"] = new JsonArray(new JsonObject { ["id"] = model }) };
+            var answer = (JsonObject)List(new LeadCall(leadId, session, session), parameters, models);
+            var receipt = WaitReceipt.Take(answer);
+            if (receipt is not null && written) WaitWritten(leadId, receipt);
+            // One that was not back in time comes after the next answer's: it gives nothing, and takes nothing where the two say the same.
+            if (written && late is not null) WaitWritten(leadId, late);
+            late = written ? null : receipt;
+            // Each list is there or said to be unchanged, never both or neither.
+            var (profilesOut, modelsOut) = (Str(answer, RulesDelivery.ProfilesState) == RulesDelivery.Unchanged, Str(answer, RulesDelivery.ModelsState) == RulesDelivery.Unchanged);
+            var listed = profilesOut ? !answer.ContainsKey(RulesDelivery.ProfilesField) : answer[RulesDelivery.ProfilesField] is JsonArray { Count: > 0 };
+            listed &= modelsOut ? !answer.ContainsKey(SpawnModels.Field) : answer[SpawnModels.Field] is JsonObject given && (model is null ? given.Count == 0 : given.Count == 1 && given["codex"] is JsonArray { Count: 1 } ids && Str(ids[0] as JsonObject, "id") == model);
+            var live = listed && Bool(answer, "direct") == true && Bool(answer, "may_direct") == true && answer["children"] is JsonArray { Count: > 0 } && answer.ContainsKey("auto_wake") && answer.ContainsKey("hosts");
+            return !live ? "not live" : Str(answer, "rules") == TeamSkill.Build(TeamVoiceNow) && Str(answer, "posture") == TeamSkill.LeadPosture && !answer.ContainsKey("rules_state") && !profilesOut && !modelsOut ? "whole"
+                : answer["rules"] is null && answer["posture"] is null && Str(answer, "rules_state") == RulesDelivery.Unchanged && profilesOut ? modelsOut ? "left out" : "models" : "neither";
         }
         try
         {
@@ -1641,11 +1651,11 @@ internal sealed partial class MainWindow
             InUse(150_000);
             var told = new List<string> { Ls(written: false), Ls(), Ls(), Ls(full: true), Ls() };
             InUse(30_000);
-            told.AddRange([Ls(), Ls()]);
+            told.AddRange([Ls(), Ls(), Ls(model: "smoke-2", written: false), Ls(model: "smoke-2"), Ls(model: "smoke-2"), Ls(model: null), Ls(model: null)]);
             for (var i = 0; i < 2; i++) { InUse(150_000); InUse(30_000); }
             var words = string.Join(", ", told);
-            if (words != "whole, whole, left out, whole, left out, whole, left out" || pane.ContextWords?.EndsWith("\n" + RulesDelivery.HeaderNote(3), StringComparison.Ordinal) != true)
-                throw new InvalidOperationException($"ls did not give or leave out the rules as expected: {words}; header '{pane.ContextWords}'.");
+            if (words != "whole, whole, left out, whole, left out, whole, left out, models, models, left out, models, left out" || pane.ContextWords?.EndsWith("\n" + RulesDelivery.HeaderNote(3), StringComparison.Ordinal) != true)
+                throw new InvalidOperationException($"ls did not give or leave out the rules, profiles and models as expected: {words}; header '{pane.ContextWords}'.");
         }
         finally
         {

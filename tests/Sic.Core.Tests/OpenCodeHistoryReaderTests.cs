@@ -182,6 +182,95 @@ public sealed class OpenCodeHistoryReaderTests : IDisposable
         Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Read(Agent));
     }
 
+    /// <summary>
+    /// A view has the columns of the table it stands in for, and one may never end: it is refused before a row of it is asked for, in whatever case its name is. These end, and hold the
+    /// very rows of the table, so only their kind tells. So is a virtual table, whose rows are what a module makes them.
+    /// </summary>
+    [Theory]
+    [InlineData("session_v2", false)]
+    [InlineData("session_message", false)]
+    [InlineData("session_part", false)]
+    [InlineData("session_v2", true)]
+    [InlineData("session_message", true)]
+    [InlineData("session_part", true)]
+    public void AViewInThePlaceOfATable_IsRefused(string table, bool isVirtual)
+    {
+        Create(Parts);
+        Assert.Equal(2, OpenCodeHistoryReader.Read(Agent).Count);
+        var columns = SqliteColumns(table);
+        var names = string.Join(',', columns);
+        Execute($"ALTER TABLE {table} RENAME TO kept; " + (isVirtual ? $"CREATE VIRTUAL TABLE {table} USING fts5({names}); INSERT INTO {table}({names}) SELECT {names} FROM kept;"
+            : $"CREATE VIEW {table.ToUpperInvariant()} AS SELECT * FROM kept;"));
+        Assert.Equal(columns, SqliteColumns(table));
+        Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Read(Agent));
+        Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Exists(Agent, Session));
+        Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Provider(Agent, Session));
+        Assert.Equal(ScanCompleteness.Incomplete, OpenCodeHistoryReader.Scan(Agent).Completeness);
+    }
+
+    /// <summary>What is read is what was checked: a view put in a table's place after that is seen by the next read alone, which refuses it.</summary>
+    [Theory]
+    [InlineData("session_message")]
+    [InlineData("session_part")]
+    public void ATableExchangedWhileItIsRead_IsReadAsItWasChecked(string table)
+    {
+        Create(Parts);
+        Execute("PRAGMA journal_mode=WAL;");
+        // Held open, as by OpenCode itself: the log stays.
+        using var openCode = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
+        openCode.Open();
+        var before = OpenCodeHistoryReader.Read(Agent).Select(session => session.Body).ToList();
+        Assert.Contains("The emerald harbor", before[1]);
+        var exchanged = false;
+        var read = OpenCodeHistoryReader.Read(Agent, _ =>
+        {
+            // Asked between the check and the messages.
+            if (!exchanged) Execute($"ALTER TABLE {table} RENAME TO kept; CREATE VIEW {table} AS SELECT * FROM kept WHERE 0;");
+            exchanged = true;
+            return null;
+        });
+        Assert.True(exchanged);
+        Assert.Equal(before, read.Imported.Select(item => item.Conversation.Body));
+        Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Read(Agent));
+    }
+
+    /// <summary>The check itself is what the read holds to, before any row was asked for.</summary>
+    [Fact]
+    public void TheKindOfATable_StandsForTheWholeTransaction()
+    {
+        Create();
+        Execute("PRAGMA journal_mode=WAL;");
+        using var connection = SqliteHistory.OpenReadOnly(Database);
+        using var snapshot = connection.BeginTransaction(deferred: true);
+        Assert.Equal("table", SqliteHistory.KindOf(connection, "session_v2"));
+        Execute("ALTER TABLE session_v2 RENAME TO kept; CREATE VIEW session_v2 AS SELECT * FROM kept WHERE 0;");
+        Assert.Equal(3, SqliteHistory.Ids(connection, "SELECT id FROM session_v2").Count);
+        Assert.Equal("table", SqliteHistory.KindOf(connection, "session_v2"));
+    }
+
+    /// <summary>What else the database holds is OpenCode's own business.</summary>
+    [Fact]
+    public void AViewOfAnotherName_IsPassedOver()
+    {
+        Create(Parts + "CREATE VIEW recent AS SELECT * FROM session_v2;");
+        Assert.Equal([Session, Untitled], OpenCodeHistoryReader.Read(Agent).Select(session => session.SessionId));
+    }
+
+    private void Execute(string sql)
+    {
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
+    }
+
+    private List<string> SqliteColumns(string table)
+    {
+        using var connection = SqliteHistory.OpenReadOnly(Database);
+        return [.. SqliteHistory.Columns(connection, table).Order(StringComparer.Ordinal)];
+    }
+
     [Fact]
     public void Refresh_ImportsTheDatabaseOnceUntilItChanges()
     {

@@ -338,6 +338,11 @@ public sealed class AppPreferences : IJsonStateMigration
     /// Off by default: a sound nobody asked for is worse than none.
     /// </summary>
     public bool ReadyChime { get; set; }
+    /// <summary>
+    /// When true, an agent that needs the user (a prompt, a stop at its usage limit, a failure) sounds a chime of its own, also while SicTerm is the active
+    /// window (<see cref="Alerts.AttentionWatch"/>; Settings → Alerts). On by default; with <see cref="ReadyChime"/> off every sound is.
+    /// </summary>
+    public bool AttentionChime { get; set; } = true;
     /// <summary>The window's last restored bounds and maximized state; null until the first launch has placed it. Fitted to the display on load.</summary>
     public WindowPlacement? Window { get; set; }
     public string FontFamily { get; set; } = "Cascadia Mono, Consolas, monospace";

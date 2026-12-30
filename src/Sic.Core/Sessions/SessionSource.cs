@@ -255,6 +255,19 @@ internal static class SqliteHistory
         return ids;
     }
 
+    /// <summary>
+    /// What <paramref name="name"/> is in the database: "table", "view", "virtual" or "shadow"; null when there is none. A view has columns too (<see cref="Columns"/>), and a
+    /// crafted one can go on for ever, so a reader that nobody can stop reads only a table. Asked of the pragma and not of sqlite_master, which calls a virtual table
+    /// a table too and has to be asked for the name in the very case it was made in, where a query is not.
+    /// </summary>
+    internal static string? KindOf(SqliteConnection connection, string name)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA main.table_list(" + name + ")";
+        using var reader = command.ExecuteReader();
+        return reader.Read() ? reader.GetString(2) : null;
+    }
+
     internal static HashSet<string> Columns(SqliteConnection connection, string table)
     {
         using var command = connection.CreateCommand();

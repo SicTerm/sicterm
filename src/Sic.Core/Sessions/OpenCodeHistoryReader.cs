@@ -30,7 +30,7 @@ public static class OpenCodeHistoryReader
         var path = Path.Combine(agent.HistoryDirectory, DatabaseName);
         if (!File.Exists(path)) return new([], 0);
         using var connection = SqliteHistory.OpenReadOnly(path);
-        RequireSchema(connection);
+        using var snapshot = Checked(connection);
         var imported = new List<(Conversation, string)>();
         var unchanged = 0;
         var unlisted = new List<string>();
@@ -57,7 +57,7 @@ public static class OpenCodeHistoryReader
             if (!File.Exists(path)) return HistoryScan.Unavailable(path + " is not there.");
             if ((HistoryScan.Redirected(path) ?? HistoryScan.Redirected(path + "-wal")) is { } redirected) return redirected;
             using var connection = SqliteHistory.OpenReadOnly(path);
-            RequireSchema(connection);
+            using var snapshot = Checked(connection);
             return HistoryScan.Complete(SqliteHistory.Ids(connection, "SELECT id FROM session_v2"));
         }
         catch (Exception exception) when (HistoryScan.IsScanFailure(exception)) { return HistoryScan.Incomplete(exception.Message); }
@@ -73,7 +73,7 @@ public static class OpenCodeHistoryReader
         var path = Path.Combine(agent.HistoryDirectory, DatabaseName);
         if (!File.Exists(path)) return false;
         using var connection = SqliteHistory.OpenReadOnly(path);
-        RequireSchema(connection);
+        using var snapshot = Checked(connection);
         using var query = connection.CreateCommand();
         query.CommandText = "SELECT 1 FROM session_v2 WHERE id=$id AND parent_id IS NULL LIMIT 1";
         query.Parameters.AddWithValue("$id", sessionId);
@@ -90,7 +90,7 @@ public static class OpenCodeHistoryReader
         if (agent.Host is not null) return null;
         using var connection = Limits.AgentFiles.OpenDatabase(Path.Combine(agent.HistoryDirectory, DatabaseName), cancellationToken);
         if (connection is null) return null;
-        RequireSchema(connection);
+        using var snapshot = Checked(connection);
         if (!SqliteHistory.Columns(connection, "session_v2").Contains("model")) return null;
         using var query = connection.CreateCommand();
         query.CommandText = "SELECT model FROM session_v2 WHERE id=$id LIMIT 1";
@@ -105,9 +105,22 @@ public static class OpenCodeHistoryReader
         catch (JsonException) { return null; }
     }
 
+    /// <summary>
+    /// Begins a read whose every query sees the database as it was when its schema was checked here (<see cref="RequireSchema"/>), whatever is written meanwhile: nothing can take a
+    /// table's place in between. OpenCode goes on writing beside it, as its database has a write-ahead log.
+    /// </summary>
+    private static SqliteTransaction Checked(SqliteConnection connection)
+    {
+        var snapshot = connection.BeginTransaction(deferred: true);
+        try { RequireSchema(connection); return snapshot; }
+        catch { snapshot.Dispose(); throw; }
+    }
+
     private static void RequireSchema(SqliteConnection connection)
     {
-        if (!new[] { "id", "parent_id", "directory", "title", "time_created", "time_updated" }.All(SqliteHistory.Columns(connection, "session_v2").Contains) ||
+        // Each a real table, before any row is asked for; session_part may be missing, as before OpenCode 2.5.
+        if (SqliteHistory.KindOf(connection, "session_v2") != "table" || SqliteHistory.KindOf(connection, "session_message") != "table" || SqliteHistory.KindOf(connection, "session_part") is not (null or "table") ||
+            !new[] { "id", "parent_id", "directory", "title", "time_created", "time_updated" }.All(SqliteHistory.Columns(connection, "session_v2").Contains) ||
             !new[] { "session_id", "type", "seq", "data" }.All(SqliteHistory.Columns(connection, "session_message").Contains))
             throw new InvalidDataException("This OpenCode history schema is not supported; the source was not changed.");
     }

@@ -125,7 +125,7 @@ public sealed class AgyStopHookTests : IDisposable
         foreach (var steps in new object[][] { [Runs("npm run dev"), Reply], [Runs("sic standby"), Over(), Reply], [Reply] })
             Assert.Equal(AgyStopHook.CollectReason, Reason(await Task.Run(() => Answer(Ended(transcript: Transcript(steps)), TimeSpan.FromMinutes(5))).WaitAsync(TimeSpan.FromSeconds(10))));
         // The end of another task is not its end.
-        Assert.True(AgyTurn.Read(Transcript(Runs("sic standby"), Runs("npm run dev", 3), Over(3), Reply)).Standby);
+        Assert.True(AgyTurn.Read(Transcript(Runs("sic standby"), Runs("npm run dev", 3), Over(3), Reply), _ => null).Standby);
     }
 
     [Fact]
@@ -266,6 +266,22 @@ public sealed class AgyStopHookTests : IDisposable
         object esc = new { source = "MODEL", type = "PLANNER_RESPONSE", status = "CANCELED", content = "one" };
         Assert.Null(Reason(Answer(Ended(transcript: Transcript(User, esc, Over(), Reply)))));
         Assert.Equal(AgyStopHook.WaitReason, Reason(Answer(Ended(transcript: Transcript(User, esc, Over(), User, Reply)))));
+    }
+
+    /// <summary>The hook believes a click that ends a stop only where SicTerm sent it into that very conversation, as SicTerm itself does.</summary>
+    [Fact]
+    public void AClickInTheTranscript_EndsAStop_OnlyWhereSicTermSentIt()
+    {
+        using var host = Lead(StandbyWork.Ready);
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        var at = new DateTimeOffset(2026, 12, 24, 5, 0, 8, TimeSpan.Zero);
+        object[] steps = [User, new { source = "MODEL", type = "PLANNER_RESPONSE", status = "CANCELED", created_at = "2026-12-24T05:00:05Z", content = "one" }, new { source = "SYSTEM", type = "SYSTEM_MESSAGE", status = "DONE", created_at = "2026-12-24T05:00:09Z", content = "Command output:\n" + click.Text + "\n" }, Reply];
+        string? Says() => Reason(Answer(Ended(transcript: Transcript(steps))));
+        Assert.Null(Says());
+        Assert.True(IssuedWakesTests.Send(_data, Other, click, at));
+        Assert.Null(Says());
+        Assert.True(IssuedWakesTests.Send(_data, Own, click, at));
+        Assert.Equal(AgyStopHook.CollectReason, Says());
     }
 
     /// <summary>A stop agy wrote nothing of, as SicTerm tells it: by the number of the user's step, which both of agy's transcripts of a conversation have alike.</summary>

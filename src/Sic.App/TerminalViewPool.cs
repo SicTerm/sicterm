@@ -61,7 +61,8 @@ internal sealed class TerminalViewPool
     internal TerminalView? Take(bool light)
     {
         if (_spare is not { } view || !view.Ready.IsCompletedSuccessfully) return null;
-        if (_spareKey != _key()) { Invalidate(); return null; }
+        // Its page may have gone with its browser since it was ready.
+        if (view.ViewFailure is not null || _spareKey != _key()) { Invalidate(); return null; }
         if (view.Light != light) return null;
         _spare = null;
         _host.Children.Remove(view);

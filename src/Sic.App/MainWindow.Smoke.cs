@@ -3495,10 +3495,10 @@ internal sealed partial class MainWindow
             ShowFolderSoundFlyout(HomeView().Row, data);
             var folderSoundButton = await EventuallyAsync(() => _folderSoundPicker.SelectedItem is ComboBoxItem { Tag: "ding" } && _folderSoundTitle.Text == "Sound for " + Paths.Leaf(data));
             _folderSoundFlyout?.Hide();
-            _lastChime = null;
+            _alerts.Reset();
             RingReadyChime(data);
             var folderSoundRang = LastSoundRung == "ding";
-            _lastChime = null;
+            _alerts.Reset();
             RingReadyChime(Path.GetTempPath());
             var chosenSoundRang = LastSoundRung == "long-tone.wav";
             var savedSounds = SavedPreferences(() => new AppPreferences());
@@ -6021,6 +6021,7 @@ internal sealed partial class MainWindow
             [SettingsTabs.Alerts] = new()
             {
                 ["Sound"] = "Drop custom WAV files",
+                ["Sound when an agent needs input, even while SicTerm is active"] = "waits 10 seconds for your answer",
                 ["Steady dots"] = "from blinking",
                 ["Notify when a sub-agent waits"] = "Click to jump to that pane"
             },

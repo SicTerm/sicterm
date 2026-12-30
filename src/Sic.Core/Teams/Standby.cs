@@ -170,7 +170,11 @@ public sealed class StandbyHost : IDisposable
     {
         if (!TeamIds.TryParsePane(paneId, out _, out var id)) throw new ArgumentException("Not a pane.", nameof(paneId));
         (_data, _pane) = (dataDirectory, id);
+        // Looked for before the folder is made, so it is not made through a link, and again once it is there: files are cleared from it.
+        void Unlinked() { if (FolderLinks.Below(dataDirectory, StandbyFiles.Folder(dataDirectory))) throw new IOException("The waiting commands' folder is a link."); }
+        Unlinked();
         Directory.CreateDirectory(StandbyFiles.Folder(dataDirectory));
+        Unlinked();
         ClearLeft(dataDirectory);
         _alive = Make(StandbyFiles.Host(dataDirectory));
         try
@@ -205,6 +209,7 @@ public sealed class StandbyHost : IDisposable
             foreach (var file in Directory.EnumerateFiles(StandbyFiles.Folder(dataDirectory)).Where(file => Path.GetExtension(file) is ".json" or ".seat" or ".new"))
                 try { File.Delete(file); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            IssuedWakes.Prune(dataDirectory);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
     }
@@ -215,12 +220,25 @@ public sealed class StandbyHost : IDisposable
     /// <summary>The wake that is said, and that no turn has taken up.</summary>
     public WakeMessage? Released => _sheet.Wake;
 
+    /// <summary>For tests: a wake stands in the sheet, and the user's click is not noted as sent yet.</summary>
+    internal Action? Published { get; set; }
+
     /// <summary>Ends the command of <paramref name="conversation"/> that waits with <paramref name="wake"/>. False when none waits, or it could not be told: nothing was sent.</summary>
     public bool Release(WakeMessage wake, string? conversation)
     {
         var before = _sheet;
         if (!Waiting(conversation)) return false;
-        if (TryWrite(_sheet with { Wake = wake, WokenAt = DateTimeOffset.UtcNow, For = conversation })) return true;
+        // The user's click is noted with the wake: neither stands without the other.
+        using var issue = wake.Pressed ? IssuedWakes.Begin(_data, conversation!, wake) : null;
+        if (wake.Pressed && issue is null) return false;
+        if (TryWrite(_sheet with { Wake = wake, WokenAt = DateTimeOffset.UtcNow, For = conversation }))
+        {
+            Published?.Invoke();
+            if (issue is null || issue.Commit()) return true;
+            // The command hands on no click that is not noted as sent, so it waits still.
+            TryWrite(before);
+            return false;
+        }
         // Not to be said later, when it may be true no more: what stood before is written again instead, which tells whether the file can be.
         _sheet = before;
         return false;
@@ -336,6 +354,10 @@ public static class StandbyCommand
     /// <summary>How often it looks for itself: whether SicTerm is still there, which nothing tells it, and at the sheet, should Windows not have told of a change.</summary>
     internal static readonly TimeSpan LookEvery = TimeSpan.FromSeconds(15);
 
+    /// <summary>How often, and how many times, it looks again for a click that is said and not noted as sent yet (<see cref="IssuedWakes"/>), which takes SicTerm an instant. After that it looks as ever, and hands on none that never is.</summary>
+    private static readonly TimeSpan NotedEvery = TimeSpan.FromMilliseconds(20);
+    private const int NotedLooks = 100;
+
     /// <summary>How long a conversation the pane had left gets to be known as its own again.</summary>
     internal static readonly TimeSpan BackWithin = TimeSpan.FromSeconds(20);
 
@@ -434,15 +456,24 @@ public static class StandbyCommand
             // Told of nothing, it looks more often.
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or PlatformNotSupportedException) { every = TimeSpan.FromTicks(Math.Min(every.Ticks, TimeSpan.TicksPerSecond * 2)); }
             var (alone, closed) = (0, 0);
+            // The click that is said and not noted, and the looks at it.
+            (string? Id, int Looks) unnoted = default;
             while (true)
             {
+                var pending = false;
                 // Its conversation is no longer the pane's: before a wake, which is then not for it.
                 var sheet = StandbySheet.Read(path);
                 if (sheet is { Open: true } && sheet.Launch != first.Launch) return StandbyEnd.Closed;
                 closed = sheet is { Open: false } ? closed + 1 : 0;
                 if (closed >= 2) return StandbyEnd.Closed;
                 if (sheet is not null && IsLeft(sheet)) return StandbyEnd.Replaced;
-                if (sheet?.Wake is { } wake && wake.Id != old && string.Equals(sheet.For, conversation, StringComparison.OrdinalIgnoreCase)) return new(StandbyEnd.Ready, wake);
+                if (sheet?.Wake is { } wake && wake.Id != old && string.Equals(sheet.For, conversation, StringComparison.OrdinalIgnoreCase))
+                {
+                    // A click that SicTerm could not note, or that it ended before noting, is none: the lead's transcript would not be believed.
+                    if (!wake.Pressed || IssuedWakes.In(dataDirectory, conversation)(wake.Id) is not null) return new(StandbyEnd.Ready, wake);
+                    unnoted = (wake.Id, unnoted.Id == wake.Id ? unnoted.Looks + 1 : 1);
+                    pending = unnoted.Looks <= NotedLooks;
+                }
                 // After a wake, which was for the one that held the seat: the one to come leaves it alone.
                 if (place.Wanted) return StandbyEnd.Replaced;
                 alone = StandbyFiles.Held(StandbyFiles.Host(dataDirectory), id) == false ? alone + 1 : 0;
@@ -450,7 +481,7 @@ public static class StandbyCommand
                 var left = ends - DateTime.UtcNow;
                 if (left <= TimeSpan.Zero) return StandbyEnd.Expired;
                 // A sheet that could not be read, or a SicTerm not seen, is looked at again soon.
-                var nap = sheet is null || closed > 0 || alone > 0 ? TimeSpan.FromMilliseconds(250) : every;
+                var nap = sheet is null || closed > 0 || alone > 0 ? TimeSpan.FromMilliseconds(250) : pending ? NotedEvery : every;
                 WaitHandle.WaitAny([changed, place.Newer, stop.WaitHandle], nap < left ? nap : left);
                 stop.ThrowIfCancellationRequested();
             }

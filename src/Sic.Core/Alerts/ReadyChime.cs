@@ -20,8 +20,8 @@ public static class ReadyChime
     /// <summary>The least time between two sounds, so agents that finish together ring once.</summary>
     public static readonly TimeSpan Gap = TimeSpan.FromSeconds(2);
 
-    /// <summary>Whether a sound may ring now, the last one having rung at <paramref name="last"/>.</summary>
-    public static bool MayRing(DateTimeOffset? last, DateTimeOffset now) => last is not { } previous || now - previous >= Gap;
+    /// <summary>Whether a sound may ring now, the last one having rung <paramref name="sinceLast"/> ago; null for none before.</summary>
+    public static bool MayRing(TimeSpan? sinceLast) => !(sinceLast < Gap);
 
     /// <summary>
     /// The chime as a WAV image. A <paramref name="peak"/> of 0 gives the same image with every sample silent, which shows that

@@ -460,7 +460,7 @@ public sealed class LeadWakeTableTests
         {
             (Carrier as AgyStandby)?.End();
             _host = new(Folder, _pane);
-            Carrier = new AgyStandby(_host, () => Task.FromResult<AgySeen?>(new(_in, AgyTurn.Read(PathOf(_in)))), () => true, _ => { }, () => Now);
+            Carrier = new AgyStandby(_host, () => Task.FromResult<AgySeen?>(new(_in, AgyTurn.Read(PathOf(_in), IssuedWakes.In(Folder, _in)))), () => true, _ => { }, () => Now);
             if (File.Exists(PathOf(_in))) Standby();
         }
 

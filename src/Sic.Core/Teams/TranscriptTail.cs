@@ -212,12 +212,18 @@ public static class TranscriptTail
         Shown(Parse(tool, TailLines(path, tailBytes)));
 
     /// <summary>Like Messages, with byte offsets for the whole-second user steps that may confirm an Enter.</summary>
-    public static IReadOnlyList<TranscriptMessage> AgyPrompts(TranscriptSource source)
+    public static IReadOnlyList<TranscriptMessage> AgyPrompts(TranscriptSource source) => AgyPrompts(source, TailBytes);
+
+    /// <param name="check">Throws an <see cref="IOException"/> for a file that is not to be read. It is given the one that is.</param>
+    internal static IReadOnlyList<TranscriptMessage> AgyPrompts(TranscriptSource source, int tailBytes, Action<FileStream>? check = null)
     {
         try
         {
-            var file = AgyPromptPosition.Capture(source);
-            if (file is null || RecordsAtEnd(source.Path, TailBytes, out _) is not { } records) return [];
+            // One file, opened once: the place of a prompt is in the very file its words are of.
+            using var stream = new FileStream(source.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            check?.Invoke(stream);
+            var file = new AgyPromptPosition(Path.GetFullPath(source.Path), File.GetCreationTimeUtc(stream.SafeFileHandle).Ticks, 0);
+            if (RecordsAtEnd(stream, tailBytes, out _) is not { } records) return [];
             var prompts = new List<TranscriptMessage>();
             var state = new ParseState();
             foreach (var (offset, line) in records)
@@ -228,11 +234,12 @@ public static class TranscriptTail
                     if (Agy(document.RootElement, state) is { IsUserPrompt: true } message)
                         prompts.Add(message with { PromptPosition = file with { Offset = offset } });
                 }
-                catch (JsonException) { }
+                // No JSON, or with a text that is cut within a character.
+                catch (Exception error) when (error is JsonException or InvalidOperationException) { }
             }
             return prompts;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return []; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return []; }
     }
 
     /// <summary>The records a reader is shown: the user's and the agent's, with words. The turn records the parse keeps for <see cref="MarkedReply"/> are left out.</summary>
@@ -1152,6 +1159,11 @@ public static class TranscriptTail
     private static List<(long Offset, string Line)>? RecordsAtEnd(string path, int tailBytes, out bool truncated)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        return RecordsAtEnd(stream, tailBytes, out truncated);
+    }
+
+    private static List<(long Offset, string Line)>? RecordsAtEnd(FileStream stream, int tailBytes, out bool truncated)
+    {
         var start = Math.Max(0, stream.Length - tailBytes);
         truncated = start > 0;
         stream.Seek(start, SeekOrigin.Begin);
@@ -1518,6 +1530,7 @@ public static class TranscriptTail
 
     /// <summary>The one rollout under <paramref name="codexHome"/>'s sessions, reached by no link, that is of <paramref name="session"/> by its name and by what it holds.</summary>
     /// <param name="known">Where it was last found.</param>
+    /// <remarks>Codex begins a rollout with what names its session. One that does not do so within <see cref="CodexHeader"/> is of none, and no more of it is read.</remarks>
     internal static string? CodexOfSession(string codexHome, string session, string? known)
     {
         if (!AgentLaunchBuilder.IsExactSessionId("codex", session)) return null;
@@ -1530,10 +1543,15 @@ public static class TranscriptTail
                 var found = Listed(() => Directory.GetFiles(Path.Combine(codexHome, "sessions"), "rollout-*-" + session + ".jsonl", anywhere));
                 known = found.Length == 1 ? found[0] : null;
             }
-            return CodexFile(codexHome, known) is { } file && Its(file) && TranscriptReader.ReadSessionId(new("codex", "codex", "codex", [], codexHome), file) == session ? file : null;
+            if (CodexFile(codexHome, known) is not { } file || !Its(file)) return null;
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return TranscriptReader.ReadSessionId("codex", stream, CodexHeader) == session ? file : null;
         }
         catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { return null; }
     }
+
+    /// <summary>How many characters of a rollout's beginning are looked through for its session. Its first record holds Codex's instructions too: some 20,000 characters in December 2026.</summary>
+    internal const int CodexHeader = 4 * 1024 * 1024;
 
     /// <summary><paramref name="path"/> when it is a rollout under <paramref name="codexHome"/>'s sessions that no link leads to; null for any other file.</summary>
     private static string? CodexFile(string codexHome, string? path)
@@ -1557,8 +1575,19 @@ public static class TranscriptTail
         Listed(() => Directory.GetDirectories(Path.Combine(agyHome, "brain"))).Select(folder => Path.Combine(folder, ".system_generated", "logs", "transcript_full.jsonl"));
 
     /// <summary>Antigravity's transcript for a known conversation id.</summary>
-    public static string AgyTranscript(string agyHome, string conversationId) =>
-        Path.Combine(agyHome, "brain", conversationId, ".system_generated", "logs", "transcript_full.jsonl");
+    public static string AgyTranscript(string agyHome, string conversationId) => Path.Combine(agyHome, AgyPlace(conversationId));
+
+    private static string AgyPlace(string conversationId) => Path.Combine("brain", conversationId, ".system_generated", "logs", "transcript_full.jsonl");
+
+    /// <summary>
+    /// Makes sure that an open file is the transcript of <paramref name="conversationId"/>. Nothing in it says so, only its place does: so it has to stand there itself, with no
+    /// link on the way from Antigravity's home, and to stand nowhere else (<see cref="FolderIdentity.StandsIn"/>).
+    /// </summary>
+    /// <exception cref="IOException">It is not, or that cannot be told.</exception>
+    internal static void CheckAgyTranscript(FileStream file, string agyHome, string conversationId)
+    {
+        if (!FolderIdentity.StandsIn(file.SafeFileHandle, agyHome, AgyPlace(conversationId))) throw new IOException("It is reached through a link, and may be another conversation's.");
+    }
 
     private static IReadOnlyList<string> TailLines(string path, int tailBytes)
     {
@@ -1814,7 +1843,7 @@ public static class TranscriptTail
     private static bool ClaudeInterrupt(string? text) => text?.Trim() is "[Request interrupted by user]" or "[Request interrupted by user for tool use]";
 
     /// <summary>The head of the user message that carries an answer to Codex's own question (request_user_input).</summary>
-    private const string CodexQuestionReply = "<send_user_message_question_reply>";
+    internal const string CodexQuestionReply = "<send_user_message_question_reply>";
 
     /// <summary>
     /// Codex: the user's messages, and each turn's end (task_complete's last agent message), with the turn's model. A user message

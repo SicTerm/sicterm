@@ -899,12 +899,18 @@ internal sealed partial class MainWindow
         page.Children.Add(clipboardCard);
     }
 
-    /// <summary>Alerts: the sound a turn that ends rings, and the notification a sub-agent waiting on the user sends.</summary>
+    /// <summary>Alerts: the sound a turn that ends rings, the one of an agent that needs the user, and the notification a sub-agent waiting on the user sends.</summary>
     private void BuildAlertSettings(StackPanel page)
     {
         var count = page.Children.Count;
         BuildSoundSettings(page);
         RegisterSetting(SettingsTabs.Alerts, "Sound", (FrameworkElement)page.Children[count], "Plays when an agent is ready; None turns it off", "chime ready ding wav audio ring");
+        const string needs = "Sound when an agent needs input, even while SicTerm is active";
+        var attention = new ToggleSwitch { Header = needs, IsOn = _preferences.AttentionChime };
+        attention.Toggled += (_, _) => SetAttentionChime(attention.IsOn);
+        var attentionRow = WithInfo(attention, needs, "A sound of its own for a prompt, a usage limit or a failure.\n\nThe pane you are using waits 10 seconds for your answer first. Silent while Sound is None.");
+        RegisterSetting(SettingsTabs.Alerts, needs, attentionRow, "A prompt, a usage limit or a failure sounds at once; the pane in use waits for your answer first", "chime ding blocked permission question waits attention sub-agent audio");
+        page.Children.Add(attentionRow);
         page.Children.Add(Section("Dots"));
         BuildSteadyDotsSetting(page);
         page.Children.Add(Section("Sub-agents"));
@@ -1415,8 +1421,17 @@ internal sealed partial class MainWindow
     internal void SetReadyChime(bool on)
     {
         _preferences.ReadyChime = on;
+        HearAlertSettings();
         SavePreferences();
         RefreshSoundPicker();
+    }
+
+    /// <summary>Settings → Sound when an agent needs input. Saved at once; the next agent that needs the user reads it.</summary>
+    internal void SetAttentionChime(bool on)
+    {
+        _preferences.AttentionChime = on;
+        HearAlertSettings();
+        SavePreferences();
     }
 
     /// <summary>Settings → Resume sessions on launch. Saved at once; the next launch reads it.</summary>

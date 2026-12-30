@@ -166,6 +166,16 @@ public sealed class WebViewRuntimeTests
         Assert.Equal(WebViewOutcome.Ready, (await retry.RunAsync(_ => Task.CompletedTask, Ample))!.Outcome);
     }
 
+    [Theory]
+    [InlineData("BrowserProcessExited", true)]
+    [InlineData("RenderProcessExited", true)]
+    [InlineData("RenderProcessUnresponsive", false)]
+    [InlineData("FrameRenderProcessExited", false)]
+    [InlineData("GpuProcessExited", false)]
+    [InlineData("UtilityProcessExited", false)]
+    [InlineData("UnknownProcessExited", false)]
+    public void OnlyTheBrowsersOwnProcessAndThePagesTakeAPageWithThem(string failedKind, bool ends) => Assert.Equal(ends, WebViewRuntime.EndsPage(failedKind));
+
     /// <summary>One limit for all of it: parts that each take less than the limit, and more together, run out of it.</summary>
     [Fact]
     public async Task Retry_HasOneLimit_ForEveryPart()

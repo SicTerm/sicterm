@@ -42,8 +42,12 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
     /// <summary>How much of the end is read at first, and at most: a turn that began by itself may be long, and whether the user stopped the one before stands ahead of it.</summary>
     private const int TailBytes = 256 * 1024, MostBytes = 16 * 1024 * 1024;
 
+    /// <summary>The same where nothing is known of the wakes SicTerm sent: no click in it is believed.</summary>
+    public static AgyTurn Read(string path) => Read(path, _ => null);
+
     /// <summary>Reads the end of the transcript of <paramref name="path"/>, back to the user's last message. A record still being written leaves it unknown.</summary>
-    public static AgyTurn Read(string path)
+    /// <param name="issued">When the user clicked for the wake of an id that SicTerm sent into this conversation; null for an id of none (<see cref="IssuedWakes.In"/>).</param>
+    public static AgyTurn Read(string path, Func<string, DateTimeOffset?> issued)
     {
         try
         {
@@ -54,7 +58,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 file.Seek(from, SeekOrigin.Begin);
                 var bytes = new byte[length - from];
                 file.ReadExactly(bytes);
-                var turn = Of(bytes, out var asked, from);
+                var turn = Of(bytes, out var asked, from, issued);
                 if (asked || from == 0 || part >= MostBytes) return turn;
             }
         }
@@ -62,7 +66,8 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
     }
 
     /// <param name="asked">A message of the user's is in the part.</param>
-    internal static AgyTurn Of(ReadOnlySpan<byte> bytes, out bool asked, long from = 0)
+    /// <param name="issued">As for <see cref="Read(string, Func{string, DateTimeOffset?})"/>; null where none was.</param>
+    internal static AgyTurn Of(ReadOnlySpan<byte> bytes, out bool asked, long from = 0, Func<string, DateTimeOffset?>? issued = null)
     {
         asked = false;
         var state = AgyTurnState.Unknown;
@@ -76,6 +81,9 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         // Where the user stopped the turn, and last wrote; and whether a turn has begun since the stop by something else, which does not undo that.
         long? stop = null, wrote = null, number = null;
         DateTimeOffset? askedAt = null, beganAt = null;
+        // The latest date of any step so far; and as it was when the user last wrote or stopped the turn, which was then or later: a step stopped is dated by its beginning. Null where that
+        // step has no date of its own: one before it says nothing of when the user did it.
+        DateTimeOffset? latest = null, acted = null;
         var since = false;
         // The wakes that came: one that comes again is quoted.
         var wakes = new HashSet<string>(StringComparer.Ordinal);
@@ -90,6 +98,9 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
             if (whole && line.Trim((byte)'\r').Length > 0 && Step(line) is { } step)
             {
                 var (source, type, status) = (Text(step, "source"), Text(step, "type"), Text(step, "status"));
+                if (At(step) is { } dated && !(dated <= latest)) latest = dated;
+                var own = At(step) is null ? null : latest;
+                if (source is "USER" or "USER_EXPLICIT") acted = own;
                 if (source is "USER" or "USER_EXPLICIT") (state, calls, asks, reminded, stop, wrote, number, askedAt, beganAt, since, asked) = (AgyTurnState.Open, 0, false, null, null, at, Number(step), At(step), At(step), false, true);
                 else if (source == "SYSTEM")
                 {
@@ -108,11 +119,11 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     }
                     since |= stop is not null;
                     if (state != AgyTurnState.Asking) state = AgyTurnState.Open;
-                    if (type == "SYSTEM_MESSAGE" && WakeIn(said) is { } wake)
+                    if (type == "SYSTEM_MESSAGE" && WakeIn(said, issued, at => Fresh(at, At(step))) is var (wake, clicked))
                     {
                         woken = wake.Id;
                         // Of the waiting command itself, where its start is in the part, and not another's output that quotes one.
-                        if (wakes.Add(wake.Id) && wake.Pressed && (task is null || said.Contains('"' + task + '"', StringComparison.Ordinal))) (stop, wrote, number, askedAt, since) = (null, at, Number(step), At(step), false);
+                        if (wakes.Add(wake.Id) && clicked && (task is null || said.Contains('"' + task + '"', StringComparison.Ordinal))) (stop, wrote, number, askedAt, since) = (null, at, Number(step), At(step), false);
                     }
                     if (task is not null && said.Contains('"' + task + '"', StringComparison.Ordinal)) (task, runs) = (null, null);
                 }
@@ -123,7 +134,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     model = Text(step, "model") ?? model;
                     state = status == "CANCELED" ? AgyTurnState.Stopped : status == "ERROR" ? AgyTurnState.Failed : asks ? AgyTurnState.Asking : calls > 0 || status is "RUNNING" ? AgyTurnState.Open : AgyTurnState.Ended;
                     // Going on by itself, the model was not stopped by what came before.
-                    if (status == "CANCELED") stop = at;
+                    if (status == "CANCELED") (stop, acted) = (at, own);
                     else if (!since) stop = null;
                 }
                 else if (source == "MODEL")
@@ -131,7 +142,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     // An output: when each call has one, no question is open any more. One that was refused or canceled ends the turn, unless a step follows.
                     calls--;
                     if (status == "RUNNING" && StandbyTask(Text(step, "content")) is { } run) (task, runs) = (run, At(step) ?? DateTimeOffset.MinValue);
-                    if (status == "CANCELED" || status == "ERROR" && Refused(Text(step, "content"))) (state, stop) = (AgyTurnState.Stopped, at);
+                    if (status == "CANCELED" || status == "ERROR" && Refused(Text(step, "content"))) (state, stop, acted) = (AgyTurnState.Stopped, at, own);
                     else if (state == AgyTurnState.Stopped) { }
                     else if (status == "ERROR") state = AgyTurnState.Failed;
                     else if (state != AgyTurnState.Failed && (!asks || calls <= 0)) state = AgyTurnState.Open;
@@ -143,14 +154,36 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         }
         return new(state, at, woken, runs, reminded, User(), model, number, askedAt, beganAt);
 
+        // A click counts as it comes, once: after what the user did last here, and at the time the step says. Its words may be quoted at any time after, and where they came first may lie before this part.
+        bool Fresh(DateTimeOffset click, DateTimeOffset? came) => came is { } then && then.AddSeconds(1) > click && then - click <= ComesWithin
+            && (acted is { } last ? last.AddSeconds(1) <= click : stop is null && wrote is null);
+
         (bool, long)? User() => stop is { } stopped ? (true, stopped) : wrote is { } written ? (false, written) : null;
     }
 
     /// <summary>Whether a step that failed did because the user refused it: agy says so in these words (1.6.4). A failure by itself is one the model may go on from.</summary>
-    private static bool Refused(string? content) => content is not null && (content.Contains("user denied", StringComparison.OrdinalIgnoreCase) || content.Contains("user declined", StringComparison.OrdinalIgnoreCase));
+    internal static bool Refused(string? content) => content is not null && (content.Contains("user denied", StringComparison.OrdinalIgnoreCase) || content.Contains("user declined", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>The wake that is the output of an ended command in agy's message about it, where it stands on a line of its own; null for none.</summary>
-    private static WakeMessage? WakeIn(string content) => content.Split('\n').Select(line => WakeMessage.Of(line.TrimEnd('\r'))).FirstOrDefault(wake => wake is not null);
+    /// <summary>How long after the user's click its wake may come: a waiting command that is not told of it looks for itself (<see cref="StandbyCommand.LookEvery"/>), and one that agy keeps back until the user's next message has that to go by.</summary>
+    internal static readonly TimeSpan ComesWithin = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// The wake that is the output of an ended command in agy's message about it, where it stands on a line of its own, and whether it is the user's click as it comes; null for none. Any
+    /// command can print the words of a click, which would undo the user's stop: with an id that SicTerm did not send into this conversation they are passed over, and with one that it did
+    /// they are a click only where <paramref name="fresh"/> says so of when it was made. Such a one goes before any other in the message.
+    /// </summary>
+    private static (WakeMessage Wake, bool Clicked)? WakeIn(string content, Func<string, DateTimeOffset?>? issued, Func<DateTimeOffset, bool> fresh)
+    {
+        (WakeMessage, bool)? first = null;
+        foreach (var line in content.Split('\n'))
+        {
+            if (WakeMessage.Of(line.TrimEnd('\r')) is not { } wake) continue;
+            var sent = wake.Pressed ? issued?.Invoke(wake.Id) : null;
+            if (sent is { } at && fresh(at)) return (wake, true);
+            if (!wake.Pressed || sent is not null) first ??= (wake, false);
+        }
+        return first;
+    }
 
     /// <summary>The id of the task agy runs a waiting command as, by the output it records for one it has put in the background (1.6.4); null for any other output.</summary>
     private static string? StandbyTask(string? content)

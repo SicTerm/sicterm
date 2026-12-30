@@ -3,6 +3,7 @@ using Sic.Core.Bridges;
 using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Teams;
+using Microsoft.Data.Sqlite;
 using Xunit;
 
 namespace Sic.Core.Tests;
@@ -198,6 +199,26 @@ public sealed class GrokHistoryTests : IDisposable
         var imported = GrokHistoryReader.Read(Grok, _ => null);
         Assert.Empty(imported.Sessions.Imported);
         Assert.Single(imported.Unavailable);
+    }
+
+    /// <summary>One could go on for ever, and nobody can stop the read. This one ends, and holds the very rows of the table: only its kind tells.</summary>
+    [Theory]
+    [InlineData("ItemTable")]
+    [InlineData("cursorDiskKV")]
+    public void Read_AViewInThePlaceOfATableIsUnavailable(string table)
+    {
+        var fixture = Session(TwoTurns);
+        Assert.Equal(GrokReadStatus.Ready, Read(fixture).Status);
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = fixture.Database, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"ALTER TABLE {table} RENAME TO kept; CREATE VIEW {table} AS SELECT * FROM kept;";
+            command.ExecuteNonQuery();
+        }
+        var read = Read(fixture);
+        Assert.Equal(GrokReadStatus.Unavailable, read.Status);
+        Assert.Contains("does not hold the tables", read.Reason);
     }
 
     [Fact]
@@ -642,7 +663,7 @@ public sealed class GrokHistoryTests : IDisposable
     private sealed class Undo(Action undo) : IDisposable { public void Dispose() => undo(); }
 
     /// <summary>A directory junction at <paramref name="link"/> to <paramref name="target"/> (no elevation needed, unlike a symbolic link).</summary>
-    private static void Junction(string link, string target)
+    internal static void Junction(string link, string target)
     {
         var start = new System.Diagnostics.ProcessStartInfo("cmd.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var argument in new[] { "/d", "/c", "mklink", "/J", link, target }) start.ArgumentList.Add(argument);

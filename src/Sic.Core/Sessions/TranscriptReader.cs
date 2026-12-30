@@ -42,12 +42,13 @@ public static class TranscriptReader
     }
 
     /// <summary>The same of a transcript that is open, from its start: the file that is read is then the one whose ID was checked, whatever stands at its path since. The stream stays open.</summary>
-    internal static string? ReadSessionId(string tool, Stream stream)
+    /// <param name="most">How many characters are looked through at most. An ID that is not in them whole counts as none.</param>
+    internal static string? ReadSessionId(string tool, Stream stream, long most = long.MaxValue)
     {
         stream.Seek(0, SeekOrigin.Begin);
         using var reader = new StreamReader(stream, leaveOpen: true);
         bool valid = false, damaged = false;
-        while (reader.ReadLine() is { } line)
+        while ((most == long.MaxValue ? reader.ReadLine() : ReadLine(reader, ref most)) is { } line)
         {
             if (string.IsNullOrWhiteSpace(line)) continue;
             using var document = ParseLine(line);
@@ -68,6 +69,19 @@ public static class TranscriptReader
             return id;
         }
         throw NoId(valid, damaged);
+    }
+
+    /// <summary>The next line, of no more than <paramref name="left"/> characters, which it takes from; null at the end, and for one that is longer, which is not held.</summary>
+    private static string? ReadLine(StreamReader reader, ref long left)
+    {
+        var line = new System.Text.StringBuilder();
+        while (left > 0 && reader.Read() is >= 0 and var next)
+        {
+            left--;
+            if (next == '\n') return line.ToString();
+            line.Append((char)next);
+        }
+        return left > 0 && line.Length > 0 ? line.ToString() : null;
     }
 
     private static Conversation? Read(AgentDefinition agent, string path, bool includeText, string? note)

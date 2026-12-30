@@ -1,3 +1,4 @@
+using Sic.Core.Agents;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
 
@@ -85,6 +86,7 @@ public sealed class PaneProof
             && (at - most >= submitted || _tool == "agy" && UserSubmissions.InItsSecond(submitted, _from, at, message.PromptPosition, DateTimeOffset.MaxValue));
     }
 
-    /// <summary>Whether two ids name the same conversation; two that are not known do.</summary>
-    public static bool Same(string? left, string? right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    /// <summary>Whether two ids name the same conversation; two that are not known do. OpenCode tells its ids apart by their case, and the others' are GUIDs.</summary>
+    public static bool Same(string? left, string? right) =>
+        string.Equals(left, right, OpenCodeSessionIds.IsValid(left ?? "") || OpenCodeSessionIds.IsValid(right ?? "") ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
 }

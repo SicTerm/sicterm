@@ -1491,7 +1491,8 @@ internal sealed partial class MainWindow : Window
     /// twice a second while a pane is running: only a running pane's presence changes with time (<see cref="PresenceTracker.QuietAfter"/>);
     /// an ended pane's changes by event alone, which reaches <see cref="RefreshPresence"/> on its own. Transitions are found on
     /// the next read, which bounds how late a tab turns idle or asks for attention. Called as a pane starts; the read after the
-    /// last pane ended lands its final state, and the timer rests until the next start.
+    /// last pane ended lands its final state, and the timer rests until the next start. The time the pane in use has to be answered
+    /// before it calls the user (<see cref="LookAtAttention"/>) runs on it too, and keeps it going.
     /// </summary>
     private void WatchPresence()
     {
@@ -1506,10 +1507,12 @@ internal sealed partial class MainWindow : Window
                 if (_inSizeMove) return;
                 // A window that took the active one from SicTerm may have gone, or another taken its place (MainWindow.Presence.cs).
                 if (ReadFrontWindow()) RefreshInView();
+                // Before any tab's ready chime: an agent that needs the user goes first, whichever tab it is in.
+                foreach (var pane in AllPanes.ToArray()) LookAtAttention(pane);
                 foreach (var host in _open.Values.ToArray()) RefreshPresence(host);
                 RefreshLimitsReached();
                 foreach (var id in _paneTeams.Keys.ToArray()) LookAtHeldResults(id);
-                if (!AllPanes.Any(pane => pane.IsRunning)) _presenceTimer.Stop();
+                if (!AllPanes.Any(pane => pane.IsRunning) && !_attention.Waiting) _presenceTimer.Stop();
             };
         }
         if (!_presenceTimer.IsRunning) _presenceTimer.Start();

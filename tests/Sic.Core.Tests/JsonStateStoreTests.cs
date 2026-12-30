@@ -185,6 +185,18 @@ public sealed class JsonStateStoreTests : IDisposable
         Assert.False(older.ReadyChime);
     }
 
+    [Fact]
+    public void Save_KeepsTheAttentionChimeOffAndReadsAnOlderFileWithItOn()
+    {
+        var path = Path.Combine(_root, "settings.json");
+        Assert.True(new AppPreferences().AttentionChime);
+        new JsonStateStore<AppPreferences>(path).Save(new AppPreferences { AttentionChime = false });
+        Assert.False(new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences")).AttentionChime);
+
+        File.WriteAllText(path, "{\"Version\":1,\"ReadyChime\":true}");
+        Assert.True(new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences")).AttentionChime);
+    }
+
     [Theory]
     [InlineData("off", false)]
     [InlineData("rail", true)]

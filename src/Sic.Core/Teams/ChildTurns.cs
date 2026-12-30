@@ -38,6 +38,9 @@ public sealed record TurnRecord(string Id, TurnStatus Status, DateTimeOffset Sta
     /// <summary>With <see cref="TurnStatus.Error"/>, the error's type as the agent named it (<see cref="QuotaSignals.ClaudeErrors"/>).</summary>
     public string? Error { get; init; }
 
+    /// <summary>With <see cref="WaitAnswer.QuotaUpgrade"/> as what it waits for, which such prompt it is (<see cref="ChildTurns.UpgradeShown"/>): the same one after a takeover and a hand-back.</summary>
+    public long? Upgrade { get; init; }
+
     /// <summary>The agent said work it started was still running as the turn ended (Claude Code's background_tasks): a hint, nothing more.</summary>
     public bool MoreExpected { get; init; }
 
@@ -1697,7 +1700,7 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
             if (_exited || Control != ChildControl.Lead || _upgrade is not null || endGeneration != _endGeneration || _turns is not [.., { Status: TurnStatus.Working or TurnStatus.Blocked } turn]
                 || turn.Id != expectedTurnId || turn is { Status: TurnStatus.Blocked, BlockedKind: "permission" }) return false;
             _upgrade = (turn.Id, instance);
-            _turns[^1] = turn with { Status = TurnStatus.Blocked, BlockedKind = WaitAnswer.QuotaUpgrade };
+            _turns[^1] = turn with { Status = TurnStatus.Blocked, BlockedKind = WaitAnswer.QuotaUpgrade, Upgrade = instance };
             if (_unsure is { } unsure && StillInLocked(unsure)) ConfirmLocked(unsure, unsure.For.Prompt);
             _endGeneration++;
             _wakeVersion++;
@@ -1713,7 +1716,7 @@ public sealed class ChildTurns(TurnSignal signal, Func<DateTimeOffset>? clock = 
         {
             if (_upgrade is not { } shown || shown.Turn != expectedTurnId || _turns is not [.., { Status: TurnStatus.Blocked } turn] || turn.Id != expectedTurnId) return false;
             var waits = _reported == ProgramState.Blocked;
-            _turns[^1] = turn with { Status = waits ? TurnStatus.Blocked : TurnStatus.Working, BlockedKind = waits ? _reportedKind : null };
+            _turns[^1] = turn with { Status = waits ? TurnStatus.Blocked : TurnStatus.Working, BlockedKind = waits ? _reportedKind : null, Upgrade = null };
             _upgrade = null;
             _endGeneration++;
             _wakeVersion++;

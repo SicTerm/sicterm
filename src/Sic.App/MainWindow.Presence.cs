@@ -4,6 +4,7 @@ using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
 using Sic.Core.State;
+using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -106,12 +107,20 @@ internal sealed partial class MainWindow
         var now = DateTimeOffset.UtcNow;
         var before = host.Panes.Select(pane => pane.PresenceState).ToArray();
         var after = host.Panes.Select(pane => pane.RefreshPresence(now)).ToArray();
+        foreach (var pane in host.Panes.ToArray()) LookAtAttention(pane);
         // A title the agent set on its terminal that has stood long enough names its pane from now (MainWindow.AutoTitles.cs).
         var renamed = AdvanceLiveTitles(host, now);
         string? endedIn = null;
         var ended = false;
         List<SessionPane>? finished = null;
-        foreach (var pane in host.Panes) if (pane.TakeEndedTurn()) { ended = true; endedIn ??= ShownFolder(pane.Descriptor.FolderKey); (finished ??= []).Add(pane); }
+        foreach (var pane in host.Panes)
+        {
+            if (!pane.TakeEndedTurn()) continue;
+            (finished ??= []).Add(pane);
+            if (!AlertGate.RingsReady(pane.PresenceState, _preferences.AttentionChime)) continue;
+            ended = true;
+            endedIn ??= ShownFolder(pane.Descriptor.FolderKey);
+        }
         if (ended) RingReadyChime(endedIn);
         // An agent that writes its usage to its own log or database has done so by the time its turn ends: the pane's model and
         // context window are read again then, rather than at the timer's next tick. Claude Code's comes by its own file, and
@@ -219,9 +228,10 @@ internal sealed partial class MainWindow
         ResumeLimits();
     }
 
-    private DateTimeOffset? _lastChime;
+    private readonly AttentionWatch _attention = new();
+    private readonly AlertGate _alerts = new();
 
-    /// <summary>Chimes the window rang, or would have rung in the smoke, which counts them instead of sounding them.</summary>
+    /// <summary>Sounds the window rang, or would have rung in the smoke, which counts them instead of sounding them.</summary>
     internal int ChimesRung { get; private set; }
 
     /// <summary>The id of the sound the last chime rang, or would have rung in the smoke.</summary>
@@ -229,18 +239,56 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Rings the ready chime for a turn that ended out of view (Settings → Chime when an agent is ready): in another tab, or with
-    /// the window behind another, minimized or in the tray; once for turns that end together (<see cref="ReadyChime.MayRing"/>). The sound is the
-    /// one for the folder the turn ended in (<see cref="SoundFor"/>): a pinned folder's own, or the one chosen in Settings.
+    /// the window behind another, minimized or in the tray; once for turns that end together, and not over an agent that needs the user
+    /// (<see cref="AlertGate"/>). The sound is the one for the folder the turn ended in (<see cref="SoundFor"/>): a pinned folder's own, or the one chosen in Settings.
     /// </summary>
     private void RingReadyChime(string? workingDirectory = null)
     {
-        if (!_preferences.ReadyChime) return;
-        var now = DateTimeOffset.UtcNow;
-        if (!ReadyChime.MayRing(_lastChime, now)) return;
-        _lastChime = now;
-        var sound = SoundFor(workingDirectory);
+        if (_alerts.Ready(muted: !_preferences.ReadyChime)) Ring(SoundFor(workingDirectory));
+    }
+
+    /// <summary>
+    /// Looks at whether a pane needs the user, and calls them once for each time it does (<see cref="AttentionWatch"/>). It is told whatever the settings are, so
+    /// turning the sound on rings for nothing of before.
+    /// </summary>
+    private void LookAtAttention(SessionPane pane)
+    {
+        // A pane on its way out asks for nothing, however its process ends. What was seen of it is kept: a Quit can still be called off.
+        if (CloseDecided(pane)) return;
+        HearAlertSettings();
+        if (_attention.Look(AttentionOf(pane), pane.Heard, pane.IsRunning, pane.Breaks)) RingAttention(pane);
+        if (_attention.Waiting) WatchPresence();
+    }
+
+    /// <summary>What a sub-agent's team record tells of it that its terminal may not: a stop at its usage limit, an upgrade prompt, a failed turn.</summary>
+    private void HearAttention(string childId, CommsEntry entry)
+    {
+        HearAlertSettings();
+        if (PaneById(childId) is { } pane && !CloseDecided(pane) && _attention.Team(AttentionOf(pane), entry)) RingAttention(pane);
+    }
+
+    /// <summary>With the sounds muted, or this one off, nothing that needs the user now is kept for later: called as either setting changes too, so that a moment of it is enough.</summary>
+    private void HearAlertSettings() => _attention.On = _preferences.ReadyChime && _preferences.AttentionChime;
+
+    /// <summary>With the zoom on, the pane in use is the one on the card: the others are behind it.</summary>
+    private AttentionPane AttentionOf(SessionPane pane)
+    {
+        var turn = _paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Turns?.Current;
+        return new(pane.Descriptor.Id, pane.HeardRun, SubAgent: LeadIdOf(pane) is not null,
+            InUse: WindowInView && pane == _activePane && ReferenceEquals(HostOf(pane), SelectedHost), Shell: pane.Descriptor.AgentId == "shell", pane.RunInput.At,
+            turn?.Id, turn is { Status: TurnStatus.Blocked, BlockedKind: WaitAnswer.QuotaUpgrade } ? turn.Upgrade : null, pane.RunInput.EnteredAt);
+    }
+
+    private void RingAttention(SessionPane pane)
+    {
+        if (_alerts.Attention(muted: !_preferences.ReadyChime, _preferences.AttentionChime))
+            Ring(SoundCatalog.Attention(SoundFor(ShownFolder(pane.Descriptor.FolderKey)).Id));
+    }
+
+    private void Ring(Sound sound)
+    {
         ChimesRung++;
         LastSoundRung = sound.Id;
-        if (!_options.SmokeTest) ChimeSound.Play(sound);
+        if (!_options.SmokeTest && !ChimeSound.Play(sound)) Diagnostics.Log("alerts: the sound " + sound.Id + " did not play: no audio device took it");
     }
 }
