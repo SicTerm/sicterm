@@ -56,6 +56,15 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
     /// <summary>Whether the tool's sessions are read this way. The other two have a status line.</summary>
     public static bool ReadsContext(string tool) => tool is "codex" or "opencode" or "grok";
 
+    /// <summary>
+    /// Asks for each plan once the one before it was answered, and only if it is still <paramref name="wanted"/> as its turn comes: its last pane
+    /// may have closed while another's answer was waited for. It goes on in the caller's context, whose panes these are.
+    /// </summary>
+    public static async Task AskInTurnAsync<T>(IReadOnlyList<T> plans, Func<T, bool> wanted, Func<T, Task> ask)
+    {
+        foreach (var plan in plans) if (wanted(plan)) await ask(plan);
+    }
+
     /// <summary>A session's context window and provider; null when the host is not connected or did not answer.</summary>
     /// <param name="source">The conversation's source as the catalog has it, where it has one.</param>
     public async Task<HostContext?> ContextAsync(AgentDefinition agent, string session, string? source, CancellationToken cancellationToken = default)

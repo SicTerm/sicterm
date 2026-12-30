@@ -26,6 +26,21 @@ public sealed class UsageLimitsTests
     public void TheStateFollowsThePaceWithTenPointsOfToleranceAndTurnsNearAtNinety(double used, double elapsed, LimitState expected) =>
         Assert.Equal(expected, UsageLimits.State(FiveHour(used, elapsed), Now));
 
+    /// <summary>What Codex's logs are read for. With Codex closed, an OpenCode session known to be on another provider reads none of them.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(false, "claude", null)]
+    [InlineData(true, "codex", null)]
+    [InlineData(true, "opencode", null)]
+    [InlineData(true, "opencode", "openai")]
+    [InlineData(false, "opencode", "anthropic")]
+    [InlineData(false, "opencode", "anthropic", "claude", null)]
+    [InlineData(true, "opencode", "anthropic", "codex", null)]
+    [InlineData(true, "opencode", "anthropic", "opencode", "openai")]
+    [InlineData(true, "opencode", "anthropic", "opencode", null)]
+    public void TheChatGptPlanMayBeInUseByCodexAndByOpenCodeOnItsProviderOrOnOneNotKnownYet(bool expected, params string?[] panes) =>
+        Assert.Equal(expected, ChatGptPlan.MayBeInUse(panes.Chunk(2).Select(pane => (pane[0], pane[1]))));
+
     [Fact]
     public void AWindowThatHasResetOrIsMissingIsUnknown()
     {

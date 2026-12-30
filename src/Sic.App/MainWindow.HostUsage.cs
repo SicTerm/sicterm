@@ -102,15 +102,19 @@ internal sealed partial class MainWindow
             _ = RefreshHostPlansAsync(there.Key, [.. there]);
     }
 
+    /// <summary>Whether a pane runs now of the agent whose plan it is, in the home it is of.</summary>
+    private bool HostPlanWanted(HostPlanSource source) => !_closing && _preferences.ShowUsageLimits
+        && AllPanes.Any(pane => pane.IsRunning && HostAgentInPane(pane.Descriptor) is { } agent && HostPlanSource.Of(agent) == source);
+
     private async Task RefreshHostPlansAsync(HostTarget host, IReadOnlyList<SavedPane> panes)
     {
         if (!_hostPlansAsking.Add(host)) return;
         try
         {
             var drives = WslHostOf(host)?.Drives;
-            foreach (var (id, _, _, _, agent) in HostPlansOf(panes).ToArray())
+            await HostUsage.AskInTurnAsync(HostPlansOf(panes).ToArray(), item => HostPlanWanted(item.Source), async item =>
             {
-                if (_closing) return;
+                var (id, _, _, _, agent) = item;
                 switch (agent.ToolId)
                 {
                     case "codex":
@@ -120,7 +124,7 @@ internal sealed partial class MainWindow
                         break;
                     case "grok" when agent.IsOn: TakeHostPlan(id, agent.ToolId, await Task.Run(() => _hostUsage.GrokPlanAsync(agent, drives, _lifetime.Token))); break;
                 }
-            }
+            });
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) { Diagnostics.Log("usage limits: " + host + ": " + exception.GetType().Name + ": " + exception.Message); }
@@ -143,15 +147,20 @@ internal sealed partial class MainWindow
         else if (answer.Problem is { } problem && _hostPlanProblems.GetValueOrDefault(id) != problem) Diagnostics.Log("usage limits: " + id + ": " + (_hostPlanProblems[id] = problem));
         var before = _limitReadings.GetValueOrDefault(id);
         var now = answer.After(tool, before, wanted);
-        if (now is not null) _limitReadings[id] = now; else _limitReadings.Remove(id);
-        if (!SameBar(before, now) || (before is null) != (now is null)) RenderLimits();
+        if (now is not null) _limitReadings[id] = now;
+        else { _limitReadings.Remove(id); _planLinger.Lost(id, before, answer, wanted); }
+        if (!SameBar(before, now) || (before is null) != (now is null) || now is null && answer.Answered) RenderLimits();
     }
 
-    /// <summary>Drops the readings of each Codex that runs in no pane there now: it may be logged in to another account when one next does.</summary>
+    /// <summary>
+    /// Drops the readings of each Codex that runs in no pane there now: it may be logged in to another account when one next does. The bar
+    /// alone keeps the last for its hour (<see cref="PlanLinger.Keep"/>), with the time it was read.
+    /// </summary>
     private void ForgetHostAccounts()
     {
         var running = AllPanes.Where(pane => pane.IsRunning && pane.Descriptor.Host is not null).Select(pane => pane.Descriptor).GroupBy(pane => pane.Host!)
             .SelectMany(there => HostPlansOf([.. there])).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in _limitReadings.Keys.Where(id => HostPlanSource.Parse(id).Tool == "codex" && !running.Contains(id)).ToArray()) _limitReadings.Remove(id);
+        foreach (var id in _limitReadings.Keys.Where(id => HostPlanSource.Parse(id).Tool == "codex" && !running.Contains(id)).ToArray())
+            if (_limitReadings.Remove(id, out var last)) _planLinger.Keep(id, last);
     }
 }

@@ -16,6 +16,14 @@ public static class ChatGptPlan
     public const string CodexProvider = "openai-codex";
     public const string ReadingFile = "chatgpt.json";
 
+    /// <summary>
+    /// Whether any of the running panes draws on the plan, or may: Codex, and OpenCode on <see cref="OpenCodeProvider"/> or on a provider not
+    /// known yet. Codex's logs are read for these alone, and not for an OpenCode session known to be on another provider.
+    /// </summary>
+    /// <param name="running">Each pane's tool, and for OpenCode its session's provider, null while it is not known.</param>
+    public static bool MayBeInUse(IEnumerable<(string? Tool, string? Provider)> running) =>
+        running.Any(pane => pane.Tool == "codex" || pane.Tool == "opencode" && pane.Provider is null or OpenCodeProvider);
+
     /// <summary>The kept ChatGPT reading in the data folder, saying whether it could be read (<see cref="UsageLimits.TryReadKept"/>).</summary>
     public static KeptRead TryRead(string dataDirectory, out LimitReading? reading) =>
         UsageLimits.TryReadKept(Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), ReadingFile), out reading);

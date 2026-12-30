@@ -12,7 +12,8 @@ namespace Sic.App;
 
 /// <summary>
 /// The agents' plan limits in the status bar (docs/decisions/usage-limits.md): one group per plan while a pane
-/// that draws on it runs, behind the marks of those panes' agents and the plan's name, then each window as a label, a 30 px
+/// that draws on it runs, and for an hour after the last one closed, when nothing is read for it (PlanLinger),
+/// behind the marks of those panes' agents and the plan's name, then each window as a label, a 30 px
 /// meter with a tick at the share of the window's time passed, and the share used. Only the meter is coloured: on pace, ahead
 /// of pace, near the limit (UsageLimits.State), in the theme's own hues lifted to 3:1 on the bar (Theme.Limit*). Claude Code
 /// draws on the Claude plan; Codex on the ChatGPT plan, and so does OpenCode when set to it (ChatGptPlan). The readings are the
@@ -70,6 +71,7 @@ internal sealed partial class MainWindow
     /// <summary>
     /// The plans in use and the agents drawing on each, in the order shown (Claude, then ChatGPT; Codex, OpenCode within
     /// it), from the running panes and what the last refresh learned of OpenCode's providers. None while the setting is off.
+    /// The bar shows these and the ones that linger (<see cref="LimitPlansShown"/>).
     /// </summary>
     internal IReadOnlyList<(string Plan, IReadOnlyList<string> Agents)> LimitPlansRunning()
     {
@@ -95,6 +97,22 @@ internal sealed partial class MainWindow
         }
         return plans;
     }
+
+    private readonly PlanLinger _planLinger = new();
+
+    /// <summary>The plans on the bar: those in use, and those a pane drew on within the hour, of which nothing is read.</summary>
+    private IReadOnlyList<(string Plan, IReadOnlyList<string> Agents)> LimitPlansShown() =>
+        _planLinger.Shown(_preferences.ShowUsageLimits, LimitPlansRunning(), id => _limitReadings.GetValueOrDefault(id), LingerAllowed);
+
+    /// <summary>Whether a plan no running pane draws on may show: not one of a distribution turned off, nor Grok's once Grok is.</summary>
+    private bool LingerAllowed(string id)
+    {
+        var (host, plan) = PlanOf(id);
+        return HostOn(host) && (plan != GrokPlan || (host is null ? LocalAgentOf("grok") is { IsOn: true } : _preferences.Agents.Any(agent => agent is { ToolId: "grok", IsOn: true } && agent.Host == host)));
+    }
+
+    /// <summary>The reading the bar and its flyout show of a plan.</summary>
+    private LimitReading? ShownReading(string id) => _planLinger.Reading(id, plan => _limitReadings.GetValueOrDefault(plan));
 
     /// <summary>
     /// A distribution's status line spoke, over its bridge: its plan's windows, and its session's context window for the pane it runs in. One
@@ -152,7 +170,7 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Called with every status update: when the running panes that can draw on a plan change, the groups are redrawn at once
     /// from what is known and the readings are read again; the timer and the watchers run while any runs, and rest, with the
-    /// watchers disposed, while none does.
+    /// watchers disposed, while none does, but that the timer goes on drawing, and reading nothing, until no plan lingers.
     /// </summary>
     private void FollowLimits()
     {
@@ -167,7 +185,7 @@ internal sealed partial class MainWindow
         _ = RefreshContextAsync();
         if (key.Length == 0)
         {
-            _limitsTimer?.Stop();
+            if (!_planLinger.Lingers) _limitsTimer?.Stop();
             _limitsPaused = false;
             StopWatching();
             return;
@@ -178,11 +196,22 @@ internal sealed partial class MainWindow
             _limitsTimer = DispatcherQueue.CreateTimer();
             _limitsTimer.Interval = LimitsInterval;
             // Nothing reads the bar in the tray or minimized: the tick waits, and the window's return runs the sweep it skipped (ResumeLimits).
-            _limitsTimer.Tick += async (_, _) => { if (!WindowShown) { _limitsPaused = true; return; } await RefreshLimitsAsync(); };
+            _limitsTimer.Tick += async (_, _) => { if (_limitPanesShown.Length == 0) { DrawLingering(); return; } if (!WindowShown) { _limitsPaused = true; return; } await RefreshLimitsAsync(); };
         }
         if (!_limitsTimer.IsRunning) _limitsTimer.Start();
         // The meters were read just now; the sweep reads the plans alone.
         _ = RefreshLimitsAsync(context: false);
+    }
+
+    /// <summary>
+    /// The timer's tick while no pane draws on a plan: the bar is drawn again from the readings there are, so a window's reset and the end of a
+    /// plan's hour show, and the timer rests once nothing lingers. The tour's sample meters stay.
+    /// </summary>
+    private void DrawLingering()
+    {
+        if (TourRunning) return;
+        RenderLimits();
+        if (!_planLinger.Lingers) _limitsTimer?.Stop();
     }
 
     /// <summary>Whether the window is on screen at all: shown, and not minimized. A tab or another window in front still counts.</summary>
@@ -198,8 +227,13 @@ internal sealed partial class MainWindow
         _ = RefreshLimitsAsync();
     }
 
-    /// <summary>Whether a pane runs that draws on the ChatGPT plan, or may: Codex, or OpenCode (on that plan or not, which the sweep reads).</summary>
-    private bool ChatGptWanted() => AllPanes.Any(pane => pane.IsRunning && LocalToolOf(pane.Descriptor) is "codex" or "opencode");
+    /// <summary>Whether a pane runs that draws on the ChatGPT plan, or may (<see cref="ChatGptPlan.MayBeInUse"/>), by the providers the sweep has read.</summary>
+    private bool ChatGptWanted() => ChatGptPlan.MayBeInUse(AllPanes.Where(pane => pane.IsRunning)
+        .Select(pane => (LocalToolOf(pane.Descriptor), ProviderIn(_openCodeProviders, AgentInPane(pane.Descriptor), pane.Descriptor.SessionId))));
+
+    /// <summary>The provider <paramref name="providers"/> has of an OpenCode pane's session; null while it is not known.</summary>
+    private static string? ProviderIn(Dictionary<string, string?> providers, Sic.Core.Agents.AgentDefinition? agent, string? session) =>
+        agent is not null && session is not null ? providers.GetValueOrDefault(Sic.Core.Agents.LocalAgents.SessionKey(agent, session)) : null;
 
     /// <summary>
     /// The watchers that bring a reading as it is written: Claude's status line writes the plan's reading and the session's
@@ -815,7 +849,7 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// Reads off the UI thread what decides the groups and their numbers, keeps each plan's latest reading, and redraws: the
-    /// Claude plan's kept reading while a Claude Code pane runs; and while a pane that draws on the ChatGPT plan runs (Codex, OpenCode),
+    /// Claude plan's kept reading while a Claude Code pane runs; and while a pane that draws on the ChatGPT plan, or may, runs (Codex, OpenCode),
     /// OpenCode's sessions' providers, the plan's kept reading, the running Codex panes' logs and the newest logs of the last
     /// two days. A pane of one plan alone reads
     /// nothing of the other's: a Claude Code session used to read the Codex logs every 20 seconds for a group not shown.
@@ -842,10 +876,10 @@ internal sealed partial class MainWindow
                     .DistinctBy(pane => SessionKey(pane.Agent, pane.SessionId)).ToList();
                 var codexSessions = agents.GetValueOrDefault("codex") is { } codexDefined ? CodexSessionKeys(codexDefined) : [];
                 bool Runs(string tool) => panes.Any(pane => pane.Tool == tool);
-                var chatGptWanted = Runs("codex") || Runs("opencode");
                 var now = DateTimeOffset.UtcNow;
                 if (Runs("grok") && agents.GetValueOrDefault("grok") is { IsOn: true } grok) _ = RefreshGrokUsageAsync(grok, now);
                 var known = new Dictionary<string, string?>(_openCodeProviders, StringComparer.Ordinal);
+                bool ChatGptMayBeInUse(Dictionary<string, string?> providers) => ChatGptPlan.MayBeInUse(panes.Select(pane => (pane.Tool, ProviderIn(providers, pane.Agent, pane.SessionId))));
                 var seenBefore = _chatGptSeen;
                 var (started, knownAccount) = (_chatGptAccount.Generation, _chatGptAccount.Current);
                 var result = await Task.Run(() =>
@@ -854,11 +888,13 @@ internal sealed partial class MainWindow
                     var claude = Runs("claude") ? ClaudeStatusLine.Read(data) : null;
                     var gemini = Runs("agy") ? AgyStatusLine.Read(data) : null;
                     // No pane draws on the ChatGPT plan: nothing of it is read, and what was known of it stays.
-                    if (!chatGptWanted) return (claude, gemini, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, account: (PlanAccount?)null);
+                    if (!ChatGptMayBeInUse(known)) return (claude, gemini, providers: new Dictionary<string, string?>(StringComparer.Ordinal), chatGpt: (LimitReading?)null, seen: seenBefore, account: (PlanAccount?)null);
                     var providers = new Dictionary<string, string?>(StringComparer.Ordinal);
                     // A provider once known stays; one not yet written (before the session's first message) is looked for again.
                     foreach (var (openCode, id) in openCodeSessions)
                         providers[SessionKey(openCode, id)] = known.GetValueOrDefault(SessionKey(openCode, id)) ?? Sic.Core.Sessions.OpenCodeHistoryReader.Provider(openCode, id);
+                    // Now that they are known, all may be on other providers.
+                    if (!ChatGptMayBeInUse(providers)) return (claude, gemini, providers, chatGpt: (LimitReading?)null, seen: seenBefore, account: (PlanAccount?)null);
                     var codexAgent = agents.GetValueOrDefault("codex");
                     // The readings count from Codex's present login, observed as the auth file is read: one taken before it moved
                     // to another account is that account's. Kept and written only once published (PublishChatGpt).
@@ -898,11 +934,11 @@ internal sealed partial class MainWindow
     {
         _limitsPanel.Children.Clear();
         var now = DateTimeOffset.Now;
-        foreach (var (plan, agents) in plans ?? LimitPlansRunning())
+        foreach (var (plan, agents) in plans ?? LimitPlansShown())
         {
             var divider = new Border { Width = 1, Height = 14, Background = _theme.LimitDivider, VerticalAlignment = VerticalAlignment.Center };
             _limitsPanel.Children.Add(divider);
-            _limitsPanel.Children.Add(LimitGroup(plan, agents, _limitReadings.GetValueOrDefault(plan), now));
+            _limitsPanel.Children.Add(LimitGroup(plan, agents, ShownReading(plan), now));
         }
     }
 
@@ -953,7 +989,7 @@ internal sealed partial class MainWindow
     /// </summary>
     internal Flyout ShowLimitFlyout(FrameworkElement anchor, string plan)
     {
-        var reading = _limitReadings.GetValueOrDefault(plan);
+        var reading = ShownReading(plan);
         var now = DateTimeOffset.Now;
         var earlier = reading is not null && reading.ReadAt < _limitsSince;
         var stack = new StackPanel { Spacing = 10, MinWidth = 220 };

@@ -565,6 +565,50 @@ public sealed class HostUsageTests : IAsyncLifetime
         foreach (var late in new[] { owned, reading }) Assert.Null(new HostPlan(true, late).After("codex", null, wanted: false));
     }
 
+    /// <summary>
+    /// A late answer of a Codex whose pane has closed: of the same login it leaves the bar the last reading for its hour, and of another it takes
+    /// it away, whether or not there is a reading of the new one yet.
+    /// </summary>
+    [Theory]
+    [InlineData("first", -1, true)]
+    [InlineData("second", -1, false)]
+    [InlineData("second", 1, false)]
+    public async Task ALateAnswer_EndsALingeringPlan_OnlyWhenTheLoginChanged(string login, int minutes, bool lingers)
+    {
+        var id = HostPlanSource.Of(Agent("codex"))!.PlanId("chatgpt");
+        var now = _time.GetUtcNow();
+        var shown = (await Told(_ => Plan(40, now.AddMinutes(-1), now, "first")).CodexPlanAsync(Agent("codex"), [])).Reading!;
+        var linger = new PlanLinger(_time);
+        Assert.Single(linger.Shown(true, [(id, ["codex"])], _ => shown));
+        linger.Keep(id, shown);
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Assert.Single(linger.Shown(true, [], _ => null));
+        // The login moved; then the logs hold the earlier record still, or one of the new login's.
+        await Told(_ => Plan(40, now.AddMinutes(-1), _time.GetUtcNow(), login)).CodexPlanAsync(Agent("codex"), []);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        var late = await Told(_ => Plan(5, now.AddMinutes(1 + minutes), _time.GetUtcNow(), login)).CodexPlanAsync(Agent("codex"), []);
+        Assert.True(late.Answered);
+        linger.Lost(id, null, late, wanted: false);
+        Assert.Equal(lingers, linger.Shown(true, [], _ => null).Count == 1);
+    }
+
+    /// <summary>A plan whose last pane closes while another's answer is waited for is not asked for when its turn comes.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APlan_IsAskedForInItsTurn_OnlyWhileAPaneRunsThen(bool closes)
+    {
+        var running = new HashSet<string> { "codex", "grok" };
+        var asked = new List<string>();
+        var codex = new TaskCompletionSource();
+        var sweep = HostUsage.AskInTurnAsync(["codex", "grok"], running.Contains, plan => { asked.Add(plan); return plan == "codex" ? codex.Task : Task.CompletedTask; });
+        Assert.Equal(["codex"], asked);
+        if (closes) running.Remove("grok");
+        codex.SetResult();
+        await sweep;
+        Assert.Equal(closes ? ["codex"] : ["codex", "grok"], asked);
+    }
+
     /// <summary>A kept file is held to the same rule as an answer: a share or a length left out is no reading, not a zero.</summary>
     [Theory]
     [InlineData("opencode", ",\"UsedPercent\":7", "05:00:00", 7d)]
