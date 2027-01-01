@@ -52,6 +52,18 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     public LeadTaskList InConversation(string? session) => session is null || string.Equals(Session, session, StringComparison.OrdinalIgnoreCase) ? this : Session is null ? this with { Session = session } : Cleared(session);
 
     /// <summary>
+    /// The list as it is shown with its pane in <paramref name="now"/>, and as it stays saved. They differ only while an agent that names its conversation itself does not: the one the pane is linked to
+    /// may be one it has left, so a list of another is not shown, and is not given up for that. What is noted of a sub-agent meanwhile goes into the saved one.
+    /// </summary>
+    /// <param name="linked">The conversation the pane is linked to; null when that says nothing.</param>
+    /// <param name="tells">The agent names its conversation itself (<see cref="IWakeCarrier.TellsConversation"/>).</param>
+    public (LeadTaskList Shown, LeadTaskList Saved) InPane(string? now, string? linked, bool tells)
+    {
+        var shown = InConversation(now ?? linked);
+        return (shown, now is null && Session is not null && tells ? this : shown);
+    }
+
+    /// <summary>
     /// The list as <paramref name="call"/> may have it, with the pane in <paramref name="now"/>: null when it is another conversation's, which a call from out of view neither reads nor
     /// changes. Not known where the pane is, the caller has its own list or none: one of another conversation is only over when the caller's is the newest turn the user began (<see cref="LeadCall.ByUser"/>) and the pane is linked to its conversation.
     /// </summary>

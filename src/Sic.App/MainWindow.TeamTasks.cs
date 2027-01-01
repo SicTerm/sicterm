@@ -18,15 +18,15 @@ internal sealed partial class MainWindow
     // ---- the list ----
 
     /// <summary>The lead's tasks, in the conversation they were noted in alone: once its pane is known to be in another, they are gone (<see cref="LeadTaskList.InConversation"/>).</summary>
-    private LeadTaskList TasksOf(string leadId)
+    private LeadTaskList TasksOf(string leadId) => TasksIn(leadId).Shown;
+
+    /// <summary>The same as they are shown, and as they stay saved: what is changed in them is changed in those (<see cref="LeadTaskList.InPane"/>).</summary>
+    private (LeadTaskList Shown, LeadTaskList Saved) TasksIn(string leadId)
     {
-        if (PaneById(leadId) is not { Descriptor.Tasks: { } saved } pane) return LeadTaskList.Empty;
-        var now = LeadIsIn(leadId);
-        var tasks = saved.InConversation(now ?? LinkedTo(pane));
-        if (ReferenceEquals(tasks, saved) || RecordsHeld) return tasks;
-        // An agent that names its conversation itself, and does not now: the one the pane is linked to may be one it has left, and a list is not given up for that.
-        if (now is null && saved.Session is not null && _paneTeams.GetValueOrDefault(leadId)?.Carrier is { TellsConversation: true }) return tasks;
-        pane.KeepNotes(tasks, pane.Descriptor.Rules);
+        if (PaneById(leadId) is not { Descriptor.Tasks: { } saved } pane) return (LeadTaskList.Empty, LeadTaskList.Empty);
+        var tasks = saved.InPane(LeadIsIn(leadId), LinkedTo(pane), _paneTeams.GetValueOrDefault(leadId)?.Carrier is { TellsConversation: true });
+        if (ReferenceEquals(tasks.Saved, saved) || RecordsHeld) return tasks;
+        pane.KeepNotes(tasks.Saved, pane.Descriptor.Rules);
         SaveLayout();
         return tasks;
     }
@@ -111,7 +111,7 @@ internal sealed partial class MainWindow
     {
         if (RecordsHeld || pane.Descriptor.Team is not { FormerPaneId: { } former } team) return;
         pane.KeepTeam(team with { FormerPaneId = null });
-        KeepTasks(leadId, TasksOf(leadId).Moved(former, pane.Descriptor.Id));
+        KeepTasks(leadId, TasksIn(leadId).Saved.Moved(former, pane.Descriptor.Id));
         SaveLayout();
     }
 

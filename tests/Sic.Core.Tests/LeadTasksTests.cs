@@ -473,6 +473,44 @@ public sealed class LeadTasksTests
         Assert.Equal(gets, seen is null ? "none" : ReferenceEquals(seen, list) ? "tasks" : seen is { Tasks.Count: 0, Session: "s2", LastId: 1 } ? "cleared" : "other: " + seen);
     }
 
+    /// <summary>A list is given up only for a conversation the pane is known to be in, and not for the one it is linked to while its agent, which names its own, does not: then it is only not shown.</summary>
+    [Theory]
+    [InlineData("s1", "s2", true, "tasks", "tasks")]
+    [InlineData("s2", "s1", true, "cleared", "cleared")]
+    [InlineData(null, "s1", true, "tasks", "tasks")]
+    [InlineData(null, null, true, "tasks", "tasks")]
+    [InlineData(null, "s2", true, "cleared", "tasks")]
+    // Nothing but the link tells of the conversation.
+    [InlineData(null, "s2", false, "cleared", "cleared")]
+    [InlineData(null, "s1", false, "tasks", "tasks")]
+    public void AList_IsGivenUp_OnlyForAConversationThatIsCertain(string? now, string? linked, bool tells, string shown, string saved)
+    {
+        var list = Apply(LeadTaskList.Empty.InConversation("s1"), """[{"title":"A","pane":"p1"},{"title":"B"}]""");
+        string Which(LeadTaskList its) => ReferenceEquals(its, list) ? "tasks" : its is { Tasks.Count: 0, Session: "s2", LastId: 2 } ? "cleared" : "other: " + its;
+        var seen = list.InPane(now, linked, tells);
+        Assert.Equal((shown, saved), (Which(seen.Shown), Which(seen.Saved)));
+    }
+
+    /// <summary>A sub-agent is joined again in another pane while nobody knows which conversation its lead is in, whose pane is linked to another than the tasks': they go on, on the new pane.</summary>
+    [Fact]
+    public void ASubAgentThatMoved_WhileTheLeadsConversationIsNotKnown_CostsItNoTask()
+    {
+        var list = Apply(LeadTaskList.Empty.InConversation("s1"), """[{"title":"A","pane":"p1"},{"title":"B","pane":"p2"},{"title":"C"}]""");
+        var saved = list.InPane(null, "s2", tells: true).Saved.Moved("p1", "p9");
+        Assert.Equal("t1 A runningp9 | t2 B runningp2 | t3 C ready", Shown(saved));
+        Assert.Equal(("s1", 3), (saved.Session, saved.LastId));
+        // Known to be back in theirs, the lead has them.
+        Assert.Same(saved, saved.InPane("s1", "s2", tells: true).Shown);
+    }
+
+    /// <summary>A list that names no conversation yet takes the name of the one the pane is linked to, and is saved so.</summary>
+    [Fact]
+    public void AListOfNoConversationYet_IsSavedAsTheOneThePaneIsLinkedTo()
+    {
+        var list = Apply(LeadTaskList.Empty, """[{"title":"A"}]""");
+        Assert.True(list.InPane(null, "s1", tells: true) is { Saved: { Session: "s1", Tasks.Count: 1 } saved } seen && ReferenceEquals(saved, seen.Shown));
+    }
+
     /// <summary>The first tasks of a lead are of the conversation that noted them: the one its agent or carrier names, and not the one the pane is linked to.</summary>
     [Fact]
     public void AListOfNoConversationYet_IsTheCallers()
