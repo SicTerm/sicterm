@@ -185,6 +185,21 @@ public sealed class SmokeTimingsTests
         Assert.DoesNotContain("Looks.Ask()", teams, StringComparison.Ordinal);
     }
 
+    /// <summary>A start that the running limit is to refuse opens a question while there is room, and the smoke then waits for an answer nobody gives: the check sets the limit itself, and puts it back.</summary>
+    [Fact]
+    public void TheCheckOfAFullTeamSetsTheRunningLimitItself()
+    {
+        var source = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Smoke.Teams.cs"));
+        var start = source.IndexOf("// ---- teamGrokLeadershipRefused ----", StringComparison.Ordinal);
+        var check = source[start..source.IndexOf("// ---- teamGrokFollowerIsolation ----", start, StringComparison.Ordinal)];
+        var set = check.IndexOf("_preferences.TeamRunningLimit = 4;", StringComparison.Ordinal);
+        Assert.True(set > 0 && set < check.IndexOf("grokSwitchedOn = await Refused(", StringComparison.Ordinal));
+        Assert.Contains("finally { (_preferences.TeamProfiles, _preferences.TeamRunningLimit) = (profilesBeforeGrok, runningBeforeGrok); }", check, StringComparison.Ordinal);
+        // The sub-agents that fill it.
+        var made = source[..start];
+        Assert.Equal(4, made.Split("Team = Child(").Length - 1);
+    }
+
     [Fact]
     public void StepsThatTookNoTimeAreNotKept()
     {

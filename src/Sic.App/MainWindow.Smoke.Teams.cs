@@ -197,14 +197,17 @@ internal sealed partial class MainWindow
             var profilesBeforeGrok = _preferences.TeamProfiles;
             void SwitchGrok(bool on) => _preferences.TeamProfiles = [.. Profiles.Select(profile => profile.Id == "grok-default" ? profile with { AllowSpawn = on } : profile)];
             string grokManualOnly, grokSwitchedOn;
+            var runningBeforeGrok = _preferences.TeamRunningLimit;
             try
             {
                 SwitchGrok(false);
                 grokManualOnly = await Refused(leadEnvironment, GrokSpawn());
                 SwitchGrok(true);
+                // As many as run now, whatever the default is: with room for one more, the start is asked about, and waits for an answer.
+                _preferences.TeamRunningLimit = 4;
                 grokSwitchedOn = await Refused(leadEnvironment, GrokSpawn());
             }
-            finally { _preferences.TeamProfiles = profilesBeforeGrok; }
+            finally { (_preferences.TeamProfiles, _preferences.TeamRunningLimit) = (profilesBeforeGrok, runningBeforeGrok); }
             var foreignStop = await RunSicAsync(EnvironmentOf(openCodePane, openCodeTeam), new JsonObject
             {
                 ["session_id"] = Guid.NewGuid().ToString("D"), ["hook_event_name"] = "Stop", ["last_assistant_message"] = TeamSmokeInjected,
