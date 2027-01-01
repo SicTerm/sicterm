@@ -55,18 +55,23 @@ internal sealed partial class MainWindow
         var lead = TeamPolicy.Lead(_preferences.AllowAgentTeams, TeamCallerOf(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running."));
         if (!lead.Allowed) throw lead.ToRefusal();
         var tasks = TasksSeenBy(call) ?? throw new TeamRefusal(TeamRefusal.OtherConversation, "The task list is that of another conversation of this pane. Nothing was noted.");
+        IReadOnlyList<string> unblocked = [];
         if (parameters["set"] is { } given)
         {
             if (given is not JsonArray updates) throw new TeamRefusal(TeamRefusal.BadRequest, "set is a list of updates.");
             if (SubmittedSince(paneId, DateTimeOffset.MinValue) != submitted)
                 throw new TeamRefusal(TeamRefusal.Unavailable, "A line was entered in this pane while the call was under way. Nothing was noted; call tasks again.");
-            KeepTasks(paneId, tasks.Apply(updates, named =>
+            var changed = tasks.Apply(updates, named =>
             {
                 var (_, id, child) = OwnChild(call, named, TeamPolicy.Observe);
                 return (id, child.Role);
-            }), call);
+            });
+            KeepTasks(paneId, changed, call);
+            unblocked = changed.NewlyUnblocked(tasks);
         }
         var answer = TasksJson(call) ?? new JsonObject { ["open"] = new JsonArray(), ["done"] = 0 };
+        // Told, and nothing more: they are blocked until the lead says otherwise.
+        if (unblocked.Count > 0) answer["newly_unblocked"] = LeadTaskList.Names(unblocked);
         answer["parallel"] = ParallelNoteOf(call);
         return answer;
     }
@@ -291,27 +296,27 @@ internal sealed partial class MainWindow
         var fold = shown ? "Hide the tasks" : "Show the tasks";
         ToolTipService.SetToolTip(_commsTasksFold, fold);
         AutomationProperties.SetName(_commsTasksFold, fold);
-        ToolTipService.SetToolTip(_commsTasksCounts, shown ? null : string.Join("\n", open.Select(item => item.Task.Title + " · " + TaskWords(item.Task, item.Need))));
+        ToolTipService.SetToolTip(_commsTasksCounts, shown ? null : string.Join("\n", open.Select(item => item.Task.Title + " · " + TaskWords(list, item.Task, item.Need))));
         if (!shown) return;
-        foreach (var (task, need) in open) _commsTasks.Children.Add(TaskRow(task, need, LeadTaskList.NeedWords(task, pane => TaskAgentAt(leadId, pane))));
+        foreach (var (task, need) in open) _commsTasks.Children.Add(TaskRow(list, task, need, LeadTaskList.NeedWords(task, pane => TaskAgentAt(leadId, pane))));
         if (list.DoneCount == 0) return;
         var done = new HyperlinkButton { Content = _commsTasksDone ? "Hide done" : list.DoneCount + " done", Padding = new Thickness(0, 1, 6, 1), MinHeight = 0 }.Sized(11);
         done.Click += (_, _) => { _commsTasksDone = !_commsTasksDone; RenderComms(); };
         _commsTasks.Children.Add(done);
-        if (_commsTasksDone) foreach (var task in list.In(LeadTaskState.Done).Reverse()) _commsTasks.Children.Add(TaskRow(task, null));
+        if (_commsTasksDone) foreach (var task in list.In(LeadTaskState.Done).Reverse()) _commsTasks.Children.Add(TaskRow(list, task, null));
     }
 
     /// <summary>A task's state in words, with who is on it or what it waits for.</summary>
-    private static string TaskWords(LeadTask task, string? need) => need is not null ? "Needs the lead: " + need : task.State switch
+    private static string TaskWords(LeadTaskList list, LeadTask task, string? need) => need is not null ? "Needs the lead: " + need : task.State switch
     {
         LeadTaskState.Running => "Running" + (task.Role is { } role ? " · " + role : ""),
-        LeadTaskState.Blocked => "Blocked" + (task.WaitsFor is { } waits ? " · waits for " + waits : ""),
+        LeadTaskState.Blocked => "Blocked" + (list.WaitWords(task) is { } waits ? " · " + waits : ""),
         LeadTaskState.Done => "Done",
         _ => "Ready"
     };
 
     /// <summary>One task on one line: a dot, its title, and its state in words, both cut where they do not fit and whole in the tooltip.</summary>
-    private FrameworkElement TaskRow(LeadTask task, string? need, string? needWords = null)
+    private FrameworkElement TaskRow(LeadTaskList list, LeadTask task, string? need, string? needWords = null)
     {
         var row = new Grid { ColumnSpacing = 6, MinHeight = 20, Background = _theme.Transparent };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -325,7 +330,7 @@ internal sealed partial class MainWindow
         title.TextTrimming = TextTrimming.CharacterEllipsis; title.VerticalAlignment = VerticalAlignment.Center;
         if (task.State == LeadTaskState.Done) title.Foreground = _theme.TextSecondary;
         Grid.SetColumn(title, 1); row.Children.Add(title);
-        var words = TaskWords(task, need);
+        var words = TaskWords(list, task, need);
         var state = _theme.Caption(needWords ?? words).Sized(11);
         if (need is not null) state.Foreground = _theme.Text;
         state.HorizontalAlignment = HorizontalAlignment.Right;

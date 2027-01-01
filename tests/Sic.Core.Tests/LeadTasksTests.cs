@@ -198,12 +198,208 @@ public sealed class LeadTasksTests
         // It changes the list, so it is no read-only tool.
         Assert.False(tool.ContainsKey("annotations"));
         var item = tool["inputSchema"]!["properties"]!["set"]!["items"]!["properties"]!.AsObject();
-        Assert.Equal(["id", "title", "state", "waits_for", "pane"], item.Select(property => property.Key));
+        Assert.Equal(["id", "title", "state", "waits_for", "blocked_by", "pane"], item.Select(property => property.Key));
         Assert.Contains("- " + TeamSkill.TaskRule + "\n", TeamSkill.Text);
         Assert.Equal("Track multiple open tasks with tasks, several changes in one call. Use task_id on spawn or send. The list approves nothing: list only what the user asked for, start only what the user approved. Check needs_lead and set the state yourself.", TeamSkill.TaskRule);
         // What a call without an id does, as Apply does it.
         Assert.Contains("Without id, the open task of the same title is updated", (string?)tool["inputSchema"]!["properties"]!["set"]!["description"]);
         Assert.Contains("an open task of the same title is updated", (string?)item["id"]!["description"]);
+    }
+
+    // ---- blocked_by ----
+
+    private static string Blocks(LeadTaskList list) => string.Join(" | ", list.Tasks.Select(task => task.Id + " " + LeadTaskList.Word(task.State) + (task.BlockedBy is { } ids ? " by " + string.Join(",", ids) : "")));
+
+    /// <summary>t1 and t2 run, t3 waits on t1, t4 on both and t5 on t4.</summary>
+    private static LeadTaskList Chain() => Apply(LeadTaskList.Empty,
+        """[{"title":"A","pane":"p1"},{"title":"B","pane":"p2"},{"title":"C","blocked_by":["t1"]},{"title":"D","blocked_by":["t1","t2"]},{"title":"E","blocked_by":["t4"]}]""");
+
+    [Fact]
+    public void BlockedBy_SaysBlocked_AndGoesWithTheStateAsWaitsForDoes()
+    {
+        var list = Chain();
+        Assert.Equal("t1 running | t2 running | t3 blocked by t1 | t4 blocked by t1,t2 | t5 blocked by t4", Blocks(list));
+        // Ids in any case, each once; beside the words, which neither takes away.
+        list = Apply(list, """[{"id":"t3","blocked_by":[" T2 ","t2"],"waits_for":"the user"},{"id":"t4","title":"D2"}]""");
+        Assert.Equal(["t2"], list.Find("t3").BlockedBy!);
+        Assert.Equal(("the user", "D2"), (list.Find("t3").WaitsFor, list.Find("t4").Title));
+        Assert.Equal(["t2"], Apply(list, """[{"id":"t3","waits_for":"an answer"}]""").Find("t3").BlockedBy!);
+        // [] takes it away and says nothing of the state; a state other than blocked does too, as a spawn for the task does.
+        Assert.True(Apply(list, """[{"id":"t3","blocked_by":[]}]""").Find("t3") is { State: LeadTaskState.Blocked, BlockedBy: null, WaitsFor: "the user" });
+        Assert.True(Apply(list, """[{"id":"t3","state":"ready"}]""").Find("t3") is { State: LeadTaskState.Ready, BlockedBy: null, WaitsFor: null });
+        Assert.True(list.Given("t3", "p3", null).Find("t3") is { State: LeadTaskState.Running, BlockedBy: null });
+        Assert.True(Apply(list, """[{"title":"F","blocked_by":[]}]""").Find("t6") is { State: LeadTaskState.Ready, BlockedBy: null });
+    }
+
+    [Fact]
+    public void BlockedBy_MayNameATaskOfTheSameCall_BeforeOrAfterIt()
+    {
+        Assert.Equal("t1 blocked by t2 | t2 ready | t3 blocked by t1", Blocks(Apply(LeadTaskList.Empty, """[{"title":"A","blocked_by":["t2"]},{"title":"B"},{"title":"C","blocked_by":["t1"]}]""")));
+        // What counts is how the list is once all are made: the circle is open again.
+        Assert.Equal("t1 blocked by t2 | t2 ready", Blocks(Apply(LeadTaskList.Empty, """[{"title":"A","blocked_by":["t2"]},{"title":"B","blocked_by":["t1"]},{"id":"t2","state":"ready"}]""")));
+    }
+
+    [Theory]
+    [InlineData("""[{"title":"X"},{"id":"t3","blocked_by":["t3"]}]""", "Update 2: t3 cannot be blocked_by itself.")]
+    [InlineData("""[{"title":"X","blocked_by":["t6"]}]""", "Update 1: t6 cannot be blocked_by itself.")]
+    [InlineData("""[{"title":"X"},{"title":"Y","blocked_by":["t1","t9"]}]""", "Update 2: t7 is blocked_by t9, and there is no such task on the list.")]
+    [InlineData("""[{"title":"X","blocked_by":["Icons"]}]""", "Update 1: t6 is blocked_by icons, and there is no such task on the list.")]
+    [InlineData("""[{"id":"t4","blocked_by":["t5"]}]""", "Update 1: blocked_by goes in a circle: t4 waits on t5 waits on t4.")]
+    [InlineData("""[{"title":"X","blocked_by":["t5"]},{"id":"t4","blocked_by":["t2","t6"]}]""", "blocked_by goes in a circle: ")]
+    [InlineData("""[{"id":"t3","blocked_by":"t1"}]""", "Update 1: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t3","blocked_by":[1]}]""", "Update 1: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t3","blocked_by":[null]}]""", "Update 1: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t3","state":"ready","blocked_by":["t1"]}]""", "Update 1: blocked_by goes with state blocked, or with no state.")]
+    [InlineData("""[{"id":"t2","state":"done"},{"id":"t1","state":"remove"}]""", "Update 2: t1 is not done and t3 is blocked_by it; change t3 in the same call.")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t3","title":"C2","blocked_by":null}]""", "Update 2: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t1","state":"done"},{"title":"X","blocked_by":null}]""", "Update 2: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t5","state":"remove","blocked_by":null}]""", "Update 2: blocked_by is a list of task ids")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t5","state":"remove","blocked_by":["t2"]}]""", "Update 2: blocked_by does not go with state remove.")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t5","state":"remove","blocked_by":["t5"]}]""", "Update 2: blocked_by does not go with state remove.")]
+    [InlineData("""[{"id":"t1","state":"done"},{"title":"Gone","state":"remove","blocked_by":["t9"]}]""", "Update 2: blocked_by does not go with state remove.")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t3","blocked_by":[""]}]""", "Update 2: blocked_by has an empty task id.")]
+    [InlineData("""[{"id":"t1","state":"done"},{"id":"t3","blocked_by":["t2","   "]}]""", "Update 2: blocked_by has an empty task id.")]
+    public void ABlockedByThatCannotBe_ChangesNothing_AndSaysWhich(string json, string says)
+    {
+        var list = Chain();
+        var before = JsonSerializer.Serialize(list);
+        var refusal = Assert.Throws<TeamRefusal>(() => Apply(list, json));
+        Assert.Equal(TeamRefusal.BadRequest, refusal.Reason);
+        Assert.Contains(says, refusal.Message);
+        Assert.EndsWith("The list is unchanged.", refusal.Message);
+        Assert.Equal(before, JsonSerializer.Serialize(list));
+    }
+
+    [Fact]
+    public void Remove_TakesATaskOff_WithNoBlockedByOrAnEmptyOne()
+    {
+        foreach (var json in new[] { """[{"id":"t5","state":"remove"}]""", """[{"id":"t5","state":"remove","blocked_by":[]}]""" })
+            Assert.Equal("t1 running | t2 running | t3 blocked by t1 | t4 blocked by t1,t2", Blocks(Apply(Chain(), json)));
+    }
+
+    [Fact]
+    public void AnIdWithALeadingZero_InAnEditedFile_IsNoTaskAndNoPrerequisite()
+    {
+        const string saved = """{"Tasks":[{"Id":"t1","Title":"A","State":"Running","Pane":"p1"},{"Id":"t02","Title":"B","State":"Ready"},{"Id":"t3","Title":"C","State":"Blocked","BlockedBy":["t01","t1"]},{"Id":"t4","Title":"D","State":"Blocked","BlockedBy":["t01"]}],"LastId":4}""";
+        var list = JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(Pane)[..^1] + ",\"Tasks\":" + saved + "}")!.Tasks!;
+        Assert.Equal("t1 running | t3 blocked by t1 | t4 blocked", Blocks(list));
+        // "t01" is not t1 and not done, so it never says that what waits on t1 may start.
+        Assert.False(list.IsDone("t01"));
+        Assert.Empty(list.Unblocked);
+    }
+
+    [Fact]
+    public void NewlyUnblocked_IsATaskWhosePrerequisitesAreAllDone_AndItStaysBlocked()
+    {
+        var list = Chain();
+        var first = Apply(list, """[{"id":"t1","state":"done"}]""");
+        Assert.Equal(["t3"], first.NewlyUnblocked(list));
+        Assert.Equal("t2 running | t3 blocked by t1 | t4 blocked by t1,t2 | t5 blocked by t4 | t1 done", Blocks(first));
+        Assert.Equal(["t3"], first.Unblocked.Select(task => task.Id));
+        Assert.Equal(["t4", "t5"], first.Waiting.Select(task => task.Id));
+        // The second of its two: t3, told before, is not told again, and t5 waits on t4 itself.
+        var second = Apply(first, """[{"id":"t2","state":"done"}]""");
+        Assert.Equal(["t4"], second.NewlyUnblocked(first));
+        Assert.Empty(Apply(second, """[{"title":"Other"}]""").NewlyUnblocked(second));
+        // Both in one call, and one added, waited on and done in it.
+        Assert.Equal(["t3", "t4"], Apply(list, """[{"id":"t1","state":"done"},{"id":"t2","state":"done"}]""").NewlyUnblocked(list));
+        Assert.Equal(["t2"], Apply(LeadTaskList.Empty, """[{"title":"A"},{"title":"B","blocked_by":["t1"]},{"id":"t1","state":"done"}]""").NewlyUnblocked(LeadTaskList.Empty));
+        // One that goes on in the same call is not blocked any more, and words alone are no prerequisite.
+        Assert.Empty(Apply(list, """[{"id":"t1","state":"done"},{"id":"t3","state":"ready"}]""").NewlyUnblocked(list));
+        var words = Apply(LeadTaskList.Empty, """[{"title":"A"},{"title":"B","waits_for":"t1"}]""");
+        Assert.Empty(Apply(words, """[{"id":"t1","state":"done"}]""").NewlyUnblocked(words));
+        // Open again, it is waited on again.
+        Assert.Equal(["t3", "t4", "t5"], Apply(second, """[{"id":"t1","state":"ready"}]""").Waiting.Select(task => task.Id));
+    }
+
+    [Fact]
+    public void ADoneTaskThatLeftTheList_StaysDoneForThoseBlockedByIt()
+    {
+        var list = Apply(Chain(), """[{"id":"t1","state":"done"}]""");
+        // By itself, as the oldest of too many, or by the lead.
+        var many = Apply(list, "[" + string.Join(",", Enumerable.Range(1, LeadTaskList.MaxDone).Select(index => $$"""{"title":"Done {{index}}","state":"done"}""")) + "]");
+        foreach (var gone in new[] { many, Apply(list, """[{"id":"t1","state":"remove"}]""") })
+        {
+            Assert.DoesNotContain(gone.Tasks, task => task.Id == "t1");
+            Assert.Equal(["t3"], gone.Unblocked.Select(task => task.Id));
+            Assert.Equal(["t2"], gone.OpenPrerequisites(gone.Find("t4")));
+            // A task may go on naming it, and no other may begin to.
+            Assert.Equal(["t1", "t2", "t3"], Apply(gone, """[{"id":"t4","blocked_by":["t1","t2","t3"]}]""").Find("t4").BlockedBy!);
+            Assert.Contains("no such task", Assert.Throws<TeamRefusal>(() => Apply(gone, """[{"title":"New","blocked_by":["t1"]}]""")).Message);
+            Assert.Equal(["t4"], Apply(gone, """[{"id":"t2","state":"done"}]""").NewlyUnblocked(gone));
+        }
+    }
+
+    [Fact]
+    public void AnOpenTaskOthersWaitOn_GoesWithAChangeToThem()
+    {
+        Assert.Equal("t2 running | t3 ready | t4 blocked by t2 | t5 blocked by t4", Blocks(Apply(Chain(), """[{"id":"t1","state":"remove"},{"id":"t3","state":"ready"},{"id":"t4","blocked_by":["t2"]}]""")));
+        Assert.Equal("t1 running | t2 running | t3 blocked by t1", Blocks(Apply(Chain(), """[{"id":"t4","state":"remove"},{"id":"t5","state":"remove"}]""")));
+    }
+
+    [Fact]
+    public void Ls_GivesWhatATaskIsBlockedBy_AndWhatOfThatIsOpen()
+    {
+        var open = Apply(Chain(), """[{"id":"t1","state":"done"}]""").Json(_ => TaskAgent.OnIt, pane => pane)!["open"]!.AsArray();
+        Assert.Equal("""{"id":"t3","title":"C","state":"blocked","blocked_by":["t1"],"open_prerequisites":[]}""", open[1]!.ToJsonString());
+        Assert.Equal("""{"id":"t4","title":"D","state":"blocked","blocked_by":["t1","t2"],"open_prerequisites":["t2"]}""", open[2]!.ToJsonString());
+        Assert.False(open[0]!.AsObject().ContainsKey("blocked_by"));
+    }
+
+    [Fact]
+    public void AWaitThatIsDone_TellsWhatWaitsOnTheSubAgentsTask()
+    {
+        var list = Chain();
+        const string rest = " A task is done only once you set it so with tasks.";
+        Assert.Equal("t3 and t4 wait on t1." + rest, list.DependentsNote(pane => pane == "p1"));
+        Assert.Equal("t4 waits on t2." + rest, list.DependentsNote(pane => pane == "p2"));
+        Assert.Null(list.DependentsNote(pane => pane == "p3"));
+        // A sub-agent on a task nothing waits on, or whose lead has it done already.
+        Assert.Null(Apply(LeadTaskList.Empty, """[{"title":"A","pane":"p1"},{"title":"B","waits_for":"t1"}]""").DependentsNote(_ => true));
+        Assert.Null(Apply(list, """[{"id":"t1","state":"done"}]""").DependentsNote(pane => pane == "p1"));
+        var many = Apply(list, """[{"title":"F","blocked_by":["t1"]},{"title":"G","blocked_by":["t1"]},{"title":"H","blocked_by":["t1"]}]""");
+        Assert.Equal("t3, t4, t6 and 2 more wait on t1." + rest, many.DependentsNote(pane => pane == "p1"));
+        // In the answer of a turn that is done alone.
+        JsonObject Wait(WaitAnswer answer) => TeamProtocol.WithTaskNote(TeamProtocol.WaitJson(answer, ChildControl.Lead), list.DependentsNote(pane => pane == "p1"));
+        Assert.Equal("t3 and t4 wait on t1." + rest, (string?)Wait(new WaitAnswer(WaitAnswer.Done, "turn_1", "Reply."))["task_note"]);
+        Assert.False(Wait(new WaitAnswer(WaitAnswer.StillWorking, "turn_1")).ContainsKey("task_note"));
+        Assert.False(Wait(new WaitAnswer(WaitAnswer.Quota, "turn_1", Stop: new QuotaStop(QuotaSource.Hook, null, null))).ContainsKey("task_note"));
+        Assert.False(TeamProtocol.WithTaskNote(TeamProtocol.WaitJson(new WaitAnswer(WaitAnswer.Done, "turn_1", "Reply."), ChildControl.Lead), null).ContainsKey("task_note"));
+    }
+
+    [Fact]
+    public void TeamComms_SaysWhatABlockedTaskWaitsFor_ByTitle()
+    {
+        var list = Apply(Chain(), """[{"id":"t1","state":"done"},{"id":"t5","waits_for":"the user"},{"title":"F","waits_for":"words"},{"title":"G","state":"blocked"}]""");
+        Assert.Equal(["prerequisites done", "waits for B", "waits for the user, D", "waits for words", null], new[] { "t3", "t4", "t5", "t6", "t7" }.Select(id => list.WaitWords(list.Find(id))));
+    }
+
+    [Fact]
+    public void BlockedBy_ComesBackFromTheLayout_AndStaysThroughACompactionAndAMove()
+    {
+        var list = Apply(Chain().InConversation("s1"), """[{"id":"t1","state":"done"}]""");
+        var read = JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(Pane with { Tasks = list }))!.Tasks!;
+        Assert.Equal(JsonSerializer.Serialize(list), JsonSerializer.Serialize(read));
+        foreach (var same in new[] { read, read.InConversation("s1"), read.HandedTo("s2"), read.Moved("p2", "p9") })
+        {
+            Assert.Equal(Blocks(list), Blocks(same));
+            Assert.Equal(["t4"], Apply(same, """[{"id":"t2","state":"done"}]""").NewlyUnblocked(same));
+        }
+    }
+
+    [Fact]
+    public void AListSavedBeforeBlockedBy_IsReadAndWrittenAsItWas()
+    {
+        const string saved = """{"Tasks":[{"Id":"t1","Title":"A","State":"Running","Pane":"p1"},{"Id":"t2","Title":"B","State":"Blocked","WaitsFor":"A"}],"LastId":2,"Session":"s1"}""";
+        LeadTaskList Read(string tasks) => JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(Pane)[..^1] + ",\"Tasks\":" + tasks + "}")!.Tasks!;
+        var list = Read(saved);
+        Assert.Equal("t1 A runningp1 | t2 B blockedA", Shown(list));
+        Assert.All(list.Tasks, task => Assert.Null(task.BlockedBy));
+        Assert.DoesNotContain("BlockedBy", JsonSerializer.Serialize(list));
+        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(saved), JsonNode.Parse(JsonSerializer.Serialize(Pane with { Tasks = list }))!["Tasks"]));
+        // It takes one from then on. In an edited file, what can be no prerequisite is none.
+        Assert.Equal(["t1"], Apply(list, """[{"id":"t2","blocked_by":["t1"]}]""").Find("t2").BlockedBy!);
+        Assert.Equal("t1 ready | t2 blocked by t1 | t3 blocked", Blocks(Read("""{"Tasks":[{"Id":"t1","Title":"A","State":"Ready","BlockedBy":["t2"]},{"Id":"t2","Title":"B","State":"Blocked","BlockedBy":["t1","t1","t2","t9","x",null]},{"Id":"t3","Title":"C","State":"Blocked","BlockedBy":[]}],"LastId":3}""")));
     }
 
     [Fact]

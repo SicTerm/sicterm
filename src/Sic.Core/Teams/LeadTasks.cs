@@ -13,11 +13,13 @@ public enum TaskAgent { OnIt, Closed, NotJoined, Exited, AtLimit, Failed }
 /// <summary>One task a lead noted (<see cref="LeadTaskList"/>).</summary>
 /// <param name="Id">Its name in the list, "t1"; never given twice in one pane, whatever conversation it is in.</param>
 /// <param name="WaitsFor">What a blocked task waits for.</param>
+/// <param name="BlockedBy">The ids of the tasks a blocked one waits on; never empty. One that is no longer on the list was done (<see cref="LeadTaskList.IsDone"/>).</param>
 /// <param name="Pane">The id of the pane whose sub-agent is on it, and <paramref name="Role"/> that sub-agent's role, kept for when the pane is gone.</param>
 public sealed record LeadTask(string Id, string Title, LeadTaskState State = LeadTaskState.Ready,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WaitsFor = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Pane = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Role = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Role = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? BlockedBy = null);
 
 /// <summary>
 /// The tasks a lead has open, as it noted them itself with <c>tasks</c>: what is ready, running, blocked and done. A note for the
@@ -82,6 +84,52 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     [JsonIgnore] public int DoneCount => In(LeadTaskState.Done).Count();
     public IEnumerable<LeadTask> In(LeadTaskState state) => Tasks.Where(task => task.State == state);
 
+    // ---- what a task is blocked_by: told to the lead and the user, and never a change of a state ----
+
+    /// <summary>
+    /// Whether the task <paramref name="id"/> that another is blocked_by is done. One that was noted and is no longer on the list was: only the oldest done ones
+    /// go by themselves, and an open one cannot be taken off while another is blocked_by it (<see cref="Apply(JsonArray, Func{string, ValueTuple{string, string}})"/>).
+    /// </summary>
+    public bool IsDone(string id) => Tasks.FirstOrDefault(task => task.Id == id) is { } task ? task.State == LeadTaskState.Done : Number(id) is { } number && number <= LastId;
+
+    /// <summary>The tasks <paramref name="task"/> is blocked_by that are not done.</summary>
+    public IReadOnlyList<string> OpenPrerequisites(LeadTask task) => [.. (task.BlockedBy ?? []).Where(id => !IsDone(id))];
+
+    /// <summary>The blocked tasks whose <see cref="LeadTask.BlockedBy"/> are all done. Each stays blocked until the lead says otherwise.</summary>
+    [JsonIgnore] public IReadOnlyList<LeadTask> Unblocked => [.. Tasks.Where(task => task.BlockedBy is not null && OpenPrerequisites(task).Count == 0)];
+
+    /// <summary>The blocked tasks with one or more of their <see cref="LeadTask.BlockedBy"/> still open.</summary>
+    [JsonIgnore] public IReadOnlyList<LeadTask> Waiting => [.. Tasks.Where(task => OpenPrerequisites(task).Count > 0)];
+
+    /// <summary>The <see cref="Unblocked"/> tasks the last of whose prerequisites were done since the list was <paramref name="before"/>.</summary>
+    public IReadOnlyList<string> NewlyUnblocked(LeadTaskList before) => [.. Unblocked.Where(task => task.BlockedBy!.Any(id => !before.IsDone(id))).Select(task => task.Id)];
+
+    /// <summary>What waits on the open tasks of the sub-agent whose turn is over, by ids alone: "t4 and t5 wait on t2."; null when nothing does.</summary>
+    /// <param name="its">Whether a pane is that sub-agent's.</param>
+    public string? DependentsNote(Func<string, bool> its)
+    {
+        var lines = new List<string>();
+        foreach (var task in Open.Where(task => task.Pane is { } pane && its(pane)))
+            if (Tasks.Where(other => other.BlockedBy?.Contains(task.Id) == true).Select(other => other.Id).ToList() is { Count: > 0 } waiting)
+                lines.Add(And(waiting) + (waiting.Count == 1 ? " waits on " : " wait on ") + task.Id + ".");
+        return lines.Count == 0 ? null : string.Join(" ", lines) + " A task is done only once you set it so with tasks.";
+    }
+
+    private static string And(List<string> ids) => ids.Count == 1 ? ids[0]
+        : ids.Count > MaxNamed ? string.Join(", ", ids.Take(MaxNamed)) + " and " + (ids.Count - MaxNamed) + " more"
+        : string.Join(", ", ids.Take(ids.Count - 1)) + " and " + ids[^1];
+
+    /// <summary>What a blocked task waits for, for the user: the lead's words and the titles of its open prerequisites; null when it says nothing.</summary>
+    public string? WaitWords(LeadTask task)
+    {
+        var titles = OpenPrerequisites(task).Select(id => Tasks.FirstOrDefault(other => other.Id == id)?.Title ?? id);
+        var waits = string.Join(", ", task.WaitsFor is { } words ? titles.Prepend(words) : titles);
+        return waits.Length > 0 ? "waits for " + waits : task.BlockedBy is null ? null : "prerequisites done";
+    }
+
+    /// <summary>The number of an id as SicTerm gives them: "t1", and never "t01", which would be another id of the same number.</summary>
+    private static int? Number(string? id) => id is ['t', .. var digits] && digits is not ['0', ..] && int.TryParse(digits, System.Globalization.NumberStyles.None, null, out var number) && number > 0 ? number : null;
+
     /// <summary>The open or done task named <paramref name="id"/>.</summary>
     /// <exception cref="TeamRefusal">There is none.</exception>
     public LeadTask Find(string id) => Tasks.FirstOrDefault(task => string.Equals(task.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
@@ -89,12 +137,13 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
 
     /// <summary>The list with the sub-agent of <paramref name="pane"/> on the task, which runs from then on.</summary>
     public LeadTaskList Given(string id, string pane, string? role) =>
-        With(Find(id) with { State = LeadTaskState.Running, WaitsFor = null, Pane = pane, Role = Words(role, MaxTitle) });
+        With(Find(id) with { State = LeadTaskState.Running, WaitsFor = null, BlockedBy = null, Pane = pane, Role = Words(role, MaxTitle) });
 
     /// <summary>
     /// The list after <paramref name="updates"/>, all of them or, when one cannot be taken, none. An item with <c>id</c> changes that task
     /// by the fields it has; one without adds a task, or changes the open one of the same title. With no <c>state</c>, a
-    /// <c>waits_for</c> says blocked, a <c>pane</c> alone running, and a new task is ready.
+    /// <c>waits_for</c> or <c>blocked_by</c> says blocked, a <c>pane</c> alone running, and a new task is ready. What is blocked_by what is looked at once all
+    /// are made, so a task may name one that the same call adds or changes, before or after it.
     /// </summary>
     /// <param name="agentOf">The lead's own sub-agent a pane named on the wire stands for; it refuses any other.</param>
     /// <exception cref="TeamRefusal">An update cannot be taken; it says which and why.</exception>
@@ -102,31 +151,66 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     {
         if (updates.Count > MaxUpdates) throw Bad($"At most {MaxUpdates} updates go in one call.");
         var list = this;
+        // The update that last said what a task is blocked_by, and the one that took a task off that was not done.
+        var (told, dropped) = (new Dictionary<string, int>(), new Dictionary<string, int>());
+        TeamRefusal At(int index, TeamRefusal refusal) => new(refusal.Reason, $"Update {index + 1}: {refusal.Message} The list is unchanged.");
         for (var index = 0; index < updates.Count; index++)
         {
-            try { list = list.Apply(updates[index] as JsonObject ?? throw Bad("an update is an object with id, title, state, waits_for or pane."), agentOf); }
-            catch (TeamRefusal refusal) { throw new TeamRefusal(refusal.Reason, $"Update {index + 1}: {refusal.Message} The list is unchanged."); }
+            var before = list;
+            try { list = list.Apply(updates[index] as JsonObject ?? throw Bad("an update is an object with id, title, state, waits_for, blocked_by or pane."), agentOf); }
+            catch (TeamRefusal refusal) { throw At(index, refusal); }
+            foreach (var task in list.Tasks.Where(task => task.BlockedBy is not null && before.Tasks.All(other => !ReferenceEquals(other.BlockedBy, task.BlockedBy)))) told[task.Id] = index;
+            foreach (var task in before.Open.Where(task => list.Tasks.All(other => other.Id != task.Id))) dropped[task.Id] = index;
         }
+        foreach (var (id, index) in told.OrderBy(entry => entry.Value))
+            if (list.Tasks.FirstOrDefault(task => task.Id == id) is { BlockedBy: not null } task && list.WrongIn(task, Tasks.FirstOrDefault(other => other.Id == id)?.BlockedBy) is { } wrong) throw At(index, Bad(wrong));
+        foreach (var (id, index) in dropped)
+            if (list.Tasks.FirstOrDefault(task => task.BlockedBy?.Contains(id) == true) is { } left) throw At(index, Bad($"{id} is not done and {left.Id} is blocked_by it; change {left.Id} in the same call."));
         if (list.Open.Count() > MaxOpen) throw Bad($"The list holds at most {MaxOpen} open tasks. The list is unchanged.");
         return list.Trimmed();
     }
 
+    /// <summary>What is wrong with what <paramref name="task"/> is blocked_by; null for nothing.</summary>
+    /// <param name="before">What it was blocked_by before the call: one of those may be off the list since, done.</param>
+    private string? WrongIn(LeadTask task, IReadOnlyList<string>? before)
+    {
+        foreach (var id in task.BlockedBy!)
+            if (Tasks.All(other => other.Id != id) && before?.Contains(id) != true) return $"{task.Id} is blocked_by {id}, and there is no such task on the list.";
+        // The way from the task back to itself, if there is one.
+        var (seen, way) = (new HashSet<string>(), new List<string> { task.Id });
+        bool Back(LeadTask from)
+        {
+            foreach (var id in from.BlockedBy ?? [])
+            {
+                way.Add(id);
+                if (id == task.Id || seen.Add(id) && Tasks.FirstOrDefault(other => other.Id == id) is { } next && Back(next)) return true;
+                way.RemoveAt(way.Count - 1);
+            }
+            return false;
+        }
+        return Back(task) ? "blocked_by goes in a circle: " + string.Join(" waits on ", way) + "." : null;
+    }
+
     private LeadTaskList Apply(JsonObject update, Func<string, (string Pane, string? Role)> agentOf)
     {
-        if (update.Select(field => field.Key).FirstOrDefault(key => key is not ("id" or "title" or "state" or "waits_for" or "pane")) is { } unknown)
+        if (update.Select(field => field.Key).FirstOrDefault(key => key is not ("id" or "title" or "state" or "waits_for" or "blocked_by" or "pane")) is { } unknown)
             throw Bad("there is no field " + TeamText.OneLine(unknown, 40) + ".");
         var (id, title, word) = (Text(update, "id"), Words(Text(update, "title"), MaxTitle), Text(update, "state")?.Trim().ToLowerInvariant());
-        var (waits, pane) = (Words(Text(update, "waits_for"), MaxWaitsFor), Text(update, "pane"));
+        var (waits, prerequisites, pane) = (Words(Text(update, "waits_for"), MaxWaitsFor), Ids(update, "blocked_by"), Text(update, "pane"));
         var known = id is not null ? Find(id) : title is null ? throw Bad("a new task needs a title.")
             : Open.FirstOrDefault(task => string.Equals(task.Title, title, StringComparison.OrdinalIgnoreCase));
+        if (word == Remove && prerequisites is { Count: > 0 }) throw Bad("blocked_by does not go with state " + Remove + ".");
         if (word == Remove) return known is null ? this : this with { Tasks = [.. Tasks.Where(task => task != known)] };
         LeadTaskState? asked = word switch
         {
-            null => waits is not null ? LeadTaskState.Blocked : pane is not null ? LeadTaskState.Running : null,
+            null => waits is not null || prerequisites is { Count: > 0 } ? LeadTaskState.Blocked : pane is not null ? LeadTaskState.Running : null,
             "ready" => LeadTaskState.Ready, "running" => LeadTaskState.Running, "blocked" => LeadTaskState.Blocked, "done" => LeadTaskState.Done,
             _ => throw Bad("state is ready, running, blocked, done or " + Remove + ".")
         };
+        // Words that go with another state are dropped; what other tasks are to be told by is not, without a word.
+        if (prerequisites is { Count: > 0 } && asked != LeadTaskState.Blocked) throw Bad("blocked_by goes with state blocked, or with no state.");
         var next = known is null ? new LeadTask("t" + (LastId + 1), title!) : id is null || title is null ? known : known with { Title = title };
+        if (prerequisites?.Contains(next.Id) == true) throw Bad(next.Id + " cannot be blocked_by itself.");
         next = next with { State = asked ?? next.State };
         if (pane is not null)
         {
@@ -134,7 +218,8 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
             next = next with { Pane = its, Role = Words(role, MaxTitle) };
         }
         // What a task waits for is a blocked one's, and a sub-agent is on one that runs, or waits half done.
-        next = next with { WaitsFor = next.State == LeadTaskState.Blocked ? waits ?? next.WaitsFor : null };
+        next = next.State != LeadTaskState.Blocked ? next with { WaitsFor = null, BlockedBy = null }
+            : next with { WaitsFor = waits ?? next.WaitsFor, BlockedBy = prerequisites is null ? next.BlockedBy : prerequisites.Count == 0 ? null : prerequisites };
         if (next.State is LeadTaskState.Ready or LeadTaskState.Done) next = next with { Pane = null, Role = null };
         return known is null ? this with { Tasks = [.. Tasks, next], LastId = LastId + 1 } : With(next);
     }
@@ -167,7 +252,10 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
         TaskAgent.Closed => "closed", TaskAgent.NotJoined => "not joined", TaskAgent.Exited => "exited", TaskAgent.AtLimit => "usage limit", _ => "failed"
     };
 
-    /// <summary>The open tasks as <c>ls</c> and <c>tasks</c> give them, each with only the fields it has, and how many are done; null for a list with nothing in it.</summary>
+    /// <summary>
+    /// The open tasks as <c>ls</c> and <c>tasks</c> give them, each with only the fields it has, and how many are done; null for a list with nothing in it. One with
+    /// <c>blocked_by</c> has <c>open_prerequisites</c> too, those of them not done, which is empty once all are.
+    /// </summary>
     /// <param name="paneName">A pane as it is named on the wire.</param>
     public JsonObject? Json(Func<string, TaskAgent> agentAt, Func<string, string> paneName)
     {
@@ -179,6 +267,7 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
             {
                 var item = new JsonObject { ["id"] = task.Id, ["title"] = task.Title, ["state"] = Word(task.State) };
                 if (task.WaitsFor is { } waits) item["waits_for"] = waits;
+                if (task.BlockedBy is { } ids) (item["blocked_by"], item["open_prerequisites"]) = (Names(ids), Names(OpenPrerequisites(task)));
                 if (task.Pane is { } pane) item["pane"] = paneName(pane);
                 if (NeedOf(task, agentAt) is { } need) item["needs_lead"] = need;
                 return (JsonNode)item;
@@ -186,6 +275,9 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
             ["done"] = DoneCount
         };
     }
+
+    /// <summary>Ids as a list on the wire.</summary>
+    public static JsonArray Names(IReadOnlyList<string> ids) => new([.. ids.Select(id => (JsonNode)id)]);
 
     public static string Word(LeadTaskState state) => state.ToString().ToLowerInvariant();
 
@@ -217,6 +309,15 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     private static string? Text(JsonObject update, string name) => update[name] is not { } node ? null
         : node.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() is { } text && text.Trim().Length > 0 ? text : null : throw Bad(name + " is text.");
 
+    /// <summary>The ids in a field, each once; null only when the field is not there. One that is there as null is refused, as it says neither which ids nor none.</summary>
+    private static IReadOnlyList<string>? Ids(JsonObject update, string name)
+    {
+        if (!update.TryGetPropertyValue(name, out var node)) return null;
+        if (node is not JsonArray given || given.Any(id => id?.GetValueKind() != JsonValueKind.String)) throw Bad(name + " is a list of task ids, such as [\"t1\", \"t2\"]; [] is none.");
+        List<string> ids = [.. given.Select(id => TeamText.OneLine(id!.GetValue<string>(), 40).ToLowerInvariant()).Distinct()];
+        return ids.Contains("") ? throw Bad(name + " has an empty task id.") : ids;
+    }
+
     private static string? Words(string? text, int max) => TeamText.OneLine(text) is { Length: > 0 } line ? TeamText.Shorten(line, max) : null;
 
     private static TeamRefusal Bad(string message) => new(TeamRefusal.BadRequest, message);
@@ -228,13 +329,17 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
         var (kept, ids, last) = (new List<LeadTask>(), new HashSet<string>(StringComparer.OrdinalIgnoreCase), 0);
         foreach (var task in saved.Tasks)
         {
-            if (task is null || !Enum.IsDefined(task.State) || task.Id is not ['t', .. var digits] || !int.TryParse(digits, System.Globalization.NumberStyles.None, null, out var number) || number < 1
+            if (task is null || !Enum.IsDefined(task.State) || Number(task.Id) is not { } number
                 || Words(task.Title, MaxTitle) is not { } title || !ids.Add(task.Id)) continue;
             last = Math.Max(last, number);
             if (task.State != LeadTaskState.Done && kept.Count(other => other.State != LeadTaskState.Done) >= MaxOpen) continue;
             kept.Add(task with { Title = title, WaitsFor = Words(task.WaitsFor, MaxWaitsFor), Role = Words(task.Role, MaxTitle) });
         }
-        return new LeadTaskList(kept, Math.Max(last, saved.LastId)) { Session = saved.Session }.Trimmed();
+        last = Math.Max(last, saved.LastId);
+        for (var index = 0; index < kept.Count; index++)
+            if (kept[index] is { BlockedBy: { } named } task)
+                kept[index] = task with { BlockedBy = task.State == LeadTaskState.Blocked && named.Where(id => Number(id) <= last && id != task.Id).Distinct().ToList() is { Count: > 0 } known ? known : null };
+        return new LeadTaskList(kept, last) { Session = saved.Session }.Trimmed();
     }
 }
 

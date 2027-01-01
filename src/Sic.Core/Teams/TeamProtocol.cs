@@ -120,6 +120,13 @@ public static class TeamProtocol
         return answer;
     }
 
+    /// <summary><paramref name="answer"/> with the tasks that wait on the one its sub-agent is on (<see cref="LeadTaskList.DependentsNote"/>), for a turn that is done; as it is without one, and for any other answer.</summary>
+    public static JsonObject WithTaskNote(JsonObject answer, string? note)
+    {
+        if (note is not null && (string?)answer["status"] == WaitAnswer.Done) answer["task_note"] = note;
+        return answer;
+    }
+
     /// <summary><paramref name="answer"/> with what the lead must do itself before its turn ends (<see cref="IWakeCarrier.NoteAsync"/>); as it is without that, and for a stop at the usage limit, as above.</summary>
     public static JsonObject WithWakeNote(JsonObject answer, string? note)
     {
@@ -218,7 +225,7 @@ public static class TeamProtocol
     public const string Close = "close";
     /// <summary>Ends a sub-agent's open turn that no evidence will end, so it takes a send again (<see cref="ChildTurns.End"/>).</summary>
     public const string EndTurn = "end_turn";
-    /// <summary>The lead's own task list (<see cref="LeadTaskList"/>): the updates in <c>set</c>, if any, and the open tasks as they are then.</summary>
+    /// <summary>The lead's own task list (<see cref="LeadTaskList"/>): the updates in <c>set</c>, if any, and the open tasks as they are then, with those the updates left no open prerequisite (<c>newly_unblocked</c>).</summary>
     public const string Tasks = "tasks";
     /// <summary>The lead's own words for a fresh conversation that is to go on from it (<see cref="LeadCheckpoint"/>). It starts nothing: only the user does.</summary>
     public const string Checkpoint = "checkpoint";

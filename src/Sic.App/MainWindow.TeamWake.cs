@@ -450,11 +450,13 @@ internal sealed partial class MainWindow
         return ParallelWork.Note(true, working, SlotOf(leadId), TasksFor(call).Ready);
     }
 
-    /// <summary>A wait's answer as its lead gets it, reminded of other approved work by the turn's first still_working that may be.</summary>
+    /// <summary>A wait's answer as its lead gets it, reminded of other approved work by the turn's first still_working that may be, and with the tasks that wait on its sub-agent's once it is done.</summary>
     private JsonObject WaitReply(LeadCall call, PaneTeam child, WaitAnswer answer)
     {
         var reminder = answer.Status == WaitAnswer.StillWorking ? child.Parallel.ForWait(answer.Turn, ParallelNoteOf(call)) : null;
-        return LeadTaskList.WithTitles(TeamProtocol.WaitJson(answer, child.Turns!.Control, reminder), reminder, TasksFor(call).Ready);
+        var tasks = TasksFor(call);
+        var reply = TeamProtocol.WithTaskNote(TeamProtocol.WaitJson(answer, child.Turns!.Control, reminder), tasks.DependentsNote(pane => _paneTeams.GetValueOrDefault(pane) == child));
+        return LeadTaskList.WithTitles(reply, reminder, tasks.Ready);
     }
 
     /// <summary>What spawn and send answer with once a turn began: what comes next, the reminder of other approved work before it, and whether to call ls again.</summary>

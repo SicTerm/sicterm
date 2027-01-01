@@ -48,6 +48,7 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
     /// <summary>tasks' description: how a lead updates several at once, and that the list approves and starts nothing.</summary>
     public const string TasksDescription =
         "Keep your own list of the open work: what is ready, running, blocked or done. ls gives it back to you and the user sees it in Team Comms. Changes several tasks in one call and returns the open ones; without set it only returns them. " +
+        "With blocked_by on a task, the open ones show which prerequisites are still open (open_prerequisites), and an update that makes the last of them done is answered with newly_unblocked, the ids that waited on it; they stay blocked until you set them. " +
         "The list is your note, never an approval: list only what the user asked for, and start only what the user has approved. SicTerm starts nothing from it and marks nothing done.";
 
     /// <summary>checkpoint's description: a report for a fresh conversation of the lead's, which only the user can start.</summary>
@@ -56,18 +57,27 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         "It starts, closes and changes nothing. With request: true the user is told that you suggest going on in a fresh lead, and it answers awaiting_user at once: only the user can start it, so end your turn and do not ask again. Your sub-agents and your task list go over by themselves. Leave out keys and passwords.";
 
     /// <summary>The schema of tasks' updates, each with only the fields that change (<see cref="LeadTaskList.Apply(JsonArray, Func{string, ValueTuple{string, string}})"/>).</summary>
-    private static JsonObject TaskUpdates() => new()
+    private static JsonObject TaskUpdates()
     {
-        ["type"] = "array", ["maxItems"] = LeadTaskList.MaxUpdates,
-        ["description"] = "The changes, each with only the fields that change. Without id, the open task of the same title is updated; when there is none, a task is added, ready unless it says otherwise. All are made, or none.",
-        ["items"] = new JsonObject
+        var fields = Properties(("id", "string", "The task's id, such as t1. Without it, an open task of the same title is updated, not added again."), ("title", "string", $"A short title, at most {LeadTaskList.MaxTitle} characters."),
+            ("state", "string", "ready, running, blocked, done, or remove to take it off the list."), ("waits_for", "string", "What a blocked task waits for, in words; alone it says blocked."));
+        fields["blocked_by"] = new JsonObject
         {
-            ["type"] = "object", ["additionalProperties"] = false,
-            ["properties"] = Properties(("id", "string", "The task's id, such as t1. Without it, an open task of the same title is updated, not added again."), ("title", "string", $"A short title, at most {LeadTaskList.MaxTitle} characters."),
-                ("state", "string", "ready, running, blocked, done, or remove to take it off the list."), ("waits_for", "string", "What a blocked task waits for; alone it says blocked."),
-                ("pane", "string", "The pane of your sub-agent on it; alone it says running."))
-        }
-    };
+            ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" },
+            ["description"] = "The ids of the tasks on this list that must be done first, such as [\"t1\", \"t2\"], in place of those it had; alone it says blocked. [] takes them away. Tasks added in the same call count too: ids go on from the last one given, in order."
+        };
+        fields["pane"] = new JsonObject { ["type"] = "string", ["description"] = "The pane of your sub-agent on it; alone it says running." };
+        return new()
+        {
+            ["type"] = "array", ["maxItems"] = LeadTaskList.MaxUpdates,
+            ["description"] = "The changes, each with only the fields that change. Without id, the open task of the same title is updated; when there is none, a task is added, ready unless it says otherwise. All are made, or none.",
+            ["items"] = new JsonObject
+            {
+                ["type"] = "object", ["additionalProperties"] = false,
+                ["properties"] = fields
+            }
+        };
+    }
 
     /// <summary>The tools that only report: they change nothing and reach nothing outside SicTerm.</summary>
     public static readonly IReadOnlyList<string> ReadOnlyTools = [TeamProtocol.List, TeamProtocol.Wait, SicCommands.Limits];
