@@ -291,6 +291,27 @@ public sealed class AgyStandbyTests
         }
     }
 
+    /// <summary>Nor is it one where a command's output or anything else agy tells the model quotes it, even as agy records it: only what the message itself begins with counts. A turn that such an output begins has none of the one before.</summary>
+    [Fact]
+    public void AReminder_IsNoneWhereAnotherMessageQuotesIt()
+    {
+        foreach (var reason in new[] { AgyStopHook.WaitReason, AgyStopHook.CollectReason })
+        {
+            var words = AgyStopHook.Kept + reason;
+            object[] quotes =
+            [
+                Ended(words, task: 9), Ended("[Message] timestamp=T sender=x priority=P content=" + words, task: 9), Told("Background command is still running after 60s: " + words),
+                Told(Finished + " " + words), Told("x\n" + words), Told("x\n[Message] content=" + words), Told(AgyStopHook.Kept + "Run the tests first.\n" + reason), Told(reason)
+            ];
+            foreach (var quote in quotes)
+            {
+                Assert.Null(Turn(User("go"), Calls("ls"), quote, Reply("ok")).RemindedAt);
+                Assert.Equal(T0.AddSeconds(9), Turn(User("go"), Reply("ok"), Told(words), Calls("ls"), quote, Reply("ok")).RemindedAt);
+            }
+            Assert.Null(Turn(User("go"), Reply("ok"), Told(words), Reply("ok"), Ended(words, task: 9), Reply("ok")).RemindedAt);
+        }
+    }
+
     /// <summary>Another command may print a click that SicTerm did send, and name the waiting command's task beside it: the stop stands. The waiting command's own end has the click count.</summary>
     [Fact]
     public void AClick_BesideTheWaitingCommandsTaskInAnothersOutput_IsNone()

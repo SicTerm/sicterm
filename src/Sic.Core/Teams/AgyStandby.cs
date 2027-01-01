@@ -227,11 +227,10 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     tells |= type != Checkpoint;
                     // Within a turn it is part of it; after one it begins the next, unless a hook goes on with that one.
                     var said = Text(step, "content") ?? "";
-                    // The summary of a compaction (CHECKPOINT) may quote anything said before it, and tells of nothing that happens now.
-                    if (type == Message && said.Contains(AgyStopHook.Kept, StringComparison.Ordinal))
+                    // Only what the message itself begins with is a hook's: a command's output, or the summary of a compaction (CHECKPOINT), may quote anything said before it.
+                    if (Told(step) is { } told && told.StartsWith(AgyStopHook.Kept, StringComparison.Ordinal))
                     {
-                        if (said.Contains(AgyStopHook.WaitReason, StringComparison.Ordinal) || said.Contains(AgyStopHook.CollectReason, StringComparison.Ordinal))
-                            reminded = At(step) ?? DateTimeOffset.MaxValue;
+                        if (AgyStopHook.Reminds(told[AgyStopHook.Kept.Length..])) reminded = At(step) ?? DateTimeOffset.MaxValue;
                     }
                     else if (state is AgyTurnState.Ended or AgyTurnState.Stopped or AgyTurnState.Failed)
                     {
@@ -335,14 +334,19 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
     /// </summary>
     private static string? Ended(JsonElement step)
     {
-        const string content = " content=", named = "Task id \"";
-        if (Text(step, "source") != "SYSTEM" || Text(step, "type") != Message) return null;
-        var head = (Text(step, "content") ?? "").Split('\n').FirstOrDefault(line => line.StartsWith("[Message] ", StringComparison.Ordinal));
-        if (head is null || head.IndexOf(content, StringComparison.Ordinal) is var at && at < 0) return null;
-        var told = head[(at + content.Length)..];
-        if (!told.StartsWith(named, StringComparison.Ordinal) || told.IndexOf('"', named.Length) is var end && end < 0) return null;
+        const string named = "Task id \"";
+        if (Told(step) is not { } told || !told.StartsWith(named, StringComparison.Ordinal) || told.IndexOf('"', named.Length) is var end && end < 0) return null;
         var what = told.AsSpan(end + 1);
         return what.StartsWith(" finished with result:", StringComparison.Ordinal) || what.StartsWith(" was canceled with result:", StringComparison.Ordinal) ? told[named.Length..end] : null;
+    }
+
+    /// <summary>What agy's message in <paramref name="step"/> begins with behind its own head, to the end of that line; null for any other step.</summary>
+    private static string? Told(JsonElement step)
+    {
+        const string content = " content=";
+        if (Text(step, "source") != "SYSTEM" || Text(step, "type") != Message) return null;
+        var head = (Text(step, "content") ?? "").Split('\n').FirstOrDefault(line => line.StartsWith("[Message] ", StringComparison.Ordinal));
+        return head?.IndexOf(content, StringComparison.Ordinal) is { } at and >= 0 ? head[(at + content.Length)..] : null;
     }
 
     /// <summary>The id of the task agy runs a waiting command as, by the output it records for one it has put in the background (1.6.4); null for any other step.</summary>

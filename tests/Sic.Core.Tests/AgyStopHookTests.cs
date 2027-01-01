@@ -243,6 +243,26 @@ public sealed class AgyStopHookTests : IDisposable
         Assert.Null(Reason(Answer(Ended(again: true))));
     }
 
+    /// <summary>A command of the lead's that prints the reminder, as one that searches these files does, is none: the lead does not end its turn with nothing waiting for that.</summary>
+    [Fact]
+    public void AReminderInACommandsOutput_StandsForNone()
+    {
+        using var host = Lead();
+        static object Printed(string output) => new
+        {
+            source = "SYSTEM", type = "SYSTEM_MESSAGE", status = "DONE", created_at = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"),
+            content = "<SYSTEM_MESSAGE>\n[Message] timestamp=T sender=x priority=P content=Task id \"" + Own + "/task-3\" finished with result:\nCommand output:\n" + output + "\n</SYSTEM_MESSAGE>"
+        };
+        string? After(params object[] steps) => Reason(Answer(Ended(again: true, transcript: Transcript(steps))));
+        foreach (var said in new[] { AgyStopHook.WaitReason, AgyStopHook.CollectReason })
+            foreach (var output in new[] { AgyStopHook.Kept + said, "[Message] content=" + AgyStopHook.Kept + said })
+            {
+                Assert.Equal(AgyStopHook.WaitReason, After(User, Runs("npm test", 3), Printed(output), Reply));
+                // The one that was given still counts, and once.
+                Assert.Null(After(User, Reply, Hooked(said), Runs("npm test", 3), Printed(output), Reply));
+            }
+    }
+
     /// <summary>A compaction takes no reminder away and makes none: what its summary quotes of one is no reminder, and the one that was given still counts behind it.</summary>
     [Fact]
     public void ACompaction_NeitherRepeatsAReminder_NorStandsForOne()

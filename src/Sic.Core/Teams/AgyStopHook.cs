@@ -41,6 +41,9 @@ public static class AgyStopHook
 
     private const string Refused = "If that command is refused or says that it cannot wait, call wait without a pane until every result is in. ";
 
+    /// <summary>Whether <paramref name="reason"/>, for which a hook went on with a turn, is this hook's own.</summary>
+    internal static bool Reminds(string reason) => reason.StartsWith(WaitReason, StringComparison.Ordinal) || reason.StartsWith(CollectReason, StringComparison.Ordinal);
+
     /// <summary>What agy is answered for the hook's <paramref name="input"/>. Holds the calling thread while a command that was started comes up.</summary>
     public static string Answer(string input, string dataDirectory, string? pane, CancellationToken stop = default, TimeSpan? startsWithin = null)
     {
