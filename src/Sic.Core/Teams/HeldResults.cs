@@ -85,7 +85,7 @@ public sealed record HeldNotice(int Results, string Age, string? Reason, bool Ca
     {
         var (hold, clicked) = (Now(wake.Hold(facts, now)), Now(wake.Hold(facts, now, pressed: true)));
         var reason = hold?.Words ?? "the lead has not begun a turn";
-        if (hold?.Reason == WakeReason.WakeLimit && TeamWake.LimitEndsAt(wake.Ledger, now) is { } at) reason += " · goes on at " + CommsLayout.FormatTime(at);
+        if (hold?.Reason == WakeReason.WakeLimit && TeamWake.LimitEndsAt(wake.Ledger, now, facts.WakesPerHour) is { } at) reason += " · goes on at " + CommsLayout.FormatTime(at);
         // A turn with no end in the transcript is one at work only where the lead's agent says that it works: it may have been stopped with nothing written of it.
         return new(facts.Ready.Count > 0 ? facts.Ready.Count : facts.Elsewhere?.Count ?? 0, AgeWords(age), hold?.Reason == WakeReason.Working && facts.Says != LeadSays.Works ? null : reason,
             clicked is null, clicked is not null && MessageHelps(clicked.Reason, facts.Says));

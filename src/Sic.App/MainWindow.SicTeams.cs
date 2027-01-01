@@ -216,13 +216,15 @@ internal sealed partial class MainWindow
         // 3. Limits and plan budgets, folded: two columns of short boxes, their whole account behind the card's (i) and Plan budgets'.
         var limits = new StackPanel();
         var (limitsCard, limitsSummary, openLimits) = SettingsFoldingCard("Limits & plan budgets", limits,
-            () => "Active at once\nRunning sub-agents per lead (finished panes don't count).\n\n" +
+            () => "Active at once\nRunning sub-agents per lead (a finished one counts until its pane is closed or its agent exits).\n\n" +
                 "Requests / hour\nStart requests per lead, including denied ones.\n\n" +
-                "Messages / hour\nFollow-up messages per lead (refused ones don't count).");
+                "Messages / hour\nFollow-up messages per lead (refused ones don't count).\n\n" +
+                "Wakes / hour\nAutomatic wakes per lead while Wake leads when teammates finish is on (Resume lead clicks don't count).");
+        Wrapped(limitsSummary);
         void LimitsSummary()
         {
             var budgets = _preferences.TeamBudgets.Count;
-            limitsSummary.Text = _preferences.TeamRunningLimit + " active · " + _preferences.TeamSendLimit + " sends/hr · " + (budgets == 0 ? "budgets off" : budgets == 1 ? "1 budget set" : budgets + " budgets set");
+            limitsSummary.Text = _preferences.TeamRunningLimit + " active · " + _preferences.TeamSendLimit + " sends/hr · " + _preferences.TeamWakeLimit + " wakes/hr · " + (budgets == 0 ? "budgets off" : budgets == 1 ? "1 budget set" : budgets + " budgets set");
         }
         var runLimit = TeamLimitBox("Active at once", TeamLimits.MaxRunning, () => _preferences.TeamRunningLimit,
             value => { _preferences.TeamRunningLimit = TeamLimits.ClampRunning(value); LimitsSummary(); });
@@ -230,10 +232,14 @@ internal sealed partial class MainWindow
             value => _preferences.TeamHourlyLimit = TeamLimits.ClampHourly(value));
         var sendLimit = TeamLimitBox("Messages / hour", TeamLimits.MaxSends, () => _preferences.TeamSendLimit,
             value => { _preferences.TeamSendLimit = TeamLimits.ClampSends(value); LimitsSummary(); });
-        limits.Children.Add(TwoColumns([runLimit, hourLimit, sendLimit]));
+        // A lead held by the limit is looked at again against the new one, as after a change to a budget.
+        var wakeLimit = TeamLimitBox("Wakes / hour", TeamLimits.MaxWakes, () => _preferences.TeamWakeLimit,
+            value => { _preferences.TeamWakeLimit = TeamLimits.ClampWakes(value); LimitsSummary(); WakeSwitchesChanged(); });
+        limits.Children.Add(TwoColumns([runLimit, hourLimit, sendLimit, wakeLimit]));
         RegisterSetting(SettingsTabs.Teams, "Sub-agents running at once, per lead", runLimit, "Maximum active sub-agents per lead", "limit running active", openLimits);
         RegisterSetting(SettingsTabs.Teams, "Sub-agent requests per hour, per lead", hourLimit, "Hourly spawn and confirmation limit per lead", "limit hourly requests", openLimits);
         RegisterSetting(SettingsTabs.Teams, "Messages to sub-agents per hour, per lead", sendLimit, "Hourly send limit per lead", "limit send messages", openLimits);
+        RegisterSetting(SettingsTabs.Teams, "Wakes per hour, per lead", wakeLimit, "Hourly auto-wake limit per lead", "limit auto wake hourly", openLimits);
         // The budget guard: per plan, the share of its usage at which spawn and send to a sub-agent on it are refused.
         var budgetNote = InfoLine(_theme.Caption("Starts and sends stop at this %."), "Plan budgets", () => BudgetDetails);
         budgetNote.Margin = new Thickness(0, 4, 0, 0);

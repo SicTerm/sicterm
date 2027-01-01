@@ -212,7 +212,7 @@ internal sealed partial class MainWindow
 
     private readonly Dictionary<string, PaneTeam> _paneTeams = new(StringComparer.Ordinal);
     /// <summary>The limits Settings → SicTeams sets, as they are now.</summary>
-    private TeamLimits TeamLimitsNow => TeamLimits.From(_preferences.TeamRunningLimit, _preferences.TeamHourlyLimit, _preferences.TeamSendLimit);
+    private TeamLimits TeamLimitsNow => TeamLimits.From(_preferences.TeamRunningLimit, _preferences.TeamHourlyLimit, _preferences.TeamSendLimit, _preferences.TeamWakeLimit);
 
     /// <summary>Settings → SicTeams' voice, as it is now: read for each lead's rules and each sub-agent's brief.</summary>
     private TeamVoice TeamVoiceNow => TeamVoice.From(_preferences);

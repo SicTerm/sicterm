@@ -568,12 +568,14 @@ public sealed class AppPreferences : IJsonStateMigration
     /// <summary>Settings → SicTeams → Custom teammate instructions: added to every sub-agent's brief; none by default, and a null is not written.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TeamChildCustomRules { get; set; }
-    /// <summary>Settings → SicTeams → Sub-agents running at once, per lead (<see cref="Teams.TeamLimits"/>): 4 by default, clamped 1 to 16 on load.</summary>
+    /// <summary>Settings → SicTeams → Sub-agents running at once, per lead (<see cref="Teams.TeamLimits"/>): 6 by default, clamped 1 to 32 on load.</summary>
     public int TeamRunningLimit { get; set; } = Teams.TeamLimits.DefaultRunning;
-    /// <summary>Settings → SicTeams → Sub-agent requests per hour, per lead (<see cref="Teams.TeamLimits"/>): 12 by default, clamped 1 to 120 on load.</summary>
+    /// <summary>Settings → SicTeams → Sub-agent requests per hour, per lead (<see cref="Teams.TeamLimits"/>): 60 by default, clamped 1 to 10,000 on load.</summary>
     public int TeamHourlyLimit { get; set; } = Teams.TeamLimits.DefaultHourly;
-    /// <summary>Settings → SicTeams → Messages to sub-agents per hour, per lead (<see cref="Teams.TeamLimits"/>): 60 by default, clamped 1 to 600 on load.</summary>
+    /// <summary>Settings → SicTeams → Messages to sub-agents per hour, per lead (<see cref="Teams.TeamLimits"/>): 200 by default, clamped 1 to 10,000 on load.</summary>
     public int TeamSendLimit { get; set; } = Teams.TeamLimits.DefaultSends;
+    /// <summary>Settings → SicTeams → Wakes per hour, per lead, while <see cref="TeamAutoWake"/> is on (<see cref="Teams.TeamLimits"/>): 120 by default, a file without it included, clamped 1 to 10,000 on load.</summary>
+    public int TeamWakeLimit { get; set; } = Teams.TeamLimits.DefaultWakes;
     /// <summary>
     /// Settings → SicTeams → Wake leads when teammates finish (<see cref="Teams.TeamWake"/>): a lead at rest is
     /// woken to collect the results of its sub-agents as they are ready, for every lead agent at once. Off by default.

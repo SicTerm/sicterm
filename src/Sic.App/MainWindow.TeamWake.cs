@@ -173,7 +173,7 @@ internal sealed partial class MainWindow
         LearnConversation(leadId, team);
         return new WakeFacts
         {
-            DirectionOn = _preferences.AllowAgentTeams, AutoWakeOn = _preferences.TeamAutoWake,
+            DirectionOn = _preferences.AllowAgentTeams, AutoWakeOn = _preferences.TeamAutoWake, WakesPerHour = TeamLimitsNow.WakesPerHour,
             Directs = team is { Equipped: true, DirectOn: true } && TeamCallerOf(leadId) is { } caller && TeamPolicy.Lead(_preferences.AllowAgentTeams, caller).Allowed,
             Tools = team.Tools?.Verdict, LeadRunning = lead.IsRunning, Closing = team.Safety.Retired || lead.Closing,
             Blocked = lead.PresenceState == PaneState.Blocked, Failed = team.LeadFailed,
@@ -429,9 +429,9 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>Settings → SicTeams → Wake leads when teammates finish: its (i), the facts of what it does.</summary>
-    private static readonly string WakeCaption =
+    private string WakeCaption =>
         "Auto-wake (off by default)\nWakes an idle lead when sub-agent results are ready, without typing into its pane or touching your draft text.\n\n" +
-        "Limits\nUp to " + TeamWake.MaxPerHour + " wakes per hour per lead, paused at plan budget limits, and never repeated for the same results.\n\n" +
+        "Limits\nUp to " + TeamLimitsNow.WakesPerHour + " wakes per hour per lead (Wakes / hour in Limits & plan budgets), paused at plan budget limits, and never repeated for the same results.\n\n" +
         "After Esc, a lead stays paused until you message it.\n\n" +
         "Manual resume\nUncollected results show a Resume lead button after a minute (works even with auto-wake off, after Esc, or over limits).";
 
@@ -468,8 +468,8 @@ internal sealed partial class MainWindow
     /// <summary>ls's <c>auto_wake</c>: whether SicTerm can wake this lead once its turn is over and, when not, what stops it.</summary>
     private WakeStatus WakeStatusOf(string leadId, PaneTeam team, SessionPane lead)
     {
-        var now = DateTimeOffset.UtcNow;
+        var (now, limit) = (DateTimeOffset.UtcNow, TeamLimitsNow.WakesPerHour);
         return new(_preferences.TeamAutoWake, TeamWake.HoldsAfterTurn(WakeFactsOf(leadId, team, lead), team.WakeLedger, now)?.Words,
-            TeamWake.MaxPerHour - TeamLimits.LastHour(team.WakeLedger.Charges, now));
+            limit - TeamLimits.LastHour(team.WakeLedger.Charges, now), limit);
     }
 }

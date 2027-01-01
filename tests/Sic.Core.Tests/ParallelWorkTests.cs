@@ -50,11 +50,11 @@ public sealed class ParallelWorkTests
         Assert.Null(ParallelWork.Note(false, 1, Room));
         Assert.Null(ParallelWork.Note(true, 0, Room));
         var limits = TeamLimits.From(2, 3);
-        Assert.NotNull(ParallelWork.Note(true, 1, TeamPolicy.Room(limits, 1, 2, 31)));
+        Assert.NotNull(ParallelWork.Note(true, 1, TeamPolicy.Room(limits, 1, 2, limits.PanesRunning - 1)));
         foreach (var (full, reason) in new[]
         {
             (TeamPolicy.Room(limits, 2, 2, 5), TeamRefusal.RunningLimit), (TeamPolicy.Room(limits, 1, 3, 5), TeamRefusal.HourlyLimit),
-            (TeamPolicy.Room(limits, 1, 2, 32), TeamRefusal.PaneLimit)
+            (TeamPolicy.Room(limits, 1, 2, limits.PanesRunning), TeamRefusal.PaneLimit)
         })
         {
             Assert.Equal(reason, full.Reason);
@@ -123,9 +123,9 @@ public sealed class ParallelWorkTests
         Assert.Equal(new SlotCounts(0, 0, 0, 6, 6), Count(0));
     }
 
-    private static readonly TeamLimits SixSlots = new(6, 60, PanesRunning: 64);
+    private static readonly TeamLimits Defaults = new();
 
-    private static SlotCounts Count(int starting, params SlotChild[] open) => SlotCounts.Of(starting, open, SixSlots, 0, 1 + starting + open.Length);
+    private static SlotCounts Count(int starting, params SlotChild[] open) => SlotCounts.Of(starting, open, Defaults, 0, 1 + starting + open.Length);
 
     [Fact]
     public void Slots_NeverCallOneWithAResultToCollect_OneToClose()
@@ -168,7 +168,7 @@ public sealed class ParallelWorkTests
     [InlineData(59, 62, 1, TeamRefusal.HourlyLimit)]
     public void Slots_AreFreeOnlyWhereEveryCountLimitLeavesRoom(int lastHour, int panes, int free, string? by)
     {
-        var limits = SixSlots;
+        var limits = Defaults;
         var slots = SlotCounts.Of(0, [new(ChildState.Working, ChildControl.Lead)], limits, lastHour, panes);
         Assert.Equal((free, by), (slots.Free, slots.FreeLimitedBy));
         Assert.Equal(by, (string?)slots.Json()["free_limited_by"]);

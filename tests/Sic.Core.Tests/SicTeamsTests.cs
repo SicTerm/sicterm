@@ -2229,10 +2229,9 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Null(old.TeamUserName);
         Assert.Null(old.TeamLeadCustomRules);
         Assert.Null(old.TeamChildCustomRules);
-        Assert.Equal(4, old.TeamRunningLimit);
-        Assert.Equal(12, old.TeamHourlyLimit);
+        Assert.Equal((6, 60, 200, 120), (old.TeamRunningLimit, old.TeamHourlyLimit, old.TeamSendLimit, old.TeamWakeLimit));
         Assert.Equal(TeamVoice.Default, TeamVoice.From(old));
-        Assert.Equal(new TeamLimits(), TeamLimits.From(old.TeamRunningLimit, old.TeamHourlyLimit));
+        Assert.Equal(new TeamLimits(), TeamLimits.From(old.TeamRunningLimit, old.TeamHourlyLimit, old.TeamSendLimit, old.TeamWakeLimit));
     }
 
     [Fact]
@@ -2241,12 +2240,12 @@ public sealed class SicTeamsTests : IDisposable
         var preferences = new AppPreferences
         {
             TeamLeadNarration = TeamNarration.NarrateAndGo, TeamUserName = "Chris", TeamStyle = TeamStyle.Concise, TeamSubAgentGreeting = false,
-            TeamLeadCustomRules = "Lead\nrules", TeamChildCustomRules = "Teammate rules", TeamRunningLimit = 6, TeamHourlyLimit = 30
+            TeamLeadCustomRules = "Lead\nrules", TeamChildCustomRules = "Teammate rules", TeamRunningLimit = 7, TeamHourlyLimit = 30, TeamSendLimit = 90, TeamWakeLimit = 45
         };
         var read = JsonSerializer.Deserialize<AppPreferences>(JsonSerializer.Serialize(preferences))!;
         Assert.Equal(TeamVoice.From(preferences), TeamVoice.From(read));
         Assert.Equal(new TeamVoice("Chris", TeamNarration.NarrateAndGo, TeamStyle.Concise, false, "Lead\nrules", "Teammate rules"), TeamVoice.From(read));
-        Assert.Equal((6, 30), (read.TeamRunningLimit, read.TeamHourlyLimit));
+        Assert.Equal((7, 30, 90, 45), (read.TeamRunningLimit, read.TeamHourlyLimit, read.TeamSendLimit, read.TeamWakeLimit));
         var fresh = JsonSerializer.Serialize(new AppPreferences());
         Assert.DoesNotContain("TeamUserName", fresh);
         Assert.DoesNotContain("TeamLeadCustomRules", fresh);
@@ -2257,15 +2256,59 @@ public sealed class SicTeamsTests : IDisposable
     [InlineData(0, 0, 1, 1)]
     [InlineData(-5, -5, 1, 1)]
     [InlineData(4, 12, 4, 12)]
-    [InlineData(16, 120, 16, 120)]
-    [InlineData(17, 121, 16, 120)]
-    [InlineData(999, 9999, 16, 120)]
+    [InlineData(17, 121, 17, 121)]
+    [InlineData(32, 10_000, 32, 10_000)]
+    [InlineData(33, 10_001, 32, 10_000)]
+    [InlineData(int.MaxValue, int.MaxValue, 32, 10_000)]
+    [InlineData(int.MinValue, int.MinValue, 1, 1)]
     public void Preferences_LimitsAreClampedOnLoad(int running, int hourly, int expectedRunning, int expectedHourly)
     {
         var preferences = JsonSerializer.Deserialize<AppPreferences>($"{{\"TeamRunningLimit\":{running},\"TeamHourlyLimit\":{hourly}}}")!;
         TeamSettings.Normalize(preferences);
         Assert.Equal((expectedRunning, expectedHourly), (preferences.TeamRunningLimit, preferences.TeamHourlyLimit));
         Assert.Equal(new TeamLimits(expectedRunning, expectedHourly), TeamLimits.From(running, hourly));
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-5, 1)]
+    [InlineData(1, 1)]
+    [InlineData(601, 601)]
+    [InlineData(10_000, 10_000)]
+    [InlineData(10_001, 10_000)]
+    [InlineData(int.MaxValue, 10_000)]
+    public void Preferences_SendAndWakeLimitsAreClampedOnLoad(int saved, int expected)
+    {
+        var preferences = JsonSerializer.Deserialize<AppPreferences>($"{{\"TeamSendLimit\":{saved},\"TeamWakeLimit\":{saved}}}")!;
+        TeamSettings.Normalize(preferences);
+        Assert.Equal((expected, expected), (preferences.TeamSendLimit, preferences.TeamWakeLimit));
+        var limits = TeamLimits.From(1, 1, saved, saved);
+        Assert.Equal((expected, expected), (limits.SendsPerHour, limits.WakesPerHour));
+    }
+
+    /// <summary>A file of a SicTerm without the wake limit: the limits it holds stay as they were saved, its old defaults and most among them, and the wake limit is the default.</summary>
+    [Theory]
+    [InlineData(4, 12, 60)]
+    [InlineData(16, 120, 600)]
+    public void Preferences_LimitsSavedBeforeTheWakeLimit_AreKept(int running, int hourly, int sends)
+    {
+        var preferences = JsonSerializer.Deserialize<AppPreferences>($"{{\"TeamRunningLimit\":{running},\"TeamHourlyLimit\":{hourly},\"TeamSendLimit\":{sends},\"TeamAutoWake\":true}}")!;
+        TeamSettings.Normalize(preferences);
+        Assert.Equal((running, hourly, sends, 120), (preferences.TeamRunningLimit, preferences.TeamHourlyLimit, preferences.TeamSendLimit, preferences.TeamWakeLimit));
+    }
+
+    /// <summary>What Settings allows can be had: SicTerm starts as many panes in a workspace as the policy lets through, and one lead at its most does not fill it.</summary>
+    [Fact]
+    public void Limits_OneLeadAtItsMost_FitsInTheWorkspacesPanes()
+    {
+        var limits = TeamLimits.From(int.MaxValue, int.MaxValue);
+        Assert.Equal((32, 64), (limits.RunningChildren, limits.PanesRunning));
+        Assert.Equal(ResumeAll.LiveLimit, limits.PanesRunning);
+        // The lead itself runs too.
+        Assert.True(TeamPolicy.Room(limits, 31, 0, 32).Allowed);
+        Assert.Equal(TeamRefusal.RunningLimit, TeamPolicy.Room(limits, 32, 0, 33).Reason);
+        Assert.True(TeamPolicy.Room(limits, 0, 0, 63).Allowed);
+        Assert.Equal(TeamRefusal.PaneLimit, TeamPolicy.Room(limits, 0, 0, 64).Reason);
     }
 
     [Fact]

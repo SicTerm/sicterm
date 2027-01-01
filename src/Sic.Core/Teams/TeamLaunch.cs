@@ -315,6 +315,7 @@ public static class TeamSettings
         preferences.TeamRunningLimit = TeamLimits.ClampRunning(preferences.TeamRunningLimit);
         preferences.TeamHourlyLimit = TeamLimits.ClampHourly(preferences.TeamHourlyLimit);
         preferences.TeamSendLimit = TeamLimits.ClampSends(preferences.TeamSendLimit);
+        preferences.TeamWakeLimit = TeamLimits.ClampWakes(preferences.TeamWakeLimit);
         preferences.TeamBudgets = TeamBudget.Clean(preferences.TeamBudgets);
     }
 

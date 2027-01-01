@@ -532,13 +532,14 @@ public sealed class TurnOutcomesTests
     // ---- Send cap ----
 
     [Fact]
-    public void SendLimit_DefaultsToSixty_ClampedToSixHundred()
+    public void SendLimit_DefaultsToTwoHundred_ClampedToTenThousand()
     {
-        Assert.Equal(60, new AppPreferences().TeamSendLimit);
-        Assert.Equal(60, TeamLimits.From(4, 12).SendsPerHour);
-        Assert.Equal(600, TeamLimits.From(4, 12, 5000).SendsPerHour);
+        Assert.Equal(200, new AppPreferences().TeamSendLimit);
+        Assert.Equal(200, TeamLimits.From(4, 12).SendsPerHour);
+        Assert.Equal(5000, TeamLimits.From(4, 12, 5000).SendsPerHour);
+        Assert.Equal(10_000, TeamLimits.From(4, 12, 50_000).SendsPerHour);
         Assert.Equal(1, TeamLimits.From(4, 12, 0).SendsPerHour);
-        var preferences = new AppPreferences { TeamSendLimit = 9999 };
+        var preferences = new AppPreferences { TeamSendLimit = 99_999 };
         TeamSettings.Normalize(preferences);
         Assert.Equal(TeamLimits.MaxSends, preferences.TeamSendLimit);
     }

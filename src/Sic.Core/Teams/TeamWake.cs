@@ -97,7 +97,10 @@ public sealed partial record WakeMessage(string Id, bool Pressed = false)
 /// <param name="Caution">Nothing stands in the way but caution: the user's click on Resume lead goes over it.</param>
 public sealed record WakeHold(string Reason, bool Caution = false)
 {
-    public string Words => WakeReason.Words(Reason);
+    /// <summary>For <see cref="WakeReason.WakeLimit"/>, the wakes an hour that were reached.</summary>
+    public int? Limit { get; init; }
+
+    public string Words => Reason == WakeReason.WakeLimit && Limit is { } limit ? "the limit of " + limit + (limit == 1 ? " wake" : " wakes") + " an hour was reached" : WakeReason.Words(Reason);
 }
 
 /// <summary>What became of a wake that was sent.</summary>
@@ -194,6 +197,8 @@ public sealed record WakeFacts
     public bool DirectionOn { get; init; }
     /// <summary>Settings → SicTeams → Wake leads when teammates finish.</summary>
     public bool AutoWakeOn { get; init; }
+    /// <summary>Settings → SicTeams → Wakes / hour (<see cref="TeamLimits.WakesPerHour"/>).</summary>
+    public int WakesPerHour { get; init; } = TeamLimits.DefaultWakes;
     /// <summary>The pane may direct: started with SicTerm's tools, Direct on.</summary>
     public bool Directs { get; init; }
     public ToolsVerdict? Tools { get; init; }
@@ -271,7 +276,7 @@ public static class WakeReason
         Restored => "results from before their sub-agent was joined again wake no lead",
         Budget => "the lead's plan is at its budget",
         BudgetUnknown => "the lead's plan budget could not be read",
-        WakeLimit => "the limit of " + TeamWake.MaxPerHour + " wakes an hour was reached",
+        WakeLimit => "the limit of wakes an hour was reached",
         InFlight => "a wake is under way",
         AlreadyAttempted => "a wake was already sent for these results",
         NotTaken => "a wake was sent and the lead began no turn",
@@ -289,15 +294,14 @@ public static class TeamWake
 {
     public const bool DefaultEnabled = false;
 
-    /// <summary>The most wakes per lead in a sliding hour: a stop against a loop that runs away, above what a lead with several sub-agents needs.</summary>
-    public const int MaxPerHour = 40;
-
     /// <summary>When the hour has room for another wake, its oldest that counts then an hour old; null while it has room now.</summary>
-    public static DateTimeOffset? LimitEndsAt(WakeLedger ledger, DateTimeOffset now)
+    /// <param name="limit">The most wakes in a sliding hour (<see cref="TeamLimits.WakesPerHour"/>).</param>
+    public static DateTimeOffset? LimitEndsAt(WakeLedger ledger, DateTimeOffset now, int limit)
     {
         ArgumentNullException.ThrowIfNull(ledger);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         var charges = ledger.Charges.Where(charge => now - charge < TimeSpan.FromHours(1)).Order().ToList();
-        return charges.Count < MaxPerHour ? null : charges[^MaxPerHour] + TimeSpan.FromHours(1);
+        return charges.Count < limit ? null : charges[^limit] + TimeSpan.FromHours(1);
     }
 
     /// <summary>How long after the first result is ready a wake waits for others, never moved by later ones.</summary>
@@ -339,7 +343,7 @@ public static class TeamWake
     {
         if (!facts.AutoWakeOn) yield return new(WakeReason.Disabled, Caution: true);
         if (facts.Budget != WakeBudget.Ok) yield return new(facts.Budget == WakeBudget.Reached ? WakeReason.Budget : WakeReason.BudgetUnknown, Caution: true);
-        if (LimitEndsAt(ledger, now) is not null) yield return new(WakeReason.WakeLimit, Caution: true);
+        if (LimitEndsAt(ledger, now, facts.WakesPerHour) is not null) yield return new(WakeReason.WakeLimit, Caution: true) { Limit = facts.WakesPerHour };
     }
 
     /// <summary>
@@ -601,13 +605,14 @@ public sealed record WakeStamp(long Safety, IReadOnlyDictionary<string, (long Tu
 }
 
 /// <summary>ls's <c>auto_wake</c>: whether SicTerm can wake this lead once its turn is over and, when not, what stops it; and the hour's allowance.</summary>
-public sealed record WakeStatus(bool On, string? WhyNot, int LeftThisHour)
+/// <param name="PerHour">The wakes an hour Settings → SicTeams allows (<see cref="TeamLimits.WakesPerHour"/>).</param>
+public sealed record WakeStatus(bool On, string? WhyNot, int LeftThisHour, int PerHour = TeamLimits.DefaultWakes)
 {
     /// <summary>As <paramref name="call"/> is told it, with the pane in <paramref name="now"/>: a wake reaches only the conversation that is there, so none is promised to another.</summary>
     public WakeStatus For(LeadCall call, string? now) => call.LeftBehind(now) ? this with { WhyNot = WakeReason.Words(WakeReason.OtherConversation) } : this;
 
     public System.Text.Json.Nodes.JsonObject Json() => new()
     {
-        ["on"] = On, ["available"] = WhyNot is null, ["why_not"] = WhyNot, ["per_hour"] = TeamWake.MaxPerHour, ["left_this_hour"] = Math.Max(0, LeftThisHour)
+        ["on"] = On, ["available"] = WhyNot is null, ["why_not"] = WhyNot, ["per_hour"] = PerHour, ["left_this_hour"] = Math.Max(0, LeftThisHour)
     };
 }

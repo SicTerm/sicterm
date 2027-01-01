@@ -6029,7 +6029,7 @@ internal sealed partial class MainWindow
             {
                 ["Let agents direct other panes"] = "needs Direct switched on",
                 ["Notify when a sub-agent waits"] = "Click to jump to that pane",
-                ["Limits & plan budgets"] = "finished panes don't count",
+                ["Limits & plan budgets"] = "a finished one counts until its pane is closed",
                 ["Communication style"] = "only SicTerm's protocol rules",
                 ["Before spawning"] = "announces or asks first",
                 ["Opening acknowledgment"] = "one-line confirmation",

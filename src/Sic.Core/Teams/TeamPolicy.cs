@@ -16,14 +16,21 @@ public enum SendStep { None, Typed, Entered }
 /// <summary>The limits on what one directing pane may start and send.</summary>
 /// <param name="RunningChildren">Sub-agents running at once, per directing pane; a finished one left open counts until it is closed or exits.</param>
 /// <param name="SpawnsPerHour">Spawn questions and starts without a question per hour, per directing pane.</param>
-/// <param name="PanesRunning">Panes running at once across the workspace (SicTerm's own limit).</param>
+/// <param name="PanesRunning">Panes running at once across the workspace: SicTerm's own limit, which every start is held to (<see cref="Sessions.ResumeAll.LiveLimit"/>).</param>
 /// <param name="SendsPerHour">Messages sent to its sub-agents in any hour, per directing pane, counted as spawns are.</param>
-public sealed record TeamLimits(int RunningChildren = TeamLimits.DefaultRunning, int SpawnsPerHour = TeamLimits.DefaultHourly, int PanesRunning = 32,
-    int SendsPerHour = TeamLimits.DefaultSends)
+/// <param name="WakesPerHour">Wakes of a lead at rest in any hour, per lead (<see cref="TeamWake"/>): a stop against a loop that runs away.</param>
+public sealed record TeamLimits(int RunningChildren = TeamLimits.DefaultRunning, int SpawnsPerHour = TeamLimits.DefaultHourly, int PanesRunning = Sessions.ResumeAll.LiveLimit,
+    int SendsPerHour = TeamLimits.DefaultSends, int WakesPerHour = TeamLimits.DefaultWakes)
 {
-    public const int DefaultRunning = 4, MaxRunning = 16, DefaultHourly = 12, MaxHourly = 120, DefaultSends = 60, MaxSends = 600;
+    public const int DefaultRunning = 6, DefaultHourly = 60, MaxHourly = 10_000, DefaultSends = 200, MaxSends = 10_000, DefaultWakes = 120, MaxWakes = 10_000;
 
-    /// <summary>Settings → SicTeams' running limit, within 1 and <see cref="MaxRunning"/> (SicTerm's panes per tab).</summary>
+    /// <summary>
+    /// The most sub-agents one lead may run. Not bound by the panes of a tab (<see cref="State.PaneLayout.MaxPanes"/>), as a sub-agent the lead's tab has no room
+    /// for gets a tab of its own; only by the panes a workspace runs, of which it is half, so that one lead at its most leaves room for others.
+    /// </summary>
+    public const int MaxRunning = Sessions.ResumeAll.LiveLimit / 2;
+
+    /// <summary>Settings → SicTeams' running limit, within 1 and <see cref="MaxRunning"/>.</summary>
     public static int ClampRunning(int value) => Math.Clamp(value, 1, MaxRunning);
 
     /// <summary>Settings → SicTeams' hourly limit, within 1 and <see cref="MaxHourly"/>.</summary>
@@ -31,6 +38,9 @@ public sealed record TeamLimits(int RunningChildren = TeamLimits.DefaultRunning,
 
     /// <summary>Settings → SicTeams' hourly send limit, within 1 and <see cref="MaxSends"/>.</summary>
     public static int ClampSends(int value) => Math.Clamp(value, 1, MaxSends);
+
+    /// <summary>Settings → SicTeams' hourly wake limit, within 1 and <see cref="MaxWakes"/>.</summary>
+    public static int ClampWakes(int value) => Math.Clamp(value, 1, MaxWakes);
 
     /// <summary>The fewest spawn requests a lead may have waiting or being asked about, and the fewest across the window.</summary>
     private const int LeastQueued = 4, LeastQueuedInWindow = 16;
@@ -45,7 +55,8 @@ public sealed record TeamLimits(int RunningChildren = TeamLimits.DefaultRunning,
     public static int SpawnQueueInWindow(int perLead) => Math.Max(LeastQueuedInWindow, Math.Clamp(perLead, LeastQueued, MaxRunning) * 4);
 
     /// <summary>The limits Settings → SicTeams sets, each clamped.</summary>
-    public static TeamLimits From(int running, int hourly, int sends = DefaultSends) => new(ClampRunning(running), ClampHourly(hourly), SendsPerHour: ClampSends(sends));
+    public static TeamLimits From(int running, int hourly, int sends = DefaultSends, int wakes = DefaultWakes) =>
+        new(ClampRunning(running), ClampHourly(hourly), SendsPerHour: ClampSends(sends), WakesPerHour: ClampWakes(wakes));
 
     /// <summary>
     /// The times in <paramref name="times"/> within the hour before <paramref name="now"/>: the sliding hour spawns and sends are

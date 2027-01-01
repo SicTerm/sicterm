@@ -113,7 +113,7 @@ public sealed class ResumeAllTests
         var (title, message, trouble) = ResumeAll.Summarize(new(4, 3, [failure], 0, 0, 2, false));
         Assert.True(trouble);
         Assert.Equal("Resumed 3 of 6 sessions", title);
-        Assert.Equal(failure + "\n2 not started: the limit is 32 panes running at once, across all tabs.", message);
+        Assert.Equal(failure + "\n2 not started: the limit is 64 panes running at once, across all tabs.", message);
         Assert.Equal("1 not started: the limit is 4 panes running at once, across all tabs.", ResumeAll.Summarize(new(3, 3, [], 0, 0, 1, false), limit: 4).Message);
     }
 

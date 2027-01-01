@@ -849,7 +849,7 @@ internal sealed partial class MainWindow
     // turn that begins has Team Comms say it was taken. After Esc nothing wakes the lead but the user's click. Nothing is ever typed.
     private async Task<bool> CheckHostAutoWakeAsync(string data)
     {
-        var autoWake = _preferences.TeamAutoWake;
+        var (autoWake, wakeLimit) = (_preferences.TeamAutoWake, _preferences.TeamWakeLimit);
         var budgets = _preferences.TeamBudgets;
         var commsOpen = _preferences.TeamCommsOpen;
         var session = Guid.NewGuid().ToString("D");
@@ -858,7 +858,9 @@ internal sealed partial class MainWindow
         string? leadId = null, childId = null;
         try
         {
-            _preferences.TeamAutoWake = false;
+            // The limit as it is set, not the default: ls counts from it.
+            const int limit = 7;
+            (_preferences.TeamAutoWake, _preferences.TeamWakeLimit) = (false, limit);
             _preferences.TeamBudgets = new(StringComparer.Ordinal);
             var transcript = Path.Combine(home, "projects", "C--wake-smoke", session + ".jsonl");
             Directory.CreateDirectory(Path.GetDirectoryName(transcript)!);
@@ -918,7 +920,7 @@ internal sealed partial class MainWindow
             var quietWhileOff = await SmokeWait.StaysPendingAsync(first, TimeSpan.FromMilliseconds(3500));
             var lsOff = await AutoWake();
             var offSaid = lsOff is not null && Bool(lsOff, "on") == false && Bool(lsOff, "available") == false && Str(lsOff, "why_not") == WakeReason.Words(WakeReason.Disabled)
-                && lsOff["per_hour"]?.GetValue<int>() == TeamWake.MaxPerHour && lsOff["left_this_hour"]?.GetValue<int>() == TeamWake.MaxPerHour;
+                && lsOff["per_hour"]?.GetValue<int>() == limit && lsOff["left_this_hour"]?.GetValue<int>() == limit;
 
             // On: one wake, taken as the next turn begins, and never another for the same result, which it did not collect.
             _preferences.TeamAutoWake = true;
@@ -929,7 +931,7 @@ internal sealed partial class MainWindow
             var taken = await EventuallyAsync(() => Wakes(WakeDetail.Sent) == 1, 3000);
             Turn();
             var lsOn = await AutoWake();
-            var onSaid = lsOn is not null && Bool(lsOn, "available") == true && lsOn["why_not"] is null && lsOn["left_this_hour"]?.GetValue<int>() == TeamWake.MaxPerHour - 1;
+            var onSaid = lsOn is not null && Bool(lsOn, "available") == true && lsOn["why_not"] is null && lsOn["left_this_hour"]?.GetValue<int>() == limit - 1;
             var noRepeat = await SmokeWait.StaysPendingAsync(second, TimeSpan.FromMilliseconds(3500)) && child.Turns.Uncollected.Count == 1 && leadTeam.WakeLedger.Charges.Count == 1;
 
             // The status bar, the drawer open on this lead's tab, the lead at rest and its sub-agent at work again: a quiet line, with no button.
@@ -987,7 +989,7 @@ internal sealed partial class MainWindow
             if (host is not null && _open.ContainsKey(host.Item)) await CloseTabAsync(host.Item, decided: true);
             if (leadId is not null) { _paneTeams.Remove(leadId); _comms.Forget(leadId); }
             if (childId is not null) _paneTeams.Remove(childId);
-            _preferences.TeamAutoWake = autoWake;
+            (_preferences.TeamAutoWake, _preferences.TeamWakeLimit) = (autoWake, wakeLimit);
             _preferences.TeamBudgets = budgets;
             _preferences.TeamCommsOpen = commsOpen;
             RenderComms();

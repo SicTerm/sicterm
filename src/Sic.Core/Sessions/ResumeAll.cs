@@ -48,8 +48,8 @@ public sealed record ResumeAllResult(int Requested, int Started, IReadOnlyList<s
 /// </summary>
 public static class ResumeAll
 {
-    /// <summary>Panes that may run at once in this version.</summary>
-    public const int LiveLimit = 32;
+    /// <summary>Panes that may run at once in a workspace in this version, sub-agents among them (<see cref="Teams.TeamLimits"/>): four full tabs.</summary>
+    public const int LiveLimit = 64;
 
     /// <summary>
     /// Whether SicTerm may start the pane without being asked to: one that runs on this PC, in a folder and with a history that are not in a

@@ -408,4 +408,62 @@ public sealed class JsonStateStoreTests : IDisposable
         var loaded = new JsonStateStore<AppPreferences>(settings.FilePath).Load(() => throw new Exception("Missing preferences"));
         Assert.Equal(new WindowPlacement(-1800, 40, 1600, 1000, true), loaded.Window);
     }
+
+    /// <summary>A preview build may have run before this one, with settings that this one does not have: they are passed over, and everything else is as it was chosen.</summary>
+    [Fact]
+    public void Load_ReadsTheSettingsOfAPreviewBuild_WithWhatThisOneDoesNotKnow_AndKeepsEveryChoice()
+    {
+        var path = Path.Combine(_root, "settings.json");
+        File.WriteAllText(path, """
+            {
+              "WorkspaceDockPinned": true, "WorkspaceDockTeamWidth": 512, "WorkspaceDockFilesWidth": 400, "WorkspaceDockTeamSplitRatio": 0.4,
+              "WorkspaceDockRecentFiles": [{ "Path": "C:\\work\\notes.md", "Pinned": true }], "FolderEnvironments": { "C:\\work": "PROD" },
+              "SomethingLater": { "Deep": [1, { "er": null }] },
+              "AllowAgentTeams": true, "TeamAutoWake": true, "TeamRunningLimit": 4, "TeamHourlyLimit": 12, "TeamSendLimit": 60,
+              "TeamCommsOpen": false, "TeamCommsWidth": 512, "ConversationNames": { "claude:one": "Mine" }, "AlwaysExitCleanly": true,
+              "Agents": [{ "Id": "claude", "Name": "Claude Code", "Executable": "claude", "Arguments": ["--verbose"], "HistoryDirectory": "C:\\home\\.claude", "Enabled": false, "LaterField": 3 }]
+            }
+            """);
+        var store = new JsonStateStore<AppPreferences>(path);
+        void Holds(AppPreferences read)
+        {
+            Sic.Core.Teams.TeamSettings.Normalize(read);
+            Assert.Equal((true, true, false, true), (read.AllowAgentTeams, read.TeamAutoWake, read.TeamCommsOpen, read.AlwaysExitCleanly));
+            Assert.Equal((4, 12, 60, 512), (read.TeamRunningLimit, read.TeamHourlyLimit, read.TeamSendLimit, read.TeamCommsWidth));
+            Assert.Equal("Mine", read.ConversationNames["claude:one"]);
+            var agent = Assert.Single(read.Agents, item => item.Id == "claude");
+            Assert.Equal((false, "--verbose"), (agent.IsOn, Assert.Single(agent.Arguments)));
+        }
+        var settings = store.Load(() => throw new InvalidOperationException("The file was not read."));
+        Holds(settings);
+        store.Save(settings);
+        Holds(store.Load(() => throw new InvalidOperationException("The file was not read.")));
+    }
+
+    [Fact]
+    public void Load_ReadsTheLayoutOfAPreviewBuild_AndLosesNoSession()
+    {
+        var path = Path.Combine(_root, "layout.json");
+        const string tabs = """
+            [{ "Id": "t1", "Title": "Work", "LaterTab": [1], "Panes": [
+                { "Id": "p1", "AgentId": "claude", "Title": "First", "WorkingDirectory": "C:\\work", "HistoryDirectory": "C:\\home", "SessionId": "01234567-89ab-4def-8123-456789abcdef", "SourceFolder": "C:\\repo", "LaterPane": { "x": 1 } },
+                { "Id": "p2", "AgentId": "codex", "Title": "Second", "WorkingDirectory": "C:\\work", "HistoryDirectory": "C:\\home", "SessionId": "11234567-89ab-4def-8123-456789abcdef", "ViewMode": "SomethingLater",
+                  "Tasks": { "Tasks": [{ "Id": "t1", "Title": "Icons", "LaterTask": ["t9"] }], "LastId": 1, "LaterList": true } }] }]
+            """;
+        File.WriteAllText(path, $$"""{ "Version": 1, "SelectedTabId": "t1", "LaterLayout": "x", "Tabs": {{tabs}}, "Workspaces": [{ "Id": "w1", "Home": "C:\\work", "LaterWorkspace": 1, "SelectedTabId": "t1", "Tabs": {{tabs}} }], "SelectedWorkspaceId": "w1" }""");
+        var store = new JsonStateStore<WorkspaceLayout>(path);
+        static void Holds(WorkspaceLayout read)
+        {
+            foreach (var tab in new[] { Assert.Single(read.Tabs), Assert.Single(Assert.Single(read.Workspaces!).Tabs) })
+            {
+                Assert.Equal(["01234567-89ab-4def-8123-456789abcdef", "11234567-89ab-4def-8123-456789abcdef"], tab.Panes.Select(pane => pane.SessionId));
+                Assert.Equal(Sic.Core.Sessions.Runtime.ViewMode.Terminal, tab.Panes[1].ViewMode);
+                Assert.Equal(("t1", "Icons"), (tab.Panes[1].Tasks!.Tasks[0].Id, tab.Panes[1].Tasks!.Tasks[0].Title));
+            }
+        }
+        var layout = store.Load(() => throw new InvalidOperationException("The file was not read."));
+        Holds(layout);
+        store.Save(layout);
+        Holds(store.Load(() => throw new InvalidOperationException("The file was not read.")));
+    }
 }

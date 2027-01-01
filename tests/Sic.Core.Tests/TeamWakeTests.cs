@@ -181,8 +181,8 @@ public sealed class TeamWakeTests : IDisposable
         Assert.Equal(WakeReason.Disabled, TeamWake.HoldsAfterTurn(asked with { AutoWakeOn = false }, new WakeLedger(), T0)!.Reason);
         Assert.Equal(WakeReason.Budget, TeamWake.HoldsAfterTurn(asked with { Budget = WakeBudget.Reached }, new WakeLedger(), T0)!.Reason);
 
-        Assert.Equal("""{"on":true,"available":true,"why_not":null,"per_hour":40,"left_this_hour":12}""", new WakeStatus(true, null, 12).Json().ToJsonString());
-        Assert.Equal("""{"on":true,"available":false,"why_not":"SicTerm cannot wake this agent","per_hour":40,"left_this_hour":0}""", new WakeStatus(true, WakeReason.Words(WakeReason.AttendedOnly), -1).Json().ToJsonString());
+        Assert.Equal("""{"on":true,"available":true,"why_not":null,"per_hour":120,"left_this_hour":12}""", new WakeStatus(true, null, 12).Json().ToJsonString());
+        Assert.Equal("""{"on":true,"available":false,"why_not":"SicTerm cannot wake this agent","per_hour":3,"left_this_hour":0}""", new WakeStatus(true, WakeReason.Words(WakeReason.AttendedOnly), -1, 3).Json().ToJsonString());
     }
 
     // ---- whose results they are ----
@@ -437,21 +437,52 @@ public sealed class TeamWakeTests : IDisposable
     }
 
     [Fact]
-    public void FortyWakesAnHour_OutliveARelaunch_AndTheClickGoesOverThem()
+    public void TheDefaultWakesAnHour_OutliveARelaunch_AndTheClickGoesOverThem()
     {
         var ledger = new WakeLedger();
         // One from before the hour counts for nothing; the rest are not in their order.
         ledger.Charges.Add(T0 - TimeSpan.FromMinutes(70));
-        for (var i = 1; i < TeamWake.MaxPerHour; i++) ledger.Charges.Add(T0 - TimeSpan.FromMinutes(i));
-        Assert.Null(TeamWake.LimitEndsAt(ledger, T0));
+        for (var i = 1; i < TeamLimits.DefaultWakes; i++) ledger.Charges.Add(T0 - TimeSpan.FromSeconds(15 * i));
+        Assert.Null(TeamWake.LimitEndsAt(ledger, T0, TeamLimits.DefaultWakes));
         ledger.Charges.Add(T0 - TimeSpan.FromMinutes(45));
-        var ends = TeamWake.LimitEndsAt(ledger, T0)!.Value;
+        var ends = TeamWake.LimitEndsAt(ledger, T0, TeamLimits.DefaultWakes)!.Value;
         Assert.Equal(T0 + TimeSpan.FromMinutes(15), ends);
         var wake = new LeadWake(ledger);
-        Assert.Equal(new WakeHold(WakeReason.WakeLimit, true), wake.Hold(Ready(), ends - TimeSpan.FromSeconds(1)));
+        Assert.Equal(new WakeHold(WakeReason.WakeLimit, true) { Limit = 120 }, wake.Hold(Ready(), ends - TimeSpan.FromSeconds(1)));
         Assert.Null(wake.Hold(Ready(), ends));
         Assert.Null(wake.Hold(Ready(), T0, pressed: true));
-        Assert.EndsWith("the limit of 40 wakes an hour was reached · goes on at " + CommsLayout.FormatTime(ends), HeldNotice.Of(wake, Ready(), TimeSpan.FromMinutes(2), T0).Text);
+        Assert.EndsWith("the limit of 120 wakes an hour was reached · goes on at " + CommsLayout.FormatTime(ends), HeldNotice.Of(wake, Ready(), TimeSpan.FromMinutes(2), T0).Text);
+    }
+
+    [Theory]
+    [InlineData(1, 5, "the limit of 1 wake an hour was reached")]
+    [InlineData(3, 15, "the limit of 3 wakes an hour was reached")]
+    public void TheLimitSet_IsTheOneThatHolds_AndTheOneSaid(int limit, int oldest, string words)
+    {
+        var ledger = new WakeLedger();
+        // Charged 5, 10 and 15 minutes ago: the hour has room again as the oldest of the last so many goes out of it.
+        foreach (var minutes in new[] { 5, 10, 15 }) ledger.Charges.Add(T0 - TimeSpan.FromMinutes(minutes));
+        var ends = T0 + TimeSpan.FromMinutes(60 - oldest);
+        var facts = Ready() with { WakesPerHour = limit };
+        var held = new WakeHold(WakeReason.WakeLimit, true) { Limit = limit };
+        Assert.Equal(ends, TeamWake.LimitEndsAt(ledger, T0, limit));
+        Assert.Equal(held, TeamWake.Hold(facts, ledger, T0));
+        Assert.Equal(held, TeamWake.HoldsAfterTurn(facts, ledger, T0));
+        Assert.Null(TeamWake.Hold(facts, ledger, ends));
+        Assert.Equal(words, held.Words);
+        Assert.Contains(words + " · goes on at " + CommsLayout.FormatTime(ends), HeldNotice.Of(new LeadWake(ledger), facts, TimeSpan.FromMinutes(2), T0).Text);
+        // As ls says it.
+        Assert.Equal($$"""{"on":true,"available":false,"why_not":"{{words}}","per_hour":{{limit}},"left_this_hour":0}""", new WakeStatus(true, held.Words, limit - ledger.Charges.Count, limit).Json().ToJsonString());
+
+        // With a limit above what was charged, the default among them, the same hour holds nothing.
+        foreach (var more in new[] { 4, TeamLimits.DefaultWakes, TeamLimits.MaxWakes })
+        {
+            Assert.Null(TeamWake.LimitEndsAt(ledger, T0, more));
+            Assert.Null(TeamWake.Hold(facts with { WakesPerHour = more }, ledger, T0));
+            Assert.Null(TeamWake.HoldsAfterTurn(facts with { WakesPerHour = more }, ledger, T0));
+        }
+        Assert.Null(TeamWake.Hold(Ready(), ledger, T0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => TeamWake.LimitEndsAt(ledger, T0, 0));
     }
 
     [Fact]
