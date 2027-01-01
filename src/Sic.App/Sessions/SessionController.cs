@@ -33,6 +33,19 @@ internal sealed class SessionController(string? conversation)
     /// <summary>That start never begins (<see cref="SessionRunTracker.AbandonRun"/>). <see cref="Exits"/> knows only of runs that were begun.</summary>
     internal bool AbandonRun(RunKey reserved) => _runs.AbandonRun(reserved);
 
+    /// <summary>
+    /// The last look before a start of the pane begins. The pane can close while the start is being prepared, and a terminal made for it after that would be closed by
+    /// nobody, its page never loaded: the start ends here, as a cancellation, and the run it was prepared as goes with it.
+    /// </summary>
+    /// <param name="open">Whether the pane is there still, with no close of it decided.</param>
+    /// <param name="prepared">The run the start was prepared as; null for none.</param>
+    internal void RequireOpen(bool open, RunKey? prepared)
+    {
+        if (open) return;
+        if (prepared is { } run) AbandonRun(run);
+        throw new OperationCanceledException("The pane closed before its terminal started.");
+    }
+
     /// <summary>A start of the pane is attempted, as the run it was prepared as when it was (<see cref="SessionRunTracker.BeginRun"/>).</summary>
     internal RunKey BeginRun(RunKey? reserved)
     {

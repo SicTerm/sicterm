@@ -273,10 +273,12 @@ internal sealed partial class MainWindow
             if (Leaving(pane) || CloseDecided(pane)) return false;
             // Saved once the agent keeps a conversation in it. A Grok session is Ready only once it holds a turn, so it is saved here.
             if (saved.Unsaved) { saved = saved with { Unsaved = false }; pane.UpdateIdentity(saved); }
-            launching = true;
             // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
             var lead = EquipsLead(pane, definition);
             var settings = elsewhere || team is not null ? default : await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
+            // Closed during that look: no lead's record or run is made for a pane that is gone.
+            if (pane.IsGone || CloseDecided(pane)) return false;
+            launching = true;
             if (!elsewhere) GiveCliPath(pane);
             // Asked again right before the process is made (TerminalView.StartAsync): a refresh that marked the conversation removed in
             // its agent, or a Remove from SicTerm that deleted it, while the start waited (the folder's status line, the page) calls the
@@ -551,6 +553,8 @@ internal sealed partial class MainWindow
         if (pane is not null) GiveCliPath(pane);
         var lead = pane is not null && EquipsLead(pane, definition);
         var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
+        // Closed during that look: no lead's record or run is made for a pane that is gone.
+        if (pane is not null && (pane.IsGone || CloseDecided(pane))) throw new OperationCanceledException("The pane closed before its terminal started.");
         // From here to the return nothing is awaited: the pane, its tasks and its sub-agents change over together.
         if (fresh is not null) saved = TakeOver(pane!, definition, fresh);
         var leads = LeadArguments(pane, definition, out var run, statusLine: settings.StatusLine);

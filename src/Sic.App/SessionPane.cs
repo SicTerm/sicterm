@@ -2142,6 +2142,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (IsRunning || _starting)
             throw new PaneStartedException(CurrentStart ?? new StartRequest("an earlier start", DateTimeOffset.UtcNow), IsRunning, Terminal?.ProcessId, Terminal?.ProcessStartedAt);
+        // Before anything is made for it, and before the folder is asked about: the start of a pane that closed meanwhile ends without a word.
+        Controller.RequireOpen(!_disposed && !Closing && mayStart?.Invoke() != false, request.Run);
         if (FolderProblem?.Invoke(Descriptor) is { } folderProblem)
         {
             // Refused before it began: the run it was prepared as is not left reserved.
