@@ -55,9 +55,23 @@ public static class ClaudeStatusLine
     public static ContextReading? ReadContext(string dataDirectory, string sessionId)
     {
         if (ContextFile(dataDirectory, sessionId) is not { } path) return null;
-        try { return ContextWindow.Deserialize(File.ReadAllText(path)); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
+        for (var tries = 1; ; tries++)
+            try
+            {
+                using var reader = new StreamReader(new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete), Encoding.UTF8);
+                return ContextWindow.Deserialize(reader.ReadToEnd());
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return null; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                // The next one is being put in its place, which is what has it read, as a rule. To say that there is none would have a lead given all its rules again (RulesDelivery.Read).
+                if (tries == MostReads) return null;
+                Thread.Sleep(BetweenReads);
+            }
     }
+
+    /// <summary>How often a kept reading that another has just then is asked for, and the milliseconds in between.</summary>
+    private const int MostReads = 6, BetweenReads = 20;
 
     /// <summary>Removes context readings not written for <paramref name="keep"/>: a session's file outlives the session, and nothing else clears them.</summary>
     public static void PruneContext(string dataDirectory, TimeSpan keep, DateTimeOffset now)

@@ -278,6 +278,45 @@ public sealed class RulesDeliveryTests(ITestOutputHelper output)
         Assert.False(rules.TryLeaveOut("v1", Session, _now, "p1"));
     }
 
+    /// <summary>
+    /// A status line's reading is read as it is put in the place of the one before, and may be held for that moment. Taken for none, it broke the readings: a lead was given all its rules with its
+    /// next ls, and after another such moment with the one after that, though nothing had been dropped. One that stays unreadable is none, and has them given.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AReadingThatIsHeldForAMoment_IsReadAllTheSame_AndOneThatStaysHeldHasThemGiven(bool letGo)
+    {
+        var (data, session) = (Directory.CreateTempSubdirectory("sic-rules-").FullName, Guid.NewGuid().ToString());
+        try
+        {
+            void Says(int tokens)
+            {
+                _now += TimeSpan.FromSeconds(1);
+                ClaudeStatusLine.Handle("{\"session_id\":\"" + session + "\",\"context_window\":{\"context_window_size\":1000000,\"current_usage\":{\"input_tokens\":" + tokens + "}}}", data, _now, (_, _) => null);
+            }
+            var rules = new RulesDelivery();
+            Says(120_000);
+            rules.Read(ClaudeStatusLine.ReadContext(data, session));
+            Assert.True(rules.Accept(rules.Offer("v1", session, _now)));
+            Says(130_000);
+            using (var held = new FileStream(ClaudeStatusLine.ContextFile(data, session)!, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                var read = Task.Run(() => ClaudeStatusLine.ReadContext(data, session));
+                // Some while into its tries, which a busy PC only makes longer.
+                if (letGo) { await Task.Delay(30); held.Dispose(); }
+                rules.Read(await read);
+            }
+            Assert.Equal(letGo, rules.TryLeaveOut("v1", session, _now));
+            // Nor does one good reading after it mend what was not seen.
+            Says(140_000);
+            rules.Read(ClaudeStatusLine.ReadContext(data, session));
+            Assert.Equal(letGo, rules.TryLeaveOut("v1", session, _now));
+            Assert.Null(ClaudeStatusLine.ReadContext(data, Guid.NewGuid().ToString()));
+        }
+        finally { Directory.Delete(data, recursive: true); }
+    }
+
     [Fact]
     public void Ls_GivesThem_WhereReportingStopped_ThoughTheLastReadingIsReadAgainAndAgain()
     {
