@@ -835,7 +835,7 @@ internal sealed partial class MainWindow
         var lead = PaneById(paneId) ?? throw new TeamRefusal(TeamRefusal.Unauthorized, "This pane is no longer running.");
         var team = _paneTeams[paneId];
         var run = lead.CurrentRunKey;
-        var role = TeamText.OneLine(Text(parameters, "role"), 60);
+        var role = TaskFiles.RoleOf(Text(parameters, "role"));
         var task = TeamText.Clean(Text(parameters, "task"));
         if (role.Length == 0 || task.Trim().Length == 0) throw new TeamRefusal(TeamRefusal.BadRequest, "spawn needs a role and a task.");
         var requestedEffort = SpawnEffort.Read(parameters);

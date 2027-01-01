@@ -29,6 +29,18 @@ public sealed record SavedComms(int Version, string LeadPaneId, DateTimeOffset S
     /// <summary>The lines as Team Comms has them, without ids yet (<see cref="TeamCommsLog.Restore"/>).</summary>
     public IReadOnlyList<CommsEntry> ToEntries() => [.. Entries.Select(entry => entry.ToEntry()).OfType<CommsEntry>()];
 
+    /// <summary>The conversations its lines are of, as the catalog names them.</summary>
+    public IReadOnlySet<string> Conversations() => Entries.SelectMany(entry => new[] { entry.Conversation, entry.LeadConversation }).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>These without the lines that go with deleted conversations (<see cref="Gone"/>).</summary>
+    /// <param name="conversations">The deleted conversations, as the catalog names them.</param>
+    /// <param name="panes">The panes linked to one of them.</param>
+    public SavedComms Without(IReadOnlySet<string> conversations, IReadOnlySet<string> panes)
+    {
+        var drop = Gone(Entries, LeadPaneId, conversations, panes);
+        return drop.Contains(true) ? this with { Entries = [.. Entries.Where((_, at) => !drop[at])] } : this;
+    }
+
     /// <summary>These with as many of the newest lines as may be kept, <see cref="TeamCommsLog.MaxEntries"/> and <see cref="MaxBytes"/>, and the file's text for them.</summary>
     /// <remarks>The panes and their agents take half of that at most: first those go that no line is about, then all.</remarks>
     internal (SavedComms Kept, byte[] Json) Fitted()

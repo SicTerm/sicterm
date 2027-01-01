@@ -824,7 +824,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // GotFocus is raised asynchronously, after the focus may have moved on: Alt+Arrow pressed twice in quick succession moves
         // it twice before the first pane hears of it, and a pane selected then would take the focused pane back a step. A pane
         // is selected only while it still holds the focus.
-        GotFocus += (_, _) => { if (HoldsFocus()) Selected?.Invoke(this, !FocusedByStart); };
+        GotFocus += (_, _) =>
+        {
+            if (!HoldsFocus()) return;
+            if (!KeyboardWaits) Handover.End();
+            Selected?.Invoke(this, !FocusedByStart);
+        };
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };
         // A press anywhere in the pane chooses it, one that its terminal or a button takes for itself included. The terminal's own claim
         // to the focus came before this, and was turned away when the pane is a sub-agent.
@@ -1758,6 +1763,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what is given the keyboard after this.</param>
     internal void FocusInput(bool named = false)
     {
+        if (named) Handover.End();
         var (to, hold) = KeyboardFor?.Invoke(this) ?? (this, false);
         if (to != this)
         {
@@ -1769,8 +1775,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named, KeyboardTakes?.Invoke() ?? 0);
         if (FocusWanted)
         {
-            // Beside a sub-agent it waits here, not on whatever loses it meanwhile, from where it would fall to the next control.
-            if (IsLoaded && BesideSubAgent?.Invoke(this) == true) HoldKeyboard();
+            // Beside a sub-agent, or held, it waits here, not on whatever loses it meanwhile, from where it would fall to the next control.
+            if (IsLoaded && (hold || BesideSubAgent?.Invoke(this) == true)) HoldKeyboard();
             return;
         }
         if (hold || _keepsForStart) HoldKeyboard();
@@ -1798,8 +1804,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal void TakePress(DependencyObject? on, bool handled)
     {
         if (on is not null && OnNotice(on) && IsSubAgent?.Invoke(this) == true) return;
+        var held = Handover.Waits;
         Chosen = true;
         if (on is not null && SendsKeysFrom(on)) TakeKeyboardAfterPress();
+        // A control that took the press takes the keyboard itself.
+        if (held && !handled && KeyboardWaits) FocusInput();
         if (!handled) Selected?.Invoke(this, true);
     }
 
@@ -1813,7 +1822,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whether the user gave this pane the keyboard: a press in it, a key or a command that names it, or a resume of it alone. It stands
     /// until another pane of the tab is the active one (MainWindow.SetActivePane) or the pane is started by anything else. Only a sub-agent needs it.
     /// </summary>
-    internal bool Chosen { get => Choice.Chosen; set => Choice.Chosen = value; }
+    internal bool Chosen { get => Choice.Chosen; set { Choice.Chosen = value; if (value) Handover.End(); } }
+
+    /// <summary>Whether the pane holds the keyboard since a close the user did not ask for brought it here (MainWindow.BringKeyboard).</summary>
+    internal KeyboardHandover Handover { get; } = new();
 
     /// <summary>The choice itself, with how it stood when the user last left the pane: going back to a sub-agent gives it the keyboard only then (MainWindow.PaneSwitcher.cs).</summary>
     internal Sic.Core.Teams.KeyboardChoice Choice { get; } = new();
@@ -2144,6 +2156,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (IsRunning || _starting)
             throw new PaneStartedException(CurrentStart ?? new StartRequest("an earlier start", DateTimeOffset.UtcNow), IsRunning, Terminal?.ProcessId, Terminal?.ProcessStartedAt);
+        // Before anything is made for it, and before the folder is asked about: the start of a pane that closed meanwhile ends without a word.
+        Controller.RequireOpen(!_disposed && !Closing && mayStart?.Invoke() != false, request.Run);
         if (FolderProblem?.Invoke(Descriptor) is { } folderProblem)
         {
             // Refused before it began: the run it was prepared as is not left reserved.
@@ -2568,7 +2582,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 case "copy": if (!string.IsNullOrEmpty(text)) CopyToClipboard(text); break;
                 case "paste": await PasteFromClipboardAsync(asPath: false); break;
                 case "paste-or-key":
-                    if (!await PasteFromClipboardAsync(asPath: false) && Terminal is { IsRunning: true } terminal)
+                    var asked = PasteTargetNow;
+                    // Only to the run the key was pressed in: the read may have taken seconds.
+                    if (!await PasteFromClipboardAsync(asPath: false) && asked is not null && PasteTargetNow == asked && Terminal is { IsRunning: true } terminal)
                     {
                         // The clipboard key goes straight to the program, as before, outside presence and pinning.
                         RecordUserInput(new("\x16", FromUser: true, Source: InputSource.Paste), new(MayAnswer: false, terminal.Watch?.Prompt, CurrentRunKey.Generation, Descriptor.SessionId));
@@ -2737,15 +2753,28 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         LastCopied = text;
     }
 
+    /// <summary>Whether the close of the pane, its tab or the window is decided (MainWindow.CloseDecided).</summary>
+    internal Func<SessionPane, bool>? CloseDecided { get; set; }
+
+    /// <summary>What a paste asked for now would go to; null when nothing here takes one any more (<see cref="PasteTarget.Of"/>).</summary>
+    private PasteTarget? PasteTargetNow => PasteTarget.Of(Terminal, CurrentRunKey, IsRunning, closing: _disposed || Closing || CloseDecided?.Invoke(this) == true);
+
     /// <summary>
-    /// False when the clipboard had no text or files to paste. Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
+    /// False when the clipboard had no text or files to paste, or nothing here takes a paste. True, with nothing pasted and the keyboard left where
+    /// it is, when the run ended, the pane was started again or its close was decided during the read, which can take seconds: the paste was meant
+    /// for what was there before (<see cref="PasteTarget"/>). Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
     /// WinRT view: in a Remote Desktop session that view answered text copied on the local PC with nothing, until another program
     /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds.
     /// </summary>
     private async Task<bool> PasteFromClipboardAsync(bool asPath)
     {
         if (Terminal is not { } terminal) return false;
-        var content = await Win32Clipboard.ReadAsync();
+        if (PasteTargetNow is null) { await ReturnKeyboardAsync(terminal); return false; }
+        if (await PasteTarget.ReadAsync(() => PasteTargetNow, Win32Clipboard.ReadAsync) is not { } content)
+        {
+            Diagnostics.Log("Paste: dropped, since the pane's run ended, was closing or was started again before the clipboard was read.");
+            return true;
+        }
         string? text = null;
         if (content.Files.Count > 0) text = PathPaste.Join(content.Files);
         else if (content.Text is { } copied) text = asPath ? PathPaste.Quote(copied.Trim()) : copied;

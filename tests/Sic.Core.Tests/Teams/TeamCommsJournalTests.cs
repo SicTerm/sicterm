@@ -124,6 +124,21 @@ public sealed class TeamCommsJournalTests : IDisposable
         Assert.Equal("codex:1", line.Conversation);
     }
 
+    /// <summary>The ask of a task is cut long before its line is kept: its start of a key would be known for none by then.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(30)]
+    public void ASecretTheAsksCutGoesThrough_IsNotKept(int before)
+    {
+        var task = string.Concat(Enumerable.Repeat("word ", 20))[..(80 - before)].TrimEnd() + " " + Key + " and so on.";
+        var role = TaskFiles.RoleOf("Reviewer of the many parts of the whole application " + Key);
+        var summary = TaskFiles.SummaryOf(null, task);
+        var worktree = TeamWorktrees.BranchName(role, "k3m9ab", summary);
+        _log.Add(Lead, CommsKind.Task, "child", role, task, via: "task file · worktree " + worktree, summary: summary);
+        Assert.True(_journal.Flush());
+        Assert.DoesNotContain("ghp", File.ReadAllText(PathOf()), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void ASecretInAnyOfItsWords_IsHidden()
     {
@@ -481,6 +496,137 @@ public sealed class TeamCommsJournalTests : IDisposable
         await _journal.Settled;
         Assert.True(_journal.Flush());
         Assert.Equal(["ask another", "another's"], OnDisk());
+    }
+
+    /// <summary>Whatever names the conversation a late line is of, it goes by the same rules as the purge that came before it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatComesOfAConversationOnceThatWasDeleted_IsNotKept(bool held)
+    {
+        Tell(_journal, "before", "claude:now", "codex:here");
+        // Its conversation is not known yet.
+        Tell(_journal, "asked of one unknown", "claude:now", null, child: "unknown", open: ["child", "unknown"]);
+        Assert.True(_journal.Flush());
+        _journal.Purge(["codex:gone", "claude:gone"], []);
+        if (held) _journal.Freeze();
+        // By the reply's own conversation, by that of the pane, and by the lead's.
+        Say("reply", kind: CommsKind.Reply, turn: "turn_9", conversation: "codex:gone");
+        Tell(_journal, "ask", "claude:now", "codex:gone");
+        Tell(_journal, "ask from the lead's", "claude:gone", "codex:here");
+        Tell(_journal, "woke", "claude:gone", kind: CommsKind.Wake, child: Lead);
+        // What a sub-agent says is its own, whichever conversation its lead is in.
+        Tell(_journal, "answer", "claude:gone", "codex:here", CommsKind.Reply);
+        Tell(_journal, "asked of another unknown", "claude:now", null, child: "second", open: ["child", "unknown", "second"]);
+        await _journal.Settled;
+        // And once it is known later.
+        _journal.Learn(Lead, "unknown", "codex:gone");
+        _journal.Learn(Lead, "second", "codex:gone");
+        await _journal.Settled;
+        if (held)
+        {
+            // At once, as a purge is, and what is held is still held.
+            Assert.Equal(["before"], OnDisk());
+            _journal.Thaw();
+        }
+        await After(1);
+        Assert.Equal(["before", "answer"], OnDisk());
+    }
+
+    /// <summary>A line that is not kept takes no other's place.</summary>
+    [Fact]
+    public void WhatComesOfADeletedConversation_TakesNoLinesPlace()
+    {
+        for (var line = 0; line < TeamCommsLog.MaxEntries; line++) Tell(_journal, "line " + line, "claude:now", "codex:here");
+        _journal.Purge(["codex:gone"], []);
+        Tell(_journal, "late", "claude:now", "codex:gone", CommsKind.Reply);
+        Assert.True(_journal.Flush());
+        Assert.Equal(("line 0", TeamCommsLog.MaxEntries), (OnDisk()[0], OnDisk().Length));
+    }
+
+    /// <summary>Imported again, a conversation has lines as any other; while the catalog cannot say so, it counts as deleted.</summary>
+    [Fact]
+    public async Task AConversationThatIsImportedAgain_HasLinesAgain()
+    {
+        HashSet<string> deleted = ["codex:one", "codex:two"];
+        var fails = false;
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = keys => fails ? throw new InvalidOperationException() : keys.Where(deleted.Contains).ToHashSet() };
+        Tell(journal, "of one", "claude:now", "codex:one", CommsKind.Reply);
+        Tell(journal, "of two", "claude:now", "codex:two", CommsKind.Reply);
+        journal.Purge(deleted.ToArray(), []);
+        Tell(journal, "late", "claude:now", "codex:one", CommsKind.Reply);
+        await journal.Settled;
+        deleted.Remove("codex:one");
+        fails = true;
+        Tell(journal, "not known to be back", "claude:now", "codex:one", CommsKind.Reply);
+        await journal.Settled;
+        fails = false;
+        Tell(journal, "back", "claude:now", "codex:one", CommsKind.Reply);
+        Tell(journal, "late of two", "claude:now", "codex:two", CommsKind.Reply);
+        Assert.True(journal.Flush());
+        Assert.Equal(["back"], OnDisk());
+        // Deleted once more, it goes once more.
+        deleted.Add("codex:one");
+        journal.Purge(["codex:one"], []);
+        Tell(journal, "late again", "claude:now", "codex:one", CommsKind.Reply);
+        Assert.True(journal.Flush());
+        Assert.Empty(OnDisk());
+    }
+
+    private static SavedCommsEntry Line(string kind, string text, string child, string? conversation, string? leads, string? turn = null) =>
+        new(new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero), kind, child, "", text, Turn: turn, Conversation: conversation, LeadConversation: leads);
+
+    /// <summary>A purge that could not be done is not known after a restart. The catalog still has what was deleted, by which the lines go before one is shown, and from the file.</summary>
+    [Fact]
+    public async Task WhatWasDeletedBeforeThisRun_IsNotRestored_AndGoesFromTheFile()
+    {
+        var catalog = new Sic.Core.Sessions.ConversationCatalog(Path.Combine(_data, "catalog.db"));
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Path.Combine(_data, "catalog.db") + ";Pooling=False"))
+        {
+            connection.Open();
+            using var deleted = connection.CreateCommand();
+            deleted.CommandText = "INSERT INTO deleted_conversations(key,agent) VALUES('claude:lead','claude'),('codex:closed','codex'),('codex:linked','codex');";
+            deleted.ExecuteNonQuery();
+        }
+        // Of a lead that is open: of its conversation before, of a sub-agent that is closed, and of one whose line notes none and whose pane is linked to a deleted one.
+        _store.Write(new(1, Lead, _clock.GetUtcNow(), NoAgents, ["closed", "open", "linked"],
+            [Line("Task", "asked before", "open", "codex:open", "claude:lead"), Line("Task", "asked", "closed", null, "claude:now", "turn_1"), Line("Reply", "of the closed one", "closed", "codex:closed", "claude:now", "turn_1"),
+             Line("Message", "never answered", "linked", null, "claude:now"), Line("Reply", "stays", "open", "codex:open", "claude:now")]));
+        // Of leads that are not open: one that loses a line, and one that loses all.
+        var all = Guid.NewGuid().ToString("N");
+        _store.Write(new(1, Other, _clock.GetUtcNow(), NoAgents, ["closed", "open"], [Line("Reply", "of the closed one", "closed", "codex:closed", null), Line("Reply", "stays", "open", "codex:open", null)]));
+        _store.Write(new(1, all, _clock.GetUtcNow(), NoAgents, ["closed"], [Line("Reply", "of the closed one", "closed", "codex:closed", null)]));
+
+        // As the launch does it.
+        var saved = _store.Load(Lead).Saved!;
+        var gone = catalog.DeletedKeys([.. saved.Conversations(), "codex:linked"]);
+        var panes = new HashSet<string> { "linked" };
+        Assert.Equal(["stays"], saved.Without(gone, panes).ToEntries().Select(entry => entry.Text));
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = catalog.DeletedKeys };
+        journal.Restore(saved, ["open", "linked"]);
+        journal.Purge(gone, panes);
+        journal.PurgeEarlier();
+        await journal.Settled;
+        Assert.Equal(["stays"], OnDisk());
+        Assert.Equal(["stays"], OnDisk(Other));
+        Assert.False(File.Exists(PathOf(all)));
+    }
+
+    /// <summary>A file that is held as SicTerm starts is looked through once it can be.</summary>
+    [Fact]
+    public async Task WhatWasDeletedBeforeThisRun_GoesFromAFileThatWasHeld()
+    {
+        _store.Write(new(1, Other, _clock.GetUtcNow(), NoAgents, [], [Line("Reply", "gone", "child", "codex:gone", null), Line("Reply", "stays", "child", "codex:here", null)]));
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = keys => keys.Where(key => key == "codex:gone").ToHashSet() };
+        using (new FileStream(PathOf(Other), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            journal.PurgeEarlier();
+            await journal.Settled;
+        }
+        Assert.Equal(["gone", "stays"], OnDisk(Other));
+        _clock.Advance(60);
+        await journal.Settled;
+        Assert.Equal(["stays"], OnDisk(Other));
     }
 
     private SavedComms OfThree()

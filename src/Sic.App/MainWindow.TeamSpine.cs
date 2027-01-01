@@ -885,7 +885,7 @@ internal sealed partial class MainWindow
 
     /// <summary>Whether a prompt's card still waits: the newest of its sub-agent's, on the turn it is still blocked on, its pane open.</summary>
     private bool StillBlocked(CommsEntry entry, bool latest) =>
-        entry.Kind == CommsKind.Blocked && latest && _paneTeams.GetValueOrDefault(entry.ChildId)?.Turns is { } turns && turns.State == ChildState.Blocked
+        entry.Kind == CommsKind.Blocked && latest && ChildOfCard(entry)?.Turns is { } turns && turns.State == ChildState.Blocked
         && turns.Current?.Id == entry.Turn && PaneById(entry.ChildId) is not null;
 }
 

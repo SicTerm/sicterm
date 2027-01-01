@@ -228,6 +228,12 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
         lock (_gate) return _byLead.Values.Any(entries => entries.Exists(entry => entry.Id == id));
     }
 
+    /// <summary>The lead whose line <paramref name="id"/> is; null once it is not kept.</summary>
+    public string? LeadOf(long id)
+    {
+        lock (_gate) return _byLead.FirstOrDefault(lead => lead.Value.Exists(entry => entry.Id == id)).Key;
+    }
+
     /// <summary>Drops a lead's lines, and what was seen of its sub-agents, as its pane goes.</summary>
     public void Forget(string leadId, IEnumerable<string>? childIds = null)
     {

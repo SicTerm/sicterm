@@ -1493,6 +1493,7 @@ internal sealed partial class MainWindow
         ShowHost(host);
         if (pane is not null && host.Panes.Contains(pane)) ChoosePane(pane);
         else if (host.Panes.Count > 0) pane = FocusedPane(host);
+        pane?.Handover.End();
         pane?.FocusInput();
     }
 

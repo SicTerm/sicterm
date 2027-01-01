@@ -32,8 +32,10 @@ public sealed class TeamCommsJournal : IDisposable
     private readonly Dictionary<string, Team> _teams = new(StringComparer.Ordinal);
     private readonly HashSet<string> _leftAlone = new(StringComparer.Ordinal), _deletes = new(StringComparer.Ordinal);
     private readonly List<(IReadOnlySet<string> Conversations, IReadOnlySet<string> Panes)> _purges = [];
-    /// <summary>The conversations deleted in this run.</summary>
+    /// <summary>The conversations deleted in this run, but for those seen to be imported again (<see cref="DropGone"/>).</summary>
     private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
+    /// <summary>The files of leads that are not open are still to be looked through (<see cref="PurgeEarlier"/>).</summary>
+    private bool _earlier;
     private int _failures;
 
     private sealed class Team
@@ -60,6 +62,9 @@ public sealed class TeamCommsJournal : IDisposable
         (_store, _clock, _log, _look) = (store, clock ?? TimeProvider.System, log ?? (_ => { }), look);
         _timer = _clock.CreateTimer(_ => { lock (_gate) _first = null; Enqueue(WriteDue); }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
     }
+
+    /// <summary>Those of some conversations that are deleted from SicTerm by now, as the catalog has it. The queue asks.</summary>
+    public Func<IEnumerable<string>, IReadOnlySet<string>>? Deleted { get; init; }
 
     /// <summary>All that was asked for until now, done.</summary>
     internal Task Settled { get { lock (_gate) return _work; } }
@@ -96,13 +101,16 @@ public sealed class TeamCommsJournal : IDisposable
         Enqueue(() =>
         {
             if (_leftAlone.Contains(leadPaneId)) return;
-            // Said late, of a sub-agent that had left its conversation, which was deleted meanwhile: no later purge would take it.
-            if (entry.SaidIn?.Child is { } left && _gone.Contains(left)) return;
-            if (!_teams.TryGetValue(leadPaneId, out var team)) _teams[leadPaneId] = team = new Team();
-            Append(held ? team.Held : team.Lines, SavedCommsEntry.Of(entry, whole, _look, entry.SaidIn?.Lead ?? leadConversation, its));
+            var line = SavedCommsEntry.Of(entry, whole, _look, entry.SaidIn?.Lead ?? leadConversation, its);
+            _teams.TryGetValue(leadPaneId, out var team);
+            // Said late, of a conversation that was deleted meanwhile: no later purge would take it. It takes no line's place either.
+            if (DropGone(leadPaneId, team, line)) return;
+            if (team is null) _teams[leadPaneId] = team = new Team();
+            Append(held ? team.Held : team.Lines, line);
             // Those before it are of the conversation the pane is in, whichever this one was said in.
             Learn(team, leadPaneId, leadPaneId, leadConversation);
             Learn(team, leadPaneId, entry.ChildId, its);
+            DropGone(leadPaneId, team);
             Join(team, leadPaneId, open, agents);
             if (held) return;
             // It is a team again, whose file takes the place of the one that could not be deleted.
@@ -119,9 +127,10 @@ public sealed class TeamCommsJournal : IDisposable
     /// <param name="conversation">As the catalog names it.</param>
     public void Learn(string leadPaneId, string paneId, string conversation) => Enqueue(() =>
     {
-        if (!_teams.TryGetValue(leadPaneId, out var team) || !Learn(team, leadPaneId, paneId, conversation)) return;
-        team.Dirty = true;
-        if (!_frozen) WriteSoon();
+        if (!_teams.TryGetValue(leadPaneId, out var team)) return;
+        team.Dirty |= Learn(team, leadPaneId, paneId, conversation);
+        DropGone(leadPaneId, team);
+        if (team.Dirty && !_frozen) WriteSoon();
     });
 
     /// <summary>The last pane of a lead's team closed: its file goes. Not for a quit, which closes every pane.</summary>
@@ -146,16 +155,19 @@ public sealed class TeamCommsJournal : IDisposable
             foreach (var (lead, team) in _teams)
             {
                 // As one: a request's reply may be among those that are held.
-                var (lines, drop) = (team.Lines.Count, SavedComms.Gone([.. team.Lines, .. team.Held], lead, gone, linked));
-                team.Dirty |= drop.AsSpan(0, lines).Contains(true);
-                team.Lines = [.. team.Lines.Where((_, at) => !drop[at])];
-                team.Held = [.. team.Held.Where((_, at) => !drop[lines + at])];
+                Drop(team, SavedComms.Gone([.. team.Lines, .. team.Held], lead, gone, linked));
             }
             _gone.UnionWith(gone);
             _purges.Add((gone, linked));
             WriteDue();
         });
     }
+
+    /// <summary>
+    /// The files of leads that are not open lose what is of conversations deleted before this run (<see cref="Deleted"/>): a purge that could not be done until SicTerm closed is known to nobody else.
+    /// For the launch, after the leads that are open were restored; the window asks for the lines of those itself, before it shows them.
+    /// </summary>
+    public void PurgeEarlier() => Enqueue(() => { _earlier = Deleted is not null; WriteDue(); });
 
     /// <summary>Deletes the files whose time is up (<see cref="TeamCommsStore.Prune"/>).</summary>
     /// <param name="leads">The leads that have a pane, or a sub-agent with one.</param>
@@ -270,6 +282,51 @@ public sealed class TeamCommsJournal : IDisposable
         }
     }
 
+    /// <summary>Takes lines from a team, those that are held after the others.</summary>
+    private static void Drop(Team team, bool[] drop)
+    {
+        var lines = team.Lines.Count;
+        team.Dirty |= drop.AsSpan(0, lines).Contains(true);
+        team.Lines = [.. team.Lines.Where((_, at) => !drop[at])];
+        team.Held = [.. team.Held.Where((_, at) => !drop[lines + at])];
+    }
+
+    /// <summary>
+    /// Takes from a team what is of a conversation deleted in this run, by the rules of its purge (<see cref="SavedComms.Gone"/>): a line may come, or its conversation become known, only after that. A conversation that
+    /// was imported again meanwhile may have lines again: the catalog is asked (<see cref="Deleted"/>), once something would go.
+    /// </summary>
+    /// <param name="next">A line that is not the team's yet.</param>
+    /// <returns>Whether that one is not to be kept.</returns>
+    private bool DropGone(string lead, Team? team, SavedCommsEntry? next = null)
+    {
+        if (_gone.Count == 0) return false;
+        List<SavedCommsEntry> all = [.. team?.Lines ?? [], .. team?.Held ?? []];
+        if (next is not null) all.Add(next);
+        var none = new HashSet<string>();
+        var drop = SavedComms.Gone(all, lead, _gone, none);
+        if (!drop.Contains(true)) return false;
+        var named = all.SelectMany(line => new[] { line.Conversation, line.LeadConversation }).OfType<string>().Where(_gone.Contains).ToHashSet(StringComparer.Ordinal);
+        try { if (Deleted?.Invoke(named) is { } still) named.ExceptWith(still); else named.Clear(); }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Not known to be back, it counts as deleted.
+            named.Clear();
+            _log("whether a conversation is deleted could not be asked: " + exception.GetType().Name + ": " + exception.Message);
+        }
+        if (named.Count > 0)
+        {
+            _gone.ExceptWith(named);
+            drop = SavedComms.Gone(all, lead, _gone, none);
+        }
+        if (team is not null)
+        {
+            Drop(team, drop);
+            // A purge is not held back by a quit.
+            if (team.Dirty && _frozen) WriteDue();
+        }
+        return next is not null && drop[^1];
+    }
+
     private void WriteSoon()
     {
         lock (_gate)
@@ -287,6 +344,7 @@ public sealed class TeamCommsJournal : IDisposable
         // First: no purge has to look through a file that goes.
         foreach (var lead in _deletes.ToArray()) if (Did("deleted", () => _store.Delete(lead))) _deletes.Remove(lead);
         foreach (var purge in _purges.ToArray()) if (Did("purged", () => PurgeOthers(purge.Conversations, purge.Panes))) _purges.Remove(purge);
+        if (_earlier && Did("purged", PurgeOthersOfEarlier)) _earlier = false;
         foreach (var (lead, team) in _teams) if (team.Dirty && Did("written", () => Write(lead, team))) team.Dirty = false;
         Volatile.Write(ref _failures, failed ? _failures + 1 : 0);
         if (!failed) return;
@@ -331,15 +389,29 @@ public sealed class TeamCommsJournal : IDisposable
         }
     }
 
+    /// <exception cref="IOException">Some could not be done. All others are.</exception>
+    private void PurgeOthersOfEarlier()
+    {
+        var (held, named) = (false, new HashSet<string>(StringComparer.Ordinal));
+        foreach (var lead in _store.Leads().Where(lead => !_teams.ContainsKey(lead)))
+        {
+            var (file, saved) = _store.Load(lead);
+            held |= file == CommsFile.Locked;
+            if (saved is not null) named.UnionWith(saved.Conversations());
+        }
+        if (named.Count > 0 && Deleted!(named) is { Count: > 0 } gone) PurgeOthers(gone, new HashSet<string>());
+        if (held) throw new IOException("A lead's file is held.");
+    }
+
     private void PurgeOther(string lead, IReadOnlySet<string> conversations, IReadOnlySet<string> panes)
     {
         var (file, saved) = _store.Load(lead);
         if (file == CommsFile.Locked) throw new IOException("The file of " + lead + " is held.");
         if (saved is null) return;
-        var drop = SavedComms.Gone(saved.Entries, lead, conversations, panes);
-        if (!drop.Contains(true)) return;
+        var left = saved.Without(conversations, panes);
+        if (ReferenceEquals(left, saved)) return;
         // None of its panes is open here, so it names only those that a line is about still.
-        if (drop.Contains(false)) _store.Write((saved with { Entries = [.. saved.Entries.Where((_, at) => !drop[at])] }).NamingOnly(), keepTime: true);
+        if (left.Entries.Count > 0) _store.Write(left.NamingOnly(), keepTime: true);
         else _store.Delete(lead);
     }
 }

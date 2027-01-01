@@ -313,9 +313,11 @@ internal sealed partial class MainWindow
         // The saved zoom, not the card: a tab of one pane keeps the zoom without showing one (MainWindow.Zoom.cs).
         pane.ZoomRequested += source => { if (HostOf(source) is { } owner) SetZoomOn(owner.Saved.Zoomed != source.Descriptor.Id, owner, source); };
         pane.MoveRequested += BeginPaneDrag;
+        pane.CloseDecided = CloseDecided;
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
         pane.KeyboardTakes = () => _keyboardTakes;
         pane.KeyboardFor = KeyboardFor;
+        pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);
         pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);
         pane.BesideSubAgent = asked => HostOf(asked) is { } owner && HasSubAgent(owner);
         pane.IsSubAgent = asked => LeadIdOf(asked) is not null;

@@ -1,10 +1,36 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text;
+using Sic.Core.Sessions.Runtime;
 
 namespace Sic.Core.Terminals;
 
 /// <summary>How the window tells of a program's own copy (OSC 52): not at all, with a brief notice, or with one that stays.</summary>
 public enum ProgramCopyNotice { None, Brief, Held }
+
+/// <summary>What a paste was asked of: the terminal, and the run in it. A pane started again has another of each.</summary>
+public readonly record struct PasteTarget(object Terminal, RunKey Run)
+{
+    public bool Equals(PasteTarget other) => ReferenceEquals(Terminal, other.Terminal) && Run == other.Run;
+    public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Terminal), Run);
+
+    /// <summary>What a paste asked for now would go to: a terminal that runs, in a pane that is not closing. Null when there is none.</summary>
+    public static PasteTarget? Of(object? terminal, RunKey run, bool running, bool closing) =>
+        terminal is not null && running && !closing ? new(terminal, run) : null;
+
+    /// <summary>
+    /// Reads what is to be pasted, which can take seconds while another program holds the clipboard. Null when there was nothing to paste into
+    /// (<paramref name="now"/> says null), or it is no longer what it was before the read: the text, or the read's failure, is then nobody's.
+    /// </summary>
+    public static async Task<T?> ReadAsync<T>(Func<PasteTarget?> now, Func<Task<T>> read) where T : class
+    {
+        if (now() is not { } asked) return null;
+        T content;
+        try { content = await read(); }
+        catch (Exception) when (now() != asked) { return null; }
+        return now() == asked ? content : null;
+    }
+}
 
 /// <summary>
 /// Text crossing the clipboard into and out of a terminal (docs/decisions/clipboard.md). A paste is filtered as Windows Terminal

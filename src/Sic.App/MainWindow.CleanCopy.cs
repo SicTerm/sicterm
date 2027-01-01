@@ -199,7 +199,7 @@ internal sealed partial class MainWindow
         return place;
     }
 
-    private string? WholeReply(CommsEntry entry) => CommsReply.Whole(entry, _paneTeams.GetValueOrDefault(entry.ChildId)?.Turns?.Turns);
+    private string? WholeReply(CommsEntry entry) => CommsReply.Whole(entry, ChildOfCard(entry)?.Turns?.Turns);
 
     private Task CopyCommsReplyAsync(CommsEntry entry) => CopyingAsync(async copying =>
     {

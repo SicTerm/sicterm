@@ -1,0 +1,110 @@
+using Sic.Core.State;
+using Xunit;
+
+namespace Sic.Core.Tests;
+
+public sealed class KeyboardHandoverTests
+{
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    public void OnlyAShellWaitsAndOnlyAfterACloseTheUserDidNotAskFor(bool byUser, bool shell, bool waits)
+    {
+        var handover = new KeyboardHandover();
+        Assert.False(handover.Waits);
+        handover.Brought(byUser, shell);
+        Assert.Equal(waits, handover.Waits);
+    }
+
+    [Fact]
+    public void ItLastsUntilTheUserEntersThePaneOrClosesOneThemselves()
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true);
+        handover.End();
+        Assert.False(handover.Waits);
+        handover.Brought(byUser: false, shell: true);
+        handover.Brought(byUser: true, shell: true);
+        Assert.False(handover.Waits);
+    }
+
+    [Fact]
+    public void ThatItWaitsIsToldOnceForEachWait()
+    {
+        var handover = new KeyboardHandover();
+        Assert.False(handover.Tell());
+        handover.Brought(byUser: false, shell: true);
+        Assert.True(handover.Tell());
+        Assert.False(handover.Tell());
+        // The same close says so again, or another comes meanwhile.
+        handover.Brought(byUser: false, shell: true);
+        Assert.False(handover.Tell());
+        handover.End();
+        Assert.False(handover.Tell());
+        handover.Brought(byUser: false, shell: true);
+        Assert.True(handover.Tell());
+        handover.Brought(byUser: true, shell: true);
+        Assert.False(handover.Tell());
+    }
+
+    /// <summary>By the source alone: that a key gets there, and what is shown and said then, only a window shows.</summary>
+    [Fact]
+    public void TheSourceTellsOfTheWaitAtTheFirstKeyTyped()
+    {
+        Assert.Contains("pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);", Source("MainWindow.Sessions.cs"));
+        InOrder(Method("MainWindow.Focus.cs", "private void TellKeyboardWaits("), "if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;", "NotifyBriefly(title, words);", "RaiseNotificationEvent(");
+    }
+
+    private static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+
+    private static string Method(string file, string signature)
+    {
+        var source = Source(file);
+        var at = source.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(at >= 0, signature);
+        return source[at..source.IndexOf("\n    }\n", at, StringComparison.Ordinal)];
+    }
+
+    private static void InOrder(string body, params string[] parts)
+    {
+        var at = -1;
+        foreach (var part in parts)
+        {
+            var next = body.IndexOf(part, at + 1, StringComparison.Ordinal);
+            Assert.True(next > at, part);
+            at = next;
+        }
+    }
+
+    /// <summary>By the source alone: where the keyboard really is after a close, only a window shows. Each of the three ways a close gives it on says so before it gives it.</summary>
+    [Fact]
+    public void TheSourceMarksThePaneBeforeACloseGivesItTheKeyboard()
+    {
+        InOrder(Method("MainWindow.Focus.cs", "private void PassKeyboardOn("), "BringKeyboard(next, byUser: !decided);", "SetActivePane(next", "next.FocusInput();");
+        InOrder(Method("MainWindow.Close.cs", "private async Task ClosePaneAsync("), "PassKeyboardOn(host, pane, decided);", "await pane.DisposeAsync();", "BringKeyboard(next, byUser: !decided);", "SetActivePane(next", "next.FocusInput();");
+        InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "if (_tabClosedByLead) BringKeyboard(pane, byUser: false);", "pane.FocusInput();");
+        // Whoever gives the keyboard asks there.
+        Assert.Contains("return (pane, pane.Handover.Waits);", Method("MainWindow.Focus.cs", "KeyboardFor(SessionPane pane)"));
+        Assert.Contains("hold || to.Handover.Waits", Method("MainWindow.Focus.cs", "KeyboardFor(SessionPane pane)"));
+    }
+
+    /// <summary>By the source alone, as above: the ways the user has into a pane that holds the keyboard.</summary>
+    [Fact]
+    public void TheSourceEndsTheWaitWhereTheUserEntersThePane()
+    {
+        // A press, and a key or a command that names the pane.
+        Assert.Contains("set { Choice.Chosen = value; if (value) Handover.End(); }", Source("SessionPane.cs"));
+        Assert.Contains("if (held && !handled && KeyboardWaits) FocusInput();", Method("SessionPane.cs", "internal void TakePress("));
+        InOrder(Method("SessionPane.cs", "internal void FocusInput(bool named = false)"), "if (named) Handover.End();", "KeyboardFor?.Invoke(this)");
+        // The keyboard moved into it by Tab or a screen reader.
+        Assert.Contains("if (!KeyboardWaits) Handover.End();", Source("SessionPane.cs"));
+        // Another pane or tab chosen.
+        Assert.Contains("left.Handover.End();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+        // Alt+Arrow where no pane lies that way, also in a tab of one pane, and the tab strip's keys, but for an Enter that is held while the pane loads.
+        Assert.Contains("MovePaneFocus(direction) || _activePane is { Handover.Waits: true }", Source("MainWindow.Focus.cs"));
+        InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (!pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");
+        InOrder(Method("MainWindow.Workspaces.cs", "private void OpenRow("), "pane?.Handover.End();", "pane?.FocusInput();");
+    }
+}

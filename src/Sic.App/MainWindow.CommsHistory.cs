@@ -14,7 +14,7 @@ internal sealed partial class MainWindow
     private void StartCommsHistory()
     {
         _commsStore = new(_options.DataDirectory);
-        _commsJournal = new(_commsStore, log: words => Diagnostics.Log("team comms: " + words));
+        _commsJournal = new(_commsStore, log: words => Diagnostics.Log("team comms: " + words)) { Deleted = _catalog.DeletedKeys };
         _comms.Recorded += KeepComms;
     }
 
@@ -77,6 +77,7 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Once the layout's panes are back: the lines of each lead that has a pane, or a sub-agent with one, as SicTerm had them when it was closed. They count as read. A sub-agent is its lead's again only
     /// once it is joined (MainWindow.TeamRejoin.cs); until then it is one that is not, as it is when its lead has closed. No file that cannot be read keeps SicTerm from starting.
+    /// A line of a conversation that was deleted may still be in a file, where its purge could not be done until SicTerm closed: the catalog is asked before any line is shown, and what it has as deleted goes from the files now.
     /// </summary>
     private void RestoreCommsHistory()
     {
@@ -87,20 +88,31 @@ internal sealed partial class MainWindow
             var leads = panes.Select(pane => pane.Descriptor.Id).Concat(children.Select(team => team.Key)).Distinct(StringComparer.Ordinal).ToList();
             // Most panes never led: one look at the folder, and not one for each.
             var kept = _commsStore.LeadsAtOnce();
-            foreach (var lead in leads) if (kept?.Contains(lead) != false) RestoreComms(lead, [.. children[lead]]);
+            var files = leads.Where(lead => kept?.Contains(lead) != false).Select(lead => (Lead: lead, Load: _commsStore.Load(lead))).ToList();
+            // A line that notes no conversation is of the one its pane is linked to.
+            var linked = panes.Select(pane => (pane.Descriptor.Id, Key: LikelyConversationOf(pane))).Where(pane => pane.Key is not null).ToList();
+            IReadOnlySet<string> deleted = new HashSet<string>();
+            try { if (files.Any(file => file.Load.Saved is not null)) deleted = _catalog.DeletedKeys(files.SelectMany(file => file.Load.Saved?.Conversations() ?? deleted).Concat(linked.Select(pane => pane.Key!))); }
+            // Not known to be there still, no line is shown, and none is written over.
+            catch (Exception exception) when (exception is not OutOfMemoryException) { foreach (var (lead, _) in files) _commsJournal.LeaveAlone(lead); throw; }
+            var without = linked.Where(pane => deleted.Contains(pane.Key!)).Select(pane => pane.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var (lead, load) in files) RestoreComms(lead, load, deleted, without, [.. children[lead]]);
+            if (deleted.Count > 0) _commsJournal.Purge(deleted, without);
+            _commsJournal.PurgeEarlier();
             _commsJournal.Prune(leads);
             QueueCommsRefresh();
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("team comms: not restored: " + exception.GetType().Name + ": " + exception.Message); }
     }
 
-    private void RestoreComms(string leadId, IReadOnlyList<SessionPane> children)
+    /// <param name="deleted">The conversations that are deleted from SicTerm, and with <paramref name="without"/> the panes linked to one: what is of them is not shown, and goes from the file with the purge that follows.</param>
+    private void RestoreComms(string leadId, CommsLoad load, IReadOnlySet<string> deleted, IReadOnlySet<string> without, IReadOnlyList<SessionPane> children)
     {
-        var (file, saved) = _commsStore.Load(leadId);
+        var (file, saved) = load;
         if (file is CommsFile.Locked or CommsFile.NotOurs) _commsJournal.LeaveAlone(leadId);
         if (file is not (CommsFile.None or CommsFile.Read)) Diagnostics.Log($"team comms: the file of {leadId} was not read: {file}");
         // One without a line is no team's yet.
-        if (saved?.ToEntries() is not { Count: > 0 } entries) return;
+        if (saved?.Without(deleted, without).ToEntries() is not { Count: > 0 } entries) return;
         // In the order they started; one the file does not name yet comes last.
         var open = children.Select(pane => pane.Descriptor.Id).ToList();
         _commsJournal.Restore(saved, open);

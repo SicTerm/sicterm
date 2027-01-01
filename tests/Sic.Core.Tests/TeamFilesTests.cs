@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Sic.Core.Agents;
+using Sic.Core.Shell;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Xunit;
@@ -219,6 +220,62 @@ public sealed class TeamFilesTests : IDisposable
         Assert.True(cut.Length <= 80);
         Assert.Equal("Implement the readable sub-agent brief folders and worktree topic slugs and", cut);
         Assert.Equal("abcdefghij", TaskFiles.SummaryOf("abcdefghijklmnop", null, maxChars: 10));
+    }
+
+    // Made of parts, so that no scan of this repository takes it for one.
+    private static readonly string SecretKey = "ghp_" + "a1B2c3D4e5F6g7H8i9J0" + "k1L2m3N4o5P6q7R8";
+
+    /// <summary>A key that a cut goes through is not known for one any more, so it goes before, and no name made of the ask has a part of it.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(10, true)]
+    [InlineData(35, true)]
+    [InlineData(0, false)]
+    [InlineData(10, false)]
+    [InlineData(35, false)]
+    public void ASecretInTheAsk_GoesBeforeTheCut(int at, bool given)
+    {
+        // Of three parts, and known only by all of them: a cut in the second leaves what is known for none.
+        var token = "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "J" + string.Concat(Enumerable.Repeat("zdWIiOiIx", 12)) + "." + "c2lnbmF0dXJlMTIz";
+        Assert.Equal(SecretVerdict.Found, SecretScanner.Look(token));
+        Assert.Equal(SecretVerdict.Clear, SecretScanner.Look(token[..80]));
+        var line = string.Concat(Enumerable.Repeat("word ", 20))[..at] + token + " and so on";
+        foreach (var text in new[] { line, "# Task\n\n- **" + line + "**\nmore" })
+        {
+            var ask = given ? TaskFiles.SummaryOf(text, "ignored") : TaskFiles.SummaryOf(null, text);
+            Clean(ask);
+            var (name, _, asked) = TaskFiles.Compose("Claude Code (lead)", "Builder", given ? "ignored" : text, "k3m9ab", summary: given ? text : null);
+            Clean(name);
+            Clean(asked);
+            Clean(TeamWorktrees.BranchName("Builder", "k3m9ab", ask));
+            Clean(TeamWorktrees.WorktreeDirectory(Path.GetTempPath(), "repo", "Builder", "k3m9ab", ask));
+        }
+
+        static void Clean(string words) => Assert.DoesNotContain("eyJ", words, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(30)]
+    [InlineData(55)]
+    public void ASecretInARole_GoesBeforeTheCut(int at)
+    {
+        var role = TaskFiles.RoleOf(("Reviewer of the many parts of the whole of the application " + "and more")[..at] + " " + SecretKey);
+        Assert.DoesNotContain("ghp", role);
+        Assert.True(role.Length <= 60);
+        Assert.Equal("Code reviewer", TaskFiles.RoleOf("  Code\nreviewer "));
+        Assert.Equal("", TaskFiles.RoleOf(null));
+    }
+
+    /// <summary>The window has no tests of its own: by its source, the role and the ask of a start are these, and nothing else is made of what the lead gave.</summary>
+    [Fact]
+    public void TheWindowNamesAStartByThem()
+    {
+        var teams = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs"));
+        Assert.Contains("var role = TaskFiles.RoleOf(Text(parameters, \"role\"));", teams);
+        Assert.Contains("var summary = TaskFiles.SummaryOf(Text(parameters, \"summary\"), task);", teams);
+        Assert.Equal(1, teams.Split("Text(parameters, \"role\")").Length - 1);
+        Assert.Equal(1, teams.Split("Text(parameters, \"summary\")").Length - 1);
     }
 
     [Fact]
