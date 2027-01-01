@@ -573,6 +573,61 @@ public sealed class AgyStandbyTests
         Assert.Equal(AgyTurnState.Open, ReadFrom(null, [User("go"), Calls("ls"), .. after]).State);
     }
 
+    /// <summary>One compaction after the other, the part read first beginning anywhere among them: how the turn before them all stood is looked for, and what comes out is as if the whole had been read.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void CompactionsInARow_WhereverThePartReadBegins_HaveTheTurnBeforeThemLookedFor(int compactions)
+    {
+        object[][] before =
+        [
+            Parked, [User("go"), Calls("ls")], [User("go"), Reply("one", "CANCELED")], [.. Parked, User("on")], [.. Parked, Ended("x", task: 9)],
+            [.. Parked, Compacts, Checkpoint("ERROR")], [.. Parked, Compacted()]
+        ];
+        foreach (var turn in before)
+        {
+            // Recorded once, as it is done, and as it begins, too.
+            foreach (var noted in new object[][] { [Compacts], [Compacts, Checkpoint("RUNNING")] })
+            {
+                object[] chain = [.. Enumerable.Range(0, compactions).SelectMany(_ => (object[])[.. noted, Compacted()])];
+                var whole = Turn([.. turn, .. chain]).State;
+                Assert.Equal(ReferenceEquals(turn, Parked) ? AgyTurnState.Ended : AgyTurnState.Open, whole);
+                for (var first = 0; first < chain.Length; first++)
+                {
+                    // Ten bytes short of what is read first: of the line before that step, only its end is in the part.
+                    object[] part = [.. chain[first..^1], Compacted(new string('x', 256 * 1024 - 10 - Encoding.UTF8.GetByteCount(Lines(chain[first..]))))];
+                    Assert.Equal(256 * 1024 - 10, Encoding.UTF8.GetByteCount(Lines(part)));
+                    Assert.True(whole == ReadFrom(null, [.. turn, .. chain[..first], .. part]).State, $"{Array.IndexOf(before, turn)}, {noted.Length}, {first}");
+                }
+            }
+        }
+        // Far ahead of them all, and no farther than is ever read.
+        object[] row = [.. Enumerable.Range(0, compactions).SelectMany(_ => (object[])[Compacts, Compacted(new string('x', 300 * 1024))])];
+        Assert.Equal(AgyTurnState.Ended, ReadFrom(null, [.. Parked, .. row]).State);
+        Assert.Equal(AgyTurnState.Open, ReadFrom(null, [.. Parked, .. Enumerable.Repeat(row, 30).SelectMany(steps => steps)]).State);
+    }
+
+    /// <summary>A lead at rest whose user had it compacted twice, the second summary filling the part read first: it is woken as before.</summary>
+    [Fact]
+    public async Task AfterTwoCompactionsInARow_ALeadIsWoken_AsBefore()
+    {
+        using var files = new Lead(Parked);
+        var home = Path.Combine(files.Data, "agy");
+        var path = TranscriptTail.AgyTranscript(home, Session);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        // The reply before them lies just ahead of what is read first, and both of the user's commands are in that.
+        object[] first = [Compacts, Compacted(new string('x', 100 * 1024)), Compacts];
+        var rest = 256 * 1024 - 10 - Encoding.UTF8.GetByteCount(Lines([.. first, Compacted()]));
+        await File.WriteAllTextAsync(path, Lines([.. Parked, .. first, Compacted(new string('x', rest))]));
+        var pane = Path.GetFileNameWithoutExtension(files.SheetPath);
+        var now = T0;
+        var carrier = new AgyStandby(files.Host, () => Task.FromResult<AgySeen?>(AgySeen.Read(home, Session, files.Data, pane, T0.AddHours(-2))), () => false, _ => { }, () => now);
+        _ = files.Command();
+        Assert.Equal(WakeReason.Working, (await carrier.HoldsAsync(default))?.Reason);
+        now = T0.AddSeconds(3);
+        Assert.Null(await carrier.HoldsAsync(default));
+    }
+
     /// <summary>On real files, as the app looks: the command's hold on its place has its start looked for, and both are needed for a lead that reports work.</summary>
     [Fact]
     public async Task ALeadThatReportsWork_IsWoken_ByACommandStartedLongAgo_WhileThatWaits()

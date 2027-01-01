@@ -192,6 +192,8 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         var since = false;
         // The user had the conversation compacted after a turn that was over, and nothing has followed yet.
         var compacts = false;
+        // Whether the part itself tells how the turn stands. Compactions alone do not, however many follow each other: what the first of them came after lies ahead of the part.
+        var tells = from == 0;
         // The wakes that came: one that comes again is quoted.
         var wakes = new HashSet<string>(StringComparer.Ordinal);
         var at = from;
@@ -214,13 +216,15 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 {
                     var compact = IsCompact(Text(step, "content"));
                     compacts = compact && state == AgyTurnState.Ended;
-                    // What the turn before came to lies ahead of this part, and has to be known for that one.
-                    asked |= !compact || state != AgyTurnState.Unknown;
+                    tells |= !compact;
+                    // What the turn before came to may lie ahead of this part, and has to be known for that one.
+                    asked |= tells;
                     acted = own;
                     (state, calls, asks, reminded, stop, wrote, number, askedAt, beganAt, since) = (AgyTurnState.Open, 0, false, null, null, at, Number(step), At(step), At(step), false);
                 }
                 else if (source == "SYSTEM")
                 {
+                    tells |= type != Checkpoint;
                     // Within a turn it is part of it; after one it begins the next, unless a hook goes on with that one.
                     var said = Text(step, "content") ?? "";
                     // The summary of a compaction (CHECKPOINT) may quote anything said before it, and tells of nothing that happens now.
@@ -250,6 +254,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 }
                 else if (source == "MODEL" && type == "PLANNER_RESPONSE")
                 {
+                    tells = true;
                     var named = step.TryGetProperty("tool_calls", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().Select(call => Text(call, "name")).ToList() : [];
                     (calls, asks) = (named.Count, named.Contains("ask_question"));
                     model = Text(step, "model") ?? model;
@@ -261,6 +266,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 else if (source == "MODEL")
                 {
                     // An output: when each call has one, no question is open any more. One that was refused or canceled ends the turn, unless a step follows.
+                    tells = true;
                     calls--;
                     if (Starts(step) is { } run) (task, runs, over, started) = (run, At(step) ?? DateTimeOffset.MinValue, false, true);
                     if (status == "CANCELED" || status == "ERROR" && Refused(Text(step, "content"))) (state, stop, acted) = (AgyTurnState.Stopped, at, own);
