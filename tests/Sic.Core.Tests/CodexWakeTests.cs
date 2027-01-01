@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Sic.Core.Agents;
@@ -1525,23 +1526,26 @@ public sealed class CodexWakeTests : IDisposable
         Assert.Null(CodexQueue.Resolve(null));
     }
 
+    /// <summary>For scripts in folders that are not on this PC: each is said to be there, so that what is refused is refused for another reason.</summary>
+    private static readonly Func<string, bool> Is = _ => true;
+
     [Fact]
     public void TheCodexThatTakesAWakeBack_IsTheAgentsOwn_AndTheRecordsOnlyWithinItsPackage()
     {
         const string packaged = @"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe";
-        Assert.Equal(@"C:\own\codex.exe", CodexQueue.Own(@"C:\elsewhere\codex.exe", [@"C:\own\codex.exe"]));
-        Assert.Equal(@"C:\own\codex.exe", CodexQueue.Own(null, [@"C:\own\codex.exe"]));
+        Assert.Equal(@"C:\own\codex.exe", CodexQueue.Own(@"C:\elsewhere\codex.exe", [@"C:\own\codex.exe"], Is));
+        Assert.Equal(@"C:\own\codex.exe", CodexQueue.Own(null, [@"C:\own\codex.exe"], Is));
         // npm's script for it says where its package is, and the record which file of it was run.
-        foreach (var script in new[] { @"C:\npm\codex.cmd", @"C:\npm\codex.ps1" }) Assert.Equal(packaged, CodexQueue.Own(packaged, [script]));
-        Assert.Null(CodexQueue.Own(@"C:\elsewhere\node_modules\@openai\codex\codex.exe", [@"C:\npm\codex.cmd"]));
-        Assert.Null(CodexQueue.Own(@"C:\npm\node_modules\@openai\codex\..\..\..\..\elsewhere\codex.exe", [@"C:\npm\codex.cmd"]));
-        Assert.Null(CodexQueue.Own(@"C:\npm\codex.exe", [@"C:\npm\codex.cmd"]));
-        Assert.Null(CodexQueue.Own(null, [@"C:\npm\codex.cmd"]));
-        Assert.Null(CodexQueue.Own(packaged, [@"\\server\npm\codex.cmd", "codex", @"C:\npm\other.exe"]));
-        Assert.Equal(packaged, CodexQueue.Own(packaged, [@"C:\npm\CODEX.CMD"]));
+        foreach (var script in new[] { @"C:\npm\codex.cmd", @"C:\npm\codex.ps1" }) Assert.Equal(packaged, CodexQueue.Own(packaged, [script], Is));
+        Assert.Null(CodexQueue.Own(@"C:\elsewhere\node_modules\@openai\codex\codex.exe", [@"C:\npm\codex.cmd"], Is));
+        Assert.Null(CodexQueue.Own(@"C:\npm\node_modules\@openai\codex\..\..\..\..\elsewhere\codex.exe", [@"C:\npm\codex.cmd"], Is));
+        Assert.Null(CodexQueue.Own(@"C:\npm\codex.exe", [@"C:\npm\codex.cmd"], Is));
+        Assert.Null(CodexQueue.Own(null, [@"C:\npm\codex.cmd"], Is));
+        Assert.Null(CodexQueue.Own(packaged, [@"\\server\npm\codex.cmd", "codex", @"C:\npm\other.exe"], Is));
+        Assert.Equal(packaged, CodexQueue.Own(packaged, [@"C:\npm\CODEX.CMD"], Is));
         // The launcher's other places: the package for the other processor, and the package's own folder.
         foreach (var file in new[] { @"codex\node_modules\@openai\codex-win32-arm64\vendor\aarch64-pc-windows-msvc\bin\codex.exe", @"codex\vendor\x86_64-pc-windows-msvc\bin\codex.exe" })
-            Assert.Equal(@"C:\npm\node_modules\@openai\" + file, CodexQueue.Own(@"C:\npm\node_modules\@openai\" + file, [@"C:\npm\codex.cmd"]));
+            Assert.Equal(@"C:\npm\node_modules\@openai\" + file, CodexQueue.Own(@"C:\npm\node_modules\@openai\" + file, [@"C:\npm\codex.cmd"], Is));
     }
 
     [Theory]
@@ -1561,9 +1565,9 @@ public sealed class CodexWakeTests : IDisposable
     [InlineData(@"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-evil\vendor\x86_64-pc-windows-msvc\bin\codex.exe")]
     public void AProgramThatNpmsCodexWouldNotRun_IsNotTheAgentsOwn(string recorded)
     {
-        Assert.Null(CodexQueue.Own(recorded, [@"C:\npm\codex.cmd", @"C:\npm\codex.ps1"]));
+        Assert.Null(CodexQueue.Own(recorded, [@"C:\npm\codex.cmd", @"C:\npm\codex.ps1"], Is));
         // Nor with the package's own words for it, which name nothing else.
-        Assert.Null(CodexQueue.Own(recorded.ToUpperInvariant(), [@"C:\npm\codex.cmd"]));
+        Assert.Null(CodexQueue.Own(recorded.ToUpperInvariant(), [@"C:\npm\codex.cmd"], Is));
     }
 
     [Theory]
@@ -1576,7 +1580,7 @@ public sealed class CodexWakeTests : IDisposable
     [InlineData(@"C:\npm\bin\codex.cmd")]
     [InlineData(@"C:\codex.cmd")]
     public void AScriptThatIsNotNpmsForCodex_StandsForNoPackage(string script) =>
-        Assert.Null(CodexQueue.Own(@"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe", [script]));
+        Assert.Null(CodexQueue.Own(@"C:\npm\node_modules\@openai\codex\node_modules\@openai\codex-win32-x64\vendor\x86_64-pc-windows-msvc\bin\codex.exe", [script], Is));
 
     /// <summary>nvm and pnpm put links on the way to the package; one within it, that leads out of it, is another matter.</summary>
     [Fact]
@@ -1608,11 +1612,127 @@ public sealed class CodexWakeTests : IDisposable
     public void TheAgentsOwnPrograms_AreTheOneFound_ThenItsCommands()
     {
         AgentDefinition Codex(string command) => new("codex", "Codex", command, [], _home);
-        Assert.Equal([@"C:\found\codex.exe", @"C:\set\codex.exe"], CodexQueue.ProgramsOf(Codex(@"C:\set\codex.exe"), @"C:\found\codex.exe"));
+        Assert.Equal([@"C:\found\codex.exe", @"C:\set\codex.exe"], CodexQueue.ProgramsOf(Codex(@"C:\set\codex.exe"), @"C:\found\codex.exe", @"C:\other;C:\FOUND\"));
+        // One in no folder of the Path is of who knows where.
+        Assert.Equal([@"C:\set\codex.exe"], CodexQueue.ProgramsOf(Codex(@"C:\set\codex.exe"), @"C:\found\codex.exe", @"C:\other"));
+        // Nor one from a folder that is only named as the variable of one that is on it.
+        Assert.Equal([@"C:\set\codex.exe"], CodexQueue.ProgramsOf(Codex(@"C:\set\codex.exe"), @"C:\%OS%\codex.exe", @"C:\" + Environment.GetEnvironmentVariable("OS")));
         Assert.Equal([@"C:\set\codex.exe"], CodexQueue.ProgramsOf(Codex(@"C:\set\codex.exe"), @"c:\SET\codex.exe").Select(path => path.Replace("c:\\SET", "C:\\set")));
         // Never one looked for from the current folder.
         Assert.Empty(CodexQueue.ProgramsOf(Codex(@".\codex.exe")));
         Assert.Empty(CodexQueue.ProgramsOf(Codex("not-a-program-" + Guid.NewGuid().ToString("N"))));
+    }
+
+    private string Put(params string[] parts)
+    {
+        var file = Path.Combine([_home, .. parts]);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "");
+        return file;
+    }
+
+    /// <summary>The program for one kind of processor in the package of npm's Codex under <paramref name="npm"/>.</summary>
+    private string PutPackaged(string npm, string kind, string target) =>
+        Put(npm, "node_modules", "@openai", "codex", "node_modules", "@openai", "codex-win32-" + kind, "vendor", target + "-pc-windows-msvc", "bin", "codex.exe");
+
+    /// <summary>What is left of a package says nothing once the script is gone.</summary>
+    [Fact]
+    public void APackageWithoutItsScript_IsNotLookedIn()
+    {
+        var packaged = PutPackaged("npm", "x64", "x86_64");
+        var script = Path.Combine(_home, "npm", "codex.cmd");
+        Assert.Null(CodexQueue.Own(packaged, [script]));
+        File.WriteAllText(script, "");
+        Assert.Equal(packaged, CodexQueue.Own(packaged, [script]));
+    }
+
+    /// <summary>A folder at a path's end is asked what it is as one on the way is: of a kind that names no target, it is not gone on with.</summary>
+    [Fact]
+    public void AFolderAtThePathsEndThatLeadsNobodyKnowsWhere_IsNotFollowed()
+    {
+        var folder = Directory.CreateDirectory(Path.Combine(_home, "odd", "codex.exe")).FullName;
+        Assert.Equal(folder, CodexQueue.Resolve(folder));
+        MarkAsReparsePoint(folder);
+        try
+        {
+            Assert.True(new DirectoryInfo(folder) is { LinkTarget: null } marked && marked.Attributes.HasFlag(FileAttributes.ReparsePoint));
+            Assert.Null(CodexQueue.Resolve(folder));
+            Assert.Null(CodexQueue.Resolve(Path.Combine(folder, "codex.exe")));
+        }
+        finally { Directory.Delete(folder); }
+    }
+
+    /// <summary>Makes an empty folder a reparse point of a kind of nobody's, which is neither a link nor a junction.</summary>
+    private static void MarkAsReparsePoint(string folder)
+    {
+        const uint write = 0x40000000, shareAll = 7, openExisting = 3, backupAndItself = 0x02200000, setReparsePoint = 0x000900A4;
+        // The tag, the length of the data, two bytes of nothing, whose tag it is, and the data.
+        byte[] point = [.. BitConverter.GetBytes(0x00001234u), 4, 0, 0, 0, .. new Guid("5b0c2f0e-6f0a-4c0d-9a51-0f6f1c1d7a11").ToByteArray(), 1, 2, 3, 4];
+        using var handle = CreateFileW(folder, write, shareAll, IntPtr.Zero, openExisting, backupAndItself, IntPtr.Zero);
+        Assert.False(handle.IsInvalid);
+        Assert.True(DeviceIoControl(handle, setReparsePoint, point, point.Length, IntPtr.Zero, 0, out _, IntPtr.Zero), "FSCTL_SET_REPARSE_POINT failed: " + Marshal.GetLastWin32Error());
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle device, uint code, byte[] input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+
+    /// <summary>A Path may have <c>.</c> or a project's own folder in it, and SicTerm runs in whatever folder it was started from.</summary>
+    [Fact]
+    public void ACodexInTheCurrentFolder_IsNeverTheAgentsOwn()
+    {
+        var name = "sic-codex-" + Guid.NewGuid().ToString("N");
+        var here = Environment.CurrentDirectory;
+        var bin = Directory.CreateDirectory(Path.Combine(here, name)).FullName;
+        string[] planted = [Path.Combine(here, name + ".exe"), Path.Combine(here, name + ".cmd"), Path.Combine(bin, name + ".exe")];
+        try
+        {
+            foreach (var file in planted) File.WriteAllText(file, "");
+            var agent = new AgentDefinition("codex", "Codex", name, [], _home);
+            foreach (var path in new[] { ".", "..", @".\", "\".\"", name, @".\" + name, @".;" + name + ";;", here[2..], here[..2] + name })
+            {
+                Assert.Empty(CodexQueue.ProgramsOf(agent, path: path));
+                // PowerShell looks there too, and writes what it found out in full.
+                foreach (var found in planted) Assert.Empty(CodexQueue.ProgramsOf(agent, found, path));
+            }
+            // By its full path the same folder is one like any other.
+            Assert.Equal(planted[..2], CodexQueue.ProgramsOf(agent, path: ".;" + here));
+            Assert.Equal(planted[..2], CodexQueue.ProgramsOf(agent, planted[0], ".;" + here));
+            Assert.Equal(planted[..2], CodexQueue.ProgramsOf(agent, planted[2], ".;" + here));
+        }
+        finally
+        {
+            foreach (var file in planted) File.Delete(file);
+            Directory.Delete(bin);
+        }
+    }
+
+    /// <summary>To look whether a file is there is to go there, and where a folder on the way leads to a share, that alone would sign in to it. No such file is ever asked for.</summary>
+    [Fact]
+    public void AFolderThatLeadsNobodyKnowsWhere_IsNotLookedInto()
+    {
+        var (npm, asked) = (Directory.CreateDirectory(Path.Combine(_home, "led")).FullName, new List<string>());
+        // Were it asked, it would say yes.
+        bool Exists(string file) { asked.Add(file); return true; }
+        var agent = new AgentDefinition("codex", "Codex", "codex", [], _home);
+        string[] own = [Path.Combine(npm, "codex.exe"), Path.Combine(npm, "codex.cmd"), Path.Combine(npm, "codex.ps1")];
+        Assert.Equal(own, CodexQueue.ProgramsOf(agent, null, npm, Exists));
+        Assert.Equal(own[0], CodexQueue.Own(null, own, Exists));
+        Assert.Null(CodexQueue.Own(Path.Combine(_home, "codex.exe"), own[1..], Exists));
+        Assert.Contains(own[1], asked);
+        asked.Clear();
+        MarkAsReparsePoint(npm);
+        try
+        {
+            Assert.Empty(CodexQueue.ProgramsOf(agent, null, npm, Exists));
+            Assert.Null(CodexQueue.Own(null, own, Exists));
+            Assert.Null(CodexQueue.Own(Path.Combine(_home, "codex.exe"), own, Exists));
+            Assert.Empty(asked);
+        }
+        finally { Directory.Delete(npm); }
     }
 
     [Fact]

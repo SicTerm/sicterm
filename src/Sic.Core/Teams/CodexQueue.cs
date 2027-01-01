@@ -122,7 +122,8 @@ public static partial class CodexQueue
                     FileSystemInfo entry = index < parts.Length - 1 ? new DirectoryInfo(at) : new FileInfo(at);
                     if (entry.LinkTarget is null)
                     {
-                        if (entry.Exists && entry.Attributes.HasFlag(FileAttributes.ReparsePoint)) return null;
+                        // Not by whether it exists, which says no of a folder at the path's end. What is not there has no attributes, given as -1.
+                        if (entry.Attributes is var has && (int)has != -1 && has.HasFlag(FileAttributes.ReparsePoint)) return null;
                         continue;
                     }
                     if (entry.ResolveLinkTarget(returnFinalTarget: false)?.FullName is not { } target) return null;
@@ -142,13 +143,14 @@ public static partial class CodexQueue
     /// is taken only where the agent's own is npm's script for Codex, and it is the very file that script comes to run (<see cref="Packaged"/>).
     /// Null when the agent's own is not found, and nothing is run then.
     /// </summary>
-    internal static string? Own(string? recorded, IEnumerable<string> own)
+    /// <param name="exists">Whether a script is there (tests); null to look on the disk.</param>
+    internal static string? Own(string? recorded, IEnumerable<string> own, Func<string, bool>? exists = null)
     {
         var named = Resolve(recorded);
         foreach (var program in own)
         {
             if (Resolve(program) is { } exe) return exe;
-            if (named is not null && Packaged(program).Contains(named, StringComparer.OrdinalIgnoreCase)) return named;
+            if (named is not null && Packaged(program, exists ?? File.Exists).Contains(named, StringComparer.OrdinalIgnoreCase)) return named;
         }
         return null;
     }
@@ -159,32 +161,43 @@ public static partial class CodexQueue
     /// <summary>
     /// The files npm's script for Codex, <c>codex.cmd</c> or <c>codex.ps1</c>, can come to run, links followed: the script starts the launcher of
     /// the package <c>node_modules\@openai\codex</c> beside it, and that one the <c>vendor\&lt;target&gt;\bin\codex.exe</c> of the platform's package
-    /// within it, or its own (bin/codex.js of Codex 0.180.0). None for any other script, and never a file of another package.
+    /// within it, or its own (bin/codex.js of Codex 0.180.0). None for any other script or one that is not there, and never a file of another package or name.
     /// </summary>
-    private static IEnumerable<string> Packaged(string script)
+    private static IEnumerable<string> Packaged(string script, Func<string, bool> exists)
     {
         if (WindowsFolders.IsNetwork(script) || !Path.IsPathFullyQualified(script)
             || !(Path.GetFileName(script).Equals("codex.cmd", StringComparison.OrdinalIgnoreCase) || Path.GetFileName(script).Equals("codex.ps1", StringComparison.OrdinalIgnoreCase))
+            // The way there first: a folder on it that leads to a share is not looked into, not even for whether the script is there.
+            || Followed(script) is not { } real || !exists(real)
             // By the folder it is run from, which is what the script itself goes by.
             || Path.GetDirectoryName(script) is not { } folder || Followed(Path.Combine(folder, "node_modules", "@openai", "codex")) is not { } package) return [];
         return Platforms.SelectMany(platform => new[] { Path.Combine(package, "node_modules", "@openai", platform.Package), package }
-            .Select(from => Followed(Path.Combine(from, "vendor", platform.Target, "bin", "codex.exe")))).OfType<string>()
+            .Select(from => Resolve(Path.Combine(from, "vendor", platform.Target, "bin", "codex.exe")))).OfType<string>()
             // A link in it could lead out of the package again.
             .Where(file => TeamWorktrees.IsUnderRoot(file, package));
     }
 
     /// <summary>
     /// Where the agent's program is: the file detection found (<paramref name="found"/>), then the command itself when it is a full path, or its
-    /// program and npm's scripts for it on this process's Path.
+    /// program and npm's scripts for it on this process's Path. Reads the disk, so not on the window's thread.
     /// </summary>
-    public static IReadOnlyList<string> ProgramsOf(AgentDefinition agent, string? found = null)
+    /// <param name="found">
+    /// As PowerShell gave it, by its full path whichever way it came upon it. It counts only when it is the command itself, or lies in a folder the Path gives by its full path
+    /// (<see cref="PathList.Holds"/>): it may have been found through a <c>.</c> on the Path, in the folder SicTerm runs in, where anything could lie.
+    /// </param>
+    /// <param name="path">The Path to look on; null for this process's.</param>
+    public static IReadOnlyList<string> ProgramsOf(AgentDefinition agent, string? found = null, string? path = null) => ProgramsOf(agent, found, path, File.Exists);
+
+    /// <param name="exists">Whether a file is there, asked only of one whose way there was followed and leads to no share.</param>
+    internal static IReadOnlyList<string> ProgramsOf(AgentDefinition agent, string? found, string? path, Func<string, bool> exists)
     {
         ArgumentNullException.ThrowIfNull(agent);
         var command = agent.Executable.Trim();
-        var programs = new List<string?> { found };
+        var programs = new List<string?>();
+        if (found is not null && (found.Equals(command, StringComparison.OrdinalIgnoreCase) && Path.IsPathFullyQualified(command) || PathList.Holds(path, found))) programs.Add(found);
         if (Path.IsPathFullyQualified(command)) programs.Add(command);
         else if (command.Length > 0 && command.IndexOfAny(['\\', '/', ':']) < 0)
-            programs.AddRange((Path.HasExtension(command) ? [""] : (string[])[".exe", ".cmd", ".ps1"]).Select(extension => PathList.Find(command + extension, exists: file => !WindowsFolders.IsNetwork(file) && File.Exists(file))));
+            programs.AddRange((Path.HasExtension(command) ? [""] : (string[])[".exe", ".cmd", ".ps1"]).Select(extension => PathList.Find(command + extension, path, exists: file => !WindowsFolders.IsNetwork(file) && Followed(file) is { } real && exists(real))));
         return [.. programs.OfType<string>().Where(program => program.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)];
     }
 
