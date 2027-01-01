@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Microsoft.UI.Dispatching;
+using Sic.Core.Shell;
 
 namespace Sic.App;
 
@@ -9,45 +11,75 @@ namespace Sic.App;
 /// these calls fail and can be retried, and Notepad, PowerShell and conhost paste the same clipboard through them. Windows Terminal
 /// made the same change for the same reports (its PR #15360). Opened with a retry, since another program may hold the clipboard
 /// for a moment (rdpclip.exe fetching from the client, a clipboard viewer reading), and read off the UI thread, since text owned
-/// by rdpclip is rendered by a round trip to the client.
+/// by rdpclip is rendered by a round trip to the client. What SicTerm copied itself is read on the UI thread, which is the one that
+/// renders it: on any other, Windows can free the text while it is read (<see cref="ClipboardReading"/>).
 /// </summary>
 internal static class Win32Clipboard
 {
     /// <summary>What a paste takes from the clipboard: the files copied in Explorer, as their paths, or else the text.</summary>
-    internal sealed record Content(string? Text, IReadOnlyList<string> Files);
+    internal sealed record Content(string? Text, IReadOnlyList<string> Files)
+    {
+        /// <summary>Nothing to paste.</summary>
+        internal static Content Empty { get; } = new(null, []);
+    }
 
     private const uint UnicodeText = 13, FileDrop = 15, FileCount = 0xFFFFFFFF;
 
-    /// <summary>How long a busy clipboard is retried before the paste gives up: the waits double from 10 ms.</summary>
-    private const int LastWait = 2560;
-
-    /// <summary>The clipboard's files or text, read on a worker thread. Throws when another program held the clipboard for about five seconds.</summary>
-    internal static Task<Content> ReadAsync() => Task.Run(Read);
-
-    private static Content Read()
+    /// <summary>
+    /// The clipboard's files or text. To be called on the UI thread; read there or on a worker thread, as <see cref="ClipboardReading"/>
+    /// says. Throws when another program held the clipboard for about five seconds, and at once on any thread but the UI thread: the wait for a busy clipboard
+    /// would not come back to it, and what SicTerm copied would be read on a worker thread.
+    /// </summary>
+    internal static async Task<Content> ReadAsync()
     {
-        if (!Open())
+        if (DispatcherQueue.GetForCurrentThread() is null || SynchronizationContext.Current is null)
         {
-            Diagnostics.Log("Paste: the clipboard stayed open in another program for five seconds.");
-            throw new InvalidOperationException("The clipboard is in use by another program.");
+            Diagnostics.Log("Paste: the clipboard was asked for off the UI thread, and was not read.");
+            throw new InvalidOperationException("The clipboard is to be read from the UI thread.");
         }
-        try
-        {
-            // Both are copied out before the clipboard is closed: a handle from GetClipboardData is the clipboard's own.
-            var files = ReadFiles();
-            return files.Count > 0 ? new Content(null, files) : new Content(ReadText(), []);
-        }
-        finally { CloseClipboard(); }
+        if (await ClipboardReading.RunAsync(static () => OwnedHere, Read) is { } content) return content;
+        Diagnostics.Log("Paste: the clipboard stayed open in another program for five seconds.");
+        throw new InvalidOperationException("The clipboard is in use by another program.");
     }
 
-    private static bool Open()
+    /// <summary>The process and the native thread of the window that put up what is on the clipboard; zeros when there is none.</summary>
+    private static (uint Process, uint Thread) Owner =>
+        GetClipboardOwner() is not 0 and var owner && GetWindowThreadProcessId(owner, out var process) is not 0 and var thread ? (process, thread) : default;
+
+    /// <summary>Whether what is on the clipboard was put there by this process, by a window of its own.</summary>
+    private static bool OwnedHere => Owner.Process == (uint)Environment.ProcessId;
+
+    /// <summary>This thread is within <see cref="Read"/>.</summary>
+    [ThreadStatic] private static bool _reading;
+
+    /// <summary>One try; null when another program has the clipboard open, the owner has changed, or this thread is reading it already.</summary>
+    private static Content? Read(bool ownedHere)
     {
-        for (var wait = 10; ; wait *= 2)
+        // A text made good on this thread may run a message loop, and another paste in it. Windows opens the clipboard once more for the thread that has it open,
+        // and does not count: the inner read's close would take it from the outer one.
+        if (_reading) return null;
+        _reading = true;
+        try
         {
-            if (OpenClipboard(0)) return true;
-            if (wait > LastWait) return false;
-            Thread.Sleep(wait);
+            if (!OpenClipboard(0)) return null;
+            try
+            {
+                // Nobody can take it over from here on.
+                var owner = Owner;
+                switch (ClipboardReading.Decide(ownedHere, owner, ((uint)Environment.ProcessId, GetCurrentThreadId())))
+                {
+                    case ClipboardTry.AskAgain: return null;
+                    case ClipboardTry.Refuse:
+                        Diagnostics.Log("Paste: not read, since another thread of SicTerm owns the clipboard: " + owner.Thread);
+                        return Content.Empty;
+                }
+                // Both are copied out before the clipboard is closed: a handle from GetClipboardData is the clipboard's own.
+                var files = ReadFiles();
+                return files.Count > 0 ? new Content(null, files) : new Content(ReadText(), []);
+            }
+            finally { CloseClipboard(); }
         }
+        finally { _reading = false; }
     }
 
     /// <summary>CF_UNICODETEXT, which Windows also makes from an ANSI or OEM text the owner put up. Null when there is none.</summary>
@@ -88,6 +120,9 @@ internal static class Win32Clipboard
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool OpenClipboard(nint owner);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool CloseClipboard();
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
+    [DllImport("user32.dll")] private static extern nint GetClipboardOwner();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint handle);
     [DllImport("kernel32.dll")] [return: MarshalAs(UnmanagedType.Bool)] private static extern bool GlobalUnlock(nint handle);
     [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint handle);

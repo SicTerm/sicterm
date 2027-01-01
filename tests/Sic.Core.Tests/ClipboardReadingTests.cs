@@ -1,0 +1,264 @@
+using System.Collections.Concurrent;
+using Sic.Core.Shell;
+using Xunit;
+
+namespace Sic.Core.Tests;
+
+/// <summary>A clipboard this process owns is read on the window's own thread: on another, Windows can free the text while it is read.</summary>
+public sealed class ClipboardReadingTests
+{
+    private const string Text = "C:\\Users\\demo\\Projects\\my-app\\docs\\   \r\n      design-notes.md";
+
+    /// <summary>A thread that runs what is posted to it in turn, as a window's does.</summary>
+    private static T OnWindow<T>(Func<Task<T>> work)
+    {
+        var queue = new BlockingCollection<(SendOrPostCallback Run, object? State)>();
+        var result = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new Posting(queue));
+            _ = RunAsync();
+            foreach (var (run, state) in queue.GetConsumingEnumerable()) run(state);
+            async Task RunAsync()
+            {
+                try { result.SetResult(await work()); }
+                catch (Exception exception) { result.SetException(exception); }
+                finally { queue.CompleteAdding(); }
+            }
+        }) { IsBackground = true };
+        thread.Start();
+        return result.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+    }
+
+    private sealed class Posting(BlockingCollection<(SendOrPostCallback, object?)> queue) : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) => queue.Add((d, state));
+
+        /// <summary>A message loop within a call, as the one Windows runs while a text is made good: runs what is posted until <paramref name="done"/>.</summary>
+        internal void PumpUntil(Func<bool> done)
+        {
+            while (!done())
+            {
+                if (!queue.TryTake(out var next, TimeSpan.FromSeconds(10))) throw new TimeoutException("Nothing was posted to the window's thread.");
+                next.Item1(next.Item2);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NothingIsAskedOrReadWithinTheKeyPressThatAskedForIt(bool ours)
+    {
+        var (asked, tries, within) = (0, 0, (Asked: -1, Tries: -1, Done: true));
+        var read = OnWindow(() =>
+        {
+            var reading = ClipboardReading.RunAsync(() => { asked++; return ours; }, _ => { Interlocked.Increment(ref tries); return Text; });
+            within = (asked, Volatile.Read(ref tries), reading.IsCompleted);
+            return reading;
+        });
+        Assert.Equal((0, 0, false), within);
+        Assert.Equal(Text, read);
+        Assert.Equal((1, 1), (asked, tries));
+    }
+
+    [Fact]
+    public void WhatThisProcessCopiedIsReadOnTheWindowsThread()
+    {
+        var (window, reader, told) = (0, 0, false);
+        var read = OnWindow(() =>
+        {
+            window = Environment.CurrentManagedThreadId;
+            return ClipboardReading.RunAsync(() => true, ours => { (reader, told) = (Environment.CurrentManagedThreadId, ours); return Text; });
+        });
+        Assert.Equal(Text, read);
+        Assert.Equal(window, reader);
+        Assert.True(told);
+    }
+
+    [Fact]
+    public void WhatAnotherProgramCopiedIsReadOffTheWindowsThread()
+    {
+        var (window, reader, told) = (0, 0, true);
+        var read = OnWindow(() =>
+        {
+            window = Environment.CurrentManagedThreadId;
+            return ClipboardReading.RunAsync(() => false, ours => { (reader, told) = (Environment.CurrentManagedThreadId, ours); return Text; });
+        });
+        Assert.Equal(Text, read);
+        Assert.NotEqual(window, reader);
+        Assert.False(told);
+    }
+
+    [Fact]
+    public void AnOwnerThatChangedBeforeItWasOpenIsAskedForAgain()
+    {
+        // Another program's as it is asked; this process has copied by the time it is open.
+        var (ours, window) = (false, 0);
+        var tries = new List<(bool Ours, bool OnWindow)>();
+        var read = OnWindow(() =>
+        {
+            window = Environment.CurrentManagedThreadId;
+            return ClipboardReading.RunAsync(() => ours, told =>
+            {
+                tries.Add((told, Environment.CurrentManagedThreadId == window));
+                ours = true;
+                return told ? Text : null;
+            }, _ => Task.CompletedTask);
+        });
+        Assert.Equal(Text, read);
+        Assert.Equal([(false, false), (true, true)], tries);
+    }
+
+    [Fact]
+    public void AnOwnCopyThatAnotherProgramReplacedBeforeItWasOpenIsReadOffTheWindowsThread()
+    {
+        // This process's as it is asked; another program has copied by the time it is open.
+        var (ours, window) = (true, 0);
+        var tries = new List<(bool Ours, bool OnWindow)>();
+        var read = OnWindow(() =>
+        {
+            window = Environment.CurrentManagedThreadId;
+            return ClipboardReading.RunAsync(() => ours, told =>
+            {
+                tries.Add((told, Environment.CurrentManagedThreadId == window));
+                ours = false;
+                return told ? null : Text;
+            }, _ => Task.CompletedTask);
+        });
+        Assert.Equal(Text, read);
+        Assert.Equal([(true, true), (false, false)], tries);
+    }
+
+    [Fact]
+    public void APasteWithinAReadOnTheSameThreadWaitsForThatReadToEnd()
+    {
+        // As Win32Clipboard.Read does: null while this thread is reading, since Windows would open the clipboard once more and the inner close would end both.
+        var (reading, first) = (false, true);
+        var steps = new List<string>();
+        var read = OnWindow(async () =>
+        {
+            var window = (Posting)SynchronizationContext.Current!;
+            var outerDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<string?>? inner = null;
+            string? Read(bool told)
+            {
+                Assert.True(told);
+                if (reading) { steps.Add("inner turned away"); return null; }
+                reading = true;
+                try
+                {
+                    if (!first) { steps.Add("inner read"); return "inner"; }
+                    first = false;
+                    steps.Add("outer opened");
+                    var waits = false;
+                    inner = ClipboardReading.RunAsync(() => true, Read, _ => { waits = true; return outerDone.Task; });
+                    window.PumpUntil(() => waits);
+                    steps.Add("outer read");
+                    return "outer";
+                }
+                finally { reading = false; }
+            }
+            var outer = await ClipboardReading.RunAsync(() => true, Read);
+            Assert.False(inner!.IsCompleted);
+            outerDone.SetResult();
+            return (Outer: outer, Inner: await inner);
+        });
+        Assert.Equal(("outer", "inner"), read);
+        Assert.Equal(["outer opened", "inner turned away", "outer read", "inner read"], steps);
+    }
+
+    /// <summary>Process 7 reads, on its thread 70.</summary>
+    [Theory]
+    // Its own, by a window of the thread that reads.
+    [InlineData(true, 7u, 70u, ClipboardTry.Read)]
+    // Its own, by a window of another of its threads, which would make the text good while this one reads it.
+    [InlineData(true, 7u, 71u, ClipboardTry.Refuse)]
+    // Another program's by now, or nobody's.
+    [InlineData(true, 8u, 80u, ClipboardTry.AskAgain)]
+    [InlineData(true, 0u, 0u, ClipboardTry.AskAgain)]
+    // Told that it is another program's, on a worker thread: its own is never read there, whichever thread put it up.
+    [InlineData(false, 7u, 70u, ClipboardTry.AskAgain)]
+    [InlineData(false, 7u, 71u, ClipboardTry.AskAgain)]
+    [InlineData(false, 8u, 80u, ClipboardTry.Read)]
+    [InlineData(false, 0u, 0u, ClipboardTry.Read)]
+    public void WhatThisProcessOwnsIsReadOnlyOnTheThreadThatOwnsIt(bool told, uint process, uint thread, ClipboardTry expected) =>
+        Assert.Equal(expected, ClipboardReading.Decide(told, (process, thread), (7, 70)));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OffTheWindowsThreadItIsRefusedBeforeAnythingIsAskedOrRead(bool ours)
+    {
+        var calls = 0;
+        var thrown = await Task.Run(async () =>
+        {
+            Assert.Null(SynchronizationContext.Current);
+            return await Record.ExceptionAsync(() => ClipboardReading.RunAsync(() => { calls++; return ours; }, _ => { calls++; return Text; }));
+        });
+        Assert.IsType<InvalidOperationException>(thrown);
+        Assert.Equal(0, calls);
+    }
+
+    /// <summary>The Win32 calls themselves, which these tests cannot run without taking the clipboard from whoever is at the computer: told by the source.</summary>
+    [Fact]
+    public void TheAppGuardsTheThreadTheOwnerAndARereadOfTheClipboard()
+    {
+        var source = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "Win32Clipboard.cs")).ReplaceLineEndings("\n");
+        InOrder(source, "internal static async Task<Content> ReadAsync()",
+            "if (DispatcherQueue.GetForCurrentThread() is null || SynchronizationContext.Current is null)", "throw new InvalidOperationException(",
+            "await ClipboardReading.RunAsync(static () => OwnedHere, Read)");
+        InOrder(source, "GetWindowThreadProcessId(owner, out var process) is not 0 and var thread ? (process, thread) : default;",
+            "[ThreadStatic] private static bool _reading;", "private static Content? Read(bool ownedHere)",
+            "if (_reading) return null;", "_reading = true;", "try", "if (!OpenClipboard(0)) return null;", "var owner = Owner;",
+            "ClipboardReading.Decide(ownedHere, owner, ((uint)Environment.ProcessId, GetCurrentThreadId()))",
+            "case ClipboardTry.AskAgain: return null;", "case ClipboardTry.Refuse:", "return Content.Empty;",
+            "ReadFiles();", "ReadText()", "finally { CloseClipboard(); }", "finally { _reading = false; }");
+        // Nothing else opens it, or takes a block from it: the one call and its declaration, and the two that are read.
+        Assert.Equal(2, source.Split("OpenClipboard(").Length - 1);
+        Assert.Equal(2, source.Split("= GetClipboardData(").Length - 1);
+    }
+
+    private static void InOrder(string text, params string[] parts)
+    {
+        var at = 0;
+        foreach (var part in parts)
+        {
+            var next = text.IndexOf(part, at, StringComparison.Ordinal);
+            Assert.True(next >= 0, "Not there, or not in its place: " + part);
+            at = next + part.Length;
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AHeldClipboardIsWaitedForWithoutHoldingUpTheWindow(bool ours)
+    {
+        // The program that has it open gives it back only once the window's thread has answered it.
+        var (held, tries) = (true, 0);
+        var read = OnWindow(() =>
+        {
+            var context = SynchronizationContext.Current!;
+            return ClipboardReading.RunAsync(() => ours, _ =>
+            {
+                // The first finds it held, however soon the window's thread answers.
+                if (Interlocked.Increment(ref tries) == 1) { context.Post(_ => Volatile.Write(ref held, false), null); return null; }
+                return Volatile.Read(ref held) ? null : Text;
+            });
+        });
+        Assert.Equal(Text, read);
+        Assert.True(tries > 1);
+    }
+
+    [Fact]
+    public void AClipboardHeldPastTheLastWaitIsGivenUpAfterAboutFiveSeconds()
+    {
+        var tries = 0;
+        var waits = new List<TimeSpan>();
+        var read = OnWindow(() => ClipboardReading.RunAsync(() => false, string? (_) => { tries++; return null; }, wait => { waits.Add(wait); return Task.CompletedTask; }));
+        Assert.Null(read);
+        Assert.Equal(waits.Count + 1, tries);
+        Assert.Equal([10, 20, 40, 80, 160, 320, 640, 1280, 2560], waits.Select(wait => wait.TotalMilliseconds));
+    }
+}
