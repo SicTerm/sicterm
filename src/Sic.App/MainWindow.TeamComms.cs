@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -43,6 +44,9 @@ internal sealed partial class MainWindow
     /// <summary>The leads with lines not yet seen in the drawer; the status bar's button wears a dot while there are any.</summary>
     private readonly HashSet<string> _commsUnseen = new(StringComparer.Ordinal);
     private bool _commsForced, _commsQueued;
+    /// <summary>How many times running drawing the drawer failed in WinUI (<see cref="CommsFailed"/>).</summary>
+    private int _commsFailures;
+    private const int CommsRetries = 3;
     private Grid? _watchRow;
     private WatchBar _watchBar = new();
     private TextBlock _watchText = null!;
@@ -294,7 +298,35 @@ internal sealed partial class MainWindow
     {
         if (_commsQueued) return;
         _commsQueued = true;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => RenderComms());
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            // What leaves a queued callback never reaches Application.UnhandledException: it ends SicTerm without a word.
+            try { RenderComms(); }
+            catch (Exception exception) { CommsFailed(exception, retry: false); }
+        });
+    }
+
+    /// <summary>
+    /// Draws the drawer (<see cref="DrawComms"/>). WinUI fails an element's adding with no more than E_FAIL once an object in it that only C# made has been collected; the drawer is then drawn
+    /// anew, from new elements, at most <see cref="CommsRetries"/> times running.
+    /// </summary>
+    private void RenderComms(long? toggled)
+    {
+        try
+        {
+            DrawComms(toggled);
+            _commsFailures = 0;
+        }
+        catch (COMException exception) when (exception.HResult == unchecked((int)0x80004005)) { CommsFailed(exception, retry: true); }
+    }
+
+    /// <summary>Notes in the log that the drawer could not be drawn, and has it drawn again, or leaves it until the next change.</summary>
+    private void CommsFailed(Exception exception, bool retry)
+    {
+        retry = retry && !_closing && _commsFailures < CommsRetries;
+        if (retry) _commsFailures++;
+        Diagnostics.Log("team comms: not drawn, " + (retry ? "trying again, " + _commsFailures + " of " + CommsRetries : "left until the next change") + Environment.NewLine + exception);
+        if (retry) QueueCommsRefresh();
     }
 
     /// <summary>Shows or hides the drawer opposite the sidebar or opposite the tab bar, and keeps the tab content clear of it.</summary>
@@ -387,7 +419,7 @@ internal sealed partial class MainWindow
     /// followed; otherwise the line being read stays where it is. <paramref name="toggled"/> is a card just opened or closed with
     /// Show more or Show less: that card stays where it is, followed or not.
     /// </summary>
-    private void RenderComms(long? toggled)
+    private void DrawComms(long? toggled)
     {
         _commsQueued = false;
         LayoutComms();
@@ -395,8 +427,6 @@ internal sealed partial class MainWindow
         KeepCommsFilter(lead);
         UpdateWatchBar();
         if (_commsDrawer.Visibility != Visibility.Visible) { _commsRosterFocus = null; return; }
-        if (lead is not null) _commsUnseen.Remove(lead);
-        _commsUnreadDot.Visibility = _commsUnseen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         var leadPane = lead is null ? null : PaneById(lead);
         var leadAgent = lead is null ? null : _commsAgents.GetValueOrDefault(lead) ?? leadPane?.Descriptor.AgentId;
         _commsWho.Text = leadAgent is null ? "" : TeamAgentName(leadAgent) + (leadPane is null ? "" : " in “" + leadPane.Label + "”");
@@ -438,6 +468,8 @@ internal sealed partial class MainWindow
             _commsList.Children.Add(none);
         }
         var drawn = new List<long>();
+        // What the cards are made of, until all of them are in the window: a button collected before its card is there fails the card's adding.
+        var keepAlive = new List<object>();
         foreach (var entry in lines)
         {
             var latest = latestControl.GetValueOrDefault(entry.ChildId) == entry.Id || latestBlocked.GetValueOrDefault(entry.ChildId) == entry.Id;
@@ -445,14 +477,15 @@ internal sealed partial class MainWindow
             if (entry.IsMessage)
             {
                 var (metadata, warning) = CardMetadata(entry, tasks.GetValueOrDefault(entry.ChildId), models.GetValueOrDefault(entry.ChildId));
-                card = MessageCard(entry, leadAgent ?? "", metadata, warning);
+                card = MessageCard(entry, leadAgent ?? "", metadata, warning, keepAlive);
             }
-            else card = NoteCard(entry, latest);
+            else card = NoteCard(entry, latest, keep: keepAlive);
             card.Tag = entry.Id;
             _commsList.Children.Add(card);
             drawn.Add(entry.Id);
         }
-        RenderCommsPinned(waiting);
+        RenderCommsPinned(waiting, keepAlive);
+        GC.KeepAlive(keepAlive);
         _commsFollow.Drawn(drawn);
         if (held is { } reading) HoldComms(reading, toggled is { } closed && !_commsOpened.IsOpen(closed));
         else if (_commsFollow.Following)
@@ -461,6 +494,9 @@ internal sealed partial class MainWindow
             FollowCommsEnd();
         }
         ShowCommsJump();
+        // Only now are they there to be seen.
+        if (lead is not null) _commsUnseen.Remove(lead);
+        _commsUnreadDot.Visibility = _commsUnseen.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RenderComms() => RenderComms(null);
@@ -612,8 +648,10 @@ internal sealed partial class MainWindow
     /// more, all of it with the sub-agent's agent, model and effort. With Show details on, these and how it travelled are on every card;
     /// what is not as it was asked for is always there (<paramref name="warning"/>).
     /// </summary>
-    private Grid MessageCard(CommsEntry entry, string leadAgent, string metadata, string? warning)
+    /// <param name="keep">Takes what the card is made of, for the caller to hold until the card is in the window.</param>
+    private Grid MessageCard(CommsEntry entry, string leadAgent, string metadata, string? warning, List<object>? keep = null)
     {
+        keep ??= [];
         var reply = entry.Kind == CommsKind.Reply;
         var details = _preferences.TeamCommsDetails;
         var childAgent = _commsAgents.GetValueOrDefault(entry.ChildId) ?? "";
@@ -625,6 +663,7 @@ internal sealed partial class MainWindow
         };
         for (var row = 0; row < 4; row++) card.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var line = new Grid { ColumnSpacing = 6 };
+        keep.AddRange([card, line]);
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -635,17 +674,25 @@ internal sealed partial class MainWindow
         var route = new RouteRow { Role = roleWords, HorizontalAlignment = HorizontalAlignment.Left };
         // A sub-agent in a distribution has its name beside it; the drawer's header has the lead's.
         var (leadOn, childOn) = (HostOfAgent(leadAgent), PaneById(entry.ChildId)?.Descriptor.Host ?? HostOfAgent(childAgent));
-        foreach (var part in new UIElement?[] { _theme.AgentTile(ToolOfAgent(leadAgent), 16), arrow, childTile, roleWords, HostBadge(Sic.Core.Hosts.HostLabels.Badge(childOn)) }.OfType<UIElement>()) route.Children.Add(part);
+        foreach (var part in new UIElement?[] { _theme.AgentTile(ToolOfAgent(leadAgent), 16), arrow, childTile, roleWords, HostBadge(Sic.Core.Hosts.HostLabels.Badge(childOn)) }.OfType<UIElement>()) { keep.Add(part); route.Children.Add(part); }
+        keep.Add(route);
         var spoken = CommsLayout.Spoken(entry.Kind, Sic.Core.Hosts.HostLabels.Named(TeamAgentName(leadAgent), leadOn), Sic.Core.Hosts.HostLabels.Named(role, childOn));
         var when = entry.At.ToLocalTime().ToString("f");
         ToolTipService.SetToolTip(route, spoken + "\n" + when);
         ToolTipService.SetToolTip(childTile, spoken + "\n" + when + (metadata.Length > 0 ? "\n" + metadata : ""));
         line.Children.Add(route);
         var time = _theme.Tertiary(CommsLayout.FormatTime(entry.At));
+        keep.Add(time);
         time.Sized(11);
         ToolTipService.SetToolTip(time, when);
         Grid.SetColumn(time, 1); line.Children.Add(time);
-        if (CommsCopyButton(entry) is { } copyReply) { Grid.SetColumn(copyReply, 2); line.Children.Add(copyReply); }
+        if (CommsCopyButton(entry) is { } copyReply)
+        {
+            keep.Add(copyReply);
+            // One that is off is in a place of its own.
+            if (copyReply is Border { Child: { } off }) keep.Add(off);
+            Grid.SetColumn(copyReply, 2); line.Children.Add(copyReply);
+        }
         card.Children.Add(line);
         // In a narrow panel the role has the time's room, and the tooltip the time.
         FitTime(_commsDrawer.ActualWidth);
@@ -655,6 +702,7 @@ internal sealed partial class MainWindow
         if (details && metadata.Length > 0 || warning is not null)
         {
             var about = _theme.Caption(details && metadata.Length > 0 ? metadata : warning!);
+            keep.Add(about);
             about.Sized(11); about.TextWrapping = TextWrapping.Wrap; about.TextTrimming = TextTrimming.None;
             if (warning is not null) { about.Foreground = _theme.WarningInk; ToolTipService.SetToolTip(about, warning); }
             Grid.SetRow(about, 1); card.Children.Add(about);
@@ -662,29 +710,38 @@ internal sealed partial class MainWindow
         var brief = entry.Brief ?? new CommsSummary(entry.Text.Trim(), false);
         var opened = brief.HasMore && _commsOpened.IsOpen(entry.Id);
         var body = new StackPanel { Spacing = opened ? 6 : 2, Margin = new Thickness(0, 2, 0, 0) };
+        keep.Add(body);
         if (opened)
         {
-            var view = new MarkdownView(_commsOpened.Document(entry), _theme, compact: true);
+            var view = new MarkdownView(_commsOpened.Document(entry), _theme, compact: true, keep: keep);
             body.Children.Add(view.Root);
             var cut = CommsLayout.CutWords(entry, view.Whole, CommsCopiesWhole(entry));
             foreach (var words in new[] { cut, details ? null : metadata })
             {
                 if (words is not { Length: > 0 }) continue;
                 var foot = _theme.Tertiary(words);
+                keep.Add(foot);
                 foot.Sized(11); foot.TextWrapping = TextWrapping.Wrap; foot.TextTrimming = TextTrimming.None;
                 body.Children.Add(foot);
             }
         }
-        else body.Children.Add(BriefText(brief));
+        else
+        {
+            var text = BriefText(brief);
+            keep.Add(text);
+            body.Children.Add(text);
+        }
         if (brief.HasMore)
         {
             var more = new HyperlinkButton { Content = opened ? "Show less" : "Show more", Padding = new Thickness(0), MinHeight = 0 }.Sized(11);
             more.Click += (_, _) => { if (_comms.Holds(entry.Id)) _commsOpened.Toggle(entry.Id); RenderComms(entry.Id); };
             var foot = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            keep.AddRange([more, foot]);
             foot.Children.Add(more);
             if (brief.OpenItems && !opened)
             {
                 var open = _theme.Caption("· open items");
+                keep.Add(open);
                 open.Sized(11);
                 ToolTipService.SetToolTip(open, "The reply names what is still open");
                 foot.Children.Add(open);
@@ -697,6 +754,7 @@ internal sealed partial class MainWindow
             // The model is on the line under the header.
             var parts = new[] { entry.Profile, entry.Turn, entry.Via, TeamPaneName(entry.ChildId) }.Where(part => part is { Length: > 0 });
             var tags = _theme.MonoText(string.Join(" · ", parts));
+            keep.Add(tags);
             tags.Sized(10.5); tags.TextWrapping = TextWrapping.Wrap; tags.TextTrimming = TextTrimming.None; tags.Foreground = _theme.TextTertiary;
             Grid.SetRow(tags, 3); card.Children.Add(tags);
         }
@@ -724,10 +782,12 @@ internal sealed partial class MainWindow
     /// <summary>
     /// A note about a sub-agent: its prompt, its control, its end; the newest of its kind with Hand back while the user still has it.
     /// A prompt still waiting is a card of its own (<see cref="PromptCard"/>), on one line with <paramref name="oneLine"/>.
+    /// What it is made of goes in <paramref name="keep"/>, as a message card's does.
     /// </summary>
-    private FrameworkElement NoteCard(CommsEntry entry, bool latest, bool oneLine = false)
+    private FrameworkElement NoteCard(CommsEntry entry, bool latest, bool oneLine = false, List<object>? keep = null)
     {
-        if (StillBlocked(entry, latest)) return PromptCard(entry, oneLine);
+        keep ??= [];
+        if (StillBlocked(entry, latest)) return PromptCard(entry, oneLine, keep);
         var child = _paneTeams.GetValueOrDefault(entry.ChildId);
         var stillUser = entry.Kind == CommsKind.TakenOver && latest && child?.Turns is { Control: ChildControl.User } && PaneById(entry.ChildId) is not null;
         var card = new Grid { ColumnSpacing = 7, Padding = new Thickness(6, 5, 4, 5) };
@@ -756,6 +816,7 @@ internal sealed partial class MainWindow
         var kept = entry is { Kind: CommsKind.Worktree, Detail.Length: > 0 };
         var words = kept ? TeamCommsLog.WorktreeKeptLine(entry) : entry.Kind == CommsKind.TakenOver ? CommsSummary.FirstSentence(entry.Text, entry.Role.Length).First : entry.Text;
         var text = stillUser ? _theme.BodyText(words, 12) : _theme.Caption(words);
+        keep.AddRange([card, dot, text]);
         text.Sized(11.5);
         // A kept worktree is one line, its folder in the tooltip and on Copy path.
         if (!kept) { text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None; }
@@ -764,6 +825,7 @@ internal sealed partial class MainWindow
         if (stillUser)
         {
             var action = Theme.TextButton("Hand back", "Give the sub-agent back to its lead");
+            keep.Add(action);
             action.Click += (_, _) =>
             {
                 if (_paneTeams.GetValueOrDefault(entry.ChildId) is { Turns: { Control: ChildControl.User } handed }) handed.HandBack();
@@ -776,6 +838,7 @@ internal sealed partial class MainWindow
         if (kept)
         {
             var copy = _theme.IconButton(CopyGlyph, "Copy path\n" + entry.Detail, 20, 11);
+            keep.Add(copy);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(copy, "Copy path");
             copy.Click += (_, _) =>
             {
@@ -785,6 +848,7 @@ internal sealed partial class MainWindow
             Grid.SetColumn(copy, 2); card.Children.Add(copy);
         }
         var time = NoteTime(entry);
+        keep.Add(time);
         Grid.SetColumn(time, 3); card.Children.Add(time);
         return card;
     }
@@ -794,7 +858,7 @@ internal sealed partial class MainWindow
     /// and edged in the theme's danger, heavier at the left, with a Waiting on badge with the user's name and a filled Go to pane
     /// over the prompt; with <paramref name="oneLine"/>, for a short panel, all on one line.
     /// </summary>
-    private Border PromptCard(CommsEntry entry, bool oneLine)
+    private Border PromptCard(CommsEntry entry, bool oneLine, List<object> keep)
     {
         var label = _theme.BodyText(TeamCommsLog.WaitingLabel(_preferences.TeamUserName), 11, 600);
         label.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -809,6 +873,7 @@ internal sealed partial class MainWindow
         action.VerticalAlignment = VerticalAlignment.Center;
         action.Click += (_, _) => { if (PaneById(entry.ChildId) is { } target) GoToPane(target); };
         var time = NoteTime(entry);
+        keep.AddRange([label, badge, text, action, time]);
         FrameworkElement content;
         if (oneLine)
         {
@@ -825,6 +890,7 @@ internal sealed partial class MainWindow
             action.MinHeight = 24; action.Padding = new Thickness(10, 2, 10, 3); action.Sized(11.5);
             text.TextWrapping = TextWrapping.Wrap; text.TextTrimming = TextTrimming.None;
             var rows = new StackPanel { Spacing = 3, Padding = new Thickness(7, 5, 6, 5) };
+            keep.Add(rows);
             rows.Children.Add(Line(0, badge, action));
             rows.Children.Add(Line(0, text, time));
             content = rows;
@@ -836,9 +902,10 @@ internal sealed partial class MainWindow
         };
 
         // The parts side by side, the one at wide taking the room the others leave.
-        static Grid Line(int wide, params FrameworkElement[] parts)
+        Grid Line(int wide, params FrameworkElement[] parts)
         {
             var line = new Grid { ColumnSpacing = 7 };
+            keep.Add(line);
             for (var i = 0; i < parts.Length; i++)
             {
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = i == wide ? new GridLength(1, GridUnitType.Star) : GridLength.Auto });

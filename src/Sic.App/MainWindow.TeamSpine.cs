@@ -595,12 +595,14 @@ internal sealed partial class MainWindow
     /// The prompts still waiting, the oldest first with its Go to pane at once in reach; the others behind a line with their count,
     /// so prompts never take the panel from its messages.
     /// </summary>
-    private void RenderCommsPinned(IReadOnlyList<CommsEntry> waiting)
+    /// <param name="keep">Takes what the cards are made of, for the caller to hold until they are in the window.</param>
+    private void RenderCommsPinned(IReadOnlyList<CommsEntry> waiting, List<object>? keep = null)
     {
+        keep ??= [];
         _commsPinned.Children.Clear();
         _commsPinned.Padding = _commsShort ? new Thickness(8, 1, 8, 1) : new Thickness(8, 4, 8, 4);
         if (waiting.Count < 2) _commsPinnedAll = false;
-        foreach (var entry in _commsPinnedAll ? waiting : waiting.Take(1)) _commsPinned.Children.Add(NoteCard(entry, latest: true, oneLine: _commsShort));
+        foreach (var entry in _commsPinnedAll ? waiting : waiting.Take(1)) _commsPinned.Children.Add(NoteCard(entry, latest: true, oneLine: _commsShort, keep));
         if (waiting.Count > 1)
         {
             var others = waiting.Count - 1;
@@ -609,13 +611,16 @@ internal sealed partial class MainWindow
                 Content = _commsPinnedAll ? "Show first only" : others == 1 ? "+1 more prompt" : "+" + others + " more prompts",
                 Padding = new Thickness(6, 1, 6, 1), MinHeight = 0
             }.Sized(11);
+            keep.Add(more);
             more.Click += (_, _) => { _commsPinnedAll = !_commsPinnedAll; RenderComms(); };
             // In a short panel the count is beside the first prompt, where the one line there is shows both.
             if (_commsShort)
             {
                 var first = (FrameworkElement)_commsPinned.Children[0];
+                keep.Add(first);
                 _commsPinned.Children.RemoveAt(0);
                 var line = new Grid { ColumnSpacing = 4 };
+                keep.Add(line);
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 Grid.SetColumn(more, 1); more.VerticalAlignment = VerticalAlignment.Center;
@@ -626,6 +631,7 @@ internal sealed partial class MainWindow
         }
         _commsPinned.Visibility = _commsPinnedBar.Visibility = waiting.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ArrangeCommsAttention();
+        GC.KeepAlive(keep);
     }
 
     /// <summary>

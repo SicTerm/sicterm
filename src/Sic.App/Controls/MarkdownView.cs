@@ -23,6 +23,7 @@ internal sealed class MarkdownView
     private const double CompactColumn = 200;
     private readonly Theme _theme;
     private readonly bool _compact;
+    private readonly List<object>? _keep;
     private int _elements;
 
     internal StackPanel Root { get; }
@@ -30,9 +31,10 @@ internal sealed class MarkdownView
     /// <summary>Everything in the text is shown.</summary>
     internal bool Whole { get; private set; }
 
-    internal MarkdownView(MarkdownDocument document, Theme theme, bool compact = false)
+    /// <param name="keep">Takes the elements the view is made of, for an owner that has to hold them until the view is in the window.</param>
+    internal MarkdownView(MarkdownDocument document, Theme theme, bool compact = false, List<object>? keep = null)
     {
-        (_theme, _compact) = (theme, compact);
+        (_theme, _compact, _keep) = (theme, compact, keep);
         Whole = !document.Truncated;
         Root = Blocks(document.Blocks, compact ? 6 : 10);
     }
@@ -48,13 +50,19 @@ internal sealed class MarkdownView
 
     private StackPanel Blocks(ImmutableArray<MarkdownBlock> blocks, double spacing)
     {
-        var stack = new StackPanel { Spacing = spacing };
+        var stack = Kept(new StackPanel { Spacing = spacing });
         foreach (var block in blocks)
         {
             if (!Room()) break;
-            stack.Children.Add(Block(block));
+            stack.Children.Add(Kept(Block(block)));
         }
         return stack;
+    }
+
+    private T Kept<T>(T element) where T : class
+    {
+        _keep?.Add(element);
+        return element;
     }
 
     private FrameworkElement Block(MarkdownBlock block)
@@ -84,21 +92,22 @@ internal sealed class MarkdownView
     }
 
     /// <summary>What may be wider than its place, scrolled sideways alone: the wheel goes on to the page around it.</summary>
-    private static ScrollViewer Sideways(FrameworkElement content) => new()
+    private ScrollViewer Sideways(FrameworkElement content) => Kept(new ScrollViewer
     {
         HorizontalScrollMode = ScrollMode.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        Content = content
-    };
+        Content = Kept(content)
+    });
 
     private StackPanel List(MarkdownList list)
     {
         var stack = new StackPanel { Spacing = _compact ? 3 : 4 };
         for (var index = 0; index < list.Items.Length && Room(); index++)
         {
-            var line = new Grid { ColumnSpacing = _compact ? 6 : 8 };
+            var line = Kept(new Grid { ColumnSpacing = _compact ? 6 : 8 });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = _compact ? 12 : 16 });
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             var mark = new TextBlock { Text = list.Ordered ? ((long)list.Start + index) + "." : "•", FontFamily = Theme.Body, Foreground = _theme.TextSecondary, HorizontalAlignment = HorizontalAlignment.Right }.Sized(BodySize);
+            Kept(mark);
             var content = Blocks(list.Items[index].Content, _compact ? 3 : 4);
             Grid.SetColumn(content, 1);
             line.Children.Add(mark); line.Children.Add(content);
@@ -130,6 +139,7 @@ internal sealed class MarkdownView
                 if (row == 0) text.FontWeight = FontWeights.SemiBold;
                 text.TextAlignment = table.Alignments[column] switch { MarkdownAlignment.Center => TextAlignment.Center, MarkdownAlignment.Right => TextAlignment.Right, _ => TextAlignment.Left };
                 var cell = new Border { Child = text, Padding = _compact ? new Thickness(6, 3, 6, 4) : new Thickness(8, 5, 8, 6), BorderBrush = _theme.Stroke, BorderThickness = new Thickness(0, row == 0 ? 0 : 1, 0, 0) };
+                Kept(cell);
                 Grid.SetRow(cell, row); Grid.SetColumn(cell, column);
                 grid.Children.Add(cell);
             }
@@ -139,7 +149,7 @@ internal sealed class MarkdownView
 
     private TextBlock Text(ImmutableArray<MarkdownInline> content, double size)
     {
-        var text = new TextBlock { FontFamily = Theme.Body, Foreground = _theme.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }.Sized(size);
+        var text = Kept(new TextBlock { FontFamily = Theme.Body, Foreground = _theme.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true }.Sized(size));
         Add(text.Inlines, content, struck: false);
         return text;
     }
@@ -164,6 +174,7 @@ internal sealed class MarkdownView
 
             void Within(Span span, ImmutableArray<MarkdownInline> inner)
             {
+                Kept(span);
                 Add(span.Inlines, inner, struck);
                 inlines.Add(span);
             }
