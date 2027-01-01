@@ -35,7 +35,7 @@ internal sealed partial class MainWindow
     /// <summary>Words a hook's input carries that must never reach the lead, Team Comms or a header.</summary>
     private const string TeamSmokeInjected = "INJECTED_PROSE_DO_NOT_LEAK";
 
-    private static readonly string[] TeamSmokeTools = ["checkpoint", "close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
+    private static readonly string[] TeamSmokeTools = ["close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
     private static readonly string[] TeamSmokeReadOnlyTools = ["limits", "ls", "wait"];
 
     private const string TeamSmokeMcpStart =
@@ -118,7 +118,7 @@ internal sealed partial class MainWindow
 
             // ---- teamPipeAndMcp and teamPolicyRefusals ----
             // ls with Direct off says so, with no posture and no rules; a spawn is refused for it. Direct on, from the header: may
-            // direct, the posture to follow, the live rules, the profiles and the four sub-agents. sic mcp answers initialize with the rules and lists the twelve tools,
+            // direct, the posture to follow, the live rules, the profiles and the four sub-agents. sic mcp answers initialize with the rules and lists the eleven tools,
             // three of them read-only.
             var lsOff = Json((await RunSicAsync(leadEnvironment, null, "ls")).Output);
             var offShown = lsOff is not null && Bool(lsOff, "direct") == false && Bool(lsOff, "may_direct") == false && lsOff.ContainsKey("posture") && lsOff["posture"] is null
@@ -165,7 +165,7 @@ internal sealed partial class MainWindow
             var readOnly = tools?.OfType<JsonObject>().Where(tool => tool["annotations"] is JsonObject annotations && Bool(annotations, "readOnlyHint") == true)
                 .Select(tool => Str(tool, "name") ?? "").Order(StringComparer.Ordinal).ToArray() ?? [];
             var unannotated = tools?.OfType<JsonObject>().Count(tool => !tool.ContainsKey("annotations")) ?? 0;
-            var mcpListed = mcp.Exit == 0 && instructions is { Length: > 0 } && toolNames.SequenceEqual(TeamSmokeTools) && readOnly.SequenceEqual(TeamSmokeReadOnlyTools) && unannotated == 9;
+            var mcpListed = mcp.Exit == 0 && instructions is { Length: > 0 } && toolNames.SequenceEqual(TeamSmokeTools) && readOnly.SequenceEqual(TeamSmokeReadOnlyTools) && unannotated == 8;
             var teamPipeAndMcp = offShown && directClicked && onShown && mcpListed && toolsMissing && toolsCleared;
             if (!teamPipeAndMcp)
                 throw new InvalidOperationException($"sic ls and sic mcp did not answer over the control pipe as expected: off={offShown} ({lsOff?.ToJsonString()}) clicked={directClicked} on={onShown} (custom rule carried={Str(lsCustom, "rules")?.Contains(smokeLeadRule, StringComparison.Ordinal) ?? false} child rules={(lsChild?["rules"] is { } childRules ? "present, " + childRules.ToJsonString().Length + " chars" : "absent")}) "

@@ -80,14 +80,8 @@ internal sealed partial class MainWindow
         public SavedWorktree? WorktreeBefore { get; init; }
         /// <summary>The sub-agent's worktree, whether SicTerm would remove it or not.</summary>
         public SavedWorktree? WorktreeShown => SavedWorktree.Of(Worktree) ?? WorktreeBefore;
-        /// <summary>For a sub-agent joined to its lead again (MainWindow.TeamRejoin.cs), the conversations the two were joined in; null for one that was never apart. The lead's changes only as the user has a fresh lead take over (MainWindow.LeadContinuation.cs).</summary>
-        public (SavedConversation Lead, SavedConversation Child)? Joined { get; set; }
-        /// <summary>For a lead that took over from the conversation before it, what went over, until its agent has named its own conversation (LearnConversation); null for any other.</summary>
-        public LeadTransfer? Transfer { get; set; }
-        /// <summary>For a lead, the newest checkpoint it left in this launch, which is kept nowhere else.</summary>
-        public LeadCheckpoint? Checkpoint { get; set; }
-        /// <summary>For a lead, whether it asked that the user be offered a fresh one.</summary>
-        public ContinuationRequest Continuation { get; } = new();
+        /// <summary>For a sub-agent joined to its lead again (MainWindow.TeamRejoin.cs), the conversations the two were joined in; null for one that was never apart.</summary>
+        public (SavedConversation Lead, SavedConversation Child)? Joined { get; init; }
         /// <summary>The line the user submitted that the pane's conversation was last looked at after (CheckJoinsAsync).</summary>
         public DateTimeOffset? JoinCheckedAt { get; set; }
         /// <summary>For a lead, the look for that conversation, one for all its calls.</summary>
@@ -348,11 +342,11 @@ internal sealed partial class MainWindow
         var named = TakeCodexCall(paneId, parameters);
         // Whose call it is, is taken as it arrives: the looks below take a while.
         var (call, submitted) = await OnUi(() => (Arrived(paneId, named), SubmittedSince(paneId, DateTimeOffset.MinValue)));
-        if (method is TeamProtocol.List or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks or TeamProtocol.Checkpoint)
+        if (method is TeamProtocol.List or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks)
             await OnUi(() => CheckJoinsAsync(paneId, Text(parameters, "pane"), cancellationToken, notes: method == TeamProtocol.Tasks));
         // ls asks the carrier for more, and settles then (ListAsync).
-        if (method is TeamProtocol.Spawn or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks or TeamProtocol.Checkpoint)
-            await OnUi(async () => { await SeeConversationAsync(paneId, always: method is TeamProtocol.Spawn or TeamProtocol.Tasks or TeamProtocol.Checkpoint); Settle(call); });
+        if (method is TeamProtocol.Spawn or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks)
+            await OnUi(async () => { await SeeConversationAsync(paneId, always: method is TeamProtocol.Spawn or TeamProtocol.Tasks); Settle(call); });
         if (method == TeamProtocol.WaitAck) return await OnUi(() => WaitWritten(paneId, parameters));
         if (method == TeamProtocol.Wait && WaitAny.Asked(parameters, out var panes)) return await WaitOnAnyAsync(call, panes, parameters, cancellationToken);
         if (method == TeamProtocol.Wait)
@@ -472,7 +466,6 @@ internal sealed partial class MainWindow
                 TeamProtocol.Close => await CloseChildAsync(call, parameters),
                 TeamProtocol.EndTurn => await EndTurnAsync(call, parameters, cancellationToken),
                 TeamProtocol.Tasks => TasksCall(call, parameters, submitted),
-                TeamProtocol.Checkpoint => CheckpointCall(call, parameters, submitted),
                 TeamProtocol.HookStop => await HookStopAsync(paneId, parameters),
                 TeamProtocol.HookStopFailure => await HookStopFailureAsync(paneId, parameters),
                 // The rules as Settings → SicTeams has them now, so a change there reaches every lead started after it, with the
@@ -1519,9 +1512,7 @@ internal sealed partial class MainWindow
             Conversation = existing?.Conversation.Relaunch(pane.Descriptor.SessionId, resume && existing.Tool == definition.ToolId)
                 ?? new(pane.Descriptor.SessionId),
             // New with each launch, so a session's record of it names this launch of this pane alone.
-            LeadMark = equipped && definition.ToolId is "codex" or "agy" ? TeamSkill.NewMark() : null,
-            Transfer = existing?.Transfer is { IsPending: true } waits ? waits : null,
-            Checkpoint = resume ? existing?.Checkpoint : null
+            LeadMark = equipped && definition.ToolId is "codex" or "agy" ? TeamSkill.NewMark() : null
         };
         Leads(pane.Descriptor.Id, team);
         if (!equipped) { ShowTeamBadges(pane); return null; }
@@ -2885,7 +2876,6 @@ internal sealed partial class MainWindow
         };
         // After the handlers above, so the Direct switch is already set when the tools check reads it.
         WireTeamTools(pane);
-        WireLeadContinuation(pane);
         WireCodexWake(pane);
         // One that comes back with a sub-agent's record shows whose work it is and what it is limited to.
         if (pane.Descriptor.Team is not null) ShowTeamBadges(pane);

@@ -88,14 +88,14 @@ internal static class RigRules
         ScrubbedVariables.Contains(name, StringComparer.OrdinalIgnoreCase) || ScrubbedPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The delegation tools a scenario's allowlist may name: SicTerm's team tools, bare or as Claude Code names them.</summary>
-    public static readonly IReadOnlyList<string> DelegationTools = ["checkpoint", "close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
+    public static readonly IReadOnlyList<string> DelegationTools = ["close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
     private const string McpToolPrefix = "mcp__sicterm__";
 
     /// <summary>
     /// The delegation tools that reach SicTerm over its control pipe, as methods of the same names, where the rig build refuses any
     /// its allowlist leaves out (MainWindow.Teams.cs, TeamCallAsync).
     /// </summary>
-    public static readonly IReadOnlyList<string> GatedTools = ["checkpoint", "close", "end_turn", "ls", "read", "send", "spawn", "tasks", "wait"];
+    public static readonly IReadOnlyList<string> GatedTools = ["close", "end_turn", "ls", "read", "send", "spawn", "tasks", "wait"];
 
     /// <summary>
     /// The delegation tools sic.exe answers from SicTerm's files by itself, without the pipe (search, show, limits), which the rig

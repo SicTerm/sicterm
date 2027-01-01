@@ -648,7 +648,6 @@ internal sealed partial class MainWindow
     {
         try
         {
-            _continuing.RequireNone(pane.Descriptor.Id);
             await RefreshHistoryAsync(asked: !WindowsFolders.MayLook(pane.Descriptor.HistoryDirectory));
             var search = new TextBox { PlaceholderText = "Filter by title or transcript text" };
             var choices = new ComboBox { PlaceholderText = "Choose the exact saved conversation", HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 420 };
@@ -717,13 +716,7 @@ internal sealed partial class MainWindow
             if (elsewhere is null) RequireHome(pane.Descriptor.AgentId, selected.HistoryDirectory);
             var (folder, home) = elsewhere is null ? (directory.Text, selected.HistoryDirectory) : (FolderThere(elsewhere)!, FolderOn(elsewhere, selected.HistoryDirectory));
             await RefuseLinkAsync(pane, pane.Descriptor with { SessionId = selected.SessionId, HistoryDirectory = home });
-            // A fresh lead whose agent has named its conversation by now has what went over to it, and keeps it.
-            if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Transfer is { IsPending: true }) await SeeConversationAsync(pane.Descriptor.Id, always: true);
             var host = HostOf(pane) ?? throw new InvalidOperationException("The pane is no longer open.");
-            // Asked again after the last wait: a fresh lead may have been asked for since Link was.
-            _continuing.RequireNone(pane.Descriptor.Id);
-            // Only the conversation before a fresh lead can have back what waits for that one's name (BindTransfer); any other gets none of it.
-            if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id)?.Transfer is { } transfer && !Sic.Core.Teams.TeamWake.SameConversation(transfer.From, selected.SessionId)) DropTransfer(pane);
             pane.Proof.Proved(selected.SessionId, DateTimeOffset.UtcNow);
             // YOLO was the user's word for the session the pane was started with: another one linked to a pane at rest is resumed as any other.
             pane.UpdateIdentity(pane.Descriptor with { SessionId = selected.SessionId, Title = selected.Title, WorkingDirectory = folder, HistoryDirectory = home, Unsaved = false, Yolo = pane.Descriptor.Yolo && (pane.IsRunning || selected.SessionId == pane.Descriptor.SessionId) });
