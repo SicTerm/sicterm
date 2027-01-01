@@ -27,8 +27,8 @@ public enum AgyTurnState
 
 /// <summary>An Antigravity lead's transcript as a wake looks at it.</summary>
 /// <param name="End">Where the transcript ends.</param>
-/// <param name="Woken">The id of the newest wake that agy recorded as the output of an ended command, of the waiting one where its start is known; null for none in the part read.</param>
-/// <param name="StandbyAt">Since when a waiting command (<see cref="StandbyCommand"/>) runs in the background, as agy recorded it, with no end recorded; null for none.</param>
+/// <param name="Woken">The id of the newest wake that agy recorded as the output of an ended command, of a waiting one where the start of any is known; null for none in the part read.</param>
+/// <param name="StandbyAt">Since when a waiting command (<see cref="StandbyCommand"/>) runs in the background, as agy recorded it, with no end recorded: the newest such one, as a lead may have started another while one waits. Null for none.</param>
 /// <param name="RemindedAt">When the hook at the turn's end last reminded the lead in this turn (<see cref="AgyStopHook"/>); null when it has not.</param>
 /// <param name="User">What the user did last, and where the transcript has it: stopped a turn, whatever has begun by itself since, or wrote or clicked Resume lead; null when the part read shows neither.</param>
 /// <param name="Model">The model of its last step.</param>
@@ -65,12 +65,13 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 file.Seek(from, SeekOrigin.Begin);
                 var bytes = new byte[length - from];
                 file.ReadExactly(bytes);
-                var turn = Of(bytes, from, issued, null, out var asked, out var started, out var doubt);
+                var turn = Of(bytes, from, issued, null, out var asked, out var doubt);
                 if (!asked && from > 0 && part < MostBytes) continue;
-                // A wake in the part may be quoted by another command while the waiting one, started ahead of the part, runs on: whose it is has to be known before it counts.
-                if (from > 0 && (doubt || waitsSince is not null && !started && turn.State == AgyTurnState.Ended)
+                // A wake in the part may be the output of a waiting command started ahead of it, or be quoted by another while that one runs on: whose it is has to be known before it counts.
+                // And one that holds the place may have been started there though the part has a start too: that of a second one, which ended as the first waited.
+                if (from > 0 && (doubt || waitsSince is not null && !turn.Standby && turn.State == AgyTurnState.Ended)
                     && starts.Before(file, path, length, from + bytes.AsSpan().IndexOf((byte)'\n') + 1) is { } ahead)
-                    turn = Of(bytes, from, issued, waitsSince is null ? (ahead.Task, null) : ahead, out _, out _, out _);
+                    turn = Of(bytes, from, issued, waitsSince is null ? [.. ahead.Select(run => run with { Runs = null })] : ahead, out _, out _);
                 // One with no date cannot be told to be of an earlier launch.
                 return waitsSince is null || turn.StandbyAt is not { } runs || runs == DateTimeOffset.MinValue || runs.AddSeconds(1) > waitsSince ? turn : turn with { StandbyAt = null };
             }
@@ -78,8 +79,25 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return default; }
     }
 
+    /// <summary>A waiting command with no end recorded.</summary>
+    /// <param name="Task">The id of the task agy runs it as.</param>
+    /// <param name="Runs">Since when; null where that is not to be told.</param>
+    internal readonly record struct StandbyRun(string Task, DateTimeOffset? Runs);
+
     /// <summary>
-    /// Finds the waiting command that runs as the part of a transcript begins that is read, up to <see cref="MostBytes"/> from its end. A lead is looked at every second or so, and this may go through
+    /// Takes the command of <paramref name="task"/>, which ended, out of <paramref name="running"/>, the oldest first. With a wake it held the pane's one place, so none started before it waits any
+    /// more, whatever end of it is missing, as where agy was closed. Without one it may never have had the place: those before it run on. False when it is none of them.
+    /// </summary>
+    private static bool Over(List<StandbyRun> running, string? task, bool woke)
+    {
+        if (task is null || running.FindLastIndex(run => run.Task == task) is var at && at < 0) return false;
+        if (woke) running.RemoveRange(0, at + 1);
+        else running.RemoveAll(run => run.Task == task);
+        return true;
+    }
+
+    /// <summary>
+    /// Finds the waiting commands that run as the part of a transcript begins that is read, up to <see cref="MostBytes"/> from its end. A lead is looked at every second or so, and this may go through
     /// much: what was found, or that nothing was, is kept for the last few transcripts while their creation, last write and length stay as they were.
     /// </summary>
     internal sealed class StandbyStarts
@@ -92,14 +110,14 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         private readonly record struct Key(string Path, DateTime Created, DateTime Written, long Length, long To);
 
         /// <summary>The newest last.</summary>
-        private readonly List<(Key Key, (string? Task, DateTimeOffset? Runs)? Found)> _known = [];
+        private readonly List<(Key Key, IReadOnlyList<StandbyRun>? Found)> _known = [];
         private long _bytesRead;
 
         /// <summary>How much has been read so far.</summary>
         public long BytesRead => Interlocked.Read(ref _bytesRead);
 
-        /// <summary>The task of the newest waiting command started before <paramref name="to"/>, where a line begins, and since when it runs: no task when its end is recorded there too, and null where no start is.</summary>
-        public (string? Task, DateTimeOffset? Runs)? Before(FileStream file, string path, long length, long to)
+        /// <summary>The waiting commands started before <paramref name="to"/>, where a line begins, that no end is recorded of there, the oldest first: none when each has ended, and null where no start is.</summary>
+        public IReadOnlyList<StandbyRun>? Before(FileStream file, string path, long length, long to)
         {
             var key = new Key(path, File.GetCreationTimeUtc(file.SafeFileHandle), File.GetLastWriteTimeUtc(file.SafeFileHandle), length, to);
             lock (_known)
@@ -114,11 +132,12 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
             return found;
         }
 
-        /// <summary>Goes back from <paramref name="to"/> to <paramref name="least"/>, one chunk of whole lines after the other.</summary>
-        private (string? Task, DateTimeOffset? Runs)? Find(FileStream file, long least, long to)
+        /// <summary>Goes back from <paramref name="to"/> to <paramref name="least"/>, one chunk of whole lines after the other, as far as the newest command that a wake ended: none before it waits.</summary>
+        private List<StandbyRun>? Find(FileStream file, long least, long to)
         {
-            // The tasks whose end is recorded behind what is still to be read.
-            var over = new HashSet<string>(StringComparer.Ordinal);
+            // The tasks whose end is recorded behind what is still to be read, and whether with a wake.
+            var over = new Dictionary<string, bool>(StringComparer.Ordinal);
+            List<StandbyRun>? running = null;
             var size = Chunk;
             var buffer = ArrayPool<byte>.Shared.Rent(size);
             try
@@ -132,9 +151,8 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     Interlocked.Add(ref _bytesRead, bytes.Length);
                     // The first line may be the end of one, which the next chunk has whole.
                     var cut = from == 0 ? 0 : bytes.IndexOf((byte)'\n') + 1;
-                    // The newest start alone counts: once it has ended, one before it is none that waits.
-                    if (Newest(bytes[cut..], over, out var runs)) return runs is { } run && !over.Contains(run.Task) ? run : (null, null);
-                    if (from == least) break;
+                    if (Runs(bytes[cut..], over, out var last) is { } runs) running = [.. runs, .. running ?? []];
+                    if (last || from == least) break;
                     to = from + cut;
                     if (cut < bytes.Length) continue;
                     // One line is longer than all that was read.
@@ -142,44 +160,54 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     buffer = [];
                     buffer = ArrayPool<byte>.Shared.Rent(size *= 2);
                 }
-                return null;
+                return running;
             }
             finally { if (buffer.Length > 0) ArrayPool<byte>.Shared.Return(buffer); }
         }
 
-        /// <summary>Whether a waiting command was started in these lines, and the newest one unless its end is there too. Only the lines that may say either are parsed: this is asked of much at once.</summary>
-        /// <param name="over">Takes the tasks that ended, where none was started.</param>
-        private static bool Newest(ReadOnlySpan<byte> bytes, HashSet<string> over, out (string Task, DateTimeOffset? Runs)? runs)
+        /// <summary>The waiting commands started in these lines that have not ended, there or behind them; null where none was started. Only the lines that may say either are parsed: this is asked of much at once.</summary>
+        /// <param name="over">The tasks that ended behind these lines. Takes those that ended here.</param>
+        /// <param name="last">A wake ended one that was started here.</param>
+        private static List<StandbyRun>? Runs(ReadOnlySpan<byte> bytes, Dictionary<string, bool> over, out bool last)
         {
             var line = Encoding.UTF8.GetBytes(StandbyCommand.Line);
-            (var found, runs) = (false, null);
+            var ends = new List<(string Task, bool Woke)>();
+            List<StandbyRun>? running = null;
+            last = false;
             for (int end; (end = bytes.IndexOf((byte)'\n')) >= 0; bytes = bytes[(end + 1)..])
             {
                 var record = bytes[..end];
                 if (record.IndexOf(line) < 0 && record.IndexOf("SYSTEM_MESSAGE"u8) < 0 || Step(record) is not { } step) continue;
-                if (Starts(step) is { } started) (found, runs) = (true, (started, At(step) ?? DateTimeOffset.MinValue));
+                if (Starts(step) is { } started) (running ??= []).Add(new(started, At(step) ?? DateTimeOffset.MinValue));
                 else if (Ended(step) is not { } ended) continue;
-                else if (!found) over.Add(ended);
-                else if (runs?.Task == ended) runs = null;
+                else
+                {
+                    var woke = Wakes(step);
+                    if (running is not null && Over(running, ended, woke)) last |= woke;
+                    ends.Add((ended, woke));
+                }
             }
-            return found;
+            foreach (var run in running?.ToList() ?? [])
+                if (over.TryGetValue(run.Task, out var wake) && Over(running!, run.Task, wake)) last |= wake;
+            foreach (var (task, woke) in ends) over.TryAdd(task, woke);
+            return running;
         }
     }
 
     /// <param name="asked">A message of the user's is in the part, with what it came after where that tells how the turn stands.</param>
     /// <param name="issued">As for <see cref="Read(string, Func{string, DateTimeOffset?})"/>; null where none was.</param>
-    internal static AgyTurn Of(ReadOnlySpan<byte> bytes, out bool asked, long from = 0, Func<string, DateTimeOffset?>? issued = null) => Of(bytes, from, issued, null, out asked, out _, out _);
+    internal static AgyTurn Of(ReadOnlySpan<byte> bytes, out bool asked, long from = 0, Func<string, DateTimeOffset?>? issued = null) => Of(bytes, from, issued, null, out asked, out _);
 
-    /// <param name="ahead">The waiting command that runs as the part begins, and since when where that is to be told: no task where the newest one had ended by then, and null where none is known of.</param>
-    /// <param name="started">A waiting command was started in the part.</param>
-    /// <param name="doubt">A wake in the part was taken for the waiting command's own, with the start of none known: one started ahead of the part would make it another's.</param>
-    private static AgyTurn Of(ReadOnlySpan<byte> bytes, long from, Func<string, DateTimeOffset?>? issued, (string? Task, DateTimeOffset? Runs)? ahead, out bool asked, out bool started, out bool doubt)
+    /// <param name="ahead">The waiting commands that run as the part begins, the oldest first: none where each had ended by then, and null where none is known of.</param>
+    /// <param name="doubt">Whose a wake in the part is depends on what was started ahead of it, which is not known: it was taken for a waiting command's own with the start of none known, or passed over as
+    /// another's with that of some.</param>
+    private static AgyTurn Of(ReadOnlySpan<byte> bytes, long from, Func<string, DateTimeOffset?>? issued, IReadOnlyList<StandbyRun>? ahead, out bool asked, out bool doubt)
     {
-        (asked, started, doubt) = (false, false, false);
+        (asked, doubt) = (false, false);
         var state = AgyTurnState.Unknown;
         string? woken = null, model = null;
-        // The task that runs the newest waiting command; and whether it is known to have ended. With neither, its start is not on record here.
-        var (task, runs, over) = (ahead?.Task, ahead?.Runs, ahead is { Task: null });
+        // The waiting commands that run, the oldest first: a lead may start another while one waits, and either may end first. And whether the start of any is known, also of one that has ended.
+        var (running, known) = (new List<StandbyRun>(ahead ?? []), ahead is not null);
         // The tool calls of the newest step with no output yet, and whether a question is among them.
         var (calls, asks) = (0, false);
         DateTimeOffset? reminded = null;
@@ -202,7 +230,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         while (bytes.Length > 0)
         {
             var end = bytes.IndexOf((byte)'\n');
-            if (end < 0) return new(AgyTurnState.Unknown, at, woken, runs, reminded, User(), model, number, askedAt, beganAt);
+            if (end < 0) return new(AgyTurnState.Unknown, at, woken, Since(), reminded, User(), model, number, askedAt, beganAt);
             var line = bytes[..end];
             if (whole && line.Trim((byte)'\r').Length > 0 && Step(line) is { } step)
             {
@@ -241,15 +269,17 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     since |= stop is not null;
                     // A compaction within a turn is part of it, and one agy makes by itself after a turn begins the next. One the user asked for begins none.
                     if (state != AgyTurnState.Asking) state = compacted && type == Checkpoint && status is (null or "DONE") ? AgyTurnState.Ended : AgyTurnState.Open;
-                    var ends = task is not null && Ended(step) == task;
-                    // Of the waiting command itself, where its start is known. Another's output that quotes one tells of none: the command's own is still to come, or none waits any more.
-                    if (type == Message && (ends || task is null && !over) && WakeIn(said, issued, at => Fresh(at, At(step))) is var (wake, clicked))
+                    var ended = Ended(step);
+                    var woke = ended is not null && Wakes(step);
+                    var ends = Over(running, ended, woke);
+                    // Of a waiting command itself, where the start of any is known. Another's output that quotes one tells of none: the command's own is still to come, or none waits any more.
+                    if (type == Message && (ends || !known) && WakeIn(said, issued, at => Fresh(at, At(step))) is var (wake, clicked))
                     {
-                        doubt |= task is null && !started;
+                        doubt |= !known;
                         woken = wake.Id;
                         if (wakes.Add(wake.Id) && clicked) (stop, wrote, number, askedAt, since) = (null, at, Number(step), At(step), false);
                     }
-                    if (ends) (task, runs, over) = (null, null, true);
+                    else if (woke && !ends && ahead is null) doubt = true;
                 }
                 else if (source == "MODEL" && type == "PLANNER_RESPONSE")
                 {
@@ -267,7 +297,11 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     // An output: when each call has one, no question is open any more. One that was refused or canceled ends the turn, unless a step follows.
                     tells = true;
                     calls--;
-                    if (Starts(step) is { } run) (task, runs, over, started) = (run, At(step) ?? DateTimeOffset.MinValue, false, true);
+                    if (Starts(step) is { } run)
+                    {
+                        running.Add(new(run, At(step) ?? DateTimeOffset.MinValue));
+                        known = true;
+                    }
                     if (status == "CANCELED" || status == "ERROR" && Refused(Text(step, "content"))) (state, stop, acted) = (AgyTurnState.Stopped, at, own);
                     else if (state == AgyTurnState.Stopped) { }
                     else if (status == "ERROR") state = AgyTurnState.Failed;
@@ -278,11 +312,13 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
             at += end + 1;
             bytes = bytes[(end + 1)..];
         }
-        return new(state, at, woken, runs, reminded, User(), model, number, askedAt, beganAt);
+        return new(state, at, woken, Since(), reminded, User(), model, number, askedAt, beganAt);
 
         // A click counts as it comes, once: after what the user did last here, and at the time the step says. Its words may be quoted at any time after, and where they came first may lie before this part.
         bool Fresh(DateTimeOffset click, DateTimeOffset? came) => came is { } then && then.AddSeconds(1) > click && then - click <= ComesWithin
             && (acted is { } last ? last.AddSeconds(1) <= click : stop is null && wrote is null);
+
+        DateTimeOffset? Since() => running.FindLast(run => run.Runs is not null).Runs;
 
         (bool, long)? User() => stop is { } stopped ? (true, stopped) : wrote is { } written ? (false, written) : null;
     }
@@ -310,6 +346,9 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         }
         return first;
     }
+
+    /// <summary>Whether agy's message in <paramref name="step"/> has a wake in it, whatever that is worth.</summary>
+    private static bool Wakes(JsonElement step) => Text(step, "type") == Message && (Text(step, "content") ?? "").Split('\n').Any(line => WakeMessage.Of(line.TrimEnd('\r')) is not null);
 
     /// <summary>The type of the steps in which agy tells the model something, as a command's end, and of the summary of a compaction (1.6.4).</summary>
     private const string Message = "SYSTEM_MESSAGE", Checkpoint = "CHECKPOINT";

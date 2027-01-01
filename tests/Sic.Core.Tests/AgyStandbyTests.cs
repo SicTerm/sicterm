@@ -360,6 +360,67 @@ public sealed class AgyStandbyTests
         Assert.Equal([WakeState.Taken], became);
     }
 
+    /// <summary>What a second waiting command says that ends because the first goes on waiting.</summary>
+    private static readonly string Replaced = StandbyCommand.Words(StandbyEnd.Replaced);
+
+    /// <summary>A lead that started a second waiting command while its first one waits, the second ended at once.</summary>
+    private static readonly object[] StartedTwice = [User("go"), Calls("run_command"), Runs(), Calls("run_command"), Runs(task: 4, at: T0.AddMinutes(-30)), Reply("PARKED"), Ended(Replaced, task: 4, at: 6), Reply("PARKED", at: 7)];
+
+    /// <summary>The first goes on waiting: the lead is woken by it, whether it reports rest or goes on reporting work, and the wake shows as taken by its end alone.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALeadThatStartedASecondWaitingCommand_IsWokenByTheFirst(bool rests)
+    {
+        using var lead = new Lead(AppsPace, StartedTwice) { Rests = rests };
+        var command = lead.Command();
+        Assert.Null((await lead.After(5))?.Reason);
+        var (sent, became) = Send(lead, Wake);
+        Assert.Equal(Wake.Text, (await command.WaitAsync(Soon)).Words);
+        lead.Steps = [.. StartedTwice, Ended(Wake.Text, task: 9)];
+        await lead.Holds();
+        Assert.Empty(became);
+        lead.Steps = [.. lead.Steps, Ended(Wake.Text)];
+        Assert.Null(await sent.WaitAsync(Soon));
+        Assert.Equal([WakeState.Taken], became);
+    }
+
+    /// <summary>Each waiting command is followed to its own end, whichever comes first, and no other's output counts meanwhile or after.</summary>
+    [Fact]
+    public void EveryWaitingCommandThatRuns_IsFollowed()
+    {
+        var (first, second, third) = (T0.AddHours(-3), T0.AddHours(-2), T0.AddHours(-1));
+        object[] two = [User("go"), Runs(task: 1, at: first), Runs(task: 2, at: second), Reply("ok")], three = [.. two, Runs(task: 3, at: third), Reply("ok")];
+        (string?, DateTimeOffset?) After(object[] start, params object[] last) => Turn([.. start, .. last, Reply("ok")]) is var turn ? (turn.Woken, turn.StandbyAt) : default;
+        // The second ended.
+        Assert.Equal((null, first), After(two, Ended(Replaced, task: 2)));
+        Assert.Equal((null, first), After(two, Ended(Replaced, task: 2), Ended(Wake.Text, task: 9)));
+        Assert.Equal((Wake.Id, null), After(two, Ended(Replaced, task: 2), Ended(Wake.Text, task: 1)));
+        Assert.Equal((null, null), After(two, Ended(Replaced, task: 2), Ended("done", task: 1), Ended(Wake.Text, task: 9)));
+        // The first ended before the second, which took its place, or with a wake that came just then.
+        Assert.Equal((null, second), After(two, Ended(Replaced, task: 1)));
+        Assert.Equal((Wake.Id, second), After(two, Ended(Wake.Text, task: 1)));
+        Assert.Equal((Wake.Id, null), After(two, Ended(Replaced, task: 1), Ended(Wake.Text, task: 2)));
+        // Three.
+        Assert.Equal((null, second), After(three, Ended(Replaced, task: 3)));
+        Assert.Equal((null, third), After(three, Ended(Replaced, task: 2)));
+        Assert.Equal((null, first), After(three, Ended(Replaced, task: 3), Ended(Replaced, task: 2), Ended(Wake.Text, task: 9)));
+        Assert.Equal((Wake.Id, null), After(three, Ended(Replaced, task: 2), Ended(Replaced, task: 3), Ended(Wake.Text, task: 1)));
+        // Only the one that has the pane's place ends with a wake: one started before it, with no end recorded, is gone.
+        Assert.Equal((Wake.Id, null), After(two, Ended(Wake.Text, task: 2)));
+        Assert.Equal((Wake.Id, third), After(three, Ended(Wake.Text, task: 2)));
+    }
+
+    /// <summary>A click that the first of two hands on ends the user's stop, and one that another command quotes ends none.</summary>
+    [Fact]
+    public void AClickByTheFirstOfTwoWaitingCommands_Counts()
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        object[] stopped = [.. StartedTwice[..^1], Reply("one", "CANCELED", at: 7)];
+        Assert.True(Turn([click], [.. stopped, Ended(click.Text, task: 9), Reply("ok")]) is { User.Stopped: true, Standby: true, Woken: null });
+        Assert.True(Turn([click], [.. stopped, Ended(click.Text), Reply("ok")]) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+    }
+
     /// <summary>A compaction undoes nothing the user did or is asked.</summary>
     [Fact]
     public void ACompaction_LeavesAStopAQuestionAndAMessageAsTheyWere()
@@ -462,10 +523,12 @@ public sealed class AgyStandbyTests
         // Of an earlier launch, whose command is gone with it. agy dates by the second.
         Assert.False(ReadFrom(began.AddSeconds(1), [.. start, .. last]).Standby);
         Assert.True(ReadFrom(began.AddSeconds(0.9), [.. start, .. last]).Standby);
-        // The newest counts: one that took the place of another, and one before it that no end is recorded of.
+        // The newest that runs counts: one that took the place of another, and one before it that no end is recorded of, unless a wake ended one started since.
         Assert.Equal(began.AddMinutes(5), ReadFrom(launch, [.. start, Runs(task: 5, at: began.AddMinutes(5)), Told(Finished), .. last]).StandbyAt);
-        Assert.False(ReadFrom(launch, [Runs(task: 1), .. start, Told(Finished), .. last]).Standby);
-        Assert.False(ReadFrom(launch, [.. start, .. last[..^2], Runs(task: 5), Ended("x", task: 5), .. last[^2..]]).Standby);
+        Assert.Equal(began.AddMinutes(-5), ReadFrom(launch, [Runs(task: 1, at: began.AddMinutes(-5)), .. start, Told(Finished), .. last]).StandbyAt);
+        Assert.Equal(began, ReadFrom(launch, [.. start, .. last[..^2], Runs(task: 5), Ended("x", task: 5), .. last[^2..]]).StandbyAt);
+        Assert.False(ReadFrom(launch, [Runs(task: 1), .. start, Ended(Wake.Text), .. last]).Standby);
+        Assert.False(ReadFrom(launch, [.. start, .. last[..^2], Runs(task: 5), Ended(Wake.Text, task: 5), .. last[^2..]]).Standby);
         // Another command's, and a turn that goes on, which asks for none.
         Assert.False(ReadFrom(launch, [User("go"), Runs("npm run dev"), .. last]).Standby);
         Assert.Equal((AgyTurnState.Open, false), ReadFrom(launch, [.. start, .. last[..^1]]) is var open ? (open.State, open.Standby) : default);
@@ -514,6 +577,40 @@ public sealed class AgyStandbyTests
         Assert.True(After(Ended(click.Text, task: 10)) is { State: AgyTurnState.Open, User.Stopped: true, Woken: null });
         // The next waiting command's own end counts.
         Assert.True(After(Ended(click.Text, task: 10), Runs(task: 11), Ended(click.Text, task: 11), Reply("ok")) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+    }
+
+    /// <summary>The part that is read first begins between the starts of two waiting commands, or behind both: the one that still runs is known, by whose end alone a wake comes, as if all had been read.</summary>
+    [Theory]
+    [InlineData(300, false)]
+    [InlineData(300, true)]
+    [InlineData(3000, false)]
+    [InlineData(3000, true)]
+    public void TheFirstOfTwoWaitingCommands_IsFollowed_WhereverThePartBegins(int kilobytes, bool waits)
+    {
+        var (first, second) = (T0.AddHours(-2), T0.AddHours(-1));
+        object[] far = [.. Much(kilobytes)], starts = [Runs(task: 1, at: first), Runs(task: 2, at: second)], on = [User("on"), Reply("PARKED")];
+        AgyTurn After(object[] start, params object[] last) => ReadFrom(waits ? T0.AddHours(-3) : null, [User("go"), .. start, .. last]);
+        foreach (var replaced in new object[][]
+        {
+            [starts[0], .. far, .. on, starts[1], Reply("ok"), Ended(Replaced, task: 2), Reply("ok")],
+            [.. starts, .. far, .. on, Ended(Replaced, task: 2), Reply("ok")],
+            [starts[0], .. far, starts[1], Ended(Replaced, task: 2), .. far, .. on],
+            [starts[0], .. far, starts[1], .. far, .. on, Ended(Replaced, task: 2), Reply("ok")],
+            [starts[0], .. far, starts[1], .. far, Ended(Replaced, task: 2), .. far, .. on]
+        })
+        {
+            Assert.Equal((null, waits ? first : null), After(replaced) is var parked ? (parked.Woken, parked.StandbyAt) : default);
+            Assert.Null(After(replaced, Ended(Wake.Text, task: 9), Reply("ok")).Woken);
+            Assert.True(After(replaced, Ended(Wake.Text, task: 1), Reply("ok")) is { Standby: false } woken && woken.Woken == Wake.Id);
+            // Ended with no wake, none waits, and nothing counts any more.
+            Assert.True(After(replaced, Ended("done", task: 1), Ended(Wake.Text, task: 9), Reply("ok")) is { Standby: false, Woken: null });
+        }
+        // The first ends while the second runs, whose start alone is in the part.
+        Assert.Equal((Wake.Id, second), After([starts[0], .. far, .. on, starts[1], Reply("ok")], Ended(Wake.Text, task: 1), Reply("ok")) is var ended ? (ended.Woken, ended.StandbyAt) : default);
+        // One with no end recorded before one that a wake ended is gone, wherever they stand.
+        foreach (var gone in new object[][] { [starts[0], .. far, .. on, starts[1]], [.. starts, .. far, .. on], [starts[0], .. far, starts[1], .. far, .. on] })
+            Assert.False(After(gone, Ended(Wake.Text, task: 2), Reply("ok")).Standby);
+        Assert.False(After([starts[0], .. far, starts[1], .. far, Ended(Wake.Text, task: 2), .. far], on).Standby);
     }
 
     /// <summary>What was found ahead of the part that is read first, or that nothing was, is not looked for again while the transcript stays as it is.</summary>
