@@ -524,7 +524,7 @@ public sealed class FinishedReplyReaderTests : IDisposable
         { "calling a tool", [Step(3, "MODEL", "PLANNER_RESPONSE", "Looking.", "DONE", "view_file")] },
         { "asking", [Step(3, "MODEL", "PLANNER_RESPONSE", "Which?", "DONE", "ask_question")] },
         { "without words", [Step(3, "MODEL", "PLANNER_RESPONSE", "")] },
-        { "sent back by a Stop hook", [Step(3, "MODEL", "PLANNER_RESPONSE", "Too early."), Step(4, "SYSTEM", "SYSTEM_MESSAGE", AgyStopHook.Kept + "wait")] }
+        { "sent back by a Stop hook", [Step(3, "MODEL", "PLANNER_RESPONSE", "Too early."), Step(4, "SYSTEM", "SYSTEM_MESSAGE", "[Message] content=" + AgyStopHook.Kept + "wait")] }
     };
 
     [Theory]
@@ -534,6 +534,26 @@ public sealed class FinishedReplyReaderTests : IDisposable
         Write("agy", [Step(0, "USER_EXPLICIT", "USER_INPUT", "Ask"), Step(1, "MODEL", "PLANNER_RESPONSE", "Earlier."), Step(2, "USER_EXPLICIT", "USER_INPUT", "Next"), .. lines]);
         var result = Read("agy", 5);
         Assert.True(result is { NewerWorkInProgress: true, Replies: [{ Markdown: "Earlier." }] }, what + ": " + result);
+    }
+
+    /// <summary>A command's output, or the summary of a compaction, may quote what a Stop hook said: the reply before it stands, and what follows is the next turn's.</summary>
+    [Fact]
+    public void Agy_AHooksWordsInACommandsOutput_TakeNoReplyAway()
+    {
+        var words = AgyStopHook.Kept + AgyStopHook.WaitReason;
+        const string head = "[Message] timestamp=T sender=x priority=P content=";
+        foreach (var (type, content) in new[]
+                 {
+                     ("SYSTEM_MESSAGE", head + "Task id \"x/task-3\" finished with result:\nCommand output:\n" + words), ("SYSTEM_MESSAGE", head + "Task id \"x/task-3\" finished with result:\n[Message] content=" + words),
+                     ("SYSTEM_MESSAGE", head + "Background command is still running: " + words), ("CHECKPOINT", "# Resuming\n[Message] content=" + words)
+                 })
+        {
+            string[] lines = [Step(0, "USER_EXPLICIT", "USER_INPUT", "Ask"), Step(1, "MODEL", "PLANNER_RESPONSE", "First."), Step(2, "SYSTEM", type, content)];
+            Write("agy", lines);
+            Is(Read("agy"), true, "First.");
+            Write("agy", [.. lines, Step(3, "MODEL", "PLANNER_RESPONSE", "Second.")]);
+            Assert.Equal(["Second.", "First."], Read("agy", 5).Replies.Select(reply => reply.Markdown));
+        }
     }
 
     [Fact]

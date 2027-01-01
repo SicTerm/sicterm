@@ -341,7 +341,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
     }
 
     /// <summary>What agy's message in <paramref name="step"/> begins with behind its own head, to the end of that line; null for any other step.</summary>
-    private static string? Told(JsonElement step)
+    internal static string? Told(JsonElement step)
     {
         const string content = " content=";
         if (Text(step, "source") != "SYSTEM" || Text(step, "type") != Message) return null;

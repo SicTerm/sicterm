@@ -467,8 +467,8 @@ public static class FinishedReplyReader
             if (source is "USER" or "USER_EXPLICIT") { Begins(); return; }
             if (source == "SYSTEM")
             {
-                // After a reply it begins the next turn, unless it is a Stop hook's that has the agent go on with this one.
-                if (content?.Contains(AgyStopHook.Kept, StringComparison.Ordinal) == true) GoesOn(); else Begins();
+                // After a reply it begins the next turn, unless it is a Stop hook's that has the agent go on with this one: by what the message itself begins with, as a command's output may quote one.
+                if (AgyTurn.Told(line)?.StartsWith(AgyStopHook.Kept, StringComparison.Ordinal) == true) GoesOn(); else Begins();
                 return;
             }
             if (source != "MODEL") return;
