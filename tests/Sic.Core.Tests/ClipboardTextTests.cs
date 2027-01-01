@@ -1,3 +1,4 @@
+using Sic.Core.Sessions.Runtime;
 using Sic.Core.Terminals;
 using Xunit;
 
@@ -115,5 +116,76 @@ public sealed class ClipboardTextTests
         Assert.Equal(unasked, ClipboardText.Unasked(since));
         // Settings off by default: an unasked copy waits on its notice.
         Assert.False(new Sic.Core.State.AppPreferences().ProgramCopyUnasked);
+    }
+
+    [Fact]
+    public async Task APasteIsForTheTerminalAndRunItWasAskedOf()
+    {
+        var runs = new SessionRunTracker("pane");
+        runs.BeginRun();
+        object? terminal = new();
+        var (running, closing) = (true, false);
+        PasteTarget? Now() => PasteTarget.Of(terminal, runs.CurrentRunKey, running, closing);
+        async Task<string?> ReadWhile(Action meanwhile, Exception? failure = null)
+        {
+            var clipboard = new TaskCompletionSource<string>();
+            var read = PasteTarget.ReadAsync(Now, () => clipboard.Task);
+            Assert.False(read.IsCompleted);
+            meanwhile();
+            if (failure is null) clipboard.SetResult("text"); else clipboard.SetException(failure);
+            return await read;
+        }
+        Assert.Equal("text", await ReadWhile(() => { }));
+        // The agent moving on to another conversation leaves the run, and the prompt the paste is for, as they are.
+        Assert.Equal("text", await ReadWhile(() => runs.InConversation("another")));
+        Assert.Null(await ReadWhile(() => runs.BeginRun()));
+        Assert.Null(await ReadWhile(() => terminal = new object()));
+        // The program ended, and nothing was started in its place.
+        Assert.Null(await ReadWhile(() => running = false));
+        running = true;
+        Assert.Null(await ReadWhile(() => closing = true));
+        closing = false;
+        // A busy clipboard is told of in the run that asked, and not in the next one.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ReadWhile(() => { }, new InvalidOperationException()));
+        Assert.Null(await ReadWhile(() => runs.BeginRun(), new InvalidOperationException()));
+        // With nothing to paste into, the clipboard is not read at all.
+        terminal = null;
+        Assert.Null(await PasteTarget.ReadAsync<string>(Now, () => throw new InvalidOperationException("read")));
+    }
+
+    [Fact]
+    public void ATerminalIsToldFromAnotherThatEqualsIt()
+    {
+        var run = new RunKey("pane", 1);
+        string one = new('x', 3), other = new('x', 3);
+        Assert.Equal(new PasteTarget(one, run), new PasteTarget(one, run));
+        Assert.NotEqual(new PasteTarget(one, run), new PasteTarget(other, run));
+        Assert.NotEqual(new PasteTarget(one, run), new PasteTarget(one, new RunKey("pane", 2)));
+    }
+
+    /// <summary>
+    /// By the source alone: what a real pane does with a clipboard another program holds, only a window shows. The pane reads through the target, a paste dropped
+    /// leaves before anything gives the keyboard back and counts as dealt with, and the clipboard key goes only where the key was pressed.
+    /// </summary>
+    [Fact]
+    public void TheSourceReadsTheClipboardForTheRunThePasteWasAskedOf()
+    {
+        static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+        var pane = Source("SessionPane.cs");
+        Assert.Contains("PasteTarget.Of(Terminal, CurrentRunKey, IsRunning, closing: _disposed || Closing || CloseDecided?.Invoke(this) == true);", pane);
+        Assert.Contains("pane.CloseDecided = CloseDecided;", Source("MainWindow.Sessions.cs"));
+        var at = pane.IndexOf("private async Task<bool> PasteFromClipboardAsync(bool asPath)", StringComparison.Ordinal);
+        var paste = pane[at..pane.IndexOf("\n    }\n", at, StringComparison.Ordinal)];
+        Assert.Equal(2, paste.Split("Win32Clipboard.ReadAsync").Length);
+        var read = paste.IndexOf("if (await PasteTarget.ReadAsync(() => PasteTargetNow, Win32Clipboard.ReadAsync) is not { } content)", StringComparison.Ordinal);
+        Assert.True(read > 0);
+        var dropped = paste[read..paste.IndexOf("string? text = null;", read, StringComparison.Ordinal)];
+        Assert.Contains("return true;", dropped);
+        Assert.DoesNotContain("ReturnKeyboardAsync", dropped);
+        var key = pane.IndexOf("case \"paste-or-key\":", StringComparison.Ordinal);
+        var asked = pane.IndexOf("var asked = PasteTargetNow;", key, StringComparison.Ordinal);
+        var sent = pane.IndexOf("if (!await PasteFromClipboardAsync(asPath: false) && asked is not null && PasteTargetNow == asked", key, StringComparison.Ordinal);
+        Assert.True(key > 0 && asked > key && sent > asked);
+        Assert.True(pane.IndexOf("WriteAsync(\"\\x16\")", key, StringComparison.Ordinal) > sent);
     }
 }

@@ -2568,7 +2568,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 case "copy": if (!string.IsNullOrEmpty(text)) CopyToClipboard(text); break;
                 case "paste": await PasteFromClipboardAsync(asPath: false); break;
                 case "paste-or-key":
-                    if (!await PasteFromClipboardAsync(asPath: false) && Terminal is { IsRunning: true } terminal)
+                    var asked = PasteTargetNow;
+                    // Only to the run the key was pressed in: the read may have taken seconds.
+                    if (!await PasteFromClipboardAsync(asPath: false) && asked is not null && PasteTargetNow == asked && Terminal is { IsRunning: true } terminal)
                     {
                         // The clipboard key goes straight to the program, as before, outside presence and pinning.
                         RecordUserInput(new("\x16", FromUser: true, Source: InputSource.Paste), new(MayAnswer: false, terminal.Watch?.Prompt, CurrentRunKey.Generation, Descriptor.SessionId));
@@ -2737,15 +2739,28 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         LastCopied = text;
     }
 
+    /// <summary>Whether the close of the pane, its tab or the window is decided (MainWindow.CloseDecided).</summary>
+    internal Func<SessionPane, bool>? CloseDecided { get; set; }
+
+    /// <summary>What a paste asked for now would go to; null when nothing here takes one any more (<see cref="PasteTarget.Of"/>).</summary>
+    private PasteTarget? PasteTargetNow => PasteTarget.Of(Terminal, CurrentRunKey, IsRunning, closing: _disposed || Closing || CloseDecided?.Invoke(this) == true);
+
     /// <summary>
-    /// False when the clipboard had no text or files to paste. Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
+    /// False when the clipboard had no text or files to paste, or nothing here takes a paste. True, with nothing pasted and the keyboard left where
+    /// it is, when the run ended, the pane was started again or its close was decided during the read, which can take seconds: the paste was meant
+    /// for what was there before (<see cref="PasteTarget"/>). Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
     /// WinRT view: in a Remote Desktop session that view answered text copied on the local PC with nothing, until another program
     /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds.
     /// </summary>
     private async Task<bool> PasteFromClipboardAsync(bool asPath)
     {
         if (Terminal is not { } terminal) return false;
-        var content = await Win32Clipboard.ReadAsync();
+        if (PasteTargetNow is null) { await ReturnKeyboardAsync(terminal); return false; }
+        if (await PasteTarget.ReadAsync(() => PasteTargetNow, Win32Clipboard.ReadAsync) is not { } content)
+        {
+            Diagnostics.Log("Paste: dropped, since the pane's run ended, was closing or was started again before the clipboard was read.");
+            return true;
+        }
         string? text = null;
         if (content.Files.Count > 0) text = PathPaste.Join(content.Files);
         else if (content.Text is { } copied) text = asPath ? PathPaste.Quote(copied.Trim()) : copied;
