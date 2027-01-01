@@ -13,7 +13,8 @@ public sealed class ParallelWorkTests
     [Fact]
     public void Posture_LooksForApprovedWorkBeforeEachWait_AndInventsNone()
     {
-        Assert.Contains("When work arrives, and each time before you start to wait for sub-agents, by ending your turn or with wait, go through the open work the user has approved", TeamSkill.LeadPosture);
+        Assert.Contains("When work arrives, and each time before you start to wait for sub-agents, by ending your turn or with wait, collect the results that are ready, close finished sub-agents you no longer need, " +
+            "then go through the open work the user has approved, with what the results unlocked", TeamSkill.LeadPosture);
         Assert.Contains("start what is independent and safe beside what is running", TeamSkill.LeadPosture);
         Assert.Contains("each parallel writer in a worktree of its own, reviews and research read-only", TeamSkill.LeadPosture);
         Assert.Contains("If nothing else fits, explain why once before waiting; repeat only if the reason changes.", TeamSkill.LeadPosture);
@@ -24,6 +25,11 @@ public sealed class ParallelWorkTests
         // The end of a turn follows the look.
         Assert.True(TeamSkill.WakeRule.IndexOf("start the other approved work that fits", StringComparison.Ordinal) is > 0 and var look
             && look < TeamSkill.WakeRule.IndexOf("end your turn", StringComparison.Ordinal));
+        // After a wake the results come first, and then what they leave to tidy and to go on with.
+        Assert.True(TeamSkill.WakeRule.IndexOf("collect each pending result with wait", StringComparison.Ordinal) is > 0 and var collect
+            && collect < TeamSkill.WakeRule.IndexOf("Then close finished sub-agents you no longer need, and look at the approved work the results unlocked.", StringComparison.Ordinal));
+        // It tidies, and has no lead fill its slots.
+        foreach (var rule in new[] { TeamSkill.LeadPosture, TeamSkill.WakeRule, TeamSkill.ParallelRule }) Assert.DoesNotContain("slot", rule);
     }
 
     [Fact]
