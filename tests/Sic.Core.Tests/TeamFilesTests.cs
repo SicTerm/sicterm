@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.Data.Sqlite;
 using Sic.Core.Agents;
+using Sic.Core.Shell;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
 using Xunit;
@@ -226,16 +227,19 @@ public sealed class TeamFilesTests : IDisposable
 
     /// <summary>A key that a cut goes through is not known for one any more, so it goes before, and no name made of the ask has a part of it.</summary>
     [Theory]
-    [InlineData(1, true)]
+    [InlineData(0, true)]
     [InlineData(10, true)]
-    [InlineData(39, true)]
-    [InlineData(1, false)]
+    [InlineData(35, true)]
+    [InlineData(0, false)]
     [InlineData(10, false)]
-    [InlineData(39, false)]
-    [InlineData(80, false)]
-    public void ASecretInTheAsk_GoesBeforeTheCut(int before, bool given)
+    [InlineData(35, false)]
+    public void ASecretInTheAsk_GoesBeforeTheCut(int at, bool given)
     {
-        var line = string.Concat(Enumerable.Repeat("word ", 20))[..(80 - before)].TrimEnd() + " " + SecretKey + " and so on";
+        // Of three parts, and known only by all of them: a cut in the second leaves what is known for none.
+        var token = "ey" + "JhbGciOiJIUzI1NiJ9" + ".ey" + "J" + string.Concat(Enumerable.Repeat("zdWIiOiIx", 12)) + "." + "c2lnbmF0dXJlMTIz";
+        Assert.Equal(SecretVerdict.Found, SecretScanner.Look(token));
+        Assert.Equal(SecretVerdict.Clear, SecretScanner.Look(token[..80]));
+        var line = string.Concat(Enumerable.Repeat("word ", 20))[..at] + token + " and so on";
         foreach (var text in new[] { line, "# Task\n\n- **" + line + "**\nmore" })
         {
             var ask = given ? TaskFiles.SummaryOf(text, "ignored") : TaskFiles.SummaryOf(null, text);
@@ -247,7 +251,7 @@ public sealed class TeamFilesTests : IDisposable
             Clean(TeamWorktrees.WorktreeDirectory(Path.GetTempPath(), "repo", "Builder", "k3m9ab", ask));
         }
 
-        static void Clean(string words) => Assert.DoesNotContain("ghp", words, StringComparison.OrdinalIgnoreCase);
+        static void Clean(string words) => Assert.DoesNotContain("eyJ", words, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
