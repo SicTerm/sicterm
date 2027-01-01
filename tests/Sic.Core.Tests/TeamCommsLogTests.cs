@@ -6,6 +6,20 @@ namespace Sic.Core.Tests;
 
 public sealed class TeamCommsLogTests
 {
+    /// <summary>Whatever pane a line says it is about, it is the line of the lead it was added or restored to.</summary>
+    [Fact]
+    public void ALineIsOfTheLeadItWasAddedTo()
+    {
+        var log = new TeamCommsLog();
+        var mine = log.Add("lead", CommsKind.TakenOver, "child", "Reviewer", "taken");
+        log.Restore("other", [new(0, DateTimeOffset.UtcNow, CommsKind.TakenOver, "child", "Reviewer", "says it is about the first one's")]);
+        Assert.Equal("lead", log.LeadOf(mine.Id));
+        Assert.Equal("other", log.LeadOf(log.Of("other")[0].Id));
+        Assert.Null(log.LeadOf(0));
+        log.Forget("lead");
+        Assert.Null(log.LeadOf(mine.Id));
+    }
+
     [Fact]
     public void Observe_ReadsAConversationFromTheTurns()
     {

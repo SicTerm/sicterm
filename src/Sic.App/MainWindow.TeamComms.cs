@@ -780,6 +780,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
+    /// The sub-agent a card is about, while it is the one of the lead whose line that is; null for any other. What a button on a card does goes by this, as it is drawn and as it is clicked: a line that was
+    /// saved names the pane its file says, which may be damaged or edited, and that pane may be another lead's.
+    /// </summary>
+    private PaneTeam? ChildOfCard(CommsEntry entry) =>
+        _comms.LeadOf(entry.Id) is { } lead && _paneTeams.GetValueOrDefault(entry.ChildId) is { LeadId: { } its } child && its == lead ? child : null;
+
+    /// <summary>
     /// A note about a sub-agent: its prompt, its control, its end; the newest of its kind with Hand back while the user still has it.
     /// A prompt still waiting is a card of its own (<see cref="PromptCard"/>), on one line with <paramref name="oneLine"/>.
     /// What it is made of goes in <paramref name="keep"/>, as a message card's does.
@@ -789,7 +796,7 @@ internal sealed partial class MainWindow
         keep ??= [];
         if (StillBlocked(entry, latest)) return PromptCard(entry, oneLine, keep);
         var child = _paneTeams.GetValueOrDefault(entry.ChildId);
-        var stillUser = entry.Kind == CommsKind.TakenOver && latest && child?.Turns is { Control: ChildControl.User } && PaneById(entry.ChildId) is not null;
+        var stillUser = entry.Kind == CommsKind.TakenOver && latest && ChildOfCard(entry)?.Turns is { Control: ChildControl.User } && PaneById(entry.ChildId) is not null;
         var card = new Grid { ColumnSpacing = 7, Padding = new Thickness(6, 5, 4, 5) };
         card.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         card.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -828,7 +835,8 @@ internal sealed partial class MainWindow
             keep.Add(action);
             action.Click += (_, _) =>
             {
-                if (_paneTeams.GetValueOrDefault(entry.ChildId) is { Turns: { Control: ChildControl.User } handed }) handed.HandBack();
+                if (ChildOfCard(entry) is not { } its) return;
+                if (its.Turns is { Control: ChildControl.User } handed) handed.HandBack();
                 if (PaneById(entry.ChildId) is { } shown) ShowTeamBadges(shown);
             };
             action.MinHeight = 22; action.Padding = new Thickness(8, 0, 8, 1); action.Sized(11);
@@ -871,7 +879,7 @@ internal sealed partial class MainWindow
         text.Sized(11.5);
         var action = _theme.PrimaryButton("Go to pane", "Show the sub-agent's pane; only the user answers its prompt");
         action.VerticalAlignment = VerticalAlignment.Center;
-        action.Click += (_, _) => { if (PaneById(entry.ChildId) is { } target) GoToPane(target); };
+        action.Click += (_, _) => { if (ChildOfCard(entry) is not null && PaneById(entry.ChildId) is { } target) GoToPane(target); };
         var time = NoteTime(entry);
         keep.AddRange([label, badge, text, action, time]);
         FrameworkElement content;
