@@ -12,6 +12,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Shapes;
 using Path = System.IO.Path;
+using VirtualKey = Windows.System.VirtualKey;
 
 namespace Sic.App;
 
@@ -112,6 +113,25 @@ internal sealed partial class MainWindow
     /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
     /// </summary>
     private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id));
+
+    /// <summary>
+    /// A key on a shell that holds the keyboard since a close reaches no program, which looks like a fault: the first one typed has a brief notice say
+    /// so, once for each wait. A key that only goes with others, a shortcut, and Tab, which goes into the pane, are not typed. A notice says itself to a
+    /// screen reader as it opens, once the reader knows of it; one that is open already only changes its words, so they are said here.
+    /// </summary>
+    private void TellKeyboardWaits(SessionPane pane, VirtualKey key)
+    {
+        if (key is VirtualKey.Tab or VirtualKey.Shift or VirtualKey.Control or VirtualKey.Menu or VirtualKey.CapitalLock or VirtualKey.NumberKeyLock or VirtualKey.Scroll
+            or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return;
+        if (AltHeld || KeyHeld(VirtualKey.Control) && key != VirtualKey.V) return;
+        if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;
+        const string title = "Keys do not reach this shell yet", words = "An agent's pane was closed, and the keyboard came here. A click in the shell or Alt+Arrow lets it take keys.";
+        var open = _notice.IsOpen;
+        var reader = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(_notice);
+        NotifyBriefly(title, words);
+        if (open) reader?.RaiseNotificationEvent(Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationKind.Other,
+            Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationProcessing.ImportantMostRecent, title + ". " + words, "SicTermKeyboardWaits");
+    }
 
     /// <summary>The tab's panes for the gate: <paramref name="asked"/>, and the others that are not on their way out.</summary>
     private List<KeyboardPane> KeyboardPanes(TabHost host, SessionPane asked) =>

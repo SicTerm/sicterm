@@ -317,6 +317,7 @@ internal sealed partial class MainWindow
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
         pane.KeyboardTakes = () => _keyboardTakes;
         pane.KeyboardFor = KeyboardFor;
+        pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);
         pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);
         pane.BesideSubAgent = asked => HostOf(asked) is { } owner && HasSubAgent(owner);
         pane.IsSubAgent = asked => LeadIdOf(asked) is not null;

@@ -30,6 +30,33 @@ public sealed class KeyboardHandoverTests
         Assert.False(handover.Waits);
     }
 
+    [Fact]
+    public void ThatItWaitsIsToldOnceForEachWait()
+    {
+        var handover = new KeyboardHandover();
+        Assert.False(handover.Tell());
+        handover.Brought(byUser: false, shell: true);
+        Assert.True(handover.Tell());
+        Assert.False(handover.Tell());
+        // The same close says so again, or another comes meanwhile.
+        handover.Brought(byUser: false, shell: true);
+        Assert.False(handover.Tell());
+        handover.End();
+        Assert.False(handover.Tell());
+        handover.Brought(byUser: false, shell: true);
+        Assert.True(handover.Tell());
+        handover.Brought(byUser: true, shell: true);
+        Assert.False(handover.Tell());
+    }
+
+    /// <summary>By the source alone: that a key gets there, and what is shown and said then, only a window shows.</summary>
+    [Fact]
+    public void TheSourceTellsOfTheWaitAtTheFirstKeyTyped()
+    {
+        Assert.Contains("pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);", Source("MainWindow.Sessions.cs"));
+        InOrder(Method("MainWindow.Focus.cs", "private void TellKeyboardWaits("), "if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;", "NotifyBriefly(title, words);", "RaiseNotificationEvent(");
+    }
+
     private static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
 
     private static string Method(string file, string signature)
