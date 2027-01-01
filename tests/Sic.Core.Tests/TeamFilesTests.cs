@@ -254,6 +254,52 @@ public sealed class TeamFilesTests : IDisposable
         static void Clean(string words) => Assert.DoesNotContain("eyJ", words, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Each kind of key that is looked for goes before the cut, wherever that would go through it: no part of it is in a role, an ask, or the name of a file, a branch or a folder made of them.</summary>
+    [Fact]
+    public void EveryKindOfKeyInARoleOrAnAsk_GoesBeforeTheCut()
+    {
+        // Made up, and of parts, so that no scan of this repository takes one for a key.
+        string storage = string.Concat(Enumerable.Repeat("aB3dE5fG7h", 9))[..86] + "==", body = string.Concat(Enumerable.Repeat("MIIEvQIBADANBgkqhkiG9w0B", 6));
+        (string Text, string Key)[] keys =
+        [
+            ("DefaultEndpointsProtocol=https;AccountName=demo;Account" + "Key=" + storage + ";EndpointSuffix=core.windows.net", storage),
+            ("Endpoint=sb://demo.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccess" + "Key=" + storage[..43] + "=", storage[..43]),
+            ("https://demo.blob.core.windows.net/c?sv=2024-11-04&se=2027-01-01&sr=c&sp=r&si" + "g=" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE%2FfG%3D", "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE%2FfG"),
+            ("Server=tcp:demo.database.windows.net;User ID=app;Pass" + "word=" + "qW8!rT5zU2pLx9Vb;Encrypt=True", "qW8!rT5zU2pLx9Vb"),
+            ("abC8Q" + "~dEfGhIjKlMnOpQrStUvWxYz0123456789_", "dEfGhIjKlMnOpQrStUvWxYz0123456789_"),
+            (storage[..76] + "+ASt" + "aB3dEQ==", storage[..76]),
+            ("-----BEGIN PRIVATE " + "KEY-----\n" + body + "\n-----END PRIVATE " + "KEY-----", body)
+        ];
+        foreach (var (text, key) in keys)
+            for (var at = 0; at <= 78; at += 6)
+            {
+                var line = string.Concat(Enumerable.Repeat("word ", 20))[..at] + " " + text + " and so on";
+                var role = TaskFiles.RoleOf(line);
+                var ask = TaskFiles.SummaryOf(line, "ignored");
+                var (name, _, asked) = TaskFiles.Compose("Claude Code (lead)", role, line, "k3m9ab");
+                foreach (var words in new[] { role, ask, TaskFiles.SummaryOf(null, "# Task\n\n- **" + line + "**\nmore"), name, asked, TeamWorktrees.BranchName(role, "k3m9ab", ask), TeamWorktrees.WorktreeDirectory(Path.GetTempPath(), "repo", role, "k3m9ab", ask) })
+                    for (var part = 0; part + 8 <= key.Length; part++)
+                        Assert.False(words.Contains(key.Substring(part, 8), StringComparison.OrdinalIgnoreCase), key[..8] + " at " + at + ": " + words);
+            }
+    }
+
+    /// <summary>What is no key is named as the lead gave it, and a long line is looked at in no time that the window would stand still for.</summary>
+    [Fact]
+    public void ARoleOrAnAskWithNoKey_IsAsItWasGiven()
+    {
+        foreach (var words in new[] { "Azure reviewer", "Look for AccountKey= in the logs", "Rotate the storage account key", "Fix Get-AzKeyVaultSecret -Name demo", "Check commit 66a48f9e1c0b4d7f8a2e5c3b9d1f6a7e4c8b0d2f", "Move 0b6f62f6-2b5a-4c8e-9c6b-8d1f8a1f1f11", "Add $password to the form" })
+            Assert.Equal((words, words, words), (TaskFiles.RoleOf(words), TaskFiles.SummaryOf(words, null), TaskFiles.SummaryOf(null, words)));
+        foreach (var unit in new[] { "word ", "AccountKey=", "password=", "sig=a&", "-----BEGIN ", "aB3dE5fG7h", "ey" + "J.", "Server=x;" })
+        {
+            var line = string.Concat(Enumerable.Repeat(unit, 200_000 / unit.Length));
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            TaskFiles.RoleOf(line);
+            TaskFiles.SummaryOf(line, null);
+            TaskFiles.SummaryOf(null, line);
+            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(3), unit + ": " + watch.Elapsed);
+        }
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(30)]
