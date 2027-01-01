@@ -65,4 +65,29 @@ public sealed class ClosedPaneStartTests
         InOrder("MainWindow.Start.cs", "private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(", "LaunchSettings(definition, saved.WorkingDirectory, lead)", "(pane.IsGone || CloseDecided(pane))) throw new OperationCanceledException(",
             "TakeOver(pane!, definition, fresh)", "LeadArguments(pane, definition, out var run");
     }
+
+    /// <summary>
+    /// A terminal that was closed has no browser and is ready all the same. By its source alone: what closing a real one brings, only a window shows. What asks the
+    /// page something goes through the one place that makes a closed terminal a cancellation, and a change of the settings says nothing of one.
+    /// </summary>
+    [Fact]
+    public void TheSourceAsksAPageForItsBrowserWhereAClosedTerminalIsACancellation()
+    {
+        static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+        var terminal = Source("TerminalView.cs");
+        string Method(string signature)
+        {
+            var at = terminal.IndexOf(signature, StringComparison.Ordinal);
+            Assert.True(at >= 0, signature);
+            return terminal[at..terminal.IndexOf("\n    }\n", at, StringComparison.Ordinal)];
+        }
+        Assert.Contains("private CoreWebView2 Browser => _webView.CoreWebView2\n        ?? throw (_disposal is not null ? new OperationCanceledException(", terminal);
+        Assert.Contains("await Browser.ExecuteScriptAsync(script)", Method("private async Task<string> ExecuteAsync("));
+        foreach (var (signature, asks) in new[] { ("private async Task RemeasureAsync(", "Browser.PostWebMessageAsJson("), ("internal async Task ApplyAppearanceAsync(", "await ExecuteAsync("), ("private async Task<string> ScriptAsync(", "await ExecuteAsync(") })
+        {
+            Assert.Contains(asks, Method(signature));
+            Assert.DoesNotContain("_webView.CoreWebView2", Method(signature));
+        }
+        Assert.Contains("try { await pane.ApplyAppearanceAsync(); }\n            // Closed meanwhile: there is no terminal left to take them.\n            catch (OperationCanceledException) { }\n", Source("MainWindow.Settings.cs"));
+    }
 }

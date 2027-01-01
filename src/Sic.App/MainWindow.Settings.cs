@@ -1485,6 +1485,8 @@ internal sealed partial class MainWindow
         foreach (var pane in AllPanes.ToArray())
         {
             try { await pane.ApplyAppearanceAsync(); }
+            // Closed meanwhile: there is no terminal left to take them.
+            catch (OperationCanceledException) { }
             catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("A terminal did not take the new settings: " + exception.Message); }
         }
     }

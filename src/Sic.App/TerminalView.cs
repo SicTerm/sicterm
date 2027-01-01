@@ -722,7 +722,7 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         {
             if (await Task.WhenAny(measured.Task, Task.Delay(TimeSpan.FromSeconds(1))) == measured.Task) return;
             measured = _measured = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            _webView.CoreWebView2.PostWebMessageAsJson("""{"type":"measure"}""");
+            Browser.PostWebMessageAsJson("""{"type":"measure"}""");
             if (await Task.WhenAny(measured.Task, Task.Delay(TimeSpan.FromSeconds(1))) != measured.Task) Diagnostics.Log("terminal: a spare's page did not measure its pane; it starts at " + _columns + "x" + _rows);
         }
         finally { _measured = null; }
@@ -927,14 +927,28 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
             programOpensLinks = ProgramOpensLinks,
             backgroundOpacity = TerminalOpacity.Alpha(_backgroundOpacity)
         };
-        await _webView.CoreWebView2.ExecuteScriptAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(settings, CamelCase) + ")"
+        await ExecuteAsync("window.sic.setAppearance(" + JsonSerializer.Serialize(settings, CamelCase) + ")"
             + (Light ? ";window.sic.setAppearance({ minimumContrast: " + Contrast.ToString(System.Globalization.CultureInfo.InvariantCulture) + " })" : ""));
     }
 
     private async Task<string> ScriptAsync(string expression)
     {
         await WaitForPageAsync();
-        return await _webView.CoreWebView2.ExecuteScriptAsync(expression);
+        return await ExecuteAsync(expression);
+    }
+
+    /// <summary>
+    /// The page's browser, for what asks something of a page that was ready. A closed terminal has none, and is <see cref="Ready"/> all the same: that is a
+    /// cancellation, as a wait for the page is that a close ends.
+    /// </summary>
+    private CoreWebView2 Browser => _webView.CoreWebView2
+        ?? throw (_disposal is not null ? new OperationCanceledException("The terminal was closed.") : new InvalidOperationException("The terminal page is not available."));
+
+    /// <summary>Runs a script in a page that was ready. One that the terminal is closed under is a cancellation too, whatever the browser makes of it.</summary>
+    private async Task<string> ExecuteAsync(string script)
+    {
+        try { return await Browser.ExecuteScriptAsync(script); }
+        catch (Exception exception) when (_disposal is not null && exception is not (OperationCanceledException or OutOfMemoryException)) { throw new OperationCanceledException("The terminal was closed.", exception); }
     }
 
     /// <summary>
