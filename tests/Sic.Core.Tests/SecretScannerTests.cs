@@ -1,0 +1,756 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using Sic.Core.Shell;
+using Xunit;
+
+namespace Sic.Core.Tests;
+
+public sealed class SecretScannerTests
+{
+    private const string Mark = SecretScanner.HiddenMark;
+
+    // Nobody's: put together here, so that no whole one stands in this file.
+    private const string AzureKey = "Zm9vYmFyMDEyMzQ1Njc4OWFiY2RlZmdoaWprbG1ub3Bx" + "cnN0dXZ3eHl6QUJDREVGR0hJSktMTU5PUFFSU1RVVg+/==";
+    private const string Signature = "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9v" + "W1xY3zA5bC7dE%2FfG%3D";
+    private const string AwsSecret = "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCYEXAMPLEKEY";
+    private const string AwsSession = "IQoJb3JpZ2luX2VjEXAMPLE" + "//////////wEaCXVzLWVhc3QtMSJHMEUCIQD";
+    private const string VaultBody = "CAESIJ0123456789" + "abcdefghijKLMN_op-qr";
+    private const string OldVault = "s." + "AbCdEf0123456789GhIjKlMn";
+    private const string PrivateKeyData = "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBL" + "RVktLS0tLQpNSUlFcEFJQkFBS0NBUUVB==";
+
+    /// <summary>What goes, given as <c>{0}</c>'s value: everything around it stays.</summary>
+    private static void Hides(string around, string secret)
+    {
+        var text = around.Replace("{0}", secret, StringComparison.Ordinal);
+        Assert.Equal(SecretVerdict.Found, SecretScanner.Look(text));
+        Assert.Equal((around.Replace("{0}", Mark, StringComparison.Ordinal), 1), SecretScanner.Redact(text));
+        // The mark is no secret, nor is the name before it.
+        Assert.Equal(SecretVerdict.Clear, SecretScanner.Look(SecretScanner.Redact(text).Text));
+    }
+
+    [Theory]
+    [InlineData("DefaultEndpointsProtocol=https;AccountName=stdemo01;AccountKey={0};EndpointSuffix=core.windows.net")]
+    [InlineData("AccountKey={0}")]
+    [InlineData("AccountEndpoint=https://demo1.documents.azure.com:443/;AccountKey={0};")]
+    [InlineData("Endpoint=sb://demo1.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey={0};EntityPath=orders")]
+    [InlineData("HostName=hub1.azure-devices.net;DeviceId=d1;SharedAccessKey={0}")]
+    [InlineData("""{ "AzureWebJobsStorage": "AccountName=a1;AccountKey={0}" }""")]
+    [InlineData("""{ "accountKey": "{0}" }""")]
+    [InlineData("""{\"AccountKey\": \"{0}\"}""")]
+    [InlineData("export AZURE_STORAGE_KEY={0}")]
+    [InlineData("$env:ARM_ACCESS_KEY = '{0}'")]
+    [InlineData("storage_account_access_key = \"{0}\"")]
+    public void AzureKeys(string around) => Hides(around, AzureKey);
+
+    [Theory]
+    [InlineData("https://stdemo01.blob.core.windows.net/c/f.txt?sv=2022-11-02&ss=b&srt=sco&sp=rl&se=2026-01-01T00:00:00Z&spr=https&sig={0}")]
+    [InlineData("curl \"https://stdemo01.blob.core.windows.net/c?sig={0}&se=2026-01-01&sr=c&sp=r\" -o out")]
+    [InlineData("sv=2022-11-02&sr=b&sig={0}")]
+    [InlineData("?sv=2022-11-02&amp;sr=b&amp;sig={0}&amp;sp=r")]
+    [InlineData("""{"url":"https://x.blob.core.windows.net/c?sv=2022-11-02\u0026sr=b\u0026sig={0}\u0026sp=r"}""")]
+    [InlineData("BlobEndpoint=https://a1.blob.core.windows.net/;SharedAccessSignature=sv=2022-11-02&ss=b&sig={0}")]
+    [InlineData("SharedAccessSignature sr=hub1.azure-devices.net&sig={0}&se=1767225600&skn=owner")]
+    public void AzureSharedAccessSignatures(string around) => Hides(around, Signature);
+
+    [Theory]
+    [InlineData("https://example.com/verify?doc=1&sig={0}")]
+    [InlineData("https://example.com/verify?sig={0}&user=me")]
+    // Of another parameter's name, not of the shared access signature's own.
+    [InlineData("https://example.com/verify?msr=1&use=2&sig={0}")]
+    [InlineData("sv=1 and elsewhere sig={0}")]
+    public void ASignatureOfSomethingElse_Stays(string around) => Stays(around.Replace("{0}", Signature, StringComparison.Ordinal));
+
+    [Theory]
+    [InlineData("aws_secret_access_key = {0}")]
+    [InlineData("export AWS_SECRET_ACCESS_KEY={0}")]
+    [InlineData("$env:AWS_SECRET_ACCESS_KEY=\"{0}\"")]
+    [InlineData("aws configure set aws_secret_access_key {0}")]
+    [InlineData("""  "SecretAccessKey": "{0}",""")]
+    [InlineData("ENV AWS_SECRET_ACCESS_KEY {0}")]
+    public void AwsSecretKeys(string around) => Hides(around, AwsSecret);
+
+    [Theory]
+    [InlineData("aws_session_token = {0}")]
+    [InlineData("export AWS_SESSION_TOKEN={0}")]
+    [InlineData("aws configure set aws_session_token {0}")]
+    [InlineData("""  "SessionToken": "{0}",""")]
+    public void AwsSessionTokens(string around) => Hides(around, AwsSession);
+
+    [Fact]
+    public void AwsCredentialsFile_LosesEachSecret()
+    {
+        const string id = "AKIA" + "IOSFODNN7EXAMPLE";
+        Assert.Equal(($"[default]\naws_access_key_id = {Mark}\naws_secret_access_key = {Mark}\naws_session_token = {Mark}\nregion = us-east-1\n", 3),
+            SecretScanner.Redact($"[default]\naws_access_key_id = {id}\naws_secret_access_key = {AwsSecret}\naws_session_token = {AwsSession}\nregion = us-east-1\n"));
+    }
+
+    [Theory]
+    [InlineData("hvs.")]
+    [InlineData("hvb.")]
+    [InlineData("hvr.")]
+    public void VaultTokens(string prefix)
+    {
+        Hides("Your token is {0} until it expires.", prefix + VaultBody);
+        Hides("export VAULT_TOKEN={0}", prefix + VaultBody);
+    }
+
+    [Theory]
+    [InlineData("export VAULT_TOKEN={0}")]
+    [InlineData("$env:VAULT_TOKEN = \"{0}\"")]
+    [InlineData("curl -H \"X-Vault-Token: {0}\" https://127.0.0.1:8200/v1/secret")]
+    [InlineData("vault login {0}")]
+    [InlineData("the vault gave out {0} for this")]
+    public void OlderVaultTokens(string around) => Hides(around, OldVault);
+
+    [Fact]
+    public void OlderVaultTokens_AreOnlyTheVaults()
+    {
+        Stays("the build made " + OldVault + " here");
+        Stays("the vault is on the line above\n" + OldVault);
+        // A member's name, no digit in it.
+        Stays("vault.Add(s.CustomerNameAndAddressOnl);");
+        Hides("VAULT_TOKEN={0}", "s." + "AbCdEfGhIjKlMnOpQrStUvWx");
+    }
+
+    [Fact]
+    public void Kubeconfig_LosesItsPrivateKeyAndTokens_AndKeepsItsCertificates()
+    {
+        const string certificate = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM1";
+        const string file = """
+            apiVersion: v1
+            clusters:
+            - cluster:
+                certificate-authority-data: {cert}
+                server: https://10.0.0.1:6443
+            users:
+            - name: admin
+              user:
+                client-certificate-data: {cert}
+                client-key-data: {key}
+            - name: robot
+              user:
+                token: {token}
+            - name: basic
+              user:
+                username: admin
+                password: {password}
+            """;
+        string With(string key, string token, string password) => file.Replace("{cert}", certificate).Replace("{key}", key).Replace("{token}", token).Replace("{password}", password);
+        Assert.Equal((With(Mark, Mark, Mark), 3), SecretScanner.Redact(With(PrivateKeyData, "k8s0123456789abcdefToken", "Winter!Coat")));
+    }
+
+    [Theory]
+    [InlineData("""{"client-key-data": "{0}"}""", PrivateKeyData)]
+    [InlineData("  password: {0}\n", "aHVudGVyaHVudGVy" + "Cg==")]
+    [InlineData("curl -H 'X-Forward: Bearer {0}' https://10.0.0.1", "0123456789abcdefghijKLMNOP")]
+    [InlineData("authorization: bearer {0}", "0123456789abcdefghijKLMNOP")]
+    public void KubernetesValues(string around, string secret) => Hides(around, secret);
+
+    [Theory]
+    [InlineData("ARM_CLIENT_SECRET={0}")]
+    [InlineData("export AZURE_CLIENT_SECRET='{0}'")]
+    [InlineData("client_secret = \"{0}\"")]
+    [InlineData("""  "clientSecret": "{0}",""")]
+    [InlineData("TF_VAR_client_secret={0}")]
+    [InlineData("TF_VAR_admin_password={0}")]
+    [InlineData("TF_VAR_api_token={0}")]
+    // The word stands within the name.
+    [InlineData("TF_VAR_secret_value={0}")]
+    [InlineData("$env:TF_VAR_db_password_prod = \"{0}\"")]
+    [InlineData("TF_VAR_token_ci={0}")]
+    public void ServicePrincipalsAndTerraform(string around)
+    {
+        Hides(around, "Abc8Q~0123456789abcdefghij.KLMNOP_qr");
+        // No digit in it, but nothing code would have.
+        Hides(around, "AbcQ~defghijklm");
+    }
+
+    [Theory]
+    [InlineData("Server=tcp:sql1.database.windows.net;User ID=app;Password={0};Encrypt=True", "Winter!Coat")]
+    [InlineData("Server=sql1;Uid=app;Pwd={0};", "Winter2026")]
+    [InlineData("Server=sql1;Uid=app;Pwd={0}", "Winter!Coat")]
+    // What would end a word of code does not end a password there, so no end of it is left.
+    [InlineData("Server=sql1;Password={0};Database=d", "ab1(cd{ef}gh,ij")]
+    [InlineData("var c = \"Server=sql1;Password={0}\";", "ab1<cd>efgh")]
+    [InlineData("password: \"{0}\"", "ab1(cd;ef,gh")]
+    [InlineData("password = '{0}'", "ab1(cd;ef,gh")]
+    [InlineData("""{\"password\": \"{0}\"}""", "ab1(cd;ef,gh")]
+    public void Passwords(string around, string secret) => Hides(around, secret);
+
+    [Theory]
+    [InlineData("password: \"{0}\"", "Correct Horse Battery7!")]
+    [InlineData("password: \"{0}\"", "MyGreat77 SecretPhrase")]
+    [InlineData("password: \"{0}\"", "Correct Horse Battery!")]
+    [InlineData("password = '{0}' # the old one", "MyGreat77 SecretPhrase")]
+    [InlineData("$password = \"{0}\"; Connect", "MyGreat77 (Secret; Phrase), all <of> {it}")]
+    // The other quote is a character as any.
+    [InlineData("password: \"{0}\"", "it's Winter 2026 'again'")]
+    [InlineData("password: '{0}'", "say \"Winter\" 2026")]
+    // Their own, escaped or doubled.
+    [InlineData("\"password\": \"{0}\", \"user\": \"me\"", """My \"great\" 77 Phrase""")]
+    [InlineData("password = '{0}', user = 'me'", """it\'s Winter 2026""")]
+    [InlineData("password: '{0}'", "it''s Winter 2026")]
+    [InlineData("$password = \"{0}\"", "a `\"great`\" 77 Phrase")]
+    [InlineData("\"password\": \"{0}\"", """ends in 77 \\""")]
+    // JSON within a string.
+    [InlineData("""{\"password\": \"{0}\", \"user\": \"me\"}""", """it's My \\\"great\\\" 77 Phrase""")]
+    [InlineData("Server=sql1;Password=\"{0}\";Database=d", "MyGreat77; SecretPhrase")]
+    [InlineData("export ARM_CLIENT_SECRET='{0}'", "MyGreat77 SecretPhrase")]
+    // Found by its first word, by a name of any kind: the rest goes with it.
+    [InlineData("api_key: \"{0}\"", "abc12345 (and) the rest")]
+    [InlineData("\"token\": \"{0}\"", "abc12345,and the rest")]
+    [InlineData("""{\"token\": \"{0}\"}""", "abc12345 and the rest")]
+    public void AValueInQuotes_GoesToTheirEnd(string around, string secret) => Hides(around, secret);
+
+    /// <summary>JSON in JSON in JSON: each time every backslash is two, and every quote has one more.</summary>
+    [Fact]
+    public void AValueInQuotes_EndsWithItsOwn_HoweverDeep()
+    {
+        var around = """{"password": "{0}", "user": "me"}""";
+        var secret = "My \\\"great\\\" 77 Phrase";
+        for (var deep = 0; deep < 4; deep++)
+        {
+            Hides(around, secret);
+            around = "{\"log\": \"" + Escaped(around) + "\"}";
+            secret = Escaped(secret);
+        }
+        static string Escaped(string text) => text.Replace("\\", "\\\\").Replace("\"", "\\\"");
+    }
+
+    [Fact]
+    public void NestedQuotes_AreReadAtOnce()
+    {
+        SecretScanner.Redact("password: \"warm\"");
+        string[] texts =
+        [
+            "password: \"" + string.Concat(Enumerable.Repeat("\\\\\\\"", 38)) + "\"",
+            "{\\\"password\\\": \\\"" + string.Concat(Enumerable.Repeat("\\\\\\\"", 38)) + "\\\"}",
+            "{\\\"password\\\": \\\"" + string.Concat(Enumerable.Repeat("\\\\\\\"", 38)),
+            "password: '" + new string('\\', 160),
+            "password: '" + new string('\'', 160),
+            "password: \"" + string.Concat(Enumerable.Repeat("`\"", 80))
+        ];
+        foreach (var text in texts)
+        {
+            Within(100, text, () => Assert.Equal((SecretVerdict.Clear, (text, 0)), (SecretScanner.Look(text), SecretScanner.Redact(text))));
+        }
+    }
+
+    /// <summary>Short texts of nothing but what the patterns look for, in any order: none may take one of them long.</summary>
+    [Fact]
+    public void NoShortText_TakesLong()
+    {
+        string[] parts = ["password", "token", "api_key", "client-key-data", ": ", "=", "\"", "'", "\\", "\\\\\\\"", "`", " ", "\n", "\n  ", "|", "a", "A1", "!", "@", "${", "(", ")", "](", "[", "&", "?", "#", ";",
+            "Server=a", "param x", "variable \"secret\" {", "default = ", "sensitive = true", "}", "https://a.b/c?", "sig=", "sv=1&", "vault s.", "Bearer ", "\\u0026", "QUJDREVGR0hJSktMTU5PUFFS=="];
+        var random = new Random(20261230);
+        SecretScanner.Redact("warm");
+        for (var i = 0; i < 4000; i++)
+        {
+            var text = string.Concat(Enumerable.Range(0, 60).Select(_ => parts[random.Next(parts.Length)]));
+            Within(200, text, () => Assert.NotEqual((Mark, 1), SecretScanner.Redact(text)));
+        }
+    }
+
+    [Theory]
+    [InlineData("param adminPassword string = '{0}'")]
+    [InlineData("variable \"login\" {\n  sensitive = true\n  default = \"{0}\"\n}")]
+    [InlineData("password: '{0}'")]
+    [InlineData("Server=a;Password={0};Database=test")]
+    public void APassword_MayBeginAsAReferenceDoes(string around)
+    {
+        Hides(around, "@StrongP455word");
+        Hides(around, "@Winter2026!");
+        if (around.StartsWith("Server", StringComparison.Ordinal)) return;
+        Hides(around, "$trongP455word");
+        Hides(around, "%Winter2026!");
+        Hides(around, "{Winter2026!");
+        Hides(around, "/Winter2026!");
+        Hides(around, "ChangeOfSeason2026!");
+    }
+
+    [Theory]
+    [InlineData("Server=a;Password={0};Database=test")]
+    [InlineData("Password={0};Server=a")]
+    [InlineData("Data Source=a;User ID=me;Pwd={0}")]
+    [InlineData("var c = \"Server=a;Password={0}\";")]
+    [InlineData("{\\\"c\\\": \\\"Server=a;Password={0}\\\"}")]
+    [InlineData("  \"Default\": \"Host=a;Port=1;Username=me;Password={0};\",")]
+    public void APasswordInAConnectionString_GoesToTheSemicolon(string around)
+    {
+        Hides(around, "MyGreat77 SecretPhrase");
+        Hides(around, "My  Great! Secret (Phrase), it's");
+    }
+
+    [Theory]
+    [InlineData("!StrongPassword")]
+    [InlineData("$Winter2026!")]
+    [InlineData("$Winter2026! SecretPhrase")]
+    [InlineData("{MyGreat77; SecretPhrase}")]
+    [InlineData("{My}}Great;77}")]
+    [InlineData("{say \"it's\"; 77 Times}")]
+    [InlineData("{Winter2026!")]
+    [InlineData("{0}Winter2026!")]
+    [InlineData("${Winter2026!")]
+    [InlineData("~Winter2026")]
+    [InlineData("/Winter2026")]
+    [InlineData("=>Winter2026")]
+    [InlineData("%Winter2026")]
+    [InlineData("<Winter2026")]
+    [InlineData("^Winter2026")]
+    [InlineData("#StrongPassword")]
+    [InlineData("Winter&amp;2026&#59;Coat")]
+    public void APasswordInAConnectionString_MayBeAnything(string secret)
+    {
+        // Not by {0}: some have it in them.
+        foreach (var (before, after) in new[]
+        {
+            ("Server=db;Password=", ";Database=test"), ("Server=db;Pwd=", ";Database=test"), ("Server=db;PWD = ", " ; Encrypt=yes"), ("Password=", ";Server=db"), ("Server=db;Password=", ""),
+            ("Server=db;Password=", "\r\nnext"), ("<add connectionString=\"Server=db;Password=", ";\" />"), ("Driver={ODBC Driver 18 for SQL Server};Server=db;PWD=", ";Encrypt=yes")
+        })
+            Assert.Equal((before + Mark + after, 1), SecretScanner.Redact(before + secret + after));
+    }
+
+    [Theory]
+    [InlineData("Driver={ODBC Driver 18 for SQL Server};Server=db;PWD={0};Encrypt=yes", "{MyGreat77}")]
+    [InlineData("DB_PASSWORD={0}", "!StrongPassword")]
+    [InlineData("connectionString=&quot;Server=db;Password={0}&quot; x=1", "Winter2026!")]
+    public void MorePasswords(string around, string secret) => Hides(around, secret);
+
+    /// <summary>By the rules of the string and not of code: a doubled quote is one of the value's own, a backslash is nothing special, and it may begin with anything.</summary>
+    [Theory]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", ";Spring2026")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", " Spring 2026")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", "Spring\"\"20;26")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", "\"\"Spring2026")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", "Spring2026\\")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", "Spring;2026\\")]
+    // As code between two texts looks, with no text around it.
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", " Spring2026 ")]
+    [InlineData("Server=db;Pwd=\"{0}\";Database=test", "+Spring2026+")]
+    [InlineData("Server=\"db 1\";Pwd=\"{0}\";Database=test", " + Spring2026 + ")]
+    [InlineData("Server=db;Pwd='{0}';Database=test", "\"+Spring2026+\"")]
+    [InlineData("it's Server=db;Pwd='{0}'", " Spring2026 ")]
+    [InlineData("var c = \"Server=db;Pwd='{0}';\";", "+Spring2026+")]
+    [InlineData("var a = \"x\\\"\";\nServer=db;Pwd=\"{0}\"", " Spring2026 ")]
+    [InlineData("{\"c\": \"Server=db;Pwd=\\\"{0}\\\";Database=test\"}", "+Spring2026+")]
+    [InlineData("Server=db;Password='{0}';Database=test", ";Spring2026")]
+    [InlineData("Server=db;Password='{0}';Database=test", " Spring 2026")]
+    [InlineData("Server=db;Password='{0}';Database=test", "''Spring;2026")]
+    [InlineData("Server=db;Password='{0}';Database=test", "Spring;2026\\")]
+    [InlineData("Password = \"{0}\" ; Server=db", ";Spring2026\\")]
+    [InlineData("Server=db;PWD='{0}'", ";Spring2026")]
+    [InlineData("Server=db;PWD='{0}'\r\nnext", ")Spring2026")]
+    [InlineData("var c = \"Server=db;Pwd='{0}';\";", ";Spring2026\\")]
+    [InlineData("{\"c\": \"Server=db;Pwd=\\\"{0}\\\";Database=test\"}", ";Spring2026")]
+    [InlineData("{\"c\": \"Server=db;Pwd=\\\"{0}\\\";Database=test\"}", ";Spring2026\\\\")]
+    [InlineData("{\"c\": \"Server=db;Pwd=\\\"{0}\\\"\"}", ";Spring\\\"\\\"2026")]
+    public void APasswordInTheQuotesOfAConnectionString_IsReadByItsRules(string around, string secret)
+    {
+        Assert.Equal(SecretVerdict.Found, SecretScanner.Look(around.Replace("{0}", secret)));
+        Assert.Equal((around.Replace("{0}", Mark), 1), SecretScanner.Redact(around.Replace("{0}", secret)));
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public void ABlock_GoesWhole_BlankLinesAndAll(string end)
+    {
+        const string line = "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBL";
+        var around = "  user:" + end + "    client-key-data: |" + end + "{0}" + end + "    username: admin" + end + end + "other: 1" + end;
+        var lines = "RVktLS0tLQpNSUlFcEFJQkFB" + end + end + "   " + end + "      QUFB" + end + "        QUJD QUJD==";
+        Hides(around.Replace("{0}", "      {0}"), line + end + "      " + lines);
+        // Also before its first line.
+        Hides(around.Replace("{0}", end + "      {0}"), line + end + end + "      " + lines);
+        // In a list the next name is as far in as the key.
+        Hides("- client-key-data: |" + end + "    {0}" + end + "  username: admin", line + end + end + "    QUFB");
+    }
+
+    [Theory]
+    [InlineData("param apiKey string = '{0}'")]
+    [InlineData("param signingKey string = '{0}'")]
+    [InlineData("param storage_master_key string = '{0}'")]
+    [InlineData("param sshPrivateKey string = '{0}'")]
+    [InlineData("param primaryAccessKeyValue string = '{0}'")]
+    public void BicepKeys(string around) => Hides(around, "Winter2026!");
+
+    [Fact]
+    public void AValueInQuotesThatNeverEnd_GoesToTheLines() =>
+        Assert.Equal(($"password: \"{Mark}\nnext", 1), SecretScanner.Redact("password: \"MyGreat77 SecretPhrase\nnext"));
+
+    [Theory]
+    [InlineData("aws_secret_access_key = {0}")]
+    [InlineData("aws configure set aws_secret_access_key {0}")]
+    [InlineData("[default]\naws_secret_access_key={0}\nregion = us-east-1")]
+    public void AwsSecretKeys_WithoutDigits(string around)
+    {
+        Hides(around, "abcdEFGHijkl/MNOPqrst" + "UVWXyzab/cdefGHIJkl");
+        Hides(around, "abcdEFGHijklMMNOPqrst" + "UVWXyzabNcdefGHIJkl");
+    }
+
+    [Theory]
+    [InlineData("@secure()\nparam adminPassword string = '{0}'")]
+    [InlineData("param sqlSecret string = '{0}'")]
+    [InlineData("param storageKey string='{0}'")]
+    [InlineData("param sasTokenValue string? = '{0}'")]
+    [InlineData("param sshPrivateKeyData  string  =  '{0}'")]
+    public void BicepDefaults(string around)
+    {
+        Hides(around, "Winter2026!");
+        Hides(around, "My Winter; 2026");
+    }
+
+    [Theory]
+    [InlineData("variable \"db_password\" {\n  type      = string\n  sensitive = true\n  default   = \"{0}\"\n}\n")]
+    [InlineData("variable \"api_token\" {\r\n  default = \"{0}\"\r\n}\r\n")]
+    [InlineData("variable \"client_secret\" { default = \"{0}\" }")]
+    [InlineData("variable \"storage_account_key\" {\n  validation {\n    condition = true\n  }\n  default = \"{0}\"\n}")]
+    // Marked as one, whatever it is called, before its default or after.
+    [InlineData("variable \"login\" {\n  sensitive = true\n  default = \"{0}\"\n}")]
+    [InlineData("  variable \"login\" {\n    default = \"{0}\"\n    sensitive   = true\n  }")]
+    [InlineData("TF_VAR_db_password=\"{0}\"")]
+    public void TerraformDefaults(string around)
+    {
+        Hides(around, "Winter2026!");
+        Hides(around, "MyGreat77 SecretPhrase");
+    }
+
+    [Theory]
+    [InlineData("|", "\n")]
+    [InlineData(">-", "\n")]
+    [InlineData("|2+ # the key", "\r\n")]
+    public void KubeconfigBlocks_GoWhole(string scalar, string end)
+    {
+        const string line = "LS0tLS1CRUdJTiBSU0EgUFJJVkFURSBL";
+        var around = "    client-key-data: " + scalar + end + "      {0}" + end + "    username: admin" + end;
+        Hides(around, line + end + "      RVktLS0tLQpNSUlFcEFJQkFB" + end + "      QUFB==");
+        Hides(around, line);
+        Hides(around.Replace("client-key-data", "token"), "abcdefghijklmnopqrstuvwxyz");
+    }
+
+    [Theory]
+    [InlineData("users:\n- name: robot\n  user:\n    token: {0}\n", "abcdefghijklmnopqr")]
+    [InlineData("  user:\r\n    id: me\r\n    token: \"{0}\"\r\n", "abcdefghijklmnopqr")]
+    [InlineData("    token: {0}", "abcdefghijklmnopqrstuvwxyzABCDEF")]
+    [InlineData("      id-token: {0}\n", "abcdefghijklmnopqrstuvwxyzABCDEF")]
+    [InlineData("""{"user":{"token":"{0}"}}""", "abcdefghijklmnopqrstuvwxyzABCDEF")]
+    public void TokensOfLettersAlone(string around, string secret) => Hides(around, secret);
+
+    [Theory]
+    [InlineData("https://service.invalid/api?password={0}&page=3#results", "Winter2026!")]
+    [InlineData("https://service.invalid/api?user=me&password={0}#results", "Winter2026!")]
+    [InlineData("https://service.invalid/api?password={0}&page=3", "Winter!Coat")]
+    [InlineData("https://service.invalid/api?a=1&amp;password={0}&amp;page=3", "Winter2026!")]
+    [InlineData("""{"url":"https://service.invalid/api?a=1\u0026password={0}\u0026page=3"}""", "Winter2026!")]
+    [InlineData("https://service.invalid/api?access_token={0}&page=3#results", "abc123def456")]
+    [InlineData("https://service.invalid/api?a=1&api_key={0}#results", "abc123def456")]
+    [InlineData("https://service.invalid/#access_token={0}&token_type=x", "abc123def456")]
+    [InlineData("[here](https://service.invalid/api?password={0})", "Winter2026!")]
+    [InlineData("https://service.invalid/api?password={0}&page=3", "Winter)2026)_!")]
+    [InlineData("https://service.invalid/api?password={0}", "Winter(2026)_)")]
+    [InlineData("https://service.invalid/api?a=1&password={0}#x", "Winter,2026;{a}'b|c")]
+    [InlineData("[here](https://service.invalid/api?password={0})", "Winter)_2026")]
+    [InlineData("[here](https://service.invalid/api?password={0})", "Winter2026)_!")]
+    [InlineData("[here](https://service.invalid/api?password={0}), and on.", "Winter_2026_")]
+    [InlineData("(see [here](https://service.invalid/api?password={0})).", "Winter2026!")]
+    [InlineData("(see [here](https://service.invalid/api?password={0}) too)", "Winter2026!")]
+    [InlineData("(https://service.invalid/api?password={0}).", "Winter2026!")]
+    [InlineData("[a](https://service.invalid/api?password={0}),[b](https://service.invalid/)", "Winter2026!")]
+    [InlineData("`https://service.invalid/api?password={0}`", "Winter2026!")]
+    [InlineData("[here](https://service.invalid/api?token={0})", "abc123)def_456")]
+    [InlineData("https://service.invalid/api?api_key={0}&page=3", "abc12345,(6)")]
+    // Only an address has parameters: elsewhere these are characters as any.
+    [InlineData("DB_PASSWORD={0}", "Winter2026&page=3#x")]
+    [InlineData("Server=sql1;Password={0};Database=d", "Winter2026&page=3#x")]
+    [InlineData("password: \"{0}\"", "Winter2026&page=3#x")]
+    public void AParameterInAnAddress_EndsAtTheNext(string around, string secret) => Hides(around, secret);
+
+    [Theory]
+    // Told of a secret, or none given
+    [InlineData("param adminPassword string\nparam location string = 'eastus2-region1'")]
+    [InlineData("param adminPassword string = newGuid()")]
+    [InlineData("param adminPassword string = ''")]
+    [InlineData("param keyVaultName string = 'kv-orders-dev-01'")]
+    [InlineData("param secretName string = 'orders-secret-01'")]
+    [InlineData("param sshPublicKey string = 'ssh-rsa AAAAB3NzaC1yc2E me@pc1'")]
+    [InlineData("param signingPublicKeyData string = 'AAAAB3NzaC1yc2E'")]
+    [InlineData("param monkey string = 'capuchin-01-Brown!'")]
+    [InlineData("param keyPrefix string = 'orders-dev-01'")]
+    [InlineData("param tokenizerModel string = 'gpt2-large-01'")]
+    [InlineData("param sqlPassword string = '@Microsoft.KeyVault(SecretUri=https://kv1.vault.azure.net/secrets/sql1)'")]
+    [InlineData("param sqlPassword string = '${prefix1}-Password'")]
+    [InlineData("password: \"@{variables('Password1')}\"")]
+    [InlineData("password: \"[parameters('adminPassword1')]\"")]
+    [InlineData("Password = @UserPassword")]
+    [InlineData("Server=a;Password=@Microsoft.KeyVault(SecretUri=https://kv1.vault.azure.net/secrets/sql1);Database=b")]
+    [InlineData("Server=a;Password=;Database=b1 c")]
+    [InlineData("Server=a;Password={password1};Database=b")]
+    [InlineData("Server=a;Password={config[\"Sql:Password1\"]};Database=b")]
+    [InlineData("Server=a;Password={options.Password1 };Database={0};")]
+    [InlineData("Server=a;Password={{ .Values.password1 }};Database=b")]
+    [InlineData("Server=a;Password=${SQL_PASSWORD1};Database=b")]
+    [InlineData("Server=a;Password=${{ secrets.SQL_PASSWORD1 }};Database=b")]
+    [InlineData("Server=a;Password=$(SqlPassword1);Database=b")]
+    [InlineData("Server=a;Password=$env:SQL_PASSWORD;Database=b")]
+    [InlineData("Server=a;Password=%SQL_PASSWORD%;Database=b")]
+    [InlineData("Server=a;Password=#{SqlPassword}#;Database=b")]
+    [InlineData("Server=a;Password=<the password 1>;Database=b")]
+    [InlineData("Server=a;Password=@Microsoft.KeyVault(VaultName=kv1;SecretName=sql1);Database=b")]
+    [InlineData("\"Server=a;PWD={\" + password1 + \"};Database=b\"")]
+    [InlineData("server = Get(); password = cfg.Get(\"password\"); port = 1;")]
+    [InlineData("password = !HasPassword(user);")]
+    [InlineData("variable \"ssh_public_key\" {\n  default = \"AAAAB3NzaC1yc2E\"\n}")]
+    [InlineData("param tokenUri string = 'https://login1.example.com'")]
+    [InlineData("variable \"db_password\" {\n  type = string\n}\n\nvariable \"region\" {\n  default = \"us-east-1-zone\"\n}")]
+    [InlineData("variable \"db_password\" {}\nvariable \"region\" {\n  default = \"us-east-1-zone\"\n}")]
+    [InlineData("variable \"region\" {\n  default = \"us-east-1-zone\"\n}\nvariable \"login\" {\n  sensitive = true\n}")]
+    [InlineData("variable \"secret_name\" {\n  default = \"orders-secret-01\"\n}")]
+    [InlineData("variable \"db_password\" {\n  default = var.password1234\n}")]
+    [InlineData("client-certificate-data: |\n  LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0t\n")]
+    [InlineData("client-key-data: |\n  short\n")]
+    [InlineData("Task Run(CancellationToken token);\n    token: cancellationTokenSource\n")]
+    [InlineData("password: \"What was the old password?\"")]
+    [InlineData("password: \"The password is wrong!\"")]
+    [InlineData("print(\"password:\", user1, \"done\")")]
+    [InlineData("\"Password='\" + name1 + \"'\"")]
+    [InlineData("password: \"\", user: \"someone1234\"")]
+    [InlineData("\"Server=a;Password=\" + password1 + \";Database=b\"")]
+    [InlineData("\"Server=a;Password='\" + password1 + \"';Database=b\"")]
+    [InlineData("\"Server=a;Password=\\\"\" + password1 + \"\\\";Database=b\"")]
+    [InlineData("'Server=a;Password=\"' . $password1 . '\";Database=b'")]
+    [InlineData("var c = 'Server=a;Password=' + password1 + ';Database=b';")]
+    [InlineData("text.Append(\"Server=a;Password=\").Append(password1).Append(\";Database=b\")")]
+    [InlineData("print \"Server=a;Password=\" password1 \";Database=b\"")]
+    [InlineData("Server=a;Password=\"{password1}\";Database=b")]
+    [InlineData("Server=a;Password='${SQL_PASSWORD1}';Database=b")]
+    [InlineData("Server=a;Password=\"\";Database=b1234567")]
+    [InlineData("var a = \"Server=a;Password=\"; var b1 = \"Database=c\";")]
+    [InlineData("https://service.invalid/api?password=&page=1234567890")]
+    // C#
+    [InlineData("public string Password { get; set; } = string.Empty;")]
+    [InlineData("Password = string.Empty")]
+    [InlineData("Password = request.Password!, User = request.User!")]
+    [InlineData("Password = user!.PasswordHash")]
+    [InlineData("var password = Configuration.GetValue(\"Sql:Password\");")]
+    [InlineData("AccountKey = configuration[\"Storage:Key\"]")]
+    [InlineData("AccountKey = GetStorageAccountKeyFromVault(client);")]
+    [InlineData("AccountKey = storageAccount2Settings.PrimaryKey")]
+    [InlineData("if (accessKey == someOtherAccessKey2Compare) return;")]
+    [InlineData("$\"Server={server};Password={password};\"")]
+    [InlineData("new SqlParameter(\"@Password\", password)")]
+    [InlineData("CancellationToken token = default;")]
+    // Bicep and Terraform
+    [InlineData("@secure()\nparam adminPassword string")]
+    [InlineData("accountKey: storage.listKeys().keys[0].value")]
+    [InlineData("adminPassword: keyVault.getSecret('adminPassword')")]
+    [InlineData("connectionString: 'AccountName=${sa.name};AccountKey=${sa.listKeys().keys[0].value}'")]
+    [InlineData("client_secret = var.client_secret")]
+    [InlineData("TF_VAR_secret_name=orders-secret-01")]
+    // PowerShell and shells
+    [InlineData("$password = Read-Host -AsSecureString")]
+    [InlineData("$env:ARM_CLIENT_SECRET = $secret")]
+    [InlineData("export ARM_CLIENT_SECRET=$(az keyvault secret show -n sp)")]
+    [InlineData("PWD=/home/me/project1")]
+    [InlineData("OLDPWD=/home/me/project1")]
+    [InlineData("""PWD=C:\Repos\project1""")]
+    [InlineData("curl -H \"Authorization: Bearer $TOKEN\" https://example.com")]
+    // YAML
+    [InlineData("password: ${{ secrets.SQL_PASSWORD }}")]
+    [InlineData("client-certificate-data: LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUM1")]
+    [InlineData("client-key-data: REDACTED")]
+    [InlineData("client-key-data: DATA+OMITTED")]
+    [InlineData("token: <your-token>")]
+    [InlineData("automountServiceAccountToken: false")]
+    // Text
+    [InlineData("Server=sql1;Password=<your password>;")]
+    [InlineData("Server=sql1;Password=yourStrong(!)Password;")]
+    [InlineData("https://learn.microsoft.com/azure/storage/common/storage-sas-overview?tabs=azure-cli&view=azs-2024#sig")]
+    [InlineData("https://example.com/search?q=password&sp=1&sv=2")]
+    [InlineData("A bearer of bad news, and the vault is open.")]
+    [InlineData("commit 3391e35b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f")]
+    public void CodeAndText_Stay(string text) => Stays(text);
+
+    private static void Stays(string text)
+    {
+        Assert.Equal((text, 0), SecretScanner.Redact(text));
+        Assert.Equal(SecretVerdict.Clear, SecretScanner.Look(text));
+    }
+
+    [Fact]
+    public void WhatWasFoundBefore_StillIs()
+    {
+        Hides("use {0} now", "ghp_" + "0123456789abcdefghijABCDEFGHIJ012345");
+        Hides("OPENAI={0}", "sk-proj-" + "abcdefghijklmnopqrstuvwxyz0123456789");
+        Hides("\"password\": \"{0}\"", "hunter2hunter2");
+        Hides("api_key: {0}", "abc123def456");
+        Hides("id {0}.", "ASIA" + "IOSFODNN7EXAMPLE");
+        Hides("Authorization: Bearer {0}", "abc123def456ghi789");
+    }
+
+    [Fact]
+    public void Redact_CountsEach_AndTheSecondTimeFindsNone()
+    {
+        var (text, count) = SecretScanner.Redact($"AccountKey={AzureKey};\nVAULT_TOKEN={"hvs." + VaultBody}\r\npassword=hunter2hunter2 # héllo 🔑\n");
+        Assert.Equal(($"AccountKey={Mark};\nVAULT_TOKEN={Mark}\r\npassword={Mark} # héllo 🔑\n", 3), (text, count));
+        Assert.Equal((text, 0), SecretScanner.Redact(text));
+        Assert.Equal(("", 0), SecretScanner.Redact(""));
+        Assert.Throws<ArgumentNullException>(() => SecretScanner.Redact(null!));
+    }
+
+    [Fact]
+    public void OutOfTime_IsUnread_AndHiddenWhole()
+    {
+        Assert.Equal(SecretVerdict.Unread, SecretScanner.Look("text", _ => throw new RegexMatchTimeoutException()));
+        Assert.Equal((Mark, 1), SecretScanner.Hide("text", _ => throw new RegexMatchTimeoutException()));
+    }
+
+    /// <summary>Four times as much takes about four times as long, not sixteen: what is read here has no pattern's limit of time over it.</summary>
+    [Fact]
+    public void ValuesAreRead_InStepWithTheirLength()
+    {
+        var run = new string('\\', 100_000);
+        Assert.Equal(run.Length, SecretScanner.EndInAddress(run, 0));
+        Within(50, "an address", () => SecretScanner.EndInAddress(run + "x", 0));
+        Within(50, "a connection string", () => SecretScanner.EndInConnection(run + "x", 0, run.Length + 1));
+        Within(50, "quotes", () => SecretScanner.EndOfQuoted(run + "x", 0, '"', 0));
+        // It ends where it did: before the quote with the backslashes that go with it, and before the next parameter.
+        Assert.Equal(1, SecretScanner.EndInAddress("a\\\\\\\" b", 0));
+        Assert.Equal(3, SecretScanner.EndInAddress("a\\\\\\u0026b=1", 0));
+        Assert.Equal(5, SecretScanner.EndInAddress("a\\\\\\b", 0));
+        Within(1000, "all of it", () => SecretScanner.Redact("https://a.b/c?password=" + run));
+        Within(1000, "nested parameters", () => SecretScanner.Redact(string.Concat(Enumerable.Repeat("?password=", 10_000))));
+    }
+
+    /// <summary>Text made to be looked through slowly: names without values, values without ends, and half of what is looked for.</summary>
+    [Theory]
+    [InlineData("a-b_c-")]
+    [InlineData("password=")]
+    [InlineData("password=a")]
+    [InlineData("password = ")]
+    [InlineData("password=\"aB")]
+    [InlineData("password=\"aaaaaaaaa ")]
+    [InlineData("password='aaaa''''")]
+    [InlineData("password=\"a\\\"")]
+    [InlineData("\\\"token\\\": \\\"a1 ")]
+    [InlineData("?password=a&")]
+    [InlineData("?password=")]
+    [InlineData(";pwd={")]
+    [InlineData("Server=a;pwd={")]
+    [InlineData("Server=a;pwd={}}")]
+    [InlineData("Server=a;pwd=a&amp;")]
+    [InlineData("Server=;")]
+    [InlineData("param secretkeytoken")]
+    [InlineData("variable \"secret\" {\n")]
+    [InlineData("variable \"a\" {\n sensitive\n default = \"a\n")]
+    [InlineData("client-key-data: |\n aaaaaaaaaaaaaaaaaaaaa\n")]
+    [InlineData("token: aaaaaaaaaaaaaaaaaa\n")]
+    [InlineData("user:\n token: aaaaaaaaaaaaaaaaaa.\n")]
+    [InlineData(";pwd=aB")]
+    [InlineData("pwd=\"")]
+    [InlineData("pwd=\"\"")]
+    [InlineData("pwd=\"\"\"")]
+    [InlineData("pwd=\"\"\"\"\"\" ")]
+    [InlineData("server=a;pwd=\"; ")]
+    [InlineData("server=a;pwd='\"\"pwd=\"''")]
+    [InlineData("pwd=\\\"\\\\")]
+    [InlineData("server=;pwd=\" + + ")]
+    [InlineData("server=a;pwd=\"+aB+\";")]
+    [InlineData("AccountKey=")]
+    [InlineData("accesskeyABCDEFGH")]
+    [InlineData("TF_VAR_")]
+    [InlineData("TF_VAR_secret_")]
+    [InlineData("sig=aaaaaaaaaaaaaaaaaaaaaaaaa&")]
+    [InlineData("sv=sig=")]
+    [InlineData("vault s.")]
+    [InlineData("vault s.abcdefghijklmnopqrstuvwx ")]
+    [InlineData("Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
+    [InlineData("aws_secret_access_key ")]
+    [InlineData("hvs.")]
+    [InlineData("A")]
+    [InlineData(" ")]
+    public void ALongText_IsLookedThroughAtOnce(string part)
+    {
+        var text = string.Concat(Enumerable.Repeat(part, 20_000 / part.Length));
+        // Redact goes through every one of them, not only up to the first found.
+        Within(1000, part, () => { Assert.NotEqual(SecretVerdict.Unread, SecretScanner.Look(text)); Assert.NotEqual((Mark, 1), SecretScanner.Redact(text)); });
+    }
+
+    /// <summary>
+    /// Whether it is ever done in time, in a few tries: with the other tests running a single one may wait for a processor longer than it works, while what
+    /// takes too long by itself does so every time.
+    /// </summary>
+    private static void Within(int milliseconds, string what, Action look)
+    {
+        var least = TimeSpan.MaxValue;
+        for (var tries = 0; tries < 5 && least.TotalMilliseconds >= milliseconds; tries++)
+        {
+            var took = Stopwatch.StartNew();
+            look();
+            if (took.Elapsed < least) least = took.Elapsed;
+        }
+        Assert.True(least.TotalMilliseconds < milliseconds, least + ": " + what);
+    }
+
+    /// <summary>A token within a password is a value of its own. Hidden first, it would leave the rest of the password with nothing to tell it by.</summary>
+    [Fact]
+    public void ValuesThatShareCharacters_AreHiddenWhole()
+    {
+        var token = "ghp_" + new string('a', 18) + "B1c2D3e4F5g6H7i8J9";
+        Assert.Equal(("password=\"" + Mark + "\" then " + Mark, 2), SecretScanner.Redact("password=\"abc def " + token + " and more\" then " + token));
+    }
+
+    // Made up, with the marks Azure puts in its own.
+    private const string EntraSecret = "abC8Q" + "~dEfGhIjKlMnOpQrStUvWxYz0123456789_";
+    private static readonly string StorageKey = string.Concat(Enumerable.Repeat("aB3dE5fG7h", 8))[..76] + "+ASt" + "aB3dEQ==";
+    private static readonly string BusKey = string.Concat(Enumerable.Repeat("aB3dE5fG7h", 4))[..33] + "+ASb" + "aB3dEQ=";
+
+    /// <summary>Those that are told by their own form, with no name beside them.</summary>
+    [Theory]
+    [InlineData("The secret for the app is {0}, and it ends in June.")]
+    [InlineData("""{ "keyName": "key1", "permissions": "FULL", "value": "{0}" }""")]
+    [InlineData("| key1 | {0} |")]
+    [InlineData("$key = '{0}'")]
+    [InlineData("az login --service-principal -u 11111111-2222-3333-4444-555555555555 -p {0} --tenant contoso")]
+    public void KeysOfAzuresOwnForm_WithNoNameBesideThem(string around)
+    {
+        foreach (var secret in new[] { EntraSecret, StorageKey, BusKey }) Hides(around, secret);
+    }
+
+    [Theory]
+    [InlineData("Server=tcp:sql1.database.windows.net,1433;Initial Catalog=db1;User ID=admin1;Password={0};Encrypt=True;", "Winter2026!x")]
+    [InlineData("-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA\n-----END RSA PRIVATE KEY-----", "")]
+    [InlineData("token {0} given", "eyJhbGciOiJSUzI1NiJ9" + ".eyJzdWIiOiIxMjM0NTY3ODkwIn0" + ".c2lnbmF0dXJlLW9mLW5vYm9keQ")]
+    public void AnAdministratorsSecrets_AreNotInWhatIsKept(string around, string secret)
+    {
+        var text = around.Replace("{0}", secret, StringComparison.Ordinal);
+        var (verdict, clean) = RedactedCopy.LookAtMarkdown(text);
+        Assert.Equal((SecretVerdict.Found, 1), (verdict, clean.Count));
+        Assert.DoesNotContain(secret.Length > 0 ? secret : "MIIEpAIBAAKCAQEA", clean.Text, StringComparison.Ordinal);
+        Assert.Contains(Mark, clean.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>What an Azure administrator's sessions are full of, and nobody's secret.</summary>
+    [Theory]
+    [InlineData("tenantId: 72f988bf-86f1-41af-91ab-2d7cd011db47, appId 11111111-2222-3333-4444-555555555555")]
+    [InlineData("""{ "clientId": "11111111-2222-3333-4444-555555555555", "objectId": "99999999-8888-7777-6666-555555555555" }""")]
+    [InlineData("secretId = 11111111-2222-3333-4444-555555555555")]
+    [InlineData("/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-prod-01/providers/Microsoft.Storage/storageAccounts/stprod01")]
+    [InlineData("/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-1/providers/Microsoft.KeyVault/vaults/kv-prod-01/secrets/sql-password-01")]
+    [InlineData("https://kv-prod-01.vault.azure.net/secrets/sql-password/0123456789abcdef0123456789abcdef")]
+    [InlineData("d10463e2 Raise the limits\n1a9698834f5d6e7c8b9a0f1e2d3c4b5a69788796 Let a lead say")]
+    [InlineData("sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08")]
+    [InlineData("\"integrity\": \"sha512-9S1xT3aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5bC7dE9fG1hJ3kL5mN7pQ9rS1tU3vW5xY7zA9bC1dE3fG==\"")]
+    [InlineData("$keys = Get-AzStorageAccountKey -ResourceGroupName rg-prod-01 -Name stprod01\n$ctx = New-AzStorageContext -StorageAccountName stprod01 -StorageAccountKey $keys[0].Value")]
+    [InlineData("$secret = Get-AzKeyVaultSecret -VaultName kv-prod-01 -Name sql-admin-01 -AsPlainText")]
+    [InlineData("$password = ConvertTo-SecureString $env:SQL_PASSWORD_01 -AsPlainText -Force")]
+    [InlineData("$token = (Get-AzAccessToken -ResourceUrl https://graph.microsoft.com).Token")]
+    [InlineData("$headers = @{ Authorization = \"Bearer $($token.Token)\" }")]
+    [InlineData("Connect-AzAccount -Identity -AccountId 11111111-2222-3333-4444-555555555555")]
+    [InlineData("New-AzADAppCredential -ObjectId 11111111-2222-3333-4444-555555555555 -EndDate (Get-Date).AddMonths(6)")]
+    [InlineData("az keyvault secret show --vault-name kv-prod-01 --name sql-password-01 --query value -o tsv")]
+    [InlineData("-----BEGIN CERTIFICATE-----\nMIIC0123456789abcdef\n-----END CERTIFICATE-----")]
+    public void WhatAnAdministratorWritesAllDay_Stays(string text)
+    {
+        Stays(text);
+        Assert.Equal((SecretVerdict.Clear, new Redacted(text, 0)), RedactedCopy.LookAtMarkdown(text));
+    }
+}

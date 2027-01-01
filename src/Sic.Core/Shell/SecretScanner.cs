@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text.RegularExpressions;
 
 namespace Sic.Core.Shell;
@@ -14,29 +15,58 @@ public enum SecretVerdict
 }
 
 /// <summary>
-/// Finds what is plainly a key, a token or a password: the forms the well-known services give theirs, a private key's block, and a value set by such a
-/// name. It cannot find every one. A second opinion's packet leaves them out (<see cref="Consult.ConsultPacket"/>); a copied reply that holds one is not kept
-/// among the recent copies (<see cref="RecentCopies"/>).
+/// Finds what is plainly a key, a token or a password: the forms the well-known services give theirs, a private key's block, what the clouds and their
+/// tools write by a name of their own (Azure, AWS, Vault, Kubernetes, Terraform), and a value set by such a name. It cannot find every one. A
+/// second opinion's packet leaves them out (<see cref="Consult.ConsultPacket"/>); a copied reply that holds one is not kept among the recent copies
+/// (<see cref="RecentCopies"/>).
 /// </summary>
 public static partial class SecretScanner
 {
-    internal const string HiddenMark = "[hidden by SicTerm]";
+    /// <summary>What stands in the place of each one <see cref="Redact"/> hides.</summary>
+    public const string HiddenMark = "[hidden by SicTerm]";
 
-    /// <summary><paramref name="text"/> without what is found in it, and how many there were. One that could not be looked through is hidden whole.</summary>
-    internal static (string Text, int Count) Hide(string text)
+    /// <summary>
+    /// <paramref name="text"/> with <see cref="HiddenMark"/> in the place of each key, token and password found in it, and how many there were. The name one is
+    /// set by stays (<c>AccountKey=[hidden by SicTerm]</c>), as does everything around it. A text that could not be looked through in time comes back as the
+    /// mark alone, counted as one.
+    /// </summary>
+    public static (string Text, int Count) Redact(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return Hide(text);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> without what is found in it, and how many there were. One that could not be looked through is hidden whole. All of them are looked for in the same text before any is
+    /// hidden: a key within a password is a value of its own, and once it is hidden nothing would show what is around it for the rest of one.
+    /// </summary>
+    internal static (string Text, int Count) Hide(string text) => Hide(text, static whole =>
     {
         var count = 0;
-        try
+        // Again, for what was read as a part of another: none takes the mark for a value, so that there is soon no more.
+        for (var pass = 0; pass < Looks.Length; pass++)
         {
-            text = Known().Replace(text, _ => { count++; return HiddenMark; });
-            return (Named().Replace(text, match => { count++; return match.Groups["name"].Value + HiddenMark; }), count);
+            var places = All(whole).ToList();
+            if (places.Count == 0) break;
+            (whole, var more) = TextSpans.Replace(whole, places, HiddenMark);
+            count += more;
         }
+        return (whole, count);
+    });
+
+    /// <summary>Where each value that any look finds in a text stands. They may share characters.</summary>
+    private static IEnumerable<(int Start, int End)> All(string text) => Looks.SelectMany(look => look(text));
+
+    /// <summary><see cref="Hide(string)"/> by another search, which may run out of time.</summary>
+    internal static (string Text, int Count) Hide(string text, Func<string, (string Text, int Count)> hide)
+    {
+        try { return hide(text); }
         // Not looked through is not shared.
         catch (RegexMatchTimeoutException) { return (HiddenMark, 1); }
     }
 
     /// <summary>Whether <paramref name="text"/> has one. The text itself is never changed.</summary>
-    public static SecretVerdict Look(string text) => Look(text, static whole => Known().IsMatch(whole) || Named().IsMatch(whole));
+    public static SecretVerdict Look(string text) => Look(text, static whole => Looks.Any(look => look(whole).Any()));
 
     /// <summary>The same by another search, which may run out of time.</summary>
     internal static SecretVerdict Look(string text, Func<string, bool> holds)
@@ -46,7 +76,339 @@ public static partial class SecretScanner
         catch (RegexMatchTimeoutException) { return SecretVerdict.Unread; }
     }
 
-    [GeneratedRegex("""
+    /// <summary>The looks a text is given, in their order: each says where every value it finds stands, one after another.</summary>
+    private static readonly Func<string, IEnumerable<(int Start, int End)>>[] Looks =
+        [text => Values(text, Known()), text => Values(text, Cloud()), ConnectionValues, PasswordValues, text => Values(text, BarePasswords()), NamedValues];
+
+    /// <summary>What a pattern matches, without the name before it.</summary>
+    private static IEnumerable<(int Start, int End)> Values(string text, Regex pattern)
+    {
+        for (var match = pattern.Match(text); match.Success; match = match.NextMatch())
+        {
+            var start = match.Index + match.Groups["name"].Length;
+            yield return (start, BeforeQuoteInXml(text, start, match.Index + match.Length));
+        }
+    }
+
+    /// <summary>A value's end, before the quote that ends it where that is written as XML has it, which a pattern takes for a part of the value up to its semicolon. One that would be too short to be told by is left whole.</summary>
+    private static int BeforeQuoteInXml(string text, int start, int end) =>
+        end < text.Length && text[end] == ';' && text.AsSpan(start, end - start).EndsWith("&quot", StringComparison.Ordinal) && end - start >= 8 + "&quot".Length ? end - "&quot".Length : end;
+
+    /// <summary>
+    /// Passwords in the quotes of a connection string. Those are read by its own rules, before any of code's: the value may begin with a semicolon or a space, only the same
+    /// quote ends it, one that is doubled is a character of it, and a backslash is a character as any. What does not end so is left to the other looks.
+    /// </summary>
+    private static IEnumerable<(int Start, int End)> ConnectionValues(string text)
+    {
+        var next = 0;
+        var (read, open) = (0, '\0');
+        while (QuotedInConnection().Match(text, next) is { Success: true } match)
+        {
+            var start = next = match.Index + match.Length;
+            // The quote the text up to here has open on its line. Read on from the last one, so that all of them together are one time through the text.
+            for (var quoteAt = start - 1; read < quoteAt; read++)
+            {
+                if (text[read] is '\r' or '\n') open = '\0';
+                else if (text[read] == '\\' && open != '\0') { if (read + 1 < quoteAt && text[read + 1] is not ('\r' or '\n')) read++; }
+                else if (text[read] == open) open = '\0';
+                // An apostrophe in a word begins nothing.
+                else if (open == '\0' && (text[read] == '"' || text[read] == '\'' && !(read > 0 && char.IsAsciiLetterOrDigit(text[read - 1])))) open = text[read];
+            }
+            var (end, after) = EndOfQuotedInConnection(text, start, match.Groups["q"].ValueSpan[0], match.Groups["e"].Length);
+            if (end <= start) continue;
+            // Nothing but the string's own end, or what the text it is in goes on with, comes after the quote.
+            if (after < text.Length && !(char.IsWhiteSpace(text[after]) || text[after] is ';' or '"' or '\'' or '`' or '\\' or '<' or '&' or ')' or ']' or '}' or ',')) continue;
+            if (!match.Groups["part"].Success && !PartAfter().IsMatch(text.AsSpan(after))) continue;
+            var value = text.AsSpan(start, end - start);
+            // Code only where one of its texts has the string so far in it, and ends here: by this quote, or by another right after it. Anywhere else a value may look like code.
+            var ends = match.Groups["e"].Length == 0 && open != '\0' && (match.Groups["q"].ValueSpan[0] == open || value[0] == open);
+            if (ends && IsBetweenTexts(value) || !IsPasswordInConnection(value, odbc: false)) continue;
+            yield return (start, next = end);
+        }
+    }
+
+    /// <summary>
+    /// Where a value in a connection string's quotes ends, and where what follows its closing quote begins; no end (-1) when the line, or the text the string is in, ends first.
+    /// Within another text its quotes have <paramref name="backslashes"/> before each, and a backslash of its own is written as more of them (<see cref="EndOfQuoted"/>).
+    /// </summary>
+    private static (int End, int After) EndOfQuotedInConnection(string text, int start, char quote, int backslashes)
+    {
+        var run = 0;
+        for (var i = start; i < text.Length; i++)
+        {
+            var character = text[i];
+            if (character is '\r' or '\n') break;
+            if (character == '\\') { run++; continue; }
+            var before = run;
+            run = 0;
+            if (character != quote) continue;
+            if (before < backslashes || (before + 1) % (backslashes + 1) != 0) break;
+            var after = i + 1;
+            var slashes = 0;
+            while (slashes < backslashes && after + slashes < text.Length && text[after + slashes] == '\\') slashes++;
+            if (slashes == backslashes && after + slashes < text.Length && text[after + slashes] == quote) { i = after + slashes; continue; }
+            return (i - backslashes, after);
+        }
+        return (-1, start);
+    }
+
+    /// <summary>Whether what is between two quotes is the code between two texts, that puts them together: <c>" + name1 + "</c>, <c>).Append(name1).Append(</c>.</summary>
+    private static bool IsBetweenTexts(ReadOnlySpan<char> value)
+    {
+        if (value is ['"' or '\'', _, ..]) value = value[1..];
+        if (value is [.., _, '"' or '\'']) value = value[..^1];
+        var code = value.Trim();
+        if (code is ['+' or '&' or '.' or ',' or '|' or ')', .., '+' or '&' or '.' or ',' or '|' or '(']) return true;
+        // Only put beside them.
+        return code.Length > 0 && char.IsWhiteSpace(value[0]) && char.IsWhiteSpace(value[^1]) && (char.IsAsciiLetter(code[0]) || code[0] is '_' or '$') && code.IndexOfAnyExcept(Name) < 0;
+    }
+
+    private static readonly System.Buffers.SearchValues<char> Name = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.");
+
+    /// <summary>
+    /// Passwords in quotes, in an address or in a connection string. Only where one begins is a pattern's to find: its end, and whether it is one, is read here a character at a
+    /// time, once, since a pattern that weighs each way a run of backslashes and quotes may be read takes twice as long for every one more.
+    /// </summary>
+    private static IEnumerable<(int Start, int End)> PasswordValues(string text)
+    {
+        var next = 0;
+        while (PasswordStarts().Match(text, next) is { Success: true } match)
+        {
+            var start = next = match.Index + match.Length;
+            int end;
+            var variables = true;
+            if (match.Groups["q"] is { Success: true } quote)
+            {
+                (end, var closed) = EndOfQuoted(text, start, quote.ValueSpan[0], match.Groups["e"].Length);
+                // After a name the quote may be the end of a text in code ("password:", name), which no value begins like.
+                // A name after $ is a variable's only where the quotes let one in: not in single ones, nor in Bicep or Terraform, which write ${…}.
+                variables = quote.ValueSpan[0] == '"' && match.Groups["p"].Success;
+                if (!closed || match.Groups["p"].Success && (char.IsWhiteSpace(text[start]) || text[start] is '"' or '\'' or '+' or ',' or ';' or ')' or ']' or '}')) continue;
+            }
+            else if (match.Groups["address"].Success)
+            {
+                // What is within a parameter's value is no other's.
+                end = next = EndInAddress(text, start);
+            }
+            else
+            {
+                // Told by another part of the string on either side; without one, BarePasswords takes it for any other.
+                var before = match.Groups["part"].Success;
+                end = EndInConnection(text, start, before ? text.Length : Math.Min(text.Length, start + MostUntold));
+                if (!before && !PartAfter().IsMatch(text.AsSpan(end))) continue;
+                if (!IsPasswordInConnection(text.AsSpan(start, end - start), odbc: match.Groups["odbc"].Success)) continue;
+                yield return (start, next = end);
+                continue;
+            }
+            if (!IsPassword(text.AsSpan(start, end - start), variables)) continue;
+            yield return (start, next = end);
+        }
+    }
+
+    /// <summary>
+    /// Values by a name. One in quotes goes to their end, or to the line's where that is missing, and one in an address to its parameter's: the first word
+    /// alone, which is what tells it, would leave the rest to be read.
+    /// </summary>
+    private static IEnumerable<(int Start, int End)> NamedValues(string text)
+    {
+        var next = 0;
+        while (Named().Match(text, next) is { Success: true } match)
+        {
+            var start = match.Index + match.Groups["name"].Length;
+            next = match.Groups["q"] is { Success: true } quote ? EndOfQuoted(text, start, quote.ValueSpan[0], match.Groups["e"].Length).End
+                : match.Groups["address"].Success ? EndInAddress(text, start) : match.Index + match.Length;
+            if (next > start) yield return (start, BeforeQuoteInXml(text, start, next));
+        }
+    }
+
+    /// <summary>
+    /// Where a value in quotes ends, and whether by its own quote rather than the line's end or that of the text the quotes are in. Told by the backslashes
+    /// before each quote. Written once within another text, as JSON in JSON is, every backslash is two and every quote has one more; so the quotes of
+    /// a text that is <c>d</c> deep have <c>2^d - 1</c>, one of its own characters more by a multiple of <c>2^d</c>, and one of a text it is in fewer.
+    /// </summary>
+    /// <param name="backslashes">How many are before the quote that begins it.</param>
+    internal static (int End, bool Closed) EndOfQuoted(string text, int start, char quote, int backslashes)
+    {
+        var deep = 1 << BitOperations.TrailingZeroCount(backslashes + 1);
+        var run = 0;
+        for (var i = start; i < text.Length; i++)
+        {
+            var character = text[i];
+            if (character is '\r' or '\n') return (i, false);
+            if (character == '\\') { run++; continue; }
+            var before = run;
+            run = 0;
+            if (character != quote) continue;
+            if ((before + 1) % deep != 0) return (i - before, false);
+            if ((before + 1) / deep % 2 == 0) continue;
+            if (deep == 1 && before == 0)
+            {
+                // Doubled, as in YAML, SQL and PowerShell, or after PowerShell's own escape.
+                if (i + 1 < text.Length && text[i + 1] == quote) { i++; continue; }
+                if (i > start && text[i - 1] == '`') continue;
+            }
+            return (i - (deep - 1), true);
+        }
+        return (text.Length, false);
+    }
+
+    /// <summary>
+    /// Where a parameter's value in an address ends: at the next parameter, or with the address. A bracket is a character of it as any, but for those that
+    /// close one opened on the line before it, as a Markdown link's does, and what follows them.
+    /// </summary>
+    internal static int EndInAddress(string text, int start)
+    {
+        var end = start;
+        for (; end < text.Length; end++)
+        {
+            var character = text[end];
+            if (char.IsWhiteSpace(character) || character is '"' or '<' or '>' or '&' or '#' or '`') break;
+            if (character == '\'' && !(end + 1 < text.Length && char.IsAsciiLetterOrDigit(text[end + 1]))) break;
+            if (character != '\\') continue;
+            // The whole run at once: what it is before is the same for each of them.
+            var after = AfterBackslashes(text, end);
+            if (after < text.Length && text[after] is '"' or '\'') break;
+            end = after - 1;
+            if (text.AsSpan(end).StartsWith(@"\u0026", StringComparison.OrdinalIgnoreCase)) break;
+        }
+        var open = 0;
+        var line = Math.Max(0, start - 2000);
+        if (text.AsSpan(line, start - line).LastIndexOfAny('\r', '\n') is >= 0 and var before) line += before + 1;
+        for (; line < start; line++)
+            if (text[line] == '(') open++;
+            else if (text[line] == ')' && open > 0) open--;
+        if (open == 0) return end;
+        // Another link right after this one.
+        if (text.IndexOf("](", start, end - start, StringComparison.Ordinal) is > 0 and var link && text.LastIndexOf('[', link, link - start) is > 0 and var other) end = other;
+        for (; open > 0; open--)
+        {
+            var rest = text.AsSpan(start, end - start).TrimEnd(".,;:!?*_|]}");
+            if (rest is not [.., ')']) break;
+            end = start + rest.Length - 1;
+        }
+        return end;
+    }
+
+    private static int AfterBackslashes(string text, int at)
+    {
+        while (at < text.Length && text[at] == '\\') at++;
+        return at;
+    }
+
+    /// <summary>How far a value is read for the semicolon that may show it to be in a connection string, or for the brace that ends it.</summary>
+    private const int MostUntold = 1000;
+
+    /// <summary>
+    /// Where a bare password in a connection string ends: at the semicolon, spaces and all, or with the line or the text in quotes the string is in. ODBC's
+    /// in braces ends with the brace that is not doubled, and may have a semicolon in it.
+    /// </summary>
+    internal static int EndInConnection(string text, int start, int limit)
+    {
+        if (start < limit && text[start] == '{')
+            for (var i = start + 1; i < Math.Min(limit, start + MostUntold) && text[i] is not ('\r' or '\n'); i++)
+            {
+                if (text[i] != '}') continue;
+                if (i + 1 < text.Length && text[i + 1] == '}') { i++; continue; }
+                // With more after it, it is a part of the value and not around it.
+                var rest = text.AsSpan(i + 1).TrimStart(" \t");
+                if (rest is [] or [';' or '\r' or '\n' or '"' or '\'' or '\\', ..]) return i + 1;
+                break;
+            }
+        var end = start;
+        for (; end < limit; end++)
+        {
+            var character = text[end];
+            if (character is '\r' or '\n') break;
+            // XML's own way to write a character has a semicolon too; the one for a quote ends the string.
+            if (character == ';' && !InXml().IsMatch(text.AsSpan(start, end - start + 1)[^Math.Min(8, end - start + 1)..])) break;
+            if (character == '&' && text.AsSpan(end).StartsWith("&quot;", StringComparison.Ordinal)) break;
+            // Within a word it ends nothing.
+            if (character is '"' or '\'' && !(end + 1 < text.Length && char.IsAsciiLetterOrDigit(text[end + 1]))) break;
+            if (character != '\\') continue;
+            var after = AfterBackslashes(text, end);
+            if (after < text.Length && text[after] is '"' or '\'') break;
+            end = Math.Min(after, limit) - 1;
+        }
+        while (end > start && text[end - 1] is ' ' or '\t') end--;
+        return end;
+    }
+
+    /// <summary>
+    /// <see cref="IsPassword"/> for a value in a connection string, where nothing but a whole one is a reference: what only begins as one does is a password
+    /// as any. A name alone in braces is a value put in by code, unless the string is ODBC's, whose braces are its own.
+    /// </summary>
+    private static bool IsPasswordInConnection(ReadOnlySpan<char> value, bool odbc)
+    {
+        if (odbc && value is ['{', not '{', .., '}']) return IsStrong(value[1..^1]);
+        return !ConnectionReference().IsMatch(value) && IsStrong(value);
+    }
+
+    /// <summary>
+    /// Whether a value in the place of a password is one: not a reference to one, nor what stands for one yet to be given, and strong (<see cref="IsStrong"/>).
+    /// </summary>
+    private static bool IsPassword(ReadOnlySpan<char> value, bool variables) =>
+        !Reference().IsMatch(value) && !(variables && Variables().IsMatch(value)) && IsStrong(value);
+
+    /// <summary>
+    /// Whether a value has what a word or a sentence has not: a digit, letters of both cases with a mark (and then more than one capital where it has
+    /// spaces), or the end of Base64.
+    /// </summary>
+    private static bool IsStrong(ReadOnlySpan<char> value)
+    {
+        if (value.Length < 8) return false;
+        bool digit = false, lower = false, mark = false, space = false;
+        var upper = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var character = value[i];
+            digit |= char.IsAsciiDigit(character);
+            lower |= char.IsAsciiLetterLower(character);
+            space |= char.IsWhiteSpace(character);
+            if (char.IsAsciiLetterUpper(character)) upper++;
+            // Before a name it is a parameter's in SQL.
+            mark |= character is '!' or '#' or '%' or '^' or '*' or '~' || character == '@' && i > 0;
+        }
+        if (digit && (lower || upper > 0) || lower && mark && upper > (space ? 1 : 0)) return true;
+        var base64 = value.TrimEnd('=');
+        return value.Length - base64.Length is 1 or 2 && base64.IndexOfAnyExcept(Base64) < 0;
+    }
+
+    private static readonly System.Buffers.SearchValues<char> Base64 = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+
+    /// <summary>Begins an expression of Azure's or a template's: <c>@Microsoft.KeyVault(…)</c>, <c>@{…}</c>.</summary>
+    private const string Expression = """@(?:[A-Za-z_][\w.]{0,100})?[({\[]""";
+
+    /// <summary>Begins a word that stands for a password yet to be given.</summary>
+    private const string ToBeGiven = """(?i:your|change[-_\ ]?(?:me|this|it)|example|placeholder|redacted|dummy|todo|xxx)""";
+
+    // An expression of a shell, a template, Azure ("@Microsoft.KeyVault(…)", "[parameters('…')]") or a format, a pattern, and a path. What
+    // only begins with the same character is a password as any.
+    [GeneratedRegex($$"""
+        \A(?:\$[({]|{{Expression}}|%\w+%|%[sdv]|\{[^{}]*\}|\{\{|<[^<>]*>|\[.*\]\z|\^.*\$\z|\^\(|(?:~|\.{0,2})/[\w.-]+/|[A-Za-z]:[\\/]|https?://|{{ToBeGiven}})
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex Reference();
+
+    [GeneratedRegex("""\A(?:\$[A-Za-z_][\w:.]*)+\z""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex Variables();
+
+    // Whole: names in braces or behind $, %NAME%, <what is meant> and [it], any number of them, and an expression. As it begins: one of Azure's, which may
+    // have a semicolon of its own, a call or an index in code, the end of a text that code goes on after, and a word for a password yet to be given.
+    [GeneratedRegex($$"""
+        \A(?:
+            (?:\{(?:[0-9]+|[A-Za-z_][\w.]*(?:[(\[][^{}]*[)\]]|\?[?.][^{}]*)?)\ *(?::[\w.]+)?\}|\$\{[^{}]*\}|\$[A-Za-z_][\w:.]*|%\w+%|%\(\w+\)[sd]|\#\{[^{}]*\}\#?|<[^<>]*>|\[[^\[\]]*\])+\z
+            |\$?\{\{.*\}\}\z|\$\(.*\)\z
+            |{{Expression}}|[A-Za-z_][\w.]*[(\[]["']|\{["'](?:[\s+&.,)]|\z)|{{ToBeGiven}})
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex ConnectionReference();
+
+    [GeneratedRegex("""&(?:amp|lt|gt|apos|#[0-9]{1,5}|#x[0-9A-Fa-f]{1,4});\z""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex InXml();
+
+    [GeneratedRegex($$"""\A[\ \t]*;[\ \t]*{{ConnectionPart}}""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PartAfter();
+
+    /// <summary>The forms the well-known services give their keys, and a private key's block.</summary>
+    private const string KnownForms = """
         -----BEGIN[ A-Z]*PRIVATE\ KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY-----|\z)
         | \b(?:sk|pk|rk)[-_](?:ant-|proj-|live[-_]|test[-_])?[A-Za-z0-9_-]{20,}
         | \b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,})
@@ -54,10 +416,141 @@ public static partial class SecretScanner
         | \b(?:AKIA|ASIA)[0-9A-Z]{16}\b
         | \bAIza[0-9A-Za-z_-]{35}
         | \beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
-        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+        | \bhv[sbr]\.[A-Za-z0-9_-]{20,}
+
+        # A client secret of an Entra application, which is told by its fourth to sixth characters.
+        | (?<![A-Za-z0-9_.~-])[A-Za-z0-9_.~-]{3}[0-9]Q~[A-Za-z0-9_.~-]{31,34}(?![A-Za-z0-9_~-])
+
+        # Azure's own mark within the keys of a storage or Cosmos DB account, and of Service Bus or Event Hubs: also where no name is beside them, as in what "az storage account keys list" writes.
+        | (?<![A-Za-z0-9+/])[A-Za-z0-9+/]{76}(?:\+ASt|ACDb)[A-Za-z0-9+/]{5}[AQgw]==
+        | (?<![A-Za-z0-9+/])[A-Za-z0-9+/]{33}\+(?:ASb|AEh)[A-Za-z0-9+/]{5}[A-Za-z0-9+/]=(?!=)
+        """;
+
+    [GeneratedRegex(KnownForms, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Known();
 
-    // A value with a digit in it, so that code which only names a type or another variable is left as it is.
-    [GeneratedRegex("""(?<name>\b[A-Za-z0-9_-]{0,40}(?:api[_-]?key|secret|passw(?:or)?d|token|authorization)["']?\s*(?:=|:)\s*(?:bearer\s+)?["']?)(?=[^\s"',;]{0,200}[0-9])[^\s"',;(){}<>]{8,}""", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, matchTimeoutMilliseconds: 2000)]
+    /// <summary>A quote, with the backslashes before it that it has within other texts.</summary>
+    private const string Quote = """\\{0,7}["']""";
+
+    /// <summary>Between a name and its value: the quote that ends the name and what sets it, all on one line.</summary>
+    private const string Set = $$"""(?:{{Quote}})?[\ \t]*[=:][\ \t]*""";
+
+    /// <summary><see cref="Set"/> and the quote that begins the value, for one that no quote can be in.</summary>
+    private const string Is = $$"""{{Set}}(?:{{Quote}})?""";
+
+    /// <summary>The quote that begins a value, kept as <c>q</c>, and the backslashes before it as <c>e</c> (<see cref="EndOfQuoted"/>).</summary>
+    private const string Open = """(?<e>\\{0,7})(?<q>["'])""";
+
+    /// <summary>Begins what is no password where it stands bare: a variable, a call, a placeholder, a path, which PWD is set to in every shell, or an operator.</summary>
+    private const string NoPassword = $$"""(?![$%{<\[~/.=>^]|\#\{|{{Expression}}|[A-Za-z]:[\\/]|{{ToBeGiven}})""";
+
+    /// <summary>Ends the name of what is told of a secret rather than the secret itself.</summary>
+    private const string NotOfOne = """(?<!(?i:name|id|arn|ur[il]|path|version|type|sku|size|length|algorithm|ttl|expiry|group|location|region))""";
+
+    /// <summary>The name of a secret within a longer one, up to its last word: a key only with the word that makes it one, since many are public, or are none (<c>monkey</c>).</summary>
+    private const string SecretName = """
+        (?![\w-]{0,80}(?i:public_?key))[\w-]{0,80}(?i:secret|passw(?:or)?d|passphrase|pwd|token(?!iz)
+            |(?:api|access|account|storage|private|signing|master|encryption|shared|symmetric|primary|secondary|security|client|admin|auth|sas|function|host|service|license|subscription)[_-]?key(?!_?vault))[\w-]{0,80}
+        """;
+
+    /// <summary>What an ADO, ODBC or JDBC connection string says beside its password.</summary>
+    private const string ConnectionPart = """(?i:\b(?:server|data\ source|host(?:name)?|addr(?:ess)?|user(?:\ ?id|name)?|uid|database|initial\ catalog|port|driver|provider|dsn|encrypt|integrated\ security|persist\ security\ info|trusted_connection|trustservercertificate|multipleactiveresultsets|application\ name|connect(?:ion)?\ ?timeout|pooling|ssl\ ?mode)[\ \t]*=)""";
+
+    /// <summary>One parameter of an Azure shared access signature beside its <c>sig</c>, which without any is a parameter of something else.</summary>
+    private const string SasParameter = """(?:(?<![A-Za-z0-9_])|(?<=\\u0026))(?:sv|se|sp|sr|ss)=""";
+
+    /// <summary>Whether a value just begun is a parameter's in an address, where <c>&amp;</c> and <c>#</c> end it.</summary>
+    private const string InAddress = """(?:[?&]|&amp;|\\u0026|[^\s\#]\#)[\w.\[\]-]{0,60}=""";
+
+    /// <summary>The lines of a Terraform block until the one that closes it, which is as far in as the one that opened it (<c>i</c>).</summary>
+    private const string TerraformLines = """\{[^\r\n}]{0,500}\r?\n(?:(?!\k<i>\})[^\r\n]{0,1000}\r?\n){0,60}?[\ \t]*""";
+
+    // Each value has what code that only names a type or another variable has not: a digit, or the marks of Base64 or of a password. No look around a value
+    // goes further than a number of characters, so that a long text of nothing but names takes no longer for each of them.
+    [GeneratedRegex($$"""
+        # AWS's secret key, which is always as long; also as "aws configure set" is given it.
+        (?<name>(?i:secret_?access_?key)(?:{{Is}}|[\ \t]+["']?))[A-Za-z0-9+/]{40}(?![A-Za-z0-9+/=(\[]|\.[A-Za-z_])
+        | (?<name>(?i:aws_session_token)[\ \t]+["']?)(?=[A-Za-z0-9+/]{0,200}[0-9+/])[A-Za-z0-9+/]{40,}={0,2}
+
+        # Base64 by a key's name: Azure's connection strings and variables, the private key in a kubeconfig.
+        | (?<name>(?i:(?:account|access|storage)[_-]?key|client-key-data){{Is}})
+            (?=[A-Za-z0-9+/%]{0,200}[0-9+=])(?>[A-Za-z0-9+/%]{20,}={0,2})(?!\(|\[|\.[A-Za-z_])
+
+        # The same key, or a token, in a YAML block: every line as far in as its first (b), and the blank ones between them.
+        | (?<name>(?m:^)[\ \t-]*(?:client-key-data|(?:(?:id|access|refresh)-)?token)[\ \t]*:[\ \t]*[|>][0-9+-]{0,2}[\ \t]*(?:\#[^\r\n]*)?\r?\n(?>(?:[\ \t]*\r?\n)*)(?<b>[\ \t]+))
+            (?=[A-Za-z0-9+/._~-]{16,}={0,2}[\ \t]*(?:[\r\n]|\z))(?>[^\s]+(?:[\ \t]*\r?\n(?>(?:[\ \t]*\r?\n)*)\k<b>(?=[\ \t]*[^\s])[^\r\n]+)*)
+
+        # A token of letters alone, alone on its line in YAML or in quotes in JSON: longer than a name in code, less so under a kubeconfig's user.
+        | (?<name>(?m:^)[\ \t-]*["']?(?:(?:id|access|refresh)-)?token["']?[\ \t]*:[\ \t]+["']?|["']token["'][\ \t]*:[\ \t]*["'])
+            (?>[A-Za-z]{16,})(?:(?<=[A-Za-z]{24})|(?<=\buser:[\ \t]*\r?\n(?:[^\r\n]{0,300}\r?\n){0,4}[^\r\n]{0,300}))(?=["']|[\ \t]*(?:[\r\n]|\z)|[\ \t]+\#)
+
+        # A shared access signature's, in an address, a connection string or a header.
+        | (?<name>(?:(?<![A-Za-z0-9_])|(?<=\\u0026))sig=)(?=[A-Za-z0-9%+/_-]{20})
+            (?:(?<={{SasParameter}}[^\s"'<>]{0,300}sig=)|(?=[^\s"'<>]{0,300}{{SasParameter}}))[A-Za-z0-9%+/_-]{20,}={0,2}
+
+        # Vault's older tokens, which are only told by what is around them.
+        | (?<name>(?i:vault[_-]?token){{Is}}|(?i:vault\ login)[\ \t]+)s\.[A-Za-z0-9]{24}(?![A-Za-z0-9])
+        | (?<![\w.])s\.(?=[A-Za-z]{0,23}[0-9])[A-Za-z0-9]{24}(?![A-Za-z0-9])(?<=(?i:vault)[^\r\n]{0,130})
+
+        | (?<name>\b(?i:bearer)[\ \t]+)(?=[A-Za-z0-9._~+/-]{0,200}[0-9])[A-Za-z0-9._~+/-]{20,}={0,2}
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex Cloud();
+
+    /// <summary>A password's name, or that of a Terraform variable for a secret in the environment.</summary>
+    private const string PasswordName = $$"""
+        (?:(?i:pass(?:word|wd|phrase)|pwd|client[_-]?secret)
+            |(?i:(?<![A-Z0-9_])TF_VAR_(?=[A-Z0-9_]{0,80}(?:secret|passw(?:or)?d|token))[A-Z0-9_]{1,80}){{NotOfOne}})
+        """;
+
+    // Where a password in a connection string's quotes begins, with another part of the string before it (part) or not.
+    [GeneratedRegex($$"""
+        # Looked for behind it only where there is a quote.
+        (?<![\w.$-])(?i:passw(?:or)?d|pwd)(?>[\ \t]*=[\ \t]*)(?={{Quote}})
+            (?:(?<=(?<part>{{ConnectionPart}})[^\r\n]{0,300};[\ \t]*(?i:passw(?:or)?d|pwd)[\ \t]*=[\ \t]*))?{{Open}}
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex QuotedInConnection();
+
+    // Where a password begins that PasswordValues reads: after its quote, as a parameter in an address, or in what may be a connection string.
+    [GeneratedRegex($$"""
+        # In quotes: by its name (p), as a Bicep parameter's default, and as a Terraform variable's that is marked or named as a secret.
+        (?:(?<p>{{PasswordName}}{{Set}})
+            |\bparam[\ \t]+(?=\w)(?>{{SecretName}}){{NotOfOne}}[\ \t]+string\??[\ \t]*=[\ \t]*
+            |(?m:^)(?<i>[\ \t]*)variable[\ \t]+
+                (?:"(?>{{SecretName}}){{NotOfOne}}"|"[^"\r\n]{0,80}"(?=[\ \t]*{{TerraformLines}}sensitive[\ \t]*=[\ \t]*true\b))
+                [\ \t]*(?:{{TerraformLines}}|\{[^\r\n}]{0,500}?\b)default[\ \t]*=[\ \t]*)
+        {{Open}}
+
+        | (?<address>{{PasswordName}}=(?<={{InAddress}}))
+
+        # With another part of a connection string before it (part), or it may be with one after it; ODBC's names its driver.
+        | (?i:passw(?:or)?d|pwd)(?>[\ \t]*=[\ \t]*)(?!{{Quote}})
+            (?:(?<=(?<part>{{ConnectionPart}})[^\r\n]{0,300};[\ \t]*(?i:passw(?:or)?d|pwd)[\ \t]*=[\ \t]*))?
+            (?:(?<=(?<odbc>\b(?i:driver|dsn)[\ \t]*=)[^\r\n]{0,300}))?
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PasswordStarts();
+
+    [GeneratedRegex($$"""
+        (?<name>{{PasswordName}}{{Set}})(?<!{{InAddress}}){{NoPassword}}
+            (?:
+            # After a semicolon or a quote, which may be a connection string's: to the semicolon, but no further than a space.
+            (?<=[;"']\ ?(?i:password|pwd)\ ?=\ ?)
+                (?:(?=[^\s"';]{0,200}[0-9])(?=[^\s"';]{0,200}[A-Za-z])|(?=[^\s"';]{0,200}[A-Z])(?=[^\s"';]{0,200}[a-z])(?=(?>@?)[^\s"';]{0,200}[!\#%^*~@]))
+                [^\s"';]{8,}
+
+            # Any other, unless it is a call or an index in code.
+            | (?![A-Za-z_][\w.]{0,100}[(\[])
+                (?:(?=[^\s"';,(){}<>]{0,200}[0-9])(?=[^\s"';,(){}<>]{0,200}[A-Za-z])
+                |(?=[^\s"';,(){}<>]{0,200}[A-Z])(?=[^\s"';,(){}<>]{0,200}[a-z])(?=.[^\s"';,(){}<>]{0,200}(?:[\#%^*~@]|![^\s.=,;)])|(?<=[A-Za-z_]=)!)
+                |(?=[A-Za-z0-9+/]{6,200}={1,2}(?:\s|\z)))
+                [^\s"';,(){}<>]{8,})
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex BarePasswords();
+
+    // A value with a digit in it, so that code which only names a type or another variable is left as it is. NamedValues reads on where one is in quotes or
+    // in an address.
+    [GeneratedRegex($$"""
+        (?<name>\b(?i:[A-Z0-9_-]{0,40}(?:api[_-]?key|secret|passw(?:or)?d|token|authorization)(?:{{Quote}})?\s*(?:=|:)\s*(?:bearer\s+)?)(?:{{Open}})?)(?!{{Expression}})(?=[^\s"',;]{0,200}[0-9])
+            (?:(?<address>(?<={{InAddress}}))[^\s"'<>&\#]{8,}|(?<!{{InAddress}})[^\s"',;(){}<>]{8,})
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Named();
 }
