@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
 using Sic.Core.Shell;
 using Xunit;
@@ -619,6 +620,77 @@ public sealed class SecretScannerTests
         Within(1000, "all of it", () => SecretScanner.Redact("https://a.b/c?password=" + run));
         Within(1000, "nested parameters", () => SecretScanner.Redact(string.Concat(Enumerable.Repeat("?password=", 10_000))));
     }
+
+    /// <summary>
+    /// One line of a password's name again and again, in a connection string whose every semicolon is a character's in XML: no value is a password, and each goes to the line's end. Eight times as
+    /// much takes about eight times the work, not sixty-four.
+    /// </summary>
+    [Theory]
+    [InlineData("Server=a&lt;pwd=", "")]
+    [InlineData("Server=a&lt;pwd=", "    ")]
+    [InlineData("server=a&lt;pwd=a b ", "")]
+    [InlineData("Server=a&lt;pwd=$(", "")]
+    [InlineData("Server=a&lt;pwd=$()", "")]
+    [InlineData("Server=a&lt;pwd={{}}", "")]
+    [InlineData("Driver=a&lt;pwd={", "")]
+    public void ValuesThatEndTogether_AreReadInStepWithTheLine(string part, string end)
+    {
+        string Line(int length) => string.Concat(Enumerable.Repeat(part, length / part.Length)) + string.Concat(Enumerable.Repeat(end, length / part.Length));
+        var (shorter, longer) = (Line(8_000), Line(64_000));
+        Assert.Equal((shorter, 0), SecretScanner.Redact(shorter));
+        // Work and not time: what other tests take of the processor meanwhile does not count. The least of a few, as the first may have code compiled.
+        var least = Enumerable.Range(0, 3).Min(_ => Work(shorter));
+        var most = ulong.MaxValue;
+        for (var tries = 0; tries < 3 && most / least >= 24; tries++) most = Math.Min(most, Work(longer));
+        Assert.True(most / least < 24, (double)most / least + " times the work");
+
+        static ulong Work(string text)
+        {
+            Assert.True(QueryThreadCycleTime(GetCurrentThread(), out var before));
+            SecretScanner.Redact(text);
+            Assert.True(QueryThreadCycleTime(GetCurrentThread(), out var after));
+            return after - before;
+        }
+    }
+
+    [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentThread();
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool QueryThreadCycleTime(IntPtr thread, out ulong cycles);
+
+    /// <summary>A password behind a value on the same line that is none, and that goes as far as it does, is told by itself: what the longer one is not strong by, or is a reference by, is not its own.</summary>
+    [Theory]
+    // No digit before it, and one behind.
+    [InlineData("Server=a&lt;pwd=&lt;Server=b;pwd={0};Encrypt=true", "hunter2hunter2")]
+    // More than one capital is asked for only with spaces.
+    [InlineData("server=a&lt;pwd=some words server=b&lt;pwd={0}", "Longpassword!")]
+    // Base64 alone.
+    [InlineData("server=a&lt;pwd=words&lt;pwd={0}", "abcdefghijklmnop==")]
+    // References: a word for one to be given, a template's, a shell's and an expression.
+    [InlineData("Server=a&lt;pwd=your-own&lt;pwd={0}", "hunter2hunter2")]
+    [InlineData("Server=a&lt;pwd={{a&lt;pwd={0}", "hunter2hunter2}}")]
+    [InlineData("Server=a&lt;pwd=$(a&lt;pwd={0}", "hunter2hunter2)")]
+    [InlineData("Server=a&lt;pwd=@Microsoft.KeyVault(a&lt;pwd={0}", "hunter2hunter2")]
+    public void APassword_BehindAValueThatIsNone_IsFound(string around, string secret)
+    {
+        Hides(around, secret);
+        // However much is passed over before it, and with more behind it.
+        var names = string.Concat(Enumerable.Repeat("Server=a&lt;pwd=", 1000));
+        Hides((names + "&lt;port=1;" + around + ";" + names).Replace("port=1", "port=x", StringComparison.Ordinal), secret);
+    }
+
+    /// <summary>The same in ODBC's braces, which are its own, whether their end is near or farther than is looked for it.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2000)]
+    public void APasswordInBraces_BehindAValueThatIsNone_IsFound(int longer) => Hides("driver=a&lt;pwd=some words&lt;pwd={0}", "{Longpassword!" + new string('x', longer) + "}");
+
+    /// <summary>A password goes to its end, however far that is.</summary>
+    [Theory]
+    [InlineData("Server=a;pwd={0};Encrypt=true")]
+    [InlineData("Server=a&lt;pwd=&lt;Server=b;pwd={0}   ")]
+    public void ALongPassword_IsHiddenToItsEnd(string around) => Hides(around, "aB1" + new string('x', 100_000) + "&amp;pass word&lt;" + new string('y', 100_000) + "Z");
 
     /// <summary>Text made to be looked through slowly: names without values, values without ends, and half of what is looked for.</summary>
     [Theory]

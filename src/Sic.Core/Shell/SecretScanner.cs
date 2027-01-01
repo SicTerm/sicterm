@@ -172,6 +172,7 @@ public static partial class SecretScanner
     private static IEnumerable<(int Start, int End)> PasswordValues(string text)
     {
         var next = 0;
+        var bare = new BareInConnection(text);
         while (PasswordStarts().Match(text, next) is { Success: true } match)
         {
             var start = next = match.Index + match.Length;
@@ -193,11 +194,15 @@ public static partial class SecretScanner
             else
             {
                 // Told by another part of the string on either side; without one, BarePasswords takes it for any other.
-                var before = match.Groups["part"].Success;
-                end = EndInConnection(text, start, before ? text.Length : Math.Min(text.Length, start + MostUntold));
-                if (!before && !PartAfter().IsMatch(text.AsSpan(end))) continue;
-                if (!IsPasswordInConnection(text.AsSpan(start, end - start), odbc: match.Groups["odbc"].Success)) continue;
-                yield return (start, next = end);
+                var odbc = match.Groups["odbc"].Success;
+                bool password;
+                if (match.Groups["part"].Success) (end, password) = bare.At(start, odbc);
+                else
+                {
+                    end = EndInConnection(text, start, Math.Min(text.Length, start + MostUntold));
+                    password = PartAfter().IsMatch(text.AsSpan(end)) && IsPasswordInConnection(text.AsSpan(start, end - start), odbc);
+                }
+                if (password) yield return (start, next = end);
                 continue;
             }
             if (!IsPassword(text.AsSpan(start, end - start), variables)) continue;
@@ -302,7 +307,11 @@ public static partial class SecretScanner
     /// Where a bare password in a connection string ends: at the semicolon, spaces and all, or with the line or the text in quotes the string is in. ODBC's
     /// in braces ends with the brace that is not doubled, and may have a semicolon in it.
     /// </summary>
-    internal static int EndInConnection(string text, int start, int limit)
+    internal static int EndInConnection(string text, int start, int limit) =>
+        EndInBraces(text, start, limit) ?? WithoutSpaces(text, start, StopInConnection(text, start, limit));
+
+    /// <summary>The end of one in braces; null for any other.</summary>
+    private static int? EndInBraces(string text, int start, int limit)
     {
         if (start < limit && text[start] == '{')
             for (var i = start + 1; i < Math.Min(limit, start + MostUntold) && text[i] is not ('\r' or '\n'); i++)
@@ -314,6 +323,12 @@ public static partial class SecretScanner
                 if (rest is [] or [';' or '\r' or '\n' or '"' or '\'' or '\\', ..]) return i + 1;
                 break;
             }
+        return null;
+    }
+
+    /// <summary>Where any other stops, the spaces at its end and all. That is the same for each that begins right after an equals sign, and the spaces behind it, on the way there.</summary>
+    private static int StopInConnection(string text, int start, int limit)
+    {
         var end = start;
         for (; end < limit; end++)
         {
@@ -329,19 +344,56 @@ public static partial class SecretScanner
             if (after < text.Length && text[after] is '"' or '\'') break;
             end = Math.Min(after, limit) - 1;
         }
+        return end;
+    }
+
+    private static int WithoutSpaces(string text, int start, int end)
+    {
         while (end > start && text[end - 1] is ' ' or '\t') end--;
         return end;
+    }
+
+    /// <summary>
+    /// The bare values in a text's connection strings, with another part of the string before them, asked for one after another. Behind one that is no password the look goes on right after its name, and
+    /// each that begins within it ends where it does. So how far they go, and what is in them, is read once for all of them: read for each, a long line of such names took the square of its length.
+    /// </summary>
+    private sealed class BareInConnection(string text)
+    {
+        /// <summary>Where the last one read stops, and where it ends but for its spaces.</summary>
+        private int _stop = -1, _end;
+        private Contents _whole;
+        /// <summary>The same up to the brace that is its last character.</summary>
+        private Contents? _inBraces;
+
+        /// <summary>Where the value at <paramref name="start"/> ends, which is after every one asked for before, and whether it is a password.</summary>
+        public (int End, bool Password) At(int start, bool odbc)
+        {
+            // No more than MostUntold of it was read.
+            if (EndInBraces(text, start, text.Length) is { } braced) return (braced, IsPasswordInConnection(text.AsSpan(start, braced - start), odbc));
+            if (start > _stop)
+            {
+                _stop = StopInConnection(text, start, text.Length);
+                _end = WithoutSpaces(text, start, _stop);
+                (_whole, _inBraces) = (Contents.Of(text, start, _end), null);
+            }
+            var end = Math.Max(start, _end);
+            var value = text.AsSpan(start, end - start);
+            return (end, odbc && IsInBraces(value) ? (_inBraces ??= Contents.Of(text, start, end - 1)).IsStrongFrom(start + 1) : _whole.IsStrongFrom(start) && !IsReferenceInConnection(value));
+        }
     }
 
     /// <summary>
     /// <see cref="IsPassword"/> for a value in a connection string, where nothing but a whole one is a reference: what only begins as one does is a password
     /// as any. A name alone in braces is a value put in by code, unless the string is ODBC's, whose braces are its own.
     /// </summary>
-    private static bool IsPasswordInConnection(ReadOnlySpan<char> value, bool odbc)
-    {
-        if (odbc && value is ['{', not '{', .., '}']) return IsStrong(value[1..^1]);
-        return !ConnectionReference().IsMatch(value) && IsStrong(value);
-    }
+    private static bool IsPasswordInConnection(ReadOnlySpan<char> value, bool odbc) =>
+        odbc && IsInBraces(value) ? IsStrong(value[1..^1]) : !IsReferenceInConnection(value) && IsStrong(value);
+
+    private static bool IsInBraces(ReadOnlySpan<char> value) => value is ['{', not '{', .., '}'];
+
+    /// <summary>Two are told by how they begin and end, whatever is between: a template's <c>{{…}}</c>, also behind $, and a shell's <c>$(…)</c>.</summary>
+    private static bool IsReferenceInConnection(ReadOnlySpan<char> value) =>
+        value is ['{', '{', .., '}', '}'] or ['$', '{', '{', .., '}', '}'] or ['$', '(', .., ')'] || ConnectionReference().IsMatch(value);
 
     /// <summary>
     /// Whether a value in the place of a password is one: not a reference to one, nor what stands for one yet to be given, and strong (<see cref="IsStrong"/>).
@@ -353,24 +405,38 @@ public static partial class SecretScanner
     /// Whether a value has what a word or a sentence has not: a digit, letters of both cases with a mark (and then more than one capital where it has
     /// spaces), or the end of Base64.
     /// </summary>
-    private static bool IsStrong(ReadOnlySpan<char> value)
+    private static bool IsStrong(ReadOnlySpan<char> value) => Contents.Of(value, 0, value.Length).IsStrongFrom(0);
+
+    /// <summary>What tells whether a value is strong (<see cref="IsStrong"/>): where in a text each of it stands last, up to where the value ends. So it is known at once of every value that ends there.</summary>
+    /// <param name="Capital">The last one, and <paramref name="CapitalBefore"/> the one before it.</param>
+    /// <param name="At">The last @, which is no mark where it begins the value: before a name it is a parameter's in SQL.</param>
+    /// <param name="Padding">Where the equals signs at the end begin.</param>
+    /// <param name="NotBase64">The last character before them that Base64 has not.</param>
+    private readonly record struct Contents(int End, int Digit, int Small, int Capital, int CapitalBefore, int Mark, int At, int Space, int Padding, int NotBase64)
     {
-        if (value.Length < 8) return false;
-        bool digit = false, lower = false, mark = false, space = false;
-        var upper = 0;
-        for (var i = 0; i < value.Length; i++)
+        /// <param name="from">Where the first of the values begins.</param>
+        public static Contents Of(ReadOnlySpan<char> text, int from, int end)
         {
-            var character = value[i];
-            digit |= char.IsAsciiDigit(character);
-            lower |= char.IsAsciiLetterLower(character);
-            space |= char.IsWhiteSpace(character);
-            if (char.IsAsciiLetterUpper(character)) upper++;
-            // Before a name it is a parameter's in SQL.
-            mark |= character is '!' or '#' or '%' or '^' or '*' or '~' || character == '@' && i > 0;
+            var (digit, small, capital, capitalBefore, mark, at, space) = (-1, -1, -1, -1, -1, -1, -1);
+            for (var i = from; i < end; i++)
+            {
+                var character = text[i];
+                if (char.IsAsciiDigit(character)) digit = i;
+                else if (char.IsAsciiLetterLower(character)) small = i;
+                else if (char.IsAsciiLetterUpper(character)) (capitalBefore, capital) = (capital, i);
+                else if (char.IsWhiteSpace(character)) space = i;
+                else if (character == '@') at = i;
+                else if (character is '!' or '#' or '%' or '^' or '*' or '~') mark = i;
+            }
+            var base64 = end > from ? text[from..end].TrimEnd('=') : default;
+            return new(end, digit, small, capital, capitalBefore, mark, at, space, from + base64.Length, base64.LastIndexOfAnyExcept(Base64) is >= 0 and var other ? from + other : -1);
         }
-        if (digit && (lower || upper > 0) || lower && mark && upper > (space ? 1 : 0)) return true;
-        var base64 = value.TrimEnd('=');
-        return value.Length - base64.Length is 1 or 2 && base64.IndexOfAnyExcept(Base64) < 0;
+
+        /// <summary>Whether the value that begins at <paramref name="start"/>, no earlier than the first, is strong.</summary>
+        public bool IsStrongFrom(int start) => End - start >= 8
+            && (Digit >= start && (Small >= start || Capital >= start)
+                || Small >= start && (Mark >= start || At > start) && (Space >= start ? CapitalBefore : Capital) >= start
+                || End - Padding is 1 or 2 && NotBase64 < start);
     }
 
     private static readonly System.Buffers.SearchValues<char> Base64 = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
@@ -391,12 +457,11 @@ public static partial class SecretScanner
     [GeneratedRegex("""\A(?:\$[A-Za-z_][\w:.]*)+\z""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Variables();
 
-    // Whole: names in braces or behind $, %NAME%, <what is meant> and [it], any number of them, and an expression. As it begins: one of Azure's, which may
+    // But for what IsReferenceInConnection tells by itself. Whole: names in braces or behind $, %NAME%, <what is meant> and [it], any number of them. As it begins: one of Azure's, which may
     // have a semicolon of its own, a call or an index in code, the end of a text that code goes on after, and a word for a password yet to be given.
     [GeneratedRegex($$"""
         \A(?:
             (?:\{(?:[0-9]+|[A-Za-z_][\w.]*(?:[(\[][^{}]*[)\]]|\?[?.][^{}]*)?)\ *(?::[\w.]+)?\}|\$\{[^{}]*\}|\$[A-Za-z_][\w:.]*|%\w+%|%\(\w+\)[sd]|\#\{[^{}]*\}\#?|<[^<>]*>|\[[^\[\]]*\])+\z
-            |\$?\{\{.*\}\}\z|\$\(.*\)\z
             |{{Expression}}|[A-Za-z_][\w.]*[(\[]["']|\{["'](?:[\s+&.,)]|\z)|{{ToBeGiven}})
         """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex ConnectionReference();
