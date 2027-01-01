@@ -58,9 +58,19 @@ public sealed class CommsHistoryWiringTests
         var history = App("MainWindow.CommsHistory.cs");
         Assert.Contains("catch (Exception exception) when (exception is not OutOfMemoryException)", Member(history, "private void RestoreCommsHistory()"));
         var restore = Member(history, "private void RestoreComms(string leadId");
-        InOrder(restore, "_commsJournal.LeaveAlone(leadId);", "if (saved?.ToEntries() is not { Count: > 0 } entries) return;", "var open = children.Select(pane => pane.Descriptor.Id).ToList();", "_commsJournal.Restore(saved, open);", "_comms.Restore(leadId, entries);", "_commsAgents", "_teamMembers.Restore(leadId, lead is not null,", "_orphans[");
+        InOrder(restore, "_commsJournal.LeaveAlone(leadId);", "if (saved?.Without(deleted, without).ToEntries() is not { Count: > 0 } entries) return;", "var open = children.Select(pane => pane.Descriptor.Id).ToList();", "_commsJournal.Restore(saved, open);", "_comms.Restore(leadId, entries);", "_commsAgents", "_teamMembers.Restore(leadId, lead is not null,", "_orphans[");
         // They are no news.
         Assert.DoesNotContain("_commsUnseen", history);
+    }
+
+    /// <summary>A purge may not have been done before SicTerm closed, so the catalog says what was deleted, before a line is shown. Where it cannot be asked, none is.</summary>
+    [Fact]
+    public void WhatWasDeletedIsAskedBeforeALineIsBack()
+    {
+        var history = App("MainWindow.CommsHistory.cs");
+        Assert.Contains("{ Deleted = _catalog.DeletedKeys };", Member(history, "private void StartCommsHistory()"));
+        InOrder(Member(history, "private void RestoreCommsHistory()"), "LikelyConversationOf(pane)", "_catalog.DeletedKeys(files.SelectMany(", "_commsJournal.LeaveAlone(lead); throw;", "RestoreComms(lead, load, deleted, without,",
+            "_commsJournal.Purge(deleted, without);", "_commsJournal.PurgeEarlier();", "_commsJournal.Prune(leads);");
     }
 
     /// <summary>Whatever else the window does of a deletion depends on whether it closes; this does not.</summary>
@@ -134,7 +144,7 @@ public sealed class CommsHistoryWiringTests
     public void OnlyTheFilesThatAreThereAreLookedFor_AndNoneForARecordThatIsOfNoUse()
     {
         var restore = Member(App("MainWindow.CommsHistory.cs"), "private void RestoreCommsHistory()");
-        InOrder(restore, "Team is { Problem: null }", "children.Select(team => team.Key)", "_commsStore.LeadsAtOnce();", "if (kept?.Contains(lead) != false) RestoreComms(");
+        InOrder(restore, "Team is { Problem: null }", "children.Select(team => team.Key)", "_commsStore.LeadsAtOnce();", "leads.Where(lead => kept?.Contains(lead) != false)", "_commsStore.Load(lead)", "RestoreComms(");
         Assert.DoesNotContain("Team?.LeadPaneId", restore);
     }
 }

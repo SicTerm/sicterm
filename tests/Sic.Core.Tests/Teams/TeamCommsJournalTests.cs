@@ -483,6 +483,62 @@ public sealed class TeamCommsJournalTests : IDisposable
         Assert.Equal(["ask another", "another's"], OnDisk());
     }
 
+    private static SavedCommsEntry Line(string kind, string text, string child, string? conversation, string? leads, string? turn = null) =>
+        new(new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero), kind, child, "", text, Turn: turn, Conversation: conversation, LeadConversation: leads);
+
+    /// <summary>A purge that could not be done is not known after a restart. The catalog still has what was deleted, by which the lines go before one is shown, and from the file.</summary>
+    [Fact]
+    public async Task WhatWasDeletedBeforeThisRun_IsNotRestored_AndGoesFromTheFile()
+    {
+        var catalog = new Sic.Core.Sessions.ConversationCatalog(Path.Combine(_data, "catalog.db"));
+        using (var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Path.Combine(_data, "catalog.db") + ";Pooling=False"))
+        {
+            connection.Open();
+            using var deleted = connection.CreateCommand();
+            deleted.CommandText = "INSERT INTO deleted_conversations(key,agent) VALUES('claude:lead','claude'),('codex:closed','codex'),('codex:linked','codex');";
+            deleted.ExecuteNonQuery();
+        }
+        // Of a lead that is open: of its conversation before, of a sub-agent that is closed, and of one whose line notes none and whose pane is linked to a deleted one.
+        _store.Write(new(1, Lead, _clock.GetUtcNow(), NoAgents, ["closed", "open", "linked"],
+            [Line("Task", "asked before", "open", "codex:open", "claude:lead"), Line("Task", "asked", "closed", null, "claude:now", "turn_1"), Line("Reply", "of the closed one", "closed", "codex:closed", "claude:now", "turn_1"),
+             Line("Message", "never answered", "linked", null, "claude:now"), Line("Reply", "stays", "open", "codex:open", "claude:now")]));
+        // Of leads that are not open: one that loses a line, and one that loses all.
+        var all = Guid.NewGuid().ToString("N");
+        _store.Write(new(1, Other, _clock.GetUtcNow(), NoAgents, ["closed", "open"], [Line("Reply", "of the closed one", "closed", "codex:closed", null), Line("Reply", "stays", "open", "codex:open", null)]));
+        _store.Write(new(1, all, _clock.GetUtcNow(), NoAgents, ["closed"], [Line("Reply", "of the closed one", "closed", "codex:closed", null)]));
+
+        // As the launch does it.
+        var saved = _store.Load(Lead).Saved!;
+        var gone = catalog.DeletedKeys([.. saved.Conversations(), "codex:linked"]);
+        var panes = new HashSet<string> { "linked" };
+        Assert.Equal(["stays"], saved.Without(gone, panes).ToEntries().Select(entry => entry.Text));
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = catalog.DeletedKeys };
+        journal.Restore(saved, ["open", "linked"]);
+        journal.Purge(gone, panes);
+        journal.PurgeEarlier();
+        await journal.Settled;
+        Assert.Equal(["stays"], OnDisk());
+        Assert.Equal(["stays"], OnDisk(Other));
+        Assert.False(File.Exists(PathOf(all)));
+    }
+
+    /// <summary>A file that is held as SicTerm starts is looked through once it can be.</summary>
+    [Fact]
+    public async Task WhatWasDeletedBeforeThisRun_GoesFromAFileThatWasHeld()
+    {
+        _store.Write(new(1, Other, _clock.GetUtcNow(), NoAgents, [], [Line("Reply", "gone", "child", "codex:gone", null), Line("Reply", "stays", "child", "codex:here", null)]));
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = keys => keys.Where(key => key == "codex:gone").ToHashSet() };
+        using (new FileStream(PathOf(Other), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            journal.PurgeEarlier();
+            await journal.Settled;
+        }
+        Assert.Equal(["gone", "stays"], OnDisk(Other));
+        _clock.Advance(60);
+        await journal.Settled;
+        Assert.Equal(["stays"], OnDisk(Other));
+    }
+
     private SavedComms OfThree()
     {
         SavedCommsEntry Said(string child) => new(_clock.GetUtcNow(), "Reply", child, "", "of " + child, Conversation: "codex:" + child);
