@@ -90,6 +90,49 @@ public sealed class SavedTeamTests : IDisposable
         Assert.False((read.Child with { SessionId = null }).Is(team.Child with { SessionId = null }));
     }
 
+    /// <summary>Puts what no SicTerm has read on every object there.</summary>
+    private static void AddUnknown(JsonNode? node)
+    {
+        foreach (var inner in node switch { JsonObject its => its.Select(item => item.Value).ToArray(), JsonArray items => [.. items], _ => [] }) AddUnknown(inner);
+        if (node is not JsonObject saved) return;
+        saved["Checkpoint"] = new JsonObject { ["Summary"] = "Half done.", ["At"] = "2026-12-31T09:00:00Z" };
+        saved["Transfer"] = new JsonObject { ["From"] = LeadSession, ["IsPending"] = true, ["Before"] = new JsonArray("p1") };
+        saved["Continuation"] = true;
+    }
+
+    /// <summary>
+    /// A preview could have a new conversation in the lead's pane take over the lead's sub-agents and tasks. Its layout is read whole, with fields that are not known here too: after the step, and while the new conversation had no name yet.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALayoutOfAPreviewThatHandedALeadsWorkOver_IsReadWithItsTeamAndTasks(bool named)
+    {
+        const string next = "31234567-89ab-4def-8123-456789abcdef";
+        var earlier = new SavedConversation("codex", LeadSession, @"C:\h\codex");
+        var now = earlier with { SessionId = named ? next : null };
+        var team = Full() with { Lead = named ? now : earlier };
+        var tasks = new LeadTaskList([new("t3", "Icons", LeadTaskState.Running, null, Pane, "Builder"), new("t7", "Docs", LeadTaskState.Blocked, "Icons") { BlockedBy = ["t3"] }], 9) { Session = now.SessionId };
+        var lead = new SavedPane(LeadPane, "codex", "Lead", @"C:\work", @"C:\h\codex", now.SessionId) { Tasks = tasks };
+        Store.Save(Open(lead, Saved(team)));
+        var file = JsonNode.Parse(File.ReadAllText(Store.FilePath))!;
+        AddUnknown(file);
+        File.WriteAllText(Store.FilePath, file.ToJsonString());
+
+        var layout = Store.Load(() => throw new InvalidOperationException("Not read"));
+        Assert.Equal(JsonSerializer.Serialize(Open(lead, Saved(team))), JsonSerializer.Serialize(layout));
+        var (leads, child) = (layout.Tabs[0].Panes[0], layout.Tabs[0].Panes[1]);
+        Assert.Null(SavedTeam.ProblemOf(child, layout));
+        // The list is the named conversation's, or that of the first one to be named.
+        var its = leads.Tasks!.InConversation(next);
+        Assert.Equal((2, 9, next), (its.Tasks.Count, its.LastId, its.Session));
+        Assert.Equal(["t3"], its.Tasks[1].BlockedBy);
+        // The sub-agent is joined where its record says: to the new conversation once that has its name, and until then to the earlier one, resumed.
+        RejoinVerdict Joins(string session) => TeamRejoin.Decide(child.Team!, new(Pane, child.Team!.Child, true, true, Session), [new(LeadPane, earlier with { SessionId = session }, true, true, session)], new(Asked: true, ByHand: false, new(10, 1), [])).Verdict;
+        Assert.Equal((named ? RejoinVerdict.Join : RejoinVerdict.Not, named ? RejoinVerdict.Not : RejoinVerdict.Join), (Joins(next), Joins(LeadSession)));
+        Assert.Equal((ChildControl.User, 6, 4), (child.Team!.Control, child.Team.LastTurn, child.Team.Turns!.Count));
+    }
+
     [Theory]
     [InlineData("7")]
     [InlineData("true")]

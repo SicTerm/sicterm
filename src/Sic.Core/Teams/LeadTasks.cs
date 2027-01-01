@@ -70,12 +70,6 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     /// </summary>
     public LeadTaskList Cleared(string? session) => new([], LastId) { Session = session };
 
-    /// <summary>
-    /// The whole list for the conversation <paramref name="session"/>, which the user has take over from the one it was noted in (<see cref="LeadContinuation"/>): every task, its sub-agent and the
-    /// numbering stay. Null while the new one has no name yet: the list then takes the first it is given (<see cref="InConversation"/>). Only that step does this; any other conversation of the pane clears it.
-    /// </summary>
-    public LeadTaskList HandedTo(string? session) => this with { Session = session };
-
     /// <summary>The list with the tasks of the sub-agent that was in the pane <paramref name="from"/> on the pane <paramref name="to"/>, where it was joined again.</summary>
     public LeadTaskList Moved(string from, string to) => Tasks.All(task => task.Pane != from) ? this : this with { Tasks = [.. Tasks.Select(task => task.Pane == from ? task with { Pane = to } : task)] };
 

@@ -49,7 +49,4 @@ public static class RedactedCopy
         var plain = TerminalSequences.Strip(markdown);
         return plain == markdown ? written : CleanCopy.Look(plain);
     }
-
-    /// <summary>How many values were hidden, in words.</summary>
-    public static string Words(int count) => count == 1 ? "1 value was hidden." : count + " values were hidden.";
 }

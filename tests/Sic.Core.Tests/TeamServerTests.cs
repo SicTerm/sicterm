@@ -228,7 +228,7 @@ public sealed class TeamServerTests
         Assert.Equal(TeamSkill.Text, initialized["result"]!["instructions"]!.GetValue<string>());
         var listed = TeamProtocol.Parse((await server.HandleAsync(JsonNode.Parse("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}")!.AsObject(), CancellationToken.None))!)!;
         var names = listed["result"]!["tools"]!.AsArray().Select(tool => tool!["name"]!.GetValue<string>()).ToList();
-        Assert.Equal(["ls", "spawn", "wait", "send", "read", "close", "end_turn", "tasks", "checkpoint", "search", "show", "limits"], names);
+        Assert.Equal(["ls", "spawn", "wait", "send", "read", "close", "end_turn", "tasks", "search", "show", "limits"], names);
         Assert.Null(await server.HandleAsync(JsonNode.Parse("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}")!.AsObject(), CancellationToken.None));
     }
 
@@ -384,7 +384,6 @@ public sealed class TeamServerTests
             ["close"] = (["pane:string"], ["pane"], false),
             ["end_turn"] = (["pane:string", "turn:string"], ["pane", "turn"], false),
             ["tasks"] = (["set:array"], [], false),
-            ["checkpoint"] = (["summary:string", "decisions:string", "next_steps:string", "open_questions:string", "request:boolean"], ["summary"], false),
             ["search"] = (["query:string", "limit:integer"], ["query"], false),
             ["show"] = (["key:string", "tail:integer"], ["key"], false),
             ["limits"] = ([], [], true)
@@ -405,7 +404,7 @@ public sealed class TeamServerTests
             Assert.Equal(readOnly, TeamMcpServer.ReadOnlyTools.Contains(name));
         }
         // The team tools are the pipe's lead methods, and only they go to SicTerm; the rest read SicTerm's files.
-        Assert.Equal(TeamProtocol.LeadMethods.Order(StringComparer.Ordinal), new[] { "checkpoint", "close", "end_turn", "ls", "read", "send", "spawn", "tasks", "wait" });
+        Assert.Equal(TeamProtocol.LeadMethods.Order(StringComparer.Ordinal), new[] { "close", "end_turn", "ls", "read", "send", "spawn", "tasks", "wait" });
     }
 
     [Fact]
@@ -437,32 +436,6 @@ public sealed class TeamServerTests
         var refused = TeamProtocol.Parse((await server.HandleAsync(JsonNode.Parse("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"spawn\",\"arguments\":{}}}")!.AsObject(), CancellationToken.None))!)!;
         Assert.True(refused["result"]!["isError"]!.GetValue<bool>());
         Assert.Contains("profile_manual_only", refused["result"]!["content"]![0]!["text"]!.GetValue<string>());
-    }
-
-    [Fact]
-    public async Task Mcp_ACheckpointGoesThroughWhole_AndItsAnswerAndRefusalComeBack()
-    {
-        LeadCheckpoint? kept = null;
-        var asked = false;
-        var server = Mcp((name, args) =>
-        {
-            Assert.Equal(TeamProtocol.Checkpoint, name);
-            try { (kept, asked) = (LeadCheckpoint.Of(args, "session", DateTimeOffset.UnixEpoch), LeadCheckpoint.Requests(args)); }
-            catch (TeamRefusal refusal) { throw new TeamCallException(refusal.Reason, refusal.Message); }
-            return Task.FromResult<JsonNode?>(new JsonObject { ["kept"] = true, ["shortened"] = kept.Shortened, ["status"] = ContinuationRequest.AwaitingUser });
-        });
-        async Task<JsonNode> CallAsync(JsonObject arguments) => TeamProtocol.Parse((await server.HandleAsync(new JsonObject
-        {
-            ["jsonrpc"] = "2.0", ["id"] = 5, ["method"] = "tools/call", ["params"] = new JsonObject { ["name"] = "checkpoint", ["arguments"] = arguments }
-        }, CancellationToken.None))!)!["result"]!;
-        var ok = await CallAsync(new() { ["summary"] = "Half done.\nIcons next.", ["decisions"] = "Blue.", ["next_steps"] = "Ship it.", ["open_questions"] = "Which size?", ["request"] = true });
-        Assert.False(ok["isError"]!.GetValue<bool>());
-        Assert.Contains(ContinuationRequest.AwaitingUser, ok["content"]![0]!["text"]!.GetValue<string>());
-        Assert.Equal(new LeadCheckpoint("Half done.\nIcons next.", "Blue.", "Ship it.", "Which size?", "session", DateTimeOffset.UnixEpoch), kept);
-        Assert.True(asked);
-        var refused = await CallAsync(new() { ["decisions"] = "Blue." });
-        Assert.True(refused["isError"]!.GetValue<bool>());
-        Assert.Contains("checkpoint needs a summary", refused["content"]![0]!["text"]!.GetValue<string>());
     }
 
     [Fact]
@@ -833,7 +806,7 @@ public sealed class TeamServerTests
         Assert.Empty(outside.List["result"]!["tools"]!.AsArray());
         var equipped = await Serve(new SicContext(Path.GetTempPath(), "sicterm-none", "lead", "token", new StringReader(""), new StringWriter(), new StringWriter()));
         Assert.Equal(TeamSkill.Text, equipped.Init["result"]!["instructions"]!.GetValue<string>());
-        Assert.Equal(12, equipped.List["result"]!["tools"]!.AsArray().Count);
+        Assert.Equal(11, equipped.List["result"]!["tools"]!.AsArray().Count);
     }
 
     [Fact]

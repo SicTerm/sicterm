@@ -91,11 +91,10 @@ public sealed class CommsHistoryWiringTests
         Assert.Contains("ConversationOfLead(leadId), entry.ChildId == leadId ? null : ConversationOfChild(entry.ChildId));", keep);
         // Those that closed long ago are not named with each line.
         Assert.Contains("_teamMembers.OpenMembersOf(leadId)", keep);
-        InOrder(Member(history, "private string? ConversationOfLead("), "team.Transfer is { IsPending: true }) return null;", ".Told(team.Carrier, LeadIsIn(leadId))");
+        InOrder(Member(history, "private string? ConversationOfLead("), ".Told(team.Carrier, LeadIsIn(leadId))");
         InOrder(Member(App("MainWindow.TeamRejoin.cs"), "private void KeepRecord("), "NoteCommsConversation(pane, leaves: true);", "return;");
         InOrder(App("MainWindow.Start.cs"), "KeepRecord(pane);", "pane.UpdateIdentity(renewed);", "LeaveTeam(pane);");
         InOrder(App("MainWindow.Teams.cs"), "KeepClosed(source);", "CloseMembership(id);");
-        InOrder(Member(App("MainWindow.LeadContinuation.cs"), "private SavedPane TakeOver("), "_commsJournal.Learn(id, id, Sic.Core.Appearance.TabLabels.Key(was.AgentId, from));", "NoteCommsConversation(pane, leaves: true);", "pane.UpdateIdentity(renewed);");
         Assert.Contains("NoteCommsConversation(pane);", Member(App("MainWindow.TeamRecord.cs"), "private void NoteTeam(string paneId)"));
     }
 
@@ -105,8 +104,7 @@ public sealed class CommsHistoryWiringTests
     {
         var history = App("MainWindow.CommsHistory.cs");
         var called = Member(history, "private string? ConversationOfCall(");
-        // The word of a fresh lead's pane is of the one before until it has a name; the agent's own word holds.
-        InOrder(called, "call.Named is null && team.Transfer is { IsPending: true }) return null;", "call.Caller(LeadIsIn(call.Lead))");
+        Assert.Contains("call.Caller(LeadIsIn(call.Lead))", called);
         Assert.Contains("new(ConversationOfCall(call), child?.LeftConversation);", history);
         var teams = App("MainWindow.Teams.cs");
         foreach (var kind in new[] { "Task", "Message", "Closed" })

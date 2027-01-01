@@ -345,7 +345,7 @@ public sealed class TeamCommsJournalTests : IDisposable
         return next;
     }
 
-    /// <summary>A fresh lead goes on in the same pane, and names its conversation only later: what was said to each goes with its own.</summary>
+    /// <summary>Another conversation begins in the lead's pane, and is named only later: what was said in each goes with its own.</summary>
     [Theory]
     [InlineData("codex:1", new[] { "to two", "woke two", "early", "late" })]
     [InlineData("codex:2", new[] { "to one", "woke one" })]
@@ -354,7 +354,7 @@ public sealed class TeamCommsJournalTests : IDisposable
         Tell(_journal, "to one", null);
         // Known only now.
         Tell(_journal, "woke one", "codex:1", kind: CommsKind.Wake, child: Lead, open: ["child"]);
-        // The fresh lead, before it has a name and after.
+        // The other conversation, before it has a name and after.
         Tell(_journal, "early", null);
         Tell(_journal, "to two", null);
         Tell(_journal, "woke two", null, kind: CommsKind.Wake, child: Lead, open: ["child"]);

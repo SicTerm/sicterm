@@ -45,6 +45,25 @@ public sealed class TeamCommsStoreTests : IDisposable
         return Put(file.ToJsonString());
     }
 
+    /// <summary>A preview could have a lead's work go on in another conversation: the lines of both are there, whatever else its file holds.</summary>
+    [Fact]
+    public void AFileOfAPreviewThatHandedALeadsWorkOver_IsReadWithTheLinesOfBothConversations()
+    {
+        SavedCommsEntry[] lines = [Line("before", CommsKind.Task) with { LeadConversation = "claude:1", Conversation = "codex:1" }, Line("after") with { LeadConversation = "claude:2", Conversation = "codex:1" }, Line("not named yet")];
+        Edited(file =>
+        {
+            file["Checkpoint"] = new JsonObject { ["Summary"] = "Half done." };
+            foreach (var line in file["Entries"]!.AsArray()) line!["Transfer"] = new JsonObject { ["From"] = "claude:1", ["IsPending"] = true };
+            file["Entries"]!.AsArray().Insert(1, new JsonObject { ["At"] = "2026-12-31T09:30:00-05:00", ["Kind"] = "Checkpoint", ["ChildId"] = Lead, ["Role"] = "", ["Text"] = "Of a kind that is not known." });
+        }, lines);
+        var (file, read) = _store.Load(Lead);
+        Assert.Equal(CommsFile.Read, file);
+        Assert.Equal(lines, read!.Entries);
+        Assert.Equal(["before", "after", "not named yet"], read.ToEntries().Select(line => line.Text));
+        Assert.Equal(["child"], read.Members);
+        Assert.Equal("codex", read.Agents["child"]);
+    }
+
     [Fact]
     public void EveryKind_IsReadAsItWasWritten()
     {

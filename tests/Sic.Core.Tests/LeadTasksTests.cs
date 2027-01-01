@@ -380,7 +380,7 @@ public sealed class LeadTasksTests
         var list = Apply(Chain().InConversation("s1"), """[{"id":"t1","state":"done"}]""");
         var read = JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(Pane with { Tasks = list }))!.Tasks!;
         Assert.Equal(JsonSerializer.Serialize(list), JsonSerializer.Serialize(read));
-        foreach (var same in new[] { read, read.InConversation("s1"), read.HandedTo("s2"), read.Moved("p2", "p9") })
+        foreach (var same in new[] { read, read.InConversation("s1"), read.Moved("p2", "p9") })
         {
             Assert.Equal(Blocks(list), Blocks(same));
             Assert.Equal(["t4"], Apply(same, """[{"id":"t2","state":"done"}]""").NewlyUnblocked(same));

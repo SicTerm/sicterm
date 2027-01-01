@@ -63,7 +63,7 @@ public sealed class ClosedPaneStartTests
             "FolderProblem?.Invoke(Descriptor)", "_starting = true;", "Controller.BeginRun(request.Run);", "takeSpare?.Invoke()", "new TerminalView(");
         InOrder("MainWindow.Start.cs", "private async Task<bool> StartPaneAsync(", "LaunchSettings(definition, saved.WorkingDirectory, lead)", "if (pane.IsGone || CloseDecided(pane)) return false;", "LeadArguments(pane, definition, out var run");
         InOrder("MainWindow.Start.cs", "private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(", "LaunchSettings(definition, saved.WorkingDirectory, lead)", "(pane.IsGone || CloseDecided(pane))) throw new OperationCanceledException(",
-            "TakeOver(pane!, definition, fresh)", "LeadArguments(pane, definition, out var run");
+            "LeadArguments(pane, definition, out var run");
     }
 
     /// <summary>

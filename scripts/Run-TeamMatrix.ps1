@@ -55,7 +55,7 @@ The rig build:
 
 Each pair:
   A scenario (scenarios\<lead>-to-<follower>.json): teams on, the follower's profile alone allowed, the first spawn answered Allow
-  at the auto ceiling, the twelve delegation tools allowlisted; open the lead with Direct on, wait -LeadStartSec, type one prompt
+  at the auto ceiling, the eleven delegation tools allowlisted; open the lead with Direct on, wait -LeadStartSec, type one prompt
   asking it to spawn the follower with a task whose answer is PONG-<nonce>, wait for the sub-agent's pane and for its Team Comms
   Reply holding the token, close the lead. The driver's result goes to results\<lead>-to-<follower>.json, its console to logs\.
   Outcomes: PASS (exit 0), FAIL (1), BLOCKED (2), QUOTA (3), TIMEOUT (4), ERROR (64 or anything unexpected), SKIPPED (not run:
@@ -89,9 +89,9 @@ $allowedLeads = @('claude', 'codex', 'agy', 'opencode')
 $followerProfiles = [ordered]@{
     claude = 'claude-auto'; codex = 'codex-auto'; agy = 'agy-auto'; opencode = 'opencode-auto'; grok = 'grok-auto'
 }
-# Every delegation tool, named one by one (RigRules.DelegationTools): the gated ones (RigRules.GatedTools: checkpoint, close,
-# end_turn, ls, read, send, spawn, tasks, wait) and search, show and limits, which sic.exe answers by itself and an enforceable allowlist must name.
-$toolAllowlist = @('ls', 'spawn', 'send', 'wait', 'read', 'close', 'end_turn', 'tasks', 'checkpoint', 'search', 'show', 'limits')
+# Every delegation tool, named one by one (RigRules.DelegationTools): the gated ones (RigRules.GatedTools: close, end_turn, ls,
+# read, send, spawn, tasks, wait) and search, show and limits, which sic.exe answers by itself and an enforceable allowlist must name.
+$toolAllowlist = @('ls', 'spawn', 'send', 'wait', 'read', 'close', 'end_turn', 'tasks', 'search', 'show', 'limits')
 $statusOrder = @('PASS', 'FAIL', 'BLOCKED', 'QUOTA', 'TIMEOUT', 'ERROR', 'SKIPPED', 'VALID')
 
 # Whether $value is one of $set, compared ordinally (case aside with -IgnoreCase): never PowerShell's culture-aware -in, -contains or

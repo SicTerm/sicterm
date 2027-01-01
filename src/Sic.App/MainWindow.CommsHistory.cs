@@ -30,24 +30,22 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The conversation a lead's pane is in, as the catalog names it: what its carrier told of, or, where that never tells, the one the pane is linked to. Null while it is not known, as for a fresh lead whose agent has yet
-    /// to name its conversation: what is said until then is noted once it has (<see cref="NoteCommsConversation"/>).
+    /// The conversation a lead's pane is in, as the catalog names it: what its carrier told of, or, where that never tells, the one the pane is linked to. Null while it is not known, as for
+    /// an agent that has yet to name its conversation: what is said until then is noted once it has (<see cref="NoteCommsConversation"/>).
     /// </summary>
     private string? ConversationOfLead(string leadId)
     {
         if (PaneById(leadId) is not { } pane) return null;
         if (_paneTeams.GetValueOrDefault(leadId) is not { } team) return pane.ConversationKey;
-        if (team.Transfer is { IsPending: true }) return null;
         return ConversationOf(pane, team).Told(team.Carrier, LeadIsIn(leadId)).SessionId is { } session ? Sic.Core.Appearance.TabLabels.Key(pane.Descriptor.AgentId, session) : null;
     }
 
     /// <summary>
-    /// The conversation a lead's call came from, as the catalog names it (<see cref="LeadCall.Caller"/>): one that Codex names runs on in its own while the pane shows another. Null while it is not known, and for a call without
-    /// a name to a fresh lead whose agent has yet to name its conversation: until then the word is of the one before.
+    /// The conversation a lead's call came from, as the catalog names it (<see cref="LeadCall.Caller"/>): one that Codex names runs on in its own while the pane shows another. Null while it is not known.
     /// </summary>
     private string? ConversationOfCall(LeadCall call)
     {
-        if (PaneById(call.Lead) is not { } pane || _paneTeams.GetValueOrDefault(call.Lead) is not { } team || call.Named is null && team.Transfer is { IsPending: true }) return null;
+        if (PaneById(call.Lead) is not { } pane || _paneTeams.GetValueOrDefault(call.Lead) is not { } team) return null;
         return SavedConversation.Of(pane.Descriptor, team.Tool, call.Caller(LeadIsIn(call.Lead))).SessionId is { } session ? Sic.Core.Appearance.TabLabels.Key(pane.Descriptor.AgentId, session) : null;
     }
 

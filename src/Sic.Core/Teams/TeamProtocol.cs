@@ -227,8 +227,6 @@ public static class TeamProtocol
     public const string EndTurn = "end_turn";
     /// <summary>The lead's own task list (<see cref="LeadTaskList"/>): the updates in <c>set</c>, if any, and the open tasks as they are then, with those the updates left no open prerequisite (<c>newly_unblocked</c>).</summary>
     public const string Tasks = "tasks";
-    /// <summary>The lead's own words for a fresh conversation that is to go on from it (<see cref="LeadCheckpoint"/>). It starts nothing: only the user does.</summary>
-    public const string Checkpoint = "checkpoint";
     public const string HookStop = "hook.stop";
     /// <summary>A Claude Code sub-agent's StopFailure hook: <c>{"error": …}</c>, one of <see cref="QuotaSignals.ClaudeErrors"/> and nothing else.</summary>
     public const string HookStopFailure = "hook.stop_failure";
@@ -244,7 +242,7 @@ public static class TeamProtocol
     public const string CliClient = "sic", McpClient = "sic-mcp";
 
     /// <summary>The methods a lead may call after <c>hello</c>.</summary>
-    public static readonly IReadOnlyList<string> LeadMethods = [List, Spawn, Wait, Read, Send, Close, EndTurn, Tasks, Checkpoint];
+    public static readonly IReadOnlyList<string> LeadMethods = [List, Spawn, Wait, Read, Send, Close, EndTurn, Tasks];
 
     /// <summary>JSON-RPC's own codes, and the one SicTerm uses for every refusal, whose reason is in the error's data.</summary>
     public const int ParseError = -32700, InvalidRequest = -32600, MethodNotFound = -32601, InvalidParams = -32602, Refused = -32000;

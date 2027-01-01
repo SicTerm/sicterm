@@ -88,7 +88,7 @@ internal sealed partial class MainWindow
         return runs;
     }
 
-    private async Task<bool> StartPaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false, FreshLead? fresh = null)
+    private async Task<bool> StartPaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false)
     {
         void Report(string text) { if (report is null) ShowError(text); else report(text); }
         // Where this request spent its wait, for the notice should another start reach the pane meanwhile: the checks of the
@@ -183,11 +183,10 @@ internal sealed partial class MainWindow
             // its distribution is started for it.
             var team = TeamResumeOf(saved);
             // Nor is a YOLO session resumed with YOLO off, and never as another: neither with its permissions nor without a word that it has fewer.
-            // What becomes of a fresh lead's was settled with the user, and is looked at again as it takes over (TakeOver).
-            if (fresh is null && YoloRefusal(pane) is { } off) throw new Sic.Core.Teams.TeamRefusal(Sic.Core.Teams.TeamRefusal.YoloOff, off);
+            if (YoloRefusal(pane) is { } off) throw new Sic.Core.Teams.TeamRefusal(Sic.Core.Teams.TeamRefusal.YoloOff, off);
             // The user asked for this pane, which may start its distribution. The checks below are then the distribution's own answers.
             if (elsewhere) { connected = true; await ConnectWslPaneAsync(pane); }
-            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false, chosen, fresh); }
+            if (again) { launching = true; return await StartAgainAsync(pane, definition, request, team, unsaved: false, chosen); }
             if (team is not null)
             {
                 await SettleLinkAsync(pane);
@@ -326,8 +325,7 @@ internal sealed partial class MainWindow
         // to start is still reported, and so is a failure while a close only waits on its question, which may yet be cancelled.
         catch (Exception) when (!launching && CloseDecided(pane)) { }
         // A sub-agent's limits could not be given again, or YOLO mode is off: said on the pane too, which offers a new session. Nothing else is tried in its place.
-        // A fresh lead's is said by who asked for it, with the way back: the earlier conversation, which can be resumed, is not what was refused.
-        catch (TeamRefusal refusal) { if (fresh is null) ShowTeamRefusal(pane, refusal.Message); Report(refusal.Message); RefreshConversationRows(); }
+        catch (TeamRefusal refusal) { ShowTeamRefusal(pane, refusal.Message); Report(refusal.Message); RefreshConversationRows(); }
         catch (Exception exception) { Report(exception.Message); RefreshConversationRows(); }
         finally
         {
@@ -546,8 +544,7 @@ internal sealed partial class MainWindow
 
     /// <summary>The launch of a new session under the pane's identity (<see cref="FreshStart.NewIdentity"/>).</summary>
     /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
-    /// <param name="fresh">A fresh lead's: the pane goes over to it here, once nothing more is waited for, and its first message points at the brief.</param>
-    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null, Sic.Core.Teams.SpawnEffort? effort = null, FreshLead? fresh = null)
+    private async Task<TerminalLaunchRequest> NewSessionLaunchAsync(AgentDefinition definition, SavedPane saved, SessionPane? pane = null, Sic.Core.Teams.SpawnEffort? effort = null)
     {
         // Off the UI thread: the user's status line is looked for in the folder, which may be on a slow network or WSL path.
         if (pane is not null) GiveCliPath(pane);
@@ -555,14 +552,9 @@ internal sealed partial class MainWindow
         var settings = await Task.Run(() => LaunchSettings(definition, saved.WorkingDirectory, lead));
         // Closed during that look: no lead's record or run is made for a pane that is gone.
         if (pane is not null && (pane.IsGone || CloseDecided(pane))) throw new OperationCanceledException("The pane closed before its terminal started.");
-        // From here to the return nothing is awaited: the pane, its tasks and its sub-agents change over together.
-        if (fresh is not null) saved = TakeOver(pane!, definition, fresh);
         var leads = LeadArguments(pane, definition, out var run, statusLine: settings.StatusLine);
-        if (fresh is not null) HandOver(pane!, fresh);
         return AgentLaunchBuilder.Build(AgentDetection.PowerShellPath, definition, saved.WorkingDirectory,
-            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null,
-            extraArguments: fresh is null ? Joined(settings.Arguments, leads) : ContinuationBrief.LaunchOptions(definition.ToolId, fresh.Folder, settings.Arguments, leads),
-            firstPrompt: fresh?.Prompt, effort: effort, light: settings.Light, yolo: saved.Yolo) with { Run = run };
+            newSessionId: AgentAdapters.Of(definition).AssignsSessionId ? saved.SessionId : null, extraArguments: Joined(settings.Arguments, leads), effort: effort, light: settings.Light, yolo: saved.Yolo) with { Run = run };
     }
 
     /// <summary>Two lists of launch options as one; null when both are.</summary>
@@ -604,15 +596,14 @@ internal sealed partial class MainWindow
     /// <param name="team">For a sub-agent's pane, what it was limited to, which holds for its session begun again too; null for any other.</param>
     /// <param name="unsaved">The pane is an unsaved session resumed, which the status bar explains; otherwise Start new session here.</param>
     /// <param name="effort">The effort and model chosen for an agent asked for a second opinion; null for any other.</param>
-    /// <param name="fresh">For a fresh lead that takes over from the pane's conversation, what it takes over; null for any other.</param>
-    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, TeamResume? team, bool unsaved, Sic.Core.Teams.SpawnEffort? effort = null, FreshLead? fresh = null)
+    private async Task<bool> StartAgainAsync(SessionPane pane, AgentDefinition definition, StartRequest request, TeamResume? team, bool unsaved, Sic.Core.Teams.SpawnEffort? effort = null)
     {
         var saved = pane.Descriptor;
         // A pane whose conversation was removed from SicTerm starts nothing under its id; Start new session here gives it a new
         // one first, which clears the record (SessionPane.UpdateIdentity).
-        if (fresh is null && saved.RemovedFromSicTerm && saved.AgentId != "shell") throw Refused(pane);
+        if (saved.RemovedFromSicTerm && saved.AgentId != "shell") throw Refused(pane);
         // Nor one the catalog records as removed from SicTerm, should the descriptor have missed it; the descriptor learns it here.
-        if (fresh is null && saved.AgentId != "shell" && await Task.Run(() => FreshStart.Refusal(saved, DeletedInCatalog)) is not null)
+        if (saved.AgentId != "shell" && await Task.Run(() => FreshStart.Refusal(saved, DeletedInCatalog)) is not null)
         {
             if (!pane.Descriptor.RemovedFromSicTerm) { pane.NoteDeletedFromSicTerm(); SaveLayout(); }
             throw Refused(pane);
@@ -625,16 +616,13 @@ internal sealed partial class MainWindow
         var elsewhere = RunsInWsl(saved);
         var idTaken = definition.ToolId == "grok" && (elsewhere ? saved.SessionId is { } grokId && await _hostHistory.IsTakenAsync(definition, grokId, _lifetime.Token)
             : await Task.Run(() => GrokHistoryReader.IdTaken(definition.HistoryDirectory, saved.SessionId)));
-        // A fresh lead has one of its own given to it as it takes over, and until then the pane keeps the earlier one.
-        if (fresh is null && FreshStart.ForRestart(saved, definition.ToolId, DateTimeOffset.UtcNow, idTaken) is var restarted && restarted != saved)
+        if (FreshStart.ForRestart(saved, definition.ToolId, DateTimeOffset.UtcNow, idTaken) is var restarted && restarted != saved)
         {
             saved = restarted;
             pane.UpdateIdentity(saved);
             SaveLayout();
         }
-        var launch = elsewhere || team is not null ? null : await NewSessionLaunchAsync(definition, saved, pane, effort, fresh);
-        // A fresh lead has the pane under an identity of its own by now.
-        if (fresh is not null) saved = pane.Descriptor;
+        var launch = elsewhere || team is not null ? null : await NewSessionLaunchAsync(definition, saved, pane, effort);
         var launchedAt = DateTimeOffset.UtcNow;
         // Asked again on the worker right before the process is made: a removal recorded on the pane meanwhile calls it off.
         Task StartAsync(TerminalLaunchRequest ready)
@@ -655,7 +643,7 @@ internal sealed partial class MainWindow
         }
         BindCreated(pane, definition, launchedAt);
         // An unsaved session's transcript may be missing rather than not begun, and a sub-agent's is its lead's.
-        if (!unsaved && team is null && fresh?.Prompt is null) pane.Proof.BeganEmpty();
+        if (!unsaved && team is null) pane.Proof.BeganEmpty();
         SaveLayout();
         RefreshConversationRows();
         if (pane.IsRunning && unsaved) UpdateStatus(AgentName(saved.AgentId) + " resumed in " + Paths.Leaf(saved.WorkingDirectory) + " · no session history to restore");
@@ -687,8 +675,6 @@ internal sealed partial class MainWindow
         // giving the pane another ID while the launch built for the first runs under it.
         try
         {
-            // Not inside the start, which a fresh lead on its way would join and fail with.
-            _continuing.RequireNone(pane.Descriptor.Id);
             await pane.ResumeOnceAsync(async () =>
             {
                 // After the start is recorded as under way, so the placeholder drawn again below shows Start new session here off.
@@ -712,8 +698,6 @@ internal sealed partial class MainWindow
                 // The conversation it leaves is in Sessions still, and is a sub-agent's as one whose pane was closed.
                 KeepRecord(pane);
                 var consult = pane.Descriptor.Consult;
-                // Nor is it the fresh lead that one's sub-agents and tasks were to go to.
-                DropTransfer(pane);
                 pane.UpdateIdentity(renewed);
                 if (consult is not null) EndConsult(pane, consult, another: true);
                 // Another conversation: the tasks and the rules given were the one's before it.
