@@ -842,7 +842,7 @@ public static class TeamWorktrees
         // All named outright: a setting of the user's may leave untracked files out. An ignored folder is one entry, whatever is in it. No
         // submodule is entered: its own settings would count there, and one whose folder holds anything keeps the worktree by itself.
         var status = RunGitOnce(place, worktreePath, ["status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all"]);
-        if (status.ExitCode != 0) return (null, "Kept worktree: git status failed.", SettingsShut(status));
+        if (status.ExitCode != 0) return (null, "Kept worktree: git status failed.", SettingsShut(status, worktreePath));
         // Git goes on past a folder it may not open, and ends well: what is in it is in no list.
         return status.Stderr.Contains("could not open directory", StringComparison.Ordinal) ? (null, "Kept worktree: git could not open a folder in it.", false) : (status.Stdout, null, false);
     }
@@ -884,17 +884,49 @@ public static class TeamWorktrees
     /// <summary>How often a git that could not open the repository's settings is asked in all, and the milliseconds waited before each time after the first.</summary>
     private const int MostAsked = 10, AskedAgainAfter = 20;
 
-    /// <summary>Whether a git failed since it could not open a file of settings, the repository's or any other.</summary>
-    internal static bool SettingsShut((int ExitCode, string Stdout, string Stderr) answer) =>
-        answer.ExitCode != 0 && answer.Stderr.Contains("error occurred while reading the configuration files", StringComparison.Ordinal);
+    /// <summary>Whether a git failed since another program had a file of settings for a moment, the repository's or any other. It is then to be asked again.</summary>
+    internal static bool SettingsShut((int ExitCode, string Stdout, string Stderr) answer, string workingDirectory) =>
+        answer.ExitCode != 0 && answer.Stderr.Contains("error occurred while reading the configuration files", StringComparison.Ordinal) && HeldForAMoment(answer.Stderr, workingDirectory);
 
-    /// <summary>Whether a git said that it could not open <paramref name="file"/>.</summary>
-    private static bool CouldNotOpen(string file, string stderr, string workingDirectory)
+    /// <summary>
+    /// Whether each file that a git says it could not open is one that another program has open or puts in place just now. Git says the same of a folder where a file should be and of a
+    /// file the user may not read, so the files themselves are looked at: those stay as they are, and asking again is no use. False where git names none.
+    /// </summary>
+    internal static bool HeldForAMoment(string stderr, string workingDirectory) => Unopened(stderr, workingDirectory).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } files && files.All(IsHeldForAMoment);
+
+    private static bool IsHeldForAMoment(string file)
+    {
+        const int sharingViolation = 32, lockViolation = 33;
+        for (var tries = 1; ; tries++)
+            try
+            {
+                if (Directory.Exists(file)) return false;
+                // It opens by now.
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) return true;
+            }
+            // Gone until the next one is in its place. Git says nothing of a file that was never there.
+            catch (FileNotFoundException) { return true; }
+            catch (UnauthorizedAccessException)
+            {
+                // Windows says so too of a file that is being replaced, for an instant.
+                if (tries == 3) return false;
+                Thread.Sleep(10);
+            }
+            catch (IOException exception) { return exception is not DirectoryNotFoundException && (exception.HResult & 0xFFFF) is sharingViolation or lockViolation; }
+            catch (Exception exception) when (exception is ArgumentException or NotSupportedException) { return false; }
+    }
+
+    /// <summary>The files a git says it could not open.</summary>
+    private static IEnumerable<string> Unopened(string stderr, string workingDirectory)
     {
         const string before = "unable to access '", after = "': Permission denied";
-        return stderr.Split('\n').Any(line => line.IndexOf(before, StringComparison.Ordinal) is >= 0 and var at && line.LastIndexOf(after, StringComparison.Ordinal) is var end && end > at + before.Length
-            && SamePath(Path.Combine(workingDirectory, line[(at + before.Length)..end]), file));
+        foreach (var line in stderr.Split('\n'))
+            if (line.IndexOf(before, StringComparison.Ordinal) is >= 0 and var at && line.LastIndexOf(after, StringComparison.Ordinal) is var end && end > at + before.Length)
+                yield return Path.Combine(workingDirectory, line[(at + before.Length)..end]);
     }
+
+    /// <summary>Whether a git said that it could not open <paramref name="file"/>.</summary>
+    private static bool CouldNotOpen(string file, string stderr, string workingDirectory) => Unopened(stderr, workingDirectory).Any(named => SamePath(named, file));
 
     /// <summary>
     /// Runs git. On Windows one that starts in the very moment another puts new settings in place may not open that file, and fails: it is asked
@@ -905,7 +937,7 @@ public static class TeamWorktrees
         for (var asked = 1; ; asked++)
         {
             var answer = RunGitOnce(place, workingDirectory, arguments);
-            if (asked == MostAsked || place.SettingsFile is not { } file || !SettingsShut(answer) || !CouldNotOpen(file, answer.Stderr, workingDirectory)) return answer;
+            if (asked == MostAsked || place.SettingsFile is not { } file || !CouldNotOpen(file, answer.Stderr, workingDirectory) || !SettingsShut(answer, workingDirectory)) return answer;
             if (place.Stop.WaitHandle.WaitOne(AskedAgainAfter)) place.Stop.ThrowIfCancellationRequested();
         }
     }

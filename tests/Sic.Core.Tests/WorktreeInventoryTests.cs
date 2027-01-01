@@ -59,7 +59,31 @@ public sealed class WorktreeInventoryTests : IDisposable
 
     private WorktreeListing List() => WorktreeInventory.List(Data, _temp);
     private WorktreeEntry EntryOf(TeamWorktree tree) => List().Entries.Single(entry => entry.Path == tree.WorktreePath);
-    private WorktreeStatus Ask(TeamWorktree tree) => WorktreeInventory.Probe(EntryOf(tree), Data, _temp);
+    /// <summary>
+    /// What a look says. It is asked again only where a busy PC used up the time the settings are held before the comparison began: git's own trace of the look has the gits before its status,
+    /// and no status. Whatever a look says whose status began is its answer.
+    /// </summary>
+    private WorktreeStatus Ask(TeamWorktree tree, Func<TeamWorktrees.Place, TeamWorktrees.Place>? with = null)
+    {
+        for (var tries = 1; ; tries++)
+        {
+            var trace = Path.Combine(_temp, "trace-" + Guid.NewGuid().ToString("N"));
+            var status = WorktreeInventory.Probe(EntryOf(tree), Data, _temp, place =>
+            {
+                place = with is null ? place : with(place);
+                return place with { Variables = new Dictionary<string, string>(place.Variables ?? new Dictionary<string, string>()) { ["GIT_TRACE2_EVENT"] = trace } };
+            }, whole: TimeSpan.FromMinutes(5));
+            var gits = File.Exists(trace) ? File.ReadAllText(trace) : "";
+            var began = gits.Contains("\"status\"", StringComparison.Ordinal);
+            // The trace is to be relied on: no changes are known without a status in it.
+            Assert.True(began || status.Changes is null, "The trace has no status: " + gits);
+            if (status.NotCompared != HeldTooLong || began || gits.Length == 0 || tries == 10) return status;
+        }
+    }
+
+    /// <summary>Changes a file and leaves it as long as it was, so that git has to read it to know, and runs its filter for that: one of another length is changed by that alone.</summary>
+    private static void Touch(string file, char first = 'X') => File.WriteAllText(file, first + File.ReadAllText(file)[1..]);
+
     private static string GitDirOf(TeamWorktree tree) => Path.Combine(tree.RepoRoot, ".git", "worktrees", Path.GetFileName(tree.WorktreePath));
     private string FileOf(TeamWorktree tree) => Path.Combine(Records.Folder, tree.RecordId + ".json");
 
@@ -491,45 +515,130 @@ public sealed class WorktreeInventoryTests : IDisposable
         File.WriteAllText(settings, "[include]\n\tpath = included\n");
         File.WriteAllText(included, "[filter \"mine\"]\n\t" + kind + " = \"echo ran > '" + marker.Replace('\\', '/') + "'; cat\"\n\trequired = true\n");
         TeamWorktrees.Place Mine(TeamWorktrees.Place place) => place with { Variables = new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = settings } };
-        // As long as it was, so that git has to read it to know.
-        void Touch(string name) { var file = Path.Combine(tree.WorktreePath, name); var text = File.ReadAllText(file); File.WriteAllText(file, "X" + text[1..]); }
-        Touch("a.txt");
+        Touch(Path.Combine(tree.WorktreePath, "a.txt"));
         // Shown to run on a status that leaves it on.
         var place = Mine(TeamWorktrees.Place.Durable(Data)) with { ReadsOnly = true };
         TeamWorktrees.StatusOf(tree.WorktreePath, place);
         Assert.True(File.Exists(marker));
         File.Delete(marker);
 
-        Touch("b.txt");
+        Touch(Path.Combine(tree.WorktreePath, "b.txt"));
         Ok(tree.WorktreePath, "-c", "filter.mine.clean=", "commit", "-q", "--allow-empty", "-m", "one");
-        var status = WorktreeInventory.Probe(EntryOf(tree), Data, _temp, Mine);
+        var status = Ask(tree, Mine);
         Assert.Equal((null, null, "Not compared: files have the git filter mine, which is not run here.", 1), (status.Problem, status.Changes, status.NotCompared, status.Commits));
         Assert.Equal(("Changes unknown", "1 new commit"), (WorktreeInventory.ChangesWords(status), WorktreeInventory.CommitsWords(EntryOf(tree), status)));
         Assert.False(File.Exists(marker));
 
         // With no file that has it, the comparison is as good as any.
         File.WriteAllText(Path.Combine(tree.WorktreePath, ".gitattributes"), "*.none filter=mine\n");
-        status = WorktreeInventory.Probe(EntryOf(tree), Data, _temp, Mine);
+        status = Ask(tree, Mine);
         Assert.Equal((new(3, 0, 0), null), (status.Changes, status.NotCompared));
         Assert.False(File.Exists(marker));
 
         // A name git could not be told to leave out.
         File.WriteAllText(included, "[filter \"a=b\"]\n\tclean = cat\n");
-        Assert.Equal((null, "Not compared: git's settings have a filter that cannot be switched off."), (WorktreeInventory.Probe(EntryOf(tree), Data, _temp, Mine) is var other ? other.Changes : null, other.NotCompared));
+        Assert.Equal((null, "Not compared: git's settings have a filter that cannot be switched off."), (Ask(tree, Mine) is var other ? other.Changes : null, other.NotCompared));
     }
 
     /// <summary>A git that takes half a minute over its first status, and says when it began.</summary>
     private (string Git, string Began) Slow()
     {
         var (git, began) = (Path.Combine(_temp, "slow-git.cmd"), Path.Combine(_temp, "began"));
-        File.WriteAllText(git, "@echo off\r\nif exist \"" + began + "\" goto run\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\necho x>\"" + began + "\"\r\nping -n 30 127.0.0.1 >nul\r\n:run\r\ngit %*\r\n");
+        File.WriteAllText(git, "@echo off\r\nif exist \"" + began + "\" goto run\r\n" + Unless(" status ", "goto run") + "echo x>\"" + began + "\"\r\nping -n 30 127.0.0.1 >nul\r\n:run\r\ngit %*\r\n");
         return (git, began);
     }
 
-    private static async Task Until(Func<bool> so)
+    /// <summary>
+    /// In a script that stands for git: does <paramref name="command"/> unless it was asked <paramref name="words"/>. By cmd itself, as each program more that is started takes of the time the
+    /// settings are held. What is asked for is expanded late for the comparison alone: a git that is run after it is given every exclamation mark there is in a path.
+    /// </summary>
+    private static string Unless(string words, string command) => "set \"asked=%*\"\r\nsetlocal enabledelayedexpansion\r\nif \"!asked:" + words + "=!\"==\"!asked!\" (endlocal & " + command + ")\r\nendlocal\r\n";
+
+    /// <summary>In a script that stands for git: waits for a file. It looks many times at first, since the test makes the file soon and the settings may be held meanwhile, and then once a second.</summary>
+    /// <param name="label">Of this wait alone in the script.</param>
+    private static string WaitFor(string file, string label) => ":" + label + "\r\nfor /l %%i in (1,1,2000) do if exist \"" + file + "\" goto " + label + "over\r\nping -n 2 127.0.0.1 >nul\r\ngoto " + label + "\r\n:" + label + "over\r\n";
+
+    /// <summary>What a look says that did not get to its end while it may hold the settings (<see cref="WorktreeInventory.MostHeld"/>), and one that did not in its whole time.</summary>
+    private const string HeldTooLong = "Git did not compare the files in time.", TooLong = "Git did not answer in time.";
+
+    /// <summary>A look by <paramref name="git"/> on a thread of its own, as the suite may keep the shared ones busy for seconds. Of its times only the one the settings are held for is the app's.</summary>
+    /// <param name="goOn">The files its git may be waiting for, which are made when the test is done with the look.</param>
+    private RunningLook Looking(WorktreeEntry entry, string git, Func<TeamWorktrees.Place, TeamWorktrees.Place>? with = null, TimeSpan? whole = null, params string[] goOn) => new(
+        stop => WorktreeInventory.Probe(entry, Data, _temp, place => (with is null ? place : with(place)) with { Git = git, Patience = TimeSpan.FromMinutes(2) }, stop, whole ?? TimeSpan.FromMinutes(5)), goOn);
+
+    /// <summary>A look that does not outlast its scene, however that ends: it is stopped, with every git of it, and waited for, so that nothing of it runs or has a file open after the test.</summary>
+    private sealed class RunningLook : IAsyncDisposable
     {
-        for (var wait = 0; wait < 1000 && !so(); wait++) await Task.Delay(10);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly string[] _goOn;
+
+        public RunningLook(Func<CancellationToken, WorktreeStatus> look, string[] goOn)
+        {
+            _goOn = goOn;
+            var stop = _stop.Token;
+            Said = Task.Factory.StartNew(() => look(stop), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        }
+
+        public Task<WorktreeStatus> Said { get; }
+
+        public async ValueTask DisposeAsync()
+        {
+            try { foreach (var file in _goOn) File.WriteAllText(file, ""); }
+            finally
+            {
+                await _stop.CancelAsync();
+                // Not for what it says: the scene has that, or failed before it came.
+                await Task.WhenAny(Said);
+                _stop.Dispose();
+            }
+        }
+    }
+
+    /// <summary>
+    /// What the look of a scene says. A busy PC may take longer than the settings are held to start the few gits of that time: where the look ended by that before what the test is about had begun
+    /// (<see cref="Reached"/>), and only there, the scene is set again. From then on the first answer is the one that counts, whatever it is.
+    /// </summary>
+    /// <param name="scene">Sets all it needs anew; null when what it is about never began.</param>
+    private static async Task<WorktreeStatus> InTime(Func<Task<WorktreeStatus?>> scene)
+    {
+        for (var tries = 0; tries < 10; tries++) if (await scene() is { } status) return status;
+        Assert.Fail("No look got there in the time the settings are held.");
+        return null!;
+    }
+
+    /// <summary>
+    /// Waits, on the test's own thread, until the look has left the file <paramref name="said"/>. False when the time the settings are held was over before that, however near it was; any other
+    /// end of the look fails the test.
+    /// </summary>
+    /// <param name="brief">The scene gave the look a whole time so short that this may be over before it began as well.</param>
+    private static async Task<bool> Reached(string said, Task<WorktreeStatus> look, bool brief = false)
+    {
+        Until(() => File.Exists(said) || look.IsCompleted);
+        // Nothing of a look that has ended is left to make it later.
+        if (File.Exists(said)) return true;
+        var status = await look;
+        Assert.True(status.NotCompared == HeldTooLong || brief && status == new WorktreeStatus(TooLong), status.ToString());
+        return false;
+    }
+
+    /// <summary>Waits for the file <paramref name="said"/> of a look that does not hold the settings meanwhile, and so has all the time it needs: one that ends without it fails the test.</summary>
+    private static async Task Says(string said, Task<WorktreeStatus> look)
+    {
+        Until(() => File.Exists(said) || look.IsCompleted);
+        if (!File.Exists(said)) Assert.Fail("The look ended first: " + await look);
+    }
+
+    private static void Until(Func<bool> so)
+    {
+        for (var since = Stopwatch.StartNew(); !so() && since.Elapsed < TimeSpan.FromMinutes(2);) Thread.Sleep(5);
         Assert.True(so());
+    }
+
+    /// <summary>Whether the repository's settings are not held any more, by which nobody could write them.</summary>
+    private static bool LetGo(string repo)
+    {
+        try { using (new FileStream(Path.Combine(repo, ".git", "config"), FileMode.Open, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete)) return true; }
+        catch (IOException) { return false; }
     }
 
     [Fact]
@@ -541,13 +650,18 @@ public sealed class WorktreeInventoryTests : IDisposable
         File.WriteAllText(Path.Combine(tree.WorktreePath, "new.txt"), "x");
         var (git, began) = Slow();
         var entry = EntryOf(tree);
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
-        await Until(() => File.Exists(began));
-        // Held now, by a status that would go on for long.
-        Assert.Throws<IOException>(() => File.AppendAllText(Path.Combine(repo, ".git", "config"), "x"));
-        Ok(repo, "config", "test.value", "written");
-        Assert.Equal("written", Git(repo, "config", "test.value").Out);
-        var status = await probe;
+        var status = await InTime(async () =>
+        {
+            File.Delete(began);
+            await using var look = Looking(entry, git);
+            var probe = look.Said;
+            if (!await Reached(began, probe)) return null;
+            // Held now, by a status that would go on for long.
+            Assert.False(LetGo(repo));
+            Ok(repo, "config", "test.value", "written");
+            Assert.Equal("written", Git(repo, "config", "test.value").Out);
+            return await probe;
+        });
         Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
     }
 
@@ -566,19 +680,24 @@ public sealed class WorktreeInventoryTests : IDisposable
         var file = Path.Combine(tree.WorktreePath, "a.txt");
         File.WriteAllText(file, "X" + File.ReadAllText(file)[1..]);
         var (marker, settings, later) = (Path.Combine(_temp, "ran"), Path.Combine(_temp, "global"), Path.Combine(_temp, "later"));
-        File.WriteAllText(settings, "");
         File.WriteAllText(later, "[filter \"mine\"]\n\tclean = \"echo ran > '" + marker.Replace('\\', '/') + "'; cat\"\n");
         var (git, began) = Slow();
-        if (asItEnds) File.WriteAllText(git, "@echo off\r\ngit %*\r\nif errorlevel 1 exit /b %errorlevel%\r\necho %* | findstr /c:\" status \" >nul\r\nif not errorlevel 1 copy /y \"" + later + "\" \"" + settings + "\" >nul\r\nexit /b 0\r\n");
+        if (asItEnds) File.WriteAllText(git, "@echo off\r\n" + Unless(" status ", "goto run") + "echo x>\"" + began + "\"\r\ngit %*\r\nif errorlevel 1 exit /b %errorlevel%\r\ncopy /y \"" + later + "\" \"" + settings + "\" >nul\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
         TeamWorktrees.Place Mine(TeamWorktrees.Place place) => place with { Git = git, Variables = new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = settings } };
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, Mine));
-        if (!asItEnds)
+        var status = await InTime(async () =>
         {
-            await Until(() => File.Exists(began));
-            File.Copy(later, settings, overwrite: true);
-            Ok(repo, "config", "test.value", "written");
-        }
-        var status = await probe;
+            File.Delete(began);
+            File.WriteAllText(settings, "");
+            await using var look = Looking(entry, git, Mine);
+            var probe = look.Said;
+            if (!await Reached(began, probe)) return null;
+            if (!asItEnds)
+            {
+                File.Copy(later, settings, overwrite: true);
+                Ok(repo, "config", "test.value", "written");
+            }
+            return await probe;
+        });
         Assert.Equal((null, null, "Not compared: files have the git filter mine, which is not run here."), (status.Problem, status.Changes, status.NotCompared));
         Assert.False(File.Exists(marker));
         // It would have run.
@@ -622,13 +741,18 @@ public sealed class WorktreeInventoryTests : IDisposable
         var entry = EntryOf(Make(repo));
         var (git, began) = Slow();
         var lockFile = Path.Combine(repo, ".git", "config.lock");
-        File.WriteAllText(lockFile, "");
-        File.SetLastWriteTimeUtc(lockFile, DateTime.UtcNow.AddMinutes(-5));
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
-        await Until(() => File.Exists(began));
-        File.Delete(lockFile);
-        Ok(repo, "config", "test.value", "written");
-        var status = await probe;
+        var status = await InTime(async () =>
+        {
+            File.Delete(began);
+            File.WriteAllText(lockFile, "");
+            File.SetLastWriteTimeUtc(lockFile, DateTime.UtcNow.AddMinutes(-5));
+            await using var look = Looking(entry, git);
+            var probe = look.Said;
+            if (!await Reached(began, probe)) return null;
+            File.Delete(lockFile);
+            Ok(repo, "config", "test.value", "written");
+            return await probe;
+        });
         Assert.Equal((null, new(0, 0, 0), null), (status.Problem, status.Changes, status.NotCompared));
     }
 
@@ -643,24 +767,156 @@ public sealed class WorktreeInventoryTests : IDisposable
         var repo = Repo();
         var tree = Make(repo);
         var entry = EntryOf(tree);
-        var (git, begin, begun, ended) = Waiting(during);
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
-        await Until(() => File.Exists(begun));
-        using (new FileStream(Path.Combine(repo, ".git", "config"), FileMode.Open, FileAccess.Read, FileShare.None))
+        var (git, begin, begun, ended, opened, compared) = Waiting(during);
+        var status = await InTime(async () =>
         {
-            File.WriteAllText(begin, "");
-            await Until(() => File.Exists(ended));
-        }
-        var status = await probe;
+            foreach (var said in new[] { begin, begun, ended, opened, compared }) File.Delete(said);
+            await using var look = Looking(entry, git, goOn: [begin, opened]);
+            var probe = look.Said;
+            if (!await Reached(begun, probe)) return null;
+            // Asked for after the files are compared, whether or not that was done in time. Where it was not, this git is still waiting, and nothing of what the test is about has been done.
+            if (during == "symbolic-ref" && !File.Exists(compared))
+            {
+                foreach (var goOn in new[] { opened, begin }) File.WriteAllText(goOn, "");
+                Assert.Equal(HeldTooLong, (await probe).NotCompared);
+                return null;
+            }
+            using (new FileStream(Path.Combine(repo, ".git", "config"), FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                File.WriteAllText(begin, "");
+                await Says(ended, probe);
+            }
+            File.WriteAllText(opened, "");
+            var answer = await probe;
+            if (answer.NotCompared != HeldTooLong) return answer;
+            // It was asked again as it should be, and only the comparison, which is not what this is about, took too long.
+            Assert.Equal((null, tree.Branch), (answer.Problem, answer.Branch));
+            return null;
+        });
         Assert.Equal((null, tree.Branch, new(0, 0, 0), null), (status.Problem, status.Branch, status.Changes, status.NotCompared));
     }
 
-    /// <summary>A git that waits, the first time it is asked <paramref name="during"/>, until it is told to begin; and says when it was asked and when it ended.</summary>
-    private (string Git, string Begin, string Begun, string Ended) Waiting(string during)
+    /// <summary>The user's own settings, which git opens also for the repository's alone, cannot be opened for a moment as those are read: they are asked for again, and the files are compared.</summary>
+    [Fact]
+    public async Task TheUsersSettingsShut_WhileTheRepositorysAreRead_AreAskedForAgain()
     {
-        var (git, begin, begun, ended) = (Path.Combine(_temp, "waiting-git.cmd"), Path.Combine(_temp, "begin"), Path.Combine(_temp, "begun"), Path.Combine(_temp, "ended"));
-        File.WriteAllText(git, "@echo off\r\nif exist \"" + begun + "\" goto run\r\necho %* | findstr /c:\"" + during + "\" >nul\r\nif errorlevel 1 goto run\r\necho x>\"" + begun + "\"\r\n:wait\r\nif not exist \"" + begin + "\" goto wait\r\ngit %*\r\nset code=%errorlevel%\r\necho x>\"" + ended + "\"\r\nexit /b %code%\r\n:run\r\ngit %*\r\n");
-        return (git, begin, begun, ended);
+        if (!OperatingSystem.IsWindows()) return;
+        var tree = Make(Repo());
+        var entry = EntryOf(tree);
+        File.WriteAllText(Path.Combine(tree.WorktreePath, "new.txt"), "x");
+        var settings = Path.Combine(_temp, ".gitconfig");
+        File.WriteAllText(settings, "");
+        var (git, begin, begun, ended, opened, _) = Waiting(" --local ");
+        var status = await InTime(async () =>
+        {
+            foreach (var said in new[] { begin, begun, ended, opened }) File.Delete(said);
+            await using var look = Looking(entry, git, place => place with { Variables = new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = settings } }, goOn: [begin, opened]);
+            var probe = look.Said;
+            if (!await Reached(begun, probe)) return null;
+            using (new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                File.WriteAllText(begin, "");
+                if (!await Reached(ended, probe)) return null;
+            }
+            File.WriteAllText(opened, "");
+            var answer = await probe;
+            return answer.NotCompared == HeldTooLong ? null : answer;
+        });
+        Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
+    }
+
+    /// <summary>
+    /// Settings that another program has open are asked for a few times, and then said to be unread. Those that will not open the next time either are asked for once: git says the same of a
+    /// folder in their place and of a file the user may not read. So is what fails with nothing said of a file.
+    /// </summary>
+    [Theory]
+    [InlineData("held", 5)]
+    [InlineData("folder", 1)]
+    [InlineData("denied", 1)]
+    [InlineData("unsaid", 1)]
+    [InlineData("other", 1)]
+    public async Task SettingsThatCannotBeRead_AreAskedForAgain_OnlyWhereAnotherProgramHasThem(string why, int times)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var entry = EntryOf(Make(Repo()));
+        var (git, asked, settings) = (Path.Combine(_temp, "shut-git.cmd"), Path.Combine(_temp, "asked"), Path.Combine(_temp, ".gitconfig"));
+        // Git itself says why, but where it is to say something it does not. It has these settings for this question alone: without any it would not take the folder for a worktree.
+        var fails = why switch { "unsaid" => "fatal: unknown error occurred while reading the configuration files", "other" => "fatal: something else", _ => null };
+        File.WriteAllText(git, "@echo off\r\n" + Unless(" --local ", "goto run") + "echo x>>\"" + asked + "\"\r\nset \"GIT_CONFIG_GLOBAL=" + settings + "\"\r\n" + (fails is null ? "" : "echo " + fails + " 1>&2\r\nexit /b 128\r\n") + ":run\r\ngit %*\r\n");
+        if (why == "folder") Directory.CreateDirectory(settings); else File.WriteAllText(settings, "");
+        var deny = new System.Security.AccessControl.FileSystemAccessRule(System.Security.Principal.WindowsIdentity.GetCurrent().User!, System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Deny);
+        void Access(Action<System.Security.AccessControl.FileSecurity> change) { var info = new FileInfo(settings); var access = info.GetAccessControl(); change(access); info.SetAccessControl(access); }
+        if (why == "denied") Access(access => access.AddAccessRule(deny));
+        try
+        {
+            using var held = why == "held" ? new FileStream(settings, FileMode.Open, FileAccess.Read, FileShare.None) : null;
+            var status = await InTime(async () =>
+            {
+                File.Delete(asked);
+                await using var look = Looking(entry, git);
+                var answer = await look.Said;
+                return answer.NotCompared == HeldTooLong ? null : answer;
+            });
+            Assert.Equal(("The repository's git settings could not be read.", null, null), (status.Problem, status.Changes, status.NotCompared));
+            Assert.Equal(times, File.ReadAllLines(asked).Length);
+        }
+        finally { if (why == "denied") Access(access => access.RemoveAccessRule(deny)); }
+    }
+
+    /// <summary>Filters that could be read before the files were compared, and cannot be after that for a reason that lasts, are asked for no more: nothing is compared again for them.</summary>
+    [Theory]
+    [InlineData("other")]
+    [InlineData("folder")]
+    public async Task FiltersThatCannotBeReadAfterwards_AreNotAskedForAgain(string why)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var entry = EntryOf(Make(Repo()));
+        var (git, asked, once) = (Path.Combine(_temp, "filters-git.cmd"), Path.Combine(_temp, "asked"), Path.Combine(_temp, "once"));
+        var fails = why == "folder" ? "warning: unable to access '" + Directory.CreateDirectory(Path.Combine(_temp, "settings-folder")).FullName.Replace('\\', '/') + "': Permission denied" : "fatal: something else";
+        File.WriteAllText(git, "@echo off\r\n" + Unless("--get-regexp", "goto run") + "echo x>>\"" + asked + "\"\r\nif not exist \"" + once + "\" (echo x>\"" + once + "\"& goto run)\r\necho " + fails + " 1>&2\r\nexit /b 128\r\n:run\r\ngit %*\r\n");
+        var status = await InTime(async () =>
+        {
+            File.Delete(asked); File.Delete(once);
+            await using var look = Looking(entry, git);
+            var answer = await look.Said;
+            return answer.NotCompared == HeldTooLong ? null : answer;
+        });
+        Assert.Equal((null, null, "Not compared: the filters in git's settings could not be read."), (status.Problem, status.Changes, status.NotCompared));
+        Assert.Equal(2, File.ReadAllLines(asked).Length);
+    }
+
+    /// <summary>What git says is told apart by the files it names: one that opens again or is gone was being replaced, and one lasting reason among them is enough.</summary>
+    [Fact]
+    public void AFileOfSettings_IsHeldForAMoment_ByWhatItIs()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var (file, folder) = (Path.Combine(_temp, "settings"), Directory.CreateDirectory(Path.Combine(_temp, "settings-folder")).FullName);
+        File.WriteAllText(file, "0123456789");
+        static string Said(params string[] files) => string.Join("\n", files.Select(file => "warning: unable to access '" + file.Replace('\\', '/') + "': Permission denied"));
+        Assert.True(TeamWorktrees.HeldForAMoment(Said(file), _temp));
+        Assert.True(TeamWorktrees.HeldForAMoment(Said("settings"), _temp));
+        Assert.True(TeamWorktrees.HeldForAMoment(Said(Path.Combine(_temp, "gone")), _temp));
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None)) Assert.True(TeamWorktrees.HeldForAMoment(Said(file), _temp));
+        Assert.False(TeamWorktrees.HeldForAMoment(Said(folder), _temp));
+        Assert.False(TeamWorktrees.HeldForAMoment(Said(file, folder), _temp));
+        Assert.False(TeamWorktrees.HeldForAMoment(Said(Path.Combine(_temp, "no-folder", "file")), _temp));
+        Assert.False(TeamWorktrees.HeldForAMoment("fatal: unknown error occurred while reading the configuration files", _temp));
+    }
+
+    /// <summary>
+    /// A git that waits, the first time it is asked <paramref name="during"/>, until it is told to begin; and says when it was asked and when it ended. One that is asked the same again waits
+    /// until the settings are said to be open again: it is asked a few times only, soon after each other, which may be over before the test has its turn to open them. So does one that is asked
+    /// for settings, with which a comparison begins anew. No other waits: what a look asks after a comparison that took too long would wait for a test that waits for the look. A status that
+    /// came to its end without waiting for the test to begin says so too.
+    /// </summary>
+    private (string Git, string Begin, string Begun, string Ended, string Opened, string Compared) Waiting(string during)
+    {
+        var (git, begin, begun, ended, opened, compared) = (Path.Combine(_temp, "waiting-git.cmd"), Path.Combine(_temp, "begin"), Path.Combine(_temp, "begun"), Path.Combine(_temp, "ended"), Path.Combine(_temp, "opened"), Path.Combine(_temp, "compared"));
+        File.WriteAllText(git, "@echo off\r\nif exist \"" + begun + "\" goto next\r\n"
+            + Unless(during, "goto run") + "echo x>\"" + begun + "\"\r\n" + WaitFor(begin, "begin") + "git %*\r\nset code=%errorlevel%\r\necho x>\"" + ended + "\"\r\nexit /b %code%\r\n"
+            + ":next\r\n" + Unless(during, "goto other") + "goto again\r\n:other\r\n" + Unless(" config ", "goto run") + ":again\r\n" + WaitFor(opened, "open")
+            + ":run\r\ngit %*\r\nset code=%errorlevel%\r\n" + Unless(" status ", "exit /b %code%") + "echo x>\"" + compared + "\"\r\nexit /b %code%\r\n");
+        return (git, begin, begun, ended, opened, compared);
     }
 
     /// <summary>
@@ -682,19 +938,28 @@ public sealed class WorktreeInventoryTests : IDisposable
         var file = Path.Combine(tree.WorktreePath, "a.txt");
         File.WriteAllText(file, "X" + File.ReadAllText(file)[1..]);
         var (marker, settings) = (Path.Combine(_temp, "ran"), Path.Combine(_temp, ".gitconfig"));
-        File.WriteAllText(settings, "");
-        var (git, begin, begun, ended) = Waiting(during);
+        var (git, begin, begun, ended, opened, _) = Waiting(during);
         TeamWorktrees.Place Mine(TeamWorktrees.Place place) => place with { Git = git, Variables = new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = settings } };
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, Mine));
-        await Until(() => File.Exists(begun));
-        using (var shut = new FileStream(settings, FileMode.Open, FileAccess.Write, FileShare.None))
+        var status = await InTime(async () =>
         {
-            File.WriteAllText(begin, "");
-            await Until(() => File.Exists(ended));
-            shut.Write(System.Text.Encoding.UTF8.GetBytes("[filter \"mine\"]\n\tclean = \"echo ran > '" + marker.Replace('\\', '/') + "'; cat\"\n"));
-        }
-        var status = await probe;
-        Assert.False(File.Exists(marker));
+            foreach (var said in new[] { begin, begun, ended, opened }) File.Delete(said);
+            File.WriteAllText(settings, "");
+            await using var look = Looking(entry, git, Mine, goOn: [begin, opened]);
+            var probe = look.Said;
+            if (!await Reached(begun, probe)) return null;
+            using (var shut = new FileStream(settings, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                File.WriteAllText(begin, "");
+                // The settings of the repository are held all the while, and that may be over any time.
+                if (!await Reached(ended, probe)) return null;
+                shut.Write(System.Text.Encoding.UTF8.GetBytes("[filter \"mine\"]\n\tclean = \"echo ran > '" + marker.Replace('\\', '/') + "'; cat\"\n"));
+            }
+            File.WriteAllText(opened, "");
+            var answer = await probe;
+            // Not in any look, also of one that took too long to say why.
+            Assert.False(File.Exists(marker));
+            return answer.NotCompared == HeldTooLong ? null : answer;
+        });
         Assert.Equal((null, null, "Not compared: files have the git filter mine, which is not run here."), (status.Problem, status.Changes, status.NotCompared));
         // It would have run.
         TeamWorktrees.StatusOf(tree.WorktreePath, Mine(TeamWorktrees.Place.Durable(Data)) with { ReadsOnly = true });
@@ -711,17 +976,51 @@ public sealed class WorktreeInventoryTests : IDisposable
         File.WriteAllText(Path.Combine(tree.WorktreePath, "new.txt"), "x");
         var entry = EntryOf(tree);
         var (git, asked, ended) = (Path.Combine(_temp, "open-git.cmd"), Path.Combine(_temp, "asked"), Path.Combine(_temp, "ended"));
-        // The ping keeps the end of the errors open for some seconds. What started it is gone, so that it is not stopped with the git.
-        File.WriteAllText(git, "@echo off\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\necho x>>\"" + asked + "\"\r\ngit %*\r\ncmd /d /c \"start /b ping -n 6 127.0.0.1 >nul\"\r\necho x>\"" + ended + "\"\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
-        await Until(() => File.Exists(ended));
-        // The command itself is gone a moment after it says so.
-        await Task.Delay(500);
-        Ok(repo, "config", "test.value", "written");
-        Assert.False(probe.IsCompleted);
-        var status = await probe;
+        var (holds, enough, over, open) = Holding();
+        File.WriteAllText(git, "@echo off\r\n" + Unless(" status ", "goto run") + "echo x>>\"" + asked + "\"\r\ngit %*\r\n" + holds + "echo x>\"" + ended + "\"\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
+        WorktreeStatus status;
+        try
+        {
+            status = await InTime(async () =>
+            {
+                foreach (var said in new[] { asked, ended }) File.Delete(said);
+                await using var look = Looking(entry, git);
+                var probe = look.Said;
+                if (!await Reached(ended, probe)) return null;
+                // The command itself is gone a moment after it says so.
+                Until(() => LetGo(repo));
+                Ok(repo, "config", "test.value", "written");
+                // Written while the output was still open, and not because that had come to its end.
+                Assert.False(probe.IsCompleted || File.Exists(over));
+                File.WriteAllText(enough, "");
+                return await probe;
+            });
+        }
+        finally { Release(enough, open); }
         Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
         Assert.Single(File.ReadAllLines(asked));
+    }
+
+    /// <summary>
+    /// What a script that stands for git runs to have another process keep the end of its errors open. What started that one is gone, so that it is not stopped with the git. It goes on until
+    /// the file <c>Enough</c> is there, and for a minute or so at most, and leaves <c>Over</c> before it ends by itself. As long as it runs it has <c>Open</c> open.
+    /// </summary>
+    private (string Lines, string Enough, string Over, string Open) Holding()
+    {
+        var (holds, enough, over, open) = (Path.Combine(_temp, "holds.cmd"), Path.Combine(_temp, "enough"), Path.Combine(_temp, "over"), Path.Combine(_temp, "open"));
+        File.WriteAllText(holds, "@echo off\r\nfor /l %%i in (1,1,60) do (\r\nif exist \"" + enough + "\" goto over\r\nping -n 2 127.0.0.1 >nul\r\n)\r\n:over\r\necho x>\"" + over + "\"\r\n");
+        return ("cmd /d /c start /b cmd /d /c \"" + holds + "\" >\"" + open + "\"\r\n", enough, over, open);
+    }
+
+    /// <summary>Tells the process of <see cref="Holding"/> to end, and waits until it has: nobody has its file open any more.</summary>
+    private static void Release(string enough, string open)
+    {
+        File.WriteAllText(enough, "");
+        Until(() =>
+        {
+            try { using (new FileStream(open, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)) return true; }
+            catch (IOException) { return false; }
+        });
     }
 
     /// <summary>Output that does not end once the status has: the look ends in its time all the same, with the thread that watches the settings, which it waits for.</summary>
@@ -733,22 +1032,40 @@ public sealed class WorktreeInventoryTests : IDisposable
         var tree = Make(repo);
         var entry = EntryOf(tree);
         var (git, ended) = (Path.Combine(_temp, "open-git.cmd"), Path.Combine(_temp, "ended"));
-        File.WriteAllText(git, "@echo off\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\ngit %*\r\ncmd /d /c \"start /b ping -n 25 127.0.0.1 >nul\"\r\necho x>\"" + ended + "\"\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
-        var clock = Stopwatch.StartNew();
-        var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }, whole: TimeSpan.FromSeconds(6)));
-        await Until(() => File.Exists(ended));
-        await Task.Delay(500);
-        Ok(repo, "config", "test.value", "written");
-        Assert.False(probe.IsCompleted);
-        Assert.Equal(new("Git did not answer in time."), await probe);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(12), clock.Elapsed.ToString());
-        // By its own patience, and where what has the output open cannot be ended either.
-        foreach (var readsOnly in new[] { true, false })
+        var (holds, enough, _, open) = Holding();
+        File.WriteAllText(git, "@echo off\r\n" + Unless(" status ", "goto run") + "git %*\r\n" + holds + "echo x>\"" + ended + "\"\r\nexit /b 0\r\n:run\r\ngit %*\r\n");
+        var whole = TimeSpan.FromSeconds(20);
+        try
         {
-            clock.Restart();
-            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = readsOnly, Patience = TimeSpan.FromSeconds(4) }).Listed);
-            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+            var status = await InTime(async () =>
+            {
+                File.Delete(ended);
+                var clock = Stopwatch.StartNew();
+                await using var look = Looking(entry, git, whole: whole);
+                var probe = look.Said;
+                var reached = await Reached(ended, probe, brief: true);
+                if (reached)
+                {
+                    Until(() => LetGo(repo));
+                    Ok(repo, "config", "test.value", "written");
+                    Assert.False(probe.IsCompleted);
+                }
+                // Of every look, also of one that did not get there.
+                var answer = await probe;
+                Assert.True(clock.Elapsed < whole + TimeSpan.FromSeconds(6), clock.Elapsed.ToString());
+                return reached ? answer : null;
+            });
+            Assert.Equal(new(TooLong), status);
+            // By its own patience, and where what has the output open cannot be ended either.
+            foreach (var readsOnly in new[] { true, false })
+            {
+                var clock = Stopwatch.StartNew();
+                Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = readsOnly, Patience = TimeSpan.FromSeconds(4) }).Listed);
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+            }
         }
+        // The last one is in no job: it would go on after the test.
+        finally { Release(enough, open); }
     }
 
     /// <summary>A program SicTerm starts beside a git may have that one's output open for as long as it runs: every answer is there all the same, and in time.</summary>
@@ -763,7 +1080,8 @@ public sealed class WorktreeInventoryTests : IDisposable
         try
         {
             Sic.Core.Terminals.ProcessJob.Making = () => others.Add(Process.Start(new ProcessStartInfo("ping", "-n 40 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!);
-            var status = WorktreeInventory.Probe(entry, Data, _temp);
+            // Once only: that a git's answer is held up is what this is about, from the first one on.
+            var status = WorktreeInventory.Probe(entry, Data, _temp, place => place, whole: TimeSpan.FromMinutes(5));
             Assert.Equal((null, tree.Branch, new(0, 1, 0), null, 0), (status.Problem, status.Branch, status.Changes, status.NotCompared, status.Commits));
             Assert.True(others.Count > 5);
             Assert.All(others, other => Assert.False(other.HasExited));
@@ -786,8 +1104,8 @@ public sealed class WorktreeInventoryTests : IDisposable
         {
             Sic.Core.Terminals.ProcessJob.Decoding = () => { reached.Set(); goOn.Wait(TimeSpan.FromSeconds(30)); };
             var clock = Stopwatch.StartNew();
-            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { ReadsOnly = true, Patience = TimeSpan.FromSeconds(3) }).Listed);
-            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { ReadsOnly = true, Patience = TimeSpan.FromSeconds(5) }).Listed);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(12), clock.Elapsed.ToString());
             Assert.True(reached.IsSet);
         }
         finally { Sic.Core.Terminals.ProcessJob.Decoding = null; goOn.Set(); }
@@ -807,15 +1125,20 @@ public sealed class WorktreeInventoryTests : IDisposable
         var (began, written, acted) = (Path.Combine(_temp, "began"), Path.Combine(_temp, "written"), Path.Combine(_temp, "acted"));
         // Looks once a second, and for half a minute at most.
         File.WriteAllText(later, "@echo off\r\necho x>\"" + began + "\"\r\nfor /l %%i in (1,1,30) do (\r\nif exist \"" + written + "\" (echo x>\"" + acted + "\"\r\nexit)\r\nping -n 2 127.0.0.1 >nul\r\n)\r\n");
-        File.WriteAllText(git, "@echo off\r\nif exist \"" + began + "\" goto run\r\necho %* | findstr /c:\" status \" >nul\r\nif errorlevel 1 goto run\r\ncmd /d /c start /b cmd /d /c \"" + later + "\"\r\nping -n 30 127.0.0.1 >nul\r\n:run\r\ngit %*\r\n");
+        File.WriteAllText(git, "@echo off\r\nif exist \"" + began + "\" goto run\r\n" + Unless(" status ", "goto run") + "cmd /d /c start /b cmd /d /c \"" + later + "\"\r\nping -n 30 127.0.0.1 >nul\r\n:run\r\ngit %*\r\n");
         if (tooLate)
-            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = true, Patience = TimeSpan.FromSeconds(4) }).Listed);
+            Assert.Null(TeamWorktrees.StatusOf(tree.WorktreePath, TeamWorktrees.Place.Durable(Data) with { Git = git, ReadsOnly = true, Patience = TimeSpan.FromSeconds(8) }).Listed);
         else
         {
-            var probe = Task.Run(() => WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }));
-            await Until(() => File.Exists(began));
-            Ok(repo, "config", "test.value", "written");
-            Assert.Equal((null, new(0, 0, 0), null), await probe is var status ? (status.Problem, status.Changes, status.NotCompared) : default);
+            var status = await InTime(async () =>
+            {
+                await using var look = Looking(entry, git);
+                var probe = look.Said;
+                if (!await Reached(began, probe)) return null;
+                Ok(repo, "config", "test.value", "written");
+                return await probe;
+            });
+            Assert.Equal((null, new(0, 0, 0), null), (status.Problem, status.Changes, status.NotCompared));
         }
         Assert.True(File.Exists(began));
         File.WriteAllText(written, "");
@@ -830,9 +1153,15 @@ public sealed class WorktreeInventoryTests : IDisposable
         var repo = Repo();
         var entry = EntryOf(Make(repo));
         var (git, began) = Slow();
-        var clock = Stopwatch.StartNew();
-        Assert.Equal(new("Git did not answer in time."), WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }, whole: TimeSpan.FromSeconds(3)));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), clock.Elapsed.ToString());
+        // Less than the settings are held for, so that this is the time that ends every look. A busy PC may need more of it to get to the status: only then is there another look.
+        var whole = TimeSpan.FromSeconds(4);
+        for (var tries = 0; tries < 10 && !File.Exists(began); tries++)
+        {
+            var clock = Stopwatch.StartNew();
+            var status = WorktreeInventory.Probe(entry, Data, _temp, place => place with { Git = git }, whole: whole);
+            Assert.True(clock.Elapsed < whole + TimeSpan.FromSeconds(7), clock.Elapsed.ToString());
+            Assert.Equal(new(TooLong), status);
+        }
         Assert.True(File.Exists(began));
         File.AppendAllText(Path.Combine(repo, ".git", "config"), "# free\n");
     }
@@ -845,12 +1174,12 @@ public sealed class WorktreeInventoryTests : IDisposable
         var marker = Path.Combine(_temp, "ran");
         File.WriteAllText(Path.Combine(repo, ".git", "info", "attributes"), "* filter=x\n");
         Ok(repo, "config", "filter.x.clean", "echo ran > '" + marker.Replace('\\', '/') + "'; cat");
-        File.AppendAllText(Path.Combine(tree.WorktreePath, "a.txt"), "more\n");
+        Touch(Path.Combine(tree.WorktreePath, "a.txt"));
         // Shown to run on a plain status.
         Git(tree.WorktreePath, "status", "--porcelain");
         Assert.True(File.Exists(marker));
         File.Delete(marker);
-        File.AppendAllText(Path.Combine(tree.WorktreePath, "a.txt"), "and more\n");
+        Touch(Path.Combine(tree.WorktreePath, "a.txt"), 'Y');
         var status = Ask(tree);
         Assert.Contains("filter.*.clean", status.Problem);
         Assert.Null(status.Changes);

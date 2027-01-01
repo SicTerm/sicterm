@@ -139,14 +139,63 @@ public static class StandbyFiles
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
+    /// <summary>No conversation's name: the one the pane's turn is held in (<see cref="Turn"/>).</summary>
+    private const string TurnName = "\nturn";
+
+    /// <summary>
+    /// The pane's turn, held until what is given is disposed of: only in it does SicTerm say a wake, and a command take the seat, with a look at the wake that is there already, or
+    /// leave it, with a last look for its own. So a wake is said either while one sits there that will see it, or not at all, and no two take the same one. It is a hold on
+    /// the seat's file as any other, since the commands may share nothing else. Null when it could not be had within <paramref name="patience"/>.
+    /// </summary>
+    internal static FileStream? Turn(string dataDirectory, string paneId, TimeSpan patience)
+    {
+        for (var clock = Stopwatch.StartNew(); ; Thread.Sleep(5))
+        {
+            FileStream? file = null;
+            try
+            {
+                file = Open(Seat(dataDirectory, paneId));
+                if (Hold(file, TurnName)) return file;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+            file?.Dispose();
+            if (clock.Elapsed >= patience) return null;
+        }
+    }
+
+    /// <summary>
+    /// The same for the one that holds the seat, on the very file it has open: that can always be asked, though the file may not be opened again by now, or is there no more. It is held until
+    /// <see cref="LetGo"/>, or until the file is closed. False when another has it for all of <paramref name="patience"/>; null when it cannot be told, which waiting for another does not mend.
+    /// </summary>
+    internal static bool? Turn(FileStream seat, TimeSpan patience)
+    {
+        for (var clock = Stopwatch.StartNew(); ; Thread.Sleep(5))
+            if (Lock(seat.SafeFileHandle, TurnName, alone: true) is not false and var had) return had;
+            else if (clock.Elapsed >= patience) return false;
+    }
+
+    /// <summary>Holds <paramref name="file"/> no more in the name of <paramref name="who"/>; null for the pane's turn. False when that could not be done: closing the file does it.</summary>
+    internal static bool LetGo(FileStream file, string? who = null)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        var place = PlaceOf(who ?? TurnName);
+        return UnlockFileEx(file.SafeFileHandle, 0, 1, 0, ref place);
+    }
+
     internal static FileStream Open(string path, FileMode mode = FileMode.Open) => new(path, mode, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
 
     private static bool? Lock(SafeFileHandle file, string who, bool alone)
     {
         if (!OperatingSystem.IsWindows()) return null;
-        var at = BinaryPrimitives.ReadInt64LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(who.ToLowerInvariant()))) & 0x3FFF_FFFF_FFFF_FFFF;
-        var place = new NativeOverlapped { OffsetLow = (int)at, OffsetHigh = (int)(at >> 32) };
+        var place = PlaceOf(who);
         return LockFileEx(file, FailImmediately | (alone ? Exclusive : 0), 0, 1, 0, ref place) ? true : Marshal.GetLastPInvokeError() == Violation ? false : null;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static NativeOverlapped PlaceOf(string who)
+    {
+        var at = BinaryPrimitives.ReadInt64LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(who.ToLowerInvariant()))) & 0x3FFF_FFFF_FFFF_FFFF;
+        return new() { OffsetLow = (int)at, OffsetHigh = (int)(at >> 32) };
     }
 
     private const int FailImmediately = 1, Exclusive = 2, Violation = 33;
@@ -154,6 +203,10 @@ public static class StandbyFiles
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool LockFileEx(SafeFileHandle file, int flags, int reserved, int low, int high, ref NativeOverlapped place);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnlockFileEx(SafeFileHandle file, int reserved, int low, int high, ref NativeOverlapped place);
 }
 
 /// <summary>SicTerm's side of the waiting command of one lead's pane, for one launch of it. Not thread-safe: the window's thread alone uses it.</summary>
@@ -220,6 +273,12 @@ public sealed class StandbyHost : IDisposable
     /// <summary>The wake that is said, and that no turn has taken up.</summary>
     public WakeMessage? Released => _sheet.Wake;
 
+    /// <summary>For how long SicTerm waits for the pane's turn. A command has it for an instant only; the window's thread waits no longer for one that was stopped in it.</summary>
+    private static readonly TimeSpan TurnWithin = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>For tests: a command was found waiting, and its wake is not said yet.</summary>
+    internal Action? Found { get; set; }
+
     /// <summary>For tests: a wake stands in the sheet, and the user's click is not noted as sent yet.</summary>
     internal Action? Published { get; set; }
 
@@ -228,6 +287,10 @@ public sealed class StandbyHost : IDisposable
     {
         var before = _sheet;
         if (!Waiting(conversation)) return false;
+        // The one that waits may be about to go. In the pane's turn it either does so before this look, or finds the wake at its last one.
+        using var turn = StandbyFiles.Turn(_data, _pane, TurnWithin);
+        if (turn is null || !Waiting(conversation)) return false;
+        Found?.Invoke();
         // The user's click is noted with the wake: neither stands without the other.
         using var issue = wake.Pressed ? IssuedWakes.Begin(_data, conversation!, wake) : null;
         if (wake.Pressed && issue is null) return false;
@@ -398,7 +461,24 @@ public static class StandbyCommand
     /// <summary>Waits until there is a wake or none can come any more. Holds the calling thread, which sleeps meanwhile.</summary>
     /// <param name="conversation">The conversation the command was started in, where its agent says so.</param>
     /// <param name="root">The conversation that one works for, where its agent says so: another than itself for an agent started inside the lead, which has the lead's pane and rules.</param>
-    public static StandbyEnded Wait(string dataDirectory, string? pane, string? conversation, TimeSpan limit, CancellationToken stop = default, TimeSpan? lookEvery = null, string? root = null, TimeSpan? backWithin = null)
+    /// <param name="stop">Has it go. A wake that was said for it by then, or that SicTerm is saying as it finds it waiting, is what it ends with all the same: nobody else would have it. Where it cannot tell whether there is one it ends with <see cref="StandbyEnd.Unreadable"/>.</param>
+    /// <exception cref="OperationCanceledException">It was told to stop, and there is no wake for it.</exception>
+    public static StandbyEnded Wait(string dataDirectory, string? pane, string? conversation, TimeSpan limit, CancellationToken stop = default, TimeSpan? lookEvery = null, string? root = null, TimeSpan? backWithin = null) =>
+        Wait(dataDirectory, pane, conversation, limit, new Probe(), stop, lookEvery, root, backWithin);
+
+    /// <summary>For tests: told, on the command's own thread, of what it comes to.</summary>
+    /// <param name="Tried">Right after each try for the seat: whether it is held now.</param>
+    /// <param name="Looked">It has seen which wake is there already, and does not hold the seat yet.</param>
+    /// <param name="Leaving">It has seen a reason to end, and still holds the seat.</param>
+    internal readonly record struct Probe(Action<bool>? Tried = null, Action? Looked = null, Action? Leaving = null);
+
+    /// <summary>For how long a command that is to go asks for the pane's turn before it looks whether SicTerm is still there. While it is, the command stays.</summary>
+    private static readonly TimeSpan TurnWithin = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>For how long a command that is to go tries to read a last time what SicTerm said, and whether a click in it was noted. One that never could says so (<see cref="StandbyEnd.Unreadable"/>), and the lead does not count on it.</summary>
+    private static readonly TimeSpan ReadWithin = TimeSpan.FromSeconds(5);
+
+    internal static StandbyEnded Wait(string dataDirectory, string? pane, string? conversation, TimeSpan limit, Probe probe, CancellationToken stop = default, TimeSpan? lookEvery = null, string? root = null, TimeSpan? backWithin = null)
     {
         if (!TeamIds.TryParsePane(pane, out _, out var id)) return StandbyEnd.None;
         // Before it takes the lead's place.
@@ -431,17 +511,28 @@ public static class StandbyCommand
                 try { seat = StandbyFiles.Open(StandbyFiles.Seat(dataDirectory, id)); }
                 catch (IOException) when (tries < 50 && !stop.IsCancellationRequested) { Thread.Sleep(20); }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return StandbyEnd.Unreadable; }
-            // A look at it keeps it off for an instant. For longer only one that could not be asked to go: that one waits then, and one is enough.
-            for (var tries = 0; !StandbyFiles.Hold(seat, conversation); tries++)
+            // A wake that was said before this one waited was another's, however new. Which one that is, is read before the seat is held: from then on SicTerm finds
+            // this one waiting, and may say its wake at once. And it is read only while no other holds the seat: until that one has let go, a wake may be said for it.
+            // A look at the seat keeps this one off for an instant. For longer only one that could not be asked to go: that one waits then, and one is enough.
+            // Both are done in the pane's turn: with no place shared between them, another could otherwise take the seat, and a wake with it, after this one's look.
+            string? old;
+            for (var tries = 0; ; tries++)
             {
-                if (tries >= 50) return StandbyEnd.Replaced;
+                bool free, held;
+                StandbySheet? before;
+                using (var turn = StandbyFiles.Turn(dataDirectory, id, TimeSpan.Zero))
+                {
+                    free = turn is not null && StandbyFiles.Held(StandbyFiles.Seat(dataDirectory, id), conversation) != true;
+                    before = free ? StandbySheet.Read(path) : null;
+                    old = before?.Wake?.Id;
+                    if (before is not null) probe.Looked?.Invoke();
+                    held = before is not null && StandbyFiles.Hold(seat, conversation);
+                }
+                probe.Tried?.Invoke(held);
+                if (held) break;
+                if (tries >= 50) return free && before is null ? StandbyEnd.Unreadable : StandbyEnd.Replaced;
                 if (stop.WaitHandle.WaitOne(20)) stop.ThrowIfCancellationRequested();
             }
-            // A wake that was said before this one waited was another's, however new.
-            StandbySheet? seated = null;
-            for (var tries = 0; seated is null && tries < 50; tries++) if ((seated = StandbySheet.Read(path)) is null) Thread.Sleep(20);
-            if (seated is null) return StandbyEnd.Unreadable;
-            var old = seated.Wake?.Id;
             var every = lookEvery ?? LookEvery;
             try
             {
@@ -463,27 +554,62 @@ public static class StandbyCommand
                 var pending = false;
                 // Its conversation is no longer the pane's: before a wake, which is then not for it.
                 var sheet = StandbySheet.Read(path);
-                if (sheet is { Open: true } && sheet.Launch != first.Launch) return StandbyEnd.Closed;
+                if (sheet is { Open: true } && sheet.Launch != first.Launch) return Leave(StandbyEnd.Closed);
                 closed = sheet is { Open: false } ? closed + 1 : 0;
-                if (closed >= 2) return StandbyEnd.Closed;
-                if (sheet is not null && IsLeft(sheet)) return StandbyEnd.Replaced;
-                if (sheet?.Wake is { } wake && wake.Id != old && string.Equals(sheet.For, conversation, StringComparison.OrdinalIgnoreCase))
+                if (closed >= 2) return Leave(StandbyEnd.Closed);
+                if (sheet is not null && IsLeft(sheet)) return Leave(StandbyEnd.Replaced);
+                if (sheet is not null && IsOwn(sheet, old) && sheet.Wake is { } wake)
                 {
-                    // A click that SicTerm could not note, or that it ended before noting, is none: the lead's transcript would not be believed.
-                    if (!wake.Pressed || IssuedWakes.In(dataDirectory, conversation)(wake.Id) is not null) return new(StandbyEnd.Ready, wake);
+                    if (IsNoted(wake) == true) return Leave(StandbyEnd.Ready, wake);
                     unnoted = (wake.Id, unnoted.Id == wake.Id ? unnoted.Looks + 1 : 1);
                     pending = unnoted.Looks <= NotedLooks;
                 }
                 // After a wake, which was for the one that held the seat: the one to come leaves it alone.
-                if (place.Wanted) return StandbyEnd.Replaced;
+                if (place.Wanted) return Leave(StandbyEnd.Replaced);
                 alone = StandbyFiles.Held(StandbyFiles.Host(dataDirectory), id) == false ? alone + 1 : 0;
-                if (alone >= 2) return StandbyEnd.Closed;
+                if (alone >= 2) return Leave(StandbyEnd.Closed);
                 var left = ends - DateTime.UtcNow;
-                if (left <= TimeSpan.Zero) return StandbyEnd.Expired;
+                if (left <= TimeSpan.Zero) return Leave(StandbyEnd.Expired);
                 // A sheet that could not be read, or a SicTerm not seen, is looked at again soon.
                 var nap = sheet is null || closed > 0 || alone > 0 ? TimeSpan.FromMilliseconds(250) : pending ? NotedEvery : every;
                 WaitHandle.WaitAny([changed, place.Newer, stop.WaitHandle], nap < left ? nap : left);
+                if (!stop.IsCancellationRequested) continue;
+                if (Leave(StandbyEnd.Closed) is { End: StandbyEnd.Ready or StandbyEnd.Unreadable } ended) return ended;
                 stop.ThrowIfCancellationRequested();
+            }
+
+            // Gives the seat back in the pane's turn, and in no other way while SicTerm is there, however long that takes: SicTerm may have found this one waiting and be about to say its
+            // wake. Whatever it was to end for, a wake that is there by then is what it ends with. While it cannot be told whether there is one it stays too, for so long, and lets the turn go in between.
+            StandbyEnded Leave(StandbyEnd end, WakeMessage? seen = null)
+            {
+                probe.Leaving?.Invoke();
+                Stopwatch? unread = null;
+                bool? turn = false;
+                for (var gone = 0; ; Thread.Sleep(20))
+                {
+                    // Of a SicTerm that is gone nothing more comes. What it said last still counts.
+                    gone = StandbyFiles.Held(StandbyFiles.Host(dataDirectory), id) == false ? gone + 1 : 0;
+                    if (turn != true) turn = StandbyFiles.Turn(seat, TurnWithin);
+                    if (turn == false && gone < 2) continue;
+                    // What is read without the turn may not be the last.
+                    var last = turn is null && gone < 2 ? null : StandbySheet.Read(path);
+                    var own = last is { Open: true } && last.Launch == first.Launch && !IsLeft(last) && IsOwn(last, old) ? last.Wake : null;
+                    var noted = last is null ? null : own is null ? false : own == seen ? true : IsNoted(own);
+                    if (noted is null)
+                    {
+                        if ((unread ??= Stopwatch.StartNew()).Elapsed < ReadWithin)
+                        {
+                            if (turn == true && StandbyFiles.LetGo(seat)) turn = false;
+                            continue;
+                        }
+                        end = StandbyEnd.Unreadable;
+                    }
+                    if (noted == true) seen = own;
+                    // Before the turn, which goes as the file is closed: nobody may have the turn and find this one waiting still.
+                    StandbyFiles.LetGo(seat, conversation);
+                    seat.Dispose();
+                    return seen is null ? end : new StandbyEnded(StandbyEnd.Ready, seen);
+                }
             }
         }
         finally
@@ -492,6 +618,12 @@ public static class StandbyCommand
             seat?.Dispose();
             place?.Dispose();
         }
+
+        // One that was said since it holds the seat, and for its conversation.
+        bool IsOwn(StandbySheet sheet, string? old) => sheet.Wake is { } wake && wake.Id != old && string.Equals(sheet.For, conversation, StringComparison.OrdinalIgnoreCase);
+
+        // A click that SicTerm could not note, or that it ended before noting, is none: the lead's transcript would not be believed. Null when that cannot be told now.
+        bool? IsNoted(WakeMessage wake) => !wake.Pressed ? true : IssuedWakes.IsSent(dataDirectory, conversation, wake.Id);
 
         bool IsLeft(StandbySheet sheet) => sheet.Left.Contains(conversation, StringComparer.OrdinalIgnoreCase);
     }
@@ -523,6 +655,7 @@ public static class StandbyCommand
         {
             EventWaitHandle? newer = null;
             Mutex? held = null;
+            var (mine, taken) = (false, false);
             try
             {
                 var name = @"Local\SicTerm.standby." + pane;
@@ -531,16 +664,28 @@ public static class StandbyCommand
                 for (var tries = 0; tries < 40; tries++)
                 {
                     stop.ThrowIfCancellationRequested();
-                    bool mine;
                     try { mine = held.WaitOne(tries == 0 ? 0 : 250); }
                     catch (AbandonedMutexException) { mine = true; }
-                    if (mine) { newer.Reset(); return new(newer, held); }
+                    if (mine)
+                    {
+                        newer.Reset();
+                        taken = true;
+                        return new(newer, held);
+                    }
                     newer.Set();
                 }
             }
             catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or WaitHandleCannotBeOpenedException or PlatformNotSupportedException) { }
-            newer?.Dispose();
-            held?.Dispose();
+            // Also when it was told to stop meanwhile: the names would go on to stand for this one.
+            finally
+            {
+                if (!taken)
+                {
+                    if (mine) held!.ReleaseMutex();
+                    newer?.Dispose();
+                    held?.Dispose();
+                }
+            }
             return new(new EventWaitHandle(false, EventResetMode.ManualReset), null);
         }
 

@@ -248,6 +248,347 @@ public sealed class StandbyTests : IDisposable
         }
     }
 
+    /// <summary>SicTerm says a wake as soon as it finds the seat held: one said in that very instant is for the command that holds it, not one that was there already.</summary>
+    [Fact]
+    public async Task AWakeSaidTheInstantTheSeatIsHeld_EndsThatCommand()
+    {
+        using var host = new StandbyHost(_data, _pane);
+        // One that was said for the command before and never taken back is still none of its own.
+        File.WriteAllText(StandbyFiles.Sheet(_data, _pane), (StandbySheet.Read(StandbyFiles.Sheet(_data, _pane))! with { Wake = Wake(), WokenAt = DateTimeOffset.UtcNow, For = Own }).Json());
+        var (wake, said) = (Wake(), false);
+        var ended = await StartTried(Own, held => { if (held) said = host.Release(wake, Own); }).WaitAsync(Soon);
+        Assert.True(said);
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), ended);
+    }
+
+    /// <summary>A wake that ends the one before, while the newer one tries for the seat that one still holds, does not end the newer one too.</summary>
+    [Fact]
+    public async Task AWakeSaidWhileAnotherStillHoldsTheSeat_IsThatOnes()
+    {
+        using var host = new StandbyHost(_data, _pane);
+        using var older = StandbyFiles.Open(StandbyFiles.Seat(_data, _pane));
+        Assert.True(StandbyFiles.Hold(older, First));
+        var (said, seated) = (false, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var newer = StartTried(First, held =>
+        {
+            if (held) { seated.TrySetResult(); return; }
+            if (said) return;
+            said = host.Release(Wake(), First);
+            older.Dispose();
+        });
+        await seated.Task.WaitAsync(Soon);
+        Assert.True(said);
+        await Task.Delay(300);
+        Assert.False(newer.IsCompleted);
+        var wake = Wake();
+        Assert.True(host.Release(wake, First));
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await newer.WaitAsync(Soon));
+    }
+
+    /// <summary>One that says after each try for the seat, on its own thread, whether it holds it.</summary>
+    private Task<StandbyEnded> StartTried(string conversation, Action<bool> tried) => StartProbed(conversation, new(Tried: tried));
+
+    private Task<StandbyEnded> StartProbed(string conversation, StandbyCommand.Probe probe, CancellationToken? stop = null) =>
+        Task.Factory.StartNew(() => StandbyCommand.Wait(_data, _pane, conversation, TimeSpan.FromMinutes(5), probe, stop ?? _stop.Token, TimeSpan.FromMilliseconds(50)), TaskCreationOptions.LongRunning);
+
+    /// <summary>
+    /// Two commands with no place shared between them, as where one cannot reach the other's: while one has looked which wake is there and does not hold the seat yet, the other cannot take
+    /// it, and a wake with it that the first would then take for a new one.
+    /// </summary>
+    [Fact]
+    public async Task ACommandStoppedBetweenItsLookAndTheSeat_TakesNoWakeThatAnotherHad()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var host = new StandbyHost(_data, _pane);
+        // Another kind of thing by the name of the place: neither has it.
+        using var none = new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\SicTerm.standby." + _pane + ".held");
+        using ManualResetEventSlim looked = new(), go = new();
+        var stopped = StartProbed(First, new(Looked: () => { if (looked.IsSet) return; looked.Set(); go.Wait(Soon); }));
+        Assert.True(looked.Wait(Soon));
+        var other = StartProbed(First, default);
+        var wake = Wake();
+        var said = false;
+        for (var ends = DateTime.UtcNow + TimeSpan.FromMilliseconds(500); !said && DateTime.UtcNow < ends; await Task.Delay(20)) said = host.Release(wake, First);
+        if (said) await other.WaitAsync(Soon);
+        go.Set();
+        if (!said) await Until(() => host.Release(wake, First));
+        // Only one had it. The other one found the seat taken, or waits on.
+        await Until(() => stopped.IsCompleted || other.IsCompleted);
+        await Task.Delay(400);
+        var ended = new[] { stopped, other }.Where(command => command.IsCompleted).Select(command => command.Result).ToList();
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), Assert.Single(ended, end => end.End == StandbyEnd.Ready));
+    }
+
+    /// <summary>SicTerm finds a command waiting that has just seen that a newer one wants its place: the wake said then is the older one's, and the newer one waits for the next.</summary>
+    [Fact]
+    public async Task AWakeSaidAsACommandIsAboutToGo_IsThatOnes()
+    {
+        using var host = new StandbyHost(_data, _pane);
+        var (wake, said) = (Wake(), false);
+        var older = StartProbed(First, new(Leaving: () => said = host.Release(wake, First)));
+        await Until(() => host.Waiting(First));
+        var newer = Start(First, lookEvery: TimeSpan.FromMilliseconds(50));
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await older.WaitAsync(Soon));
+        Assert.True(said);
+        await Until(() => host.Waiting(First));
+        await Task.Delay(300);
+        Assert.False(newer.IsCompleted);
+    }
+
+    /// <summary>The same the other way round: a command that is to go stays until a wake is said that SicTerm found it waiting for, a click's until that is noted too.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACommandDoesNotGo_WhileItsWakeIsBeingSaid(bool pressed)
+    {
+        using var host = new StandbyHost(_data, _pane);
+        var older = StartProbed(First, default);
+        await Until(() => host.Waiting(First));
+        Task<StandbyEnd>? newer = null;
+        var gone = false;
+        void Replace()
+        {
+            newer = Start(First, lookEvery: TimeSpan.FromMilliseconds(50));
+            gone = older.Wait(TimeSpan.FromMilliseconds(600));
+        }
+        if (pressed) host.Published = Replace; else host.Found = Replace;
+        var wake = new WakeMessage(WakeMessage.NewId(), pressed);
+        Assert.True(host.Release(wake, First));
+        Assert.False(gone);
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await older.WaitAsync(Soon));
+        (host.Found, host.Published) = (null, null);
+        await Until(() => host.Waiting(First));
+        await Task.Delay(300);
+        Assert.False(newer!.IsCompleted);
+    }
+
+    /// <summary>However long SicTerm is held up between finding a command waiting and saying its wake, the command stays for that, though a newer one wants its place.</summary>
+    [Fact]
+    public async Task ACommandStaysForAWake_HoweverLongSicTermIsHeldUp()
+    {
+        using var host = new StandbyHost(_data, _pane);
+        using var leaving = new ManualResetEventSlim();
+        var older = StartProbed(First, new(Leaving: leaving.Set));
+        await Until(() => host.Waiting(First));
+        Task<StandbyEnded>? newer = null;
+        var (asked, gone) = (false, true);
+        host.Found = () =>
+        {
+            newer = StartProbed(First, default);
+            asked = leaving.Wait(Soon);
+            gone = older.Wait(TimeSpan.FromSeconds(3));
+        };
+        var wake = Wake();
+        Assert.True(host.Release(wake, First));
+        Assert.Equal((true, false), (asked, gone));
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await older.WaitAsync(Soon));
+        host.Found = null;
+        // One wake, one end: the newer one waits for the next.
+        await Until(() => host.Waiting(First));
+        await Task.Delay(300);
+        Assert.False(newer!.IsCompleted);
+        wake = Wake();
+        Assert.True(host.Release(wake, First));
+        Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await newer.WaitAsync(Soon));
+    }
+
+    /// <summary>
+    /// A command that is to go and cannot read whether there is a wake for it stays until it can. Where it never can it says so, by which the lead looks for its results itself, and not that
+    /// another one waits.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACommandThatIsToGo_ReadsTheSheetFirst(bool opens)
+    {
+        using var host = new StandbyHost(_data, _pane);
+        var wake = Wake();
+        FileStream? shut = null;
+        var said = false;
+        var older = StartProbed(First, new(Leaving: () =>
+        {
+            said = host.Release(wake, First);
+            shut = new FileStream(StandbyFiles.Sheet(_data, _pane), FileMode.Open, FileAccess.Read, FileShare.None);
+            if (opens) _ = Task.Delay(1000).ContinueWith(_ => shut.Dispose(), TaskScheduler.Default);
+        }));
+        await Until(() => host.Waiting(First));
+        var newer = StartProbed(First, default);
+        try { Assert.Equal(opens ? new StandbyEnded(StandbyEnd.Ready, wake) : StandbyEnd.Unreadable, await older.WaitAsync(Soon)); }
+        finally { shut?.Dispose(); }
+        Assert.True(said);
+        await Until(() => host.Waiting(First));
+        await Task.Delay(300);
+        Assert.False(newer.IsCompleted);
+    }
+
+    /// <summary>
+    /// One that is told to stop goes as any other does: not while SicTerm, which found it waiting, says its wake. That wake is what it ends with, and so is one that was said before; with none it
+    /// is stopped, and SicTerm finds nobody waiting.
+    /// </summary>
+    [Theory]
+    [InlineData("found")]
+    [InlineData("said")]
+    [InlineData("none")]
+    public async Task ACommandToldToStop_LosesNoWake(string when)
+    {
+        using var host = new StandbyHost(_data, _pane);
+        using var stop = new CancellationTokenSource();
+        var (wake, said, gone) = (Wake(), false, false);
+        var command = StartProbed(First, new(Leaving: () => { if (when == "said") said = host.Release(wake, First); }), stop.Token);
+        await Until(() => host.Waiting(First));
+        if (when == "found")
+        {
+            host.Found = () =>
+            {
+                stop.Cancel();
+                try { gone = command.Wait(TimeSpan.FromMilliseconds(600)); }
+                catch (AggregateException) { gone = true; }
+            };
+            said = host.Release(wake, First);
+        }
+        else await stop.CancelAsync();
+        if (when == "none") await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.WaitAsync(Soon));
+        else Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await command.WaitAsync(Soon));
+        Assert.Equal((when != "none", false, false), (said, gone, host.Waiting(First)));
+        // Whoever comes next finds the place free, and that wake is no longer anybody's.
+        host.Found = null;
+        var next = StartProbed(First, default);
+        await Until(() => host.Waiting(First));
+        await Task.Delay(200);
+        Assert.False(next.IsCompleted);
+    }
+
+    /// <summary>
+    /// The seat's file may not be opened any more, or is there no more, while a command holds it and SicTerm goes on: a command that is told to stop goes all the same, and at once, with the wake
+    /// that was said for it if there is one.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task ACommandGoes_ThoughItsSeatCannotBeOpenedAgain(bool there, bool woken)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var host = new StandbyHost(_data, _pane);
+        using var stop = new CancellationTokenSource();
+        var (wake, said, seat) = (Wake(), false, new FileInfo(StandbyFiles.Seat(_data, _pane)));
+        void Forbid()
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            var access = seat.GetAccessControl();
+            access.AddAccessRule(new(WindowsIdentity.GetCurrent().User!, FileSystemRights.ReadData, AccessControlType.Deny));
+            seat.SetAccessControl(access);
+        }
+        var command = StartProbed(First, new(Leaving: () =>
+        {
+            if (woken) said = host.Release(wake, First);
+            if (there) Forbid();
+            else seat.Delete();
+        }), stop.Token);
+        await Until(() => host.Waiting(First));
+        await stop.CancelAsync();
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        if (woken) Assert.Equal(new StandbyEnded(StandbyEnd.Ready, wake), await command.WaitAsync(Soon));
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.WaitAsync(Soon));
+        Assert.Equal((woken, true), (said, clock.Elapsed < TimeSpan.FromSeconds(4)));
+        Assert.Throws(there ? typeof(UnauthorizedAccessException) : typeof(FileNotFoundException), () => StandbyFiles.Open(seat.FullName).Dispose());
+    }
+
+    /// <summary>The turn that a command takes on the seat it holds is the pane's: SicTerm has it or the command, and it is let go of with the seat kept.</summary>
+    [Fact]
+    public void TheTurnOnTheSeatThatIsHeld_IsThePanes()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var host = new StandbyHost(_data, _pane);
+        using var seat = StandbyFiles.Open(StandbyFiles.Seat(_data, _pane));
+        Assert.True(StandbyFiles.Hold(seat, First));
+        using (StandbyFiles.Turn(_data, _pane, TimeSpan.Zero)) Assert.False(StandbyFiles.Turn(seat, TimeSpan.FromMilliseconds(30)));
+        Assert.True(StandbyFiles.Turn(seat, TimeSpan.Zero));
+        Assert.Null(StandbyFiles.Turn(_data, _pane, TimeSpan.FromMilliseconds(30)));
+        Assert.False(host.Release(Wake(), First));
+        Assert.True(StandbyFiles.LetGo(seat));
+        Assert.True(host.Release(Wake(), First));
+        Assert.True(StandbyFiles.LetGo(seat, First));
+        Assert.False(host.Waiting(First));
+    }
+
+    /// <summary>
+    /// The user's click was sent, and whether it was cannot be read as the command is to go: it stays until it can. Where it never can it says so, and neither hands on a click that it does not
+    /// know of nor ends as if there were none. A click that was not noted is none.
+    /// </summary>
+    [Theory]
+    [InlineData("opens", false)]
+    [InlineData("opens", true)]
+    [InlineData("shut", false)]
+    [InlineData("shut", true)]
+    [InlineData("unnoted", false)]
+    [InlineData("unnoted", true)]
+    public async Task AClickThatCannotBeLookedUpAsACommandGoes_IsNotLost(string noted, bool stops)
+    {
+        using var host = new StandbyHost(_data, _pane);
+        using var stop = new CancellationTokenSource();
+        var (wake, said) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), false);
+        FileStream? shut = null;
+        var command = StartProbed(First, new(Leaving: () =>
+        {
+            said = host.Release(wake, First);
+            var path = IssuedWakes.PathOf(_data, First);
+            if (noted == "unnoted") { File.WriteAllText(path, ""); return; }
+            shut = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+            if (noted == "opens") _ = Task.Delay(1000).ContinueWith(_ => shut.Dispose(), TaskScheduler.Default);
+        }), stop.Token);
+        await Until(() => host.Waiting(First));
+        Task<StandbyEnded>? newer = null;
+        if (stops) await stop.CancelAsync();
+        else newer = StartProbed(First, default);
+        try
+        {
+            if (noted == "unnoted" && stops) await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.WaitAsync(Soon));
+            else Assert.Equal(noted switch { "opens" => new StandbyEnded(StandbyEnd.Ready, wake), "shut" => StandbyEnd.Unreadable, _ => StandbyEnd.Replaced }, await command.WaitAsync(Soon));
+        }
+        finally { shut?.Dispose(); }
+        Assert.True(said);
+        if (newer is null) { Assert.False(host.Waiting(First)); return; }
+        await Until(() => host.Waiting(First));
+        Assert.False(newer.IsCompleted);
+    }
+
+    /// <summary>One that is told to stop while it waits for its place leaves nothing by the place's names.</summary>
+    [Fact]
+    public async Task ACommandStoppedBeforeItHasItsPlace_LetsGoOfTheNames()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var host = new StandbyHost(_data, _pane);
+        var name = @"Local\SicTerm.standby." + _pane;
+        using ManualResetEventSlim held = new(), go = new();
+        var place = new Thread(() =>
+        {
+            using var mutex = new Mutex(false, name + ".held");
+            mutex.WaitOne();
+            held.Set();
+            go.Wait();
+            mutex.ReleaseMutex();
+        });
+        place.Start();
+        try
+        {
+            Assert.True(held.Wait(Soon));
+            using var stop = new CancellationTokenSource();
+            var command = Task.Factory.StartNew(() => StandbyCommand.Wait(_data, _pane, First, TimeSpan.FromMinutes(5), stop.Token), TaskCreationOptions.LongRunning);
+            await Until(() => { if (!OperatingSystem.IsWindows() || !EventWaitHandle.TryOpenExisting(name + ".newer", out var newer)) return false; newer.Dispose(); return true; });
+            await stop.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => command.WaitAsync(Soon));
+            Assert.False(EventWaitHandle.TryOpenExisting(name + ".newer", out _));
+        }
+        finally
+        {
+            go.Set();
+            place.Join();
+        }
+        Assert.False(Mutex.TryOpenExisting(name + ".held", out _));
+    }
+
     [Fact]
     public async Task AConversation_IsTheSameInAnyCase()
     {
@@ -271,11 +612,13 @@ public sealed class StandbyTests : IDisposable
             var newer = Start(First, lookEvery: TimeSpan.FromMilliseconds(50));
             await Task.Delay(round * 3);
             await Until(() => host.Release(Wake(), First));
-            var first = await older.WaitAsync(Soon);
-            await Task.Delay(150);
-            Assert.False(first == StandbyEnd.Ready && newer.IsCompleted);
-            // Not the newer one's: it was the older one's, or was said in the instant between the two. SicTerm finds it waiting still, and says the next.
-            if (!newer.IsCompleted) await Until(() => host.Release(Wake(), First));
+            // None is lost between the two: it is the older one's, or else the newer one ends with it.
+            if (await older.WaitAsync(Soon) == StandbyEnd.Ready)
+            {
+                await Task.Delay(150);
+                Assert.False(newer.IsCompleted);
+                await Until(() => host.Release(Wake(), First));
+            }
             Assert.Equal(StandbyEnd.Ready, await newer.WaitAsync(Soon));
             host.Settle();
         }

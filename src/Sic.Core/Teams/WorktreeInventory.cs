@@ -508,6 +508,9 @@ public static class WorktreeInventory
                     var settings = TeamWorktrees.RunGit(brief, path, "config", "--local", "--no-includes", "--list", "-z");
                     // What was read as they were let go is of no settings in particular.
                     if (watch.Wanted) continue;
+                    // Git opens the user's own settings for this too, and fails where those are being written: they are not the ones held here, nor asked for again by RunGit.
+                    shut = TeamWorktrees.SettingsShut(settings, path);
+                    if (shut && tries < MostTries - 1) continue;
                     if (settings.ExitCode != 0) return (null, null, SettingsUnread);
                     if (TeamWorktrees.UnsafeSettingIn(settings.Stdout) is { } setting) return (null, null, "Not checked: the repository's git settings have " + setting + ", which may run a command.");
                     (drivers, var filtered, shut) = Filters(path, brief);
@@ -522,7 +525,10 @@ public static class WorktreeInventory
                 catch (OperationCanceledException) when (!place.Stop.IsCancellationRequested) { if (!watch.Wanted) return (null, "Git did not compare the files in time.", null); continue; }
             }
             (var since, var filteredSince, shut) = Filters(path, place);
-            if (!shut && filteredSince is null && since.SequenceEqual(drivers)) return (listed, null, null);
+            if (shut) continue;
+            // They will not be read the next time either.
+            if (filteredSince == FiltersUnread) return (null, filteredSince, null);
+            if (filteredSince is null && since.SequenceEqual(drivers)) return (listed, null, null);
         }
         return read ? (null, "Not compared: git's settings were being written.", null) : (null, null, SettingsUnread);
 
@@ -600,13 +606,15 @@ public static class WorktreeInventory
         }
     }
 
-    /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one; and whether a file of settings could not be opened, so that neither is known.</summary>
+    private const string FiltersUnread = "Not compared: the filters in git's settings could not be read.";
+
+    /// <summary>The filter drivers in all of git's settings, whoever's; and why the files cannot be compared without them, null when none of them has one; and whether another program had a file of settings for a moment, so that neither is known yet.</summary>
     private static (IReadOnlyList<string> Drivers, string? Filtered, bool Shut) Filters(string path, TeamWorktrees.Place place)
     {
-        const string first = "filter.", unread = "Not compared: the filters in git's settings could not be read.";
+        const string first = "filter.", unread = FiltersUnread;
         var keys = TeamWorktrees.RunGit(place, path, "config", "-z", "--name-only", "--get-regexp", @"^filter\.");
         // It goes on past a file it could not open, and ends well without the filters in that one. It opens no other files than those of settings.
-        if (keys.Stderr.Contains("unable to access '", StringComparison.Ordinal)) return ([], unread, true);
+        if (keys.Stderr.Contains("unable to access '", StringComparison.Ordinal)) return ([], unread, TeamWorktrees.HeldForAMoment(keys.Stderr, path));
         // 1 is git's answer when there is none.
         if (keys.ExitCode == 1) return ([], null, false);
         if (keys.ExitCode != 0) return ([], unread, false);
@@ -616,7 +624,7 @@ public static class WorktreeInventory
         foreach (var name in drivers)
         {
             var files = TeamWorktrees.RunGit(place, path, "ls-files", "-z", "--", ":(attr:filter=" + name + ")");
-            if (files.ExitCode != 0) return (drivers, unread, TeamWorktrees.SettingsShut(files));
+            if (files.ExitCode != 0) return (drivers, unread, TeamWorktrees.SettingsShut(files, path));
             if (files.Stdout.Length > 0) return (drivers, "Not compared: files have the git filter " + name + ", which is not run here.", false);
         }
         return (drivers, null, false);

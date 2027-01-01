@@ -43,15 +43,19 @@ public static class IssuedWakes
     public static Func<string, DateTimeOffset?> In(string dataDirectory, string conversation)
     {
         Dictionary<string, DateTimeOffset>? sent = null;
-        return id => (sent ??= Read(dataDirectory, PathOf(dataDirectory, conversation))).TryGetValue(id, out var at) ? at : null;
+        return id => (sent ??= Read(dataDirectory, PathOf(dataDirectory, conversation)) ?? []).TryGetValue(id, out var at) ? at : null;
     }
 
-    private static Dictionary<string, DateTimeOffset> Read(string dataDirectory, string path)
+    /// <summary>Whether the wake <paramref name="id"/> was sent into <paramref name="conversation"/>, as its file is now. Null when that cannot be read, which says neither.</summary>
+    internal static bool? IsSent(string dataDirectory, string conversation, string id) => Read(dataDirectory, PathOf(dataDirectory, conversation))?.ContainsKey(id);
+
+    /// <summary>Null when it cannot be read, or not be told to be no link. A file that is not there holds none.</summary>
+    private static Dictionary<string, DateTimeOffset>? Read(string dataDirectory, string path)
     {
         var sent = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         try
         {
-            if (Linked(dataDirectory, path)) return sent;
+            if (Linked(dataDirectory, path)) return null;
             using var file = StandbyFiles.Open(path);
             var whole = file.Length / Record;
             var records = new byte[Math.Min(whole, MostRead) * Record];
@@ -60,7 +64,8 @@ public static class IssuedWakes
             for (var at = 0; at + Record <= read; at += Record)
                 if (SentIn(records.AsSpan(at, Record)) is var (id, when)) sent[id] = when;
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { sent.Clear(); }
+        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
         return sent;
     }
 
