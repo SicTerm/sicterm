@@ -243,6 +243,27 @@ public sealed class AgyStopHookTests : IDisposable
         Assert.Null(Reason(Answer(Ended(again: true))));
     }
 
+    /// <summary>A compaction takes no reminder away and makes none: what its summary quotes of one is no reminder, and the one that was given still counts behind it.</summary>
+    [Fact]
+    public void ACompaction_NeitherRepeatsAReminder_NorStandsForOne()
+    {
+        using var host = Lead();
+        static object Compacted(string quotes) => new { source = "SYSTEM", type = "CHECKPOINT", status = "DONE", created_at = DateTimeOffset.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ"), content = "# Resuming from a compaction\n\n" + quotes };
+        string? After(params object[] steps) => Reason(Answer(Ended(again: true, transcript: Transcript(steps))));
+        foreach (var said in new[] { AgyStopHook.WaitReason, AgyStopHook.CollectReason })
+        {
+            Assert.Null(After(User, Reply, Hooked(said), Compacted("The hook said: " + AgyStopHook.Kept + said), Reply));
+            Assert.Null(After(User, Reply, Hooked(said), Compacted("Nothing of it."), Reply));
+            Assert.Equal(AgyStopHook.WaitReason, After(User, Compacted(AgyStopHook.Kept + said), Reply));
+        }
+        // Its waiting command, which the summary names, is still on its way up: the lead is not reminded before that had its time.
+        var quoted = Transcript(User, Runs("sic standby"), Compacted("\"" + Own + "/task-2\""), Reply);
+        Assert.True(AgyTurn.Read(quoted, _ => null).Standby);
+        var began = DateTime.UtcNow;
+        Assert.Equal(AgyStopHook.WaitReason, Reason(Answer(Ended(transcript: quoted), TimeSpan.FromMilliseconds(400))));
+        Assert.True(DateTime.UtcNow - began >= TimeSpan.FromMilliseconds(390));
+    }
+
     [Fact]
     public void ASecondReminderInATurn_NeedsProgressSinceTheFirst()
     {

@@ -75,16 +75,27 @@ public sealed class AgyStandbyTests
         Assert.Equal(default, AgyTurn.Read(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N")), _ => null));
     }
 
+    /// <summary>How long what has to come is waited for. Only a failure takes it.</summary>
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// The app's own pace of the looks after a wake. The word is taken back after <see cref="AgyStandby.MostLooks"/> of them and given up a few later: at the quick pace of the other
+    /// tests that is a fraction of a second, which a busy PC may take to get to the command, or to the test's next line.
+    /// </summary>
+    private static readonly TimeSpan AppsPace = TimeSpan.FromSeconds(1);
+
     /// <summary>A lead with its carrier on real files, its transcript as the test says, and time as it says.</summary>
     private sealed class Lead : IDisposable
     {
         private readonly string _data = Directory.CreateTempSubdirectory("sic-agy-").FullName, _pane = Guid.NewGuid().ToString("N");
         private readonly CancellationTokenSource _stop = new();
 
-        public Lead(params object[] steps)
+        public Lead(params object[] steps) : this(TimeSpan.FromMilliseconds(5), steps) { }
+
+        /// <param name="every">How soon after each other it is looked at once a wake was sent.</param>
+        public Lead(TimeSpan every, params object[] steps)
         {
             (Host, Steps) = (new(_data, _pane), steps);
-            Carrier = new(Host, () => { Seen?.Invoke(); return Task.FromResult(Session is null ? (AgySeen?)null : new AgySeen(Session, AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(Steps) + (Torn ? "{\"source\":" : "")), out _, issued: IssuedWakes.In(_data, Session)))); }, () => Rests, Looks.Add, () => Now, TimeSpan.FromMilliseconds(5), () => Stop);
+            Carrier = new(Host, async () => { Seen?.Invoke(); await LooksOnceOver; return Session is null ? (AgySeen?)null : new AgySeen(Session, AgyTurn.Of(Encoding.UTF8.GetBytes(Lines(Steps) + (Torn ? "{\"source\":" : "")), out _, issued: IssuedWakes.In(_data, Session))); }, () => Rests, Looks.Add, () => Now, every, () => Stop, Held.Add);
         }
 
         public StandbyHost Host { get; }
@@ -98,7 +109,11 @@ public sealed class AgyStandbyTests
         public bool Torn { get; set; }
         public DateTimeOffset Now { get; set; } = T0;
         public List<TimeSpan> Looks { get; } = [];
+        /// <summary>What the log was told of what holds a wake.</summary>
+        public List<AgyHold> Held { get; } = [];
         public Action? Seen { get; set; }
+        /// <summary>No look at it ends before this has: by a command that a wake is to end, the word is not taken back before the command had it, however long that takes.</summary>
+        public Task LooksOnceOver { get; set; } = Task.CompletedTask;
         public string Data => _data;
         public string SheetPath => Path.Combine(_data, "standby", _pane + ".json");
         internal StandbySheet Sheet => StandbySheet.Read(SheetPath)!;
@@ -108,7 +123,7 @@ public sealed class AgyStandbyTests
         public Task<StandbyEnded> Command(string? conversation = AgyStandbyTests.Session)
         {
             var run = Task.Factory.StartNew(() => StandbyCommand.Wait(_data, _pane, conversation, TimeSpan.FromMinutes(5), _stop.Token, TimeSpan.FromMilliseconds(100)), TaskCreationOptions.LongRunning);
-            Assert.True(SpinWait.SpinUntil(() => Host.Waiting(conversation) || run.IsCompleted, TimeSpan.FromSeconds(15)));
+            Assert.True(SpinWait.SpinUntil(() => Host.Waiting(conversation) || run.IsCompleted, Soon));
             return run;
         }
 
@@ -212,6 +227,388 @@ public sealed class AgyStandbyTests
         // Another command of its own goes on too: its turn is over all the same.
         lead.Steps = [User("go"), Calls("run_command", "run_command"), Runs("npm run dev", 3), Runs(), Reply("PARKED")];
         Assert.Null(await lead.After(60));
+    }
+
+    /// <summary>What agy records as it has compacted the conversation: a summary, which quotes what was said before it.</summary>
+    private static object Compacted(string quotes = "", double at = 7) => new { source = "SYSTEM", type = "CHECKPOINT", status = "DONE", created_at = T0.AddSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ"), content = "# Resuming from a compaction\n\nYou are continuing work on the task.\n" + quotes };
+    /// <summary>A message of agy's with these words after its head, as it writes each.</summary>
+    private static object Told(string words, string sender = "x", double at = 9) => new { source = "SYSTEM", type = "SYSTEM_MESSAGE", status = "DONE", created_at = T0.AddSeconds(at).ToString("yyyy-MM-ddTHH:mm:ssZ"), content = "The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-24T05:00:09Z sender=" + sender + " priority=MESSAGE_PRIORITY_LOW content=" + words + "\n</SYSTEM_MESSAGE>" };
+    private const string Task2 = "Task id \"" + Session + "/task-2\"", Finished = Task2 + " finished with result:", Canceled = Task2 + " was canceled with result:";
+    /// <summary>The user's command as agy records it, its own data behind it.</summary>
+    private static object Compacts => new { source = "USER_EXPLICIT", type = "USER_INPUT", status = "DONE", created_at = "2026-12-24T05:00:06Z", content = "<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nlocal time\n</ADDITIONAL_METADATA>" };
+
+    /// <summary>A lead at work all night whose conversation agy compacts: the summary names the task its waiting command runs as, which goes on. Reporting work, as its command is no daemon, it is woken by its settled reply.</summary>
+    [Fact]
+    public async Task ACompaction_ThatQuotesTheWaitingCommand_LeavesTheLeadToBeWoken()
+    {
+        object[] before = [User("go"), Calls("run_command"), Runs(), Compacted("It runs as \"" + Session + "/task-2\".\n[Message] content=" + Finished + "\n" + AgyStopHook.Kept + AgyStopHook.WaitReason)];
+        using var lead = new Lead(AppsPace, before) { Rests = false };
+        var command = lead.Command();
+        Assert.Equal(WakeReason.Working, (await lead.After(60))?.Reason);
+        lead.Steps = [.. before, Calls("ls"), Output(), Reply("PARKED", at: 8)];
+        Assert.True(Turn(lead.Steps) is { State: AgyTurnState.Ended, Standby: true, RemindedAt: null });
+        Assert.Equal(WakeReason.Working, (await lead.After(2.9))?.Reason);
+        lead.Now = lead.Now.AddSeconds(0.1);
+        Assert.Null(await lead.Carrier.HoldsAsync(default));
+        var (sent, became) = Send(lead, Wake);
+        Assert.Equal(Wake.Text, (await command.WaitAsync(Soon)).Words);
+        lead.Steps = [.. lead.Steps, Ended(Wake.Text)];
+        Assert.Null(await sent.WaitAsync(Soon));
+        Assert.Equal([WakeState.Taken], became);
+        Assert.False(Turn(lead.Steps).Standby);
+    }
+
+    public static TheoryData<bool, object> Ends => new()
+    {
+        { true, Ended("x") },
+        { true, Told(Finished, Session + "/task-2") },
+        { true, Told(Canceled, Session + "/task-2") },
+        // Quoted: by a summary, by another command's output, by a hook's reason, and by what else agy tells the model.
+        { false, Compacted("\"" + Session + "/task-2\"") },
+        { false, Compacted("[Message] content=" + Finished) },
+        { false, Compacted("[Message] content=" + Canceled) },
+        { false, Ended("\"" + Session + "/task-2\"", task: 9) },
+        { false, Ended("[Message] timestamp=T sender=x priority=P content=" + Finished + "\n" + Canceled, task: 9) },
+        { false, Told("Background command is still running after 60s: " + Finished) },
+        { false, Told(Task2 + " is still running.") },
+        { false, Told(AgyStopHook.Kept + "\"" + Session + "/task-2\" " + AgyStopHook.WaitReason) },
+        // One whose id begins alike.
+        { false, Ended("x", task: 21) }
+    };
+
+    [Theory]
+    [MemberData(nameof(Ends))]
+    public void AWaitingCommand_IsOver_OnlyByAgysOwnWordOfIt(bool over, object step) => Assert.Equal(!over, Turn([.. Parked, step, Reply("ok")]).Standby);
+
+    /// <summary>The hook's reminder is one only as agy records it, not where a summary quotes it.</summary>
+    [Fact]
+    public void AReminder_IsNoneInTheSummaryOfACompaction()
+    {
+        foreach (var reason in new[] { AgyStopHook.WaitReason, AgyStopHook.CollectReason })
+        {
+            Assert.Null(Turn(User("go"), Calls("ls"), Compacted(AgyStopHook.Kept + reason), Reply("ok")).RemindedAt);
+            Assert.Equal(T0.AddSeconds(9), Turn(User("go"), Reply("ok"), Told(AgyStopHook.Kept + reason), Calls("ls"), Compacted(AgyStopHook.Kept + reason, at: 20), Reply("ok")).RemindedAt);
+        }
+    }
+
+    /// <summary>Another command may print a click that SicTerm did send, and name the waiting command's task beside it: the stop stands. The waiting command's own end has the click count.</summary>
+    [Fact]
+    public void AClick_BesideTheWaitingCommandsTaskInAnothersOutput_IsNone()
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        object[] stopped = [User("go"), Calls("run_command"), Runs(), Reply("one", "CANCELED")];
+        object[] quoted = [.. stopped, Ended("\"" + Session + "/task-2\"\n[Message] content=" + Finished + "\n" + click.Text, task: 9), Reply("ok")];
+        Assert.True(Turn([click], quoted) is { User.Stopped: true, Standby: true, Woken: null });
+        Assert.True(Turn([click], [.. stopped, Ended(click.Text), Reply("ok")]) is { User.Stopped: false, Standby: false });
+        // The quotation took nothing of it: the command's own end behind it counts as it would have alone.
+        Assert.True(Turn([click], [.. quoted, Ended(click.Text), Reply("ok")]) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+        // Nor is a wake that SicTerm sent by itself taken by being quoted.
+        Assert.Null(Turn([.. Parked, Ended(Wake.Text, task: 9), Reply("ok")]).Woken);
+        Assert.Equal(Wake.Id, Turn([.. Parked, Ended(Wake.Text, task: 9), Ended(Wake.Text), Reply("ok")]).Woken);
+    }
+
+    /// <summary>The waiting command ended with no wake, and none has been started since: what another command quotes then is none, and takes nothing from the wake of the next one.</summary>
+    [Fact]
+    public void AClickQuotedByAnother_IsNone_OnceTheWaitingCommandHasEnded()
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        object[] stopped = [User("go"), Calls("run_command"), Runs(), Reply("one", "CANCELED")];
+        object[] quoted = [.. stopped, Ended(click.Text, task: 9), Ended("done"), Ended(click.Text, task: 10), Reply("ok")];
+        Assert.True(Turn([click], quoted) is { State: AgyTurnState.Ended, User.Stopped: true, Standby: false, Woken: null });
+        Assert.True(Turn([click], [.. quoted, Runs(task: 11), Ended(click.Text, task: 11), Reply("ok")]) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+        // Nor is a wake that SicTerm sent by itself.
+        Assert.Null(Turn([.. Parked, Ended("done"), Ended(Wake.Text, task: 10), Reply("ok")]).Woken);
+        Assert.Equal(Wake.Id, Turn([.. Parked, Ended("done"), Ended(Wake.Text, task: 10), Runs(task: 11), Ended(Wake.Text, task: 11), Reply("ok")]).Woken);
+    }
+
+    /// <summary>A wake on its way is not told to be taken by another command's output that quotes it, only by the waiting command's end.</summary>
+    [Fact]
+    public async Task AWakeQuotedByAnotherCommand_IsNotTaken_UntilTheWaitingOneEnds()
+    {
+        using var lead = new Lead(AppsPace, Parked);
+        var command = lead.Command();
+        Assert.Null(await lead.Holds());
+        var (sent, became) = Send(lead, Wake);
+        Assert.Equal(Wake.Text, (await command.WaitAsync(Soon)).Words);
+        lead.Steps = [.. Parked, Ended(Wake.Text, task: 9)];
+        await lead.Holds();
+        Assert.Empty(became);
+        Assert.False(sent.IsCompleted);
+        lead.Steps = [.. lead.Steps, Ended(Wake.Text)];
+        Assert.Null(await sent.WaitAsync(Soon));
+        Assert.Equal([WakeState.Taken], became);
+    }
+
+    /// <summary>A compaction undoes nothing the user did or is asked.</summary>
+    [Fact]
+    public void ACompaction_LeavesAStopAQuestionAndAMessageAsTheyWere()
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        var stopped = Turn([click], [.. Parked[..3], Reply("one", "CANCELED"), Compacted(click.Text + "\n\"" + Session + "/task-2\""), Reply("ok")]);
+        Assert.True(stopped is { State: AgyTurnState.Ended, User.Stopped: true, Standby: true, Woken: null });
+        Assert.Equal(AgyTurnState.Asking, Turn(User("go"), Calls("ask_question"), Compacted()).State);
+        Assert.True(Turn(User("go"), Reply("one", "CANCELED"), Compacted(), Reply("ok"), User("on")) is { State: AgyTurnState.Open, User.Stopped: false });
+    }
+
+    private static object Checkpoint(string status) => new { source = "SYSTEM", type = "CHECKPOINT", status, content = "summary" };
+
+    public static TheoryData<AgyTurnState, object[]> Compactions => new()
+    {
+        // By the user after a turn that was over, as agy records the command and as it stands bare: nothing follows it.
+        { AgyTurnState.Ended, [.. Parked, Compacts, Compacted()] },
+        { AgyTurnState.Ended, [.. Parked, new { source = "USER", type = "USER_INPUT", status = "DONE", content = " /compact\n" }, Compacted()] },
+        { AgyTurnState.Ended, [.. Parked, Compacts, Compacted(), Compacts, Compacted()] },
+        { AgyTurnState.Ended, [.. Parked, User("/compact"), Compacted()] },
+        { AgyTurnState.Ended, [.. Parked, Compacts, new { source = "SYSTEM", type = "CHECKPOINT", content = "summary" }] },
+        // Recorded as it begins, too: it is over once that is done, and not if it fails.
+        { AgyTurnState.Open, [.. Parked, Compacts, Checkpoint("RUNNING")] },
+        { AgyTurnState.Ended, [.. Parked, Compacts, Checkpoint("RUNNING"), Compacted()] },
+        { AgyTurnState.Ended, [.. Parked, Compacts, Checkpoint("RUNNING"), Checkpoint("RUNNING"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Checkpoint("RUNNING"), Calls("ls"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Checkpoint("ERROR")] },
+        { AgyTurnState.Open, [.. Parked, Checkpoint("RUNNING"), Compacted()] },
+        // Not done yet, and gone on from.
+        { AgyTurnState.Open, [.. Parked, Compacts] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Compacted(), User("on")] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Compacted(), Ended(Wake.Text)] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Calls("ls"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Compacts, Ended("x", task: 9), Compacted()] },
+        // A request of the user's has the turn go on behind the compaction, whatever it says of one.
+        { AgyTurnState.Open, [.. Parked, User("on"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, User("/compact and go on"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, User("Why did /compact fail?"), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>/compact</USER_REQUEST> extra prompt text", 9), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Asks("Go on. <USER_REQUEST>/compact</USER_REQUEST>", 9), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>\nextra", 9), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA> extra </ADDITIONAL_METADATA>", 9), Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact", 9), Compacted()] },
+        // No turn was over before it; and agy's own compaction begins one.
+        { AgyTurnState.Open, [User("go"), Calls("ls"), Compacts, Compacted()] },
+        { AgyTurnState.Open, [User("go"), Reply("one", "CANCELED"), Compacts, Compacted()] },
+        { AgyTurnState.Open, [Compacts, Compacted()] },
+        { AgyTurnState.Open, [.. Parked, Compacted()] }
+    };
+
+    [Theory]
+    [MemberData(nameof(Compactions))]
+    public void ACompactionTheUserAskedFor_LeavesATurnThatWasOver_Over(AgyTurnState state, object[] steps) => Assert.Equal(state, Turn(steps).State);
+
+    [Fact]
+    public async Task AfterTheUsersCompaction_ALeadIsWoken_AsBefore()
+    {
+        using var lead = new Lead([.. Parked, Compacts]) { Rests = false };
+        _ = lead.Command();
+        Assert.Equal(WakeReason.Working, (await lead.After(60))?.Reason);
+        lead.Steps = [.. lead.Steps, Compacted("\"" + Session + "/task-2\"")];
+        Assert.Equal(WakeReason.Working, (await lead.After(2.9))?.Reason);
+        lead.Now = lead.Now.AddSeconds(0.1);
+        Assert.Null(await lead.Carrier.HoldsAsync(default));
+    }
+
+    /// <summary>More than is read at first of a transcript, as one turn's steps.</summary>
+    private static IEnumerable<object> Much(int kilobytes = 300) => Enumerable.Range(0, kilobytes / 4).SelectMany(_ => new[] { Calls("ls"), new { source = "MODEL", type = "GENERIC", status = "DONE", content = new string('x', 4000) } });
+
+    private static AgyTurn ReadFrom(DateTimeOffset? waitsSince, params object[] steps) => ReadFrom(waitsSince, _ => null, steps);
+
+    private static AgyTurn ReadFrom(DateTimeOffset? waitsSince, Func<string, DateTimeOffset?> issued, object[] steps)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonl");
+        try
+        {
+            File.WriteAllText(path, Lines(steps));
+            return AgyTurn.Read(path, issued, waitsSince);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>A waiting command started long before the user's last message, which the end of the transcript that is read goes back to: looked for where one holds the pane's place, and no longer than it is known to run.</summary>
+    [Theory]
+    [InlineData(300)]
+    [InlineData(3000)]
+    public void AWaitingCommand_StartedFarAheadOfTheLastMessage_IsFound(int kilobytes)
+    {
+        var (launch, began) = (T0.AddHours(-2), T0.AddHours(-1));
+        object[] start = [User("go"), Calls("run_command"), Runs()], last = [.. Much(kilobytes), User("on"), Reply("PARKED")];
+        var found = ReadFrom(launch, [.. start, .. last]);
+        Assert.Equal((AgyTurnState.Ended, began), (found.State, found.StandbyAt));
+        // All else is as the end alone says; and without a command that holds the place there is no such look.
+        Assert.Equal(found with { StandbyAt = null }, ReadFrom(null, [.. start, .. last]));
+        // Ended since, before the message or after it, or quoted alone.
+        Assert.False(ReadFrom(launch, [.. start, Told(Finished), .. last]).Standby);
+        Assert.False(ReadFrom(launch, [.. start, Told(Canceled), .. last]).Standby);
+        Assert.False(ReadFrom(launch, [.. start, .. last, Ended("x"), Reply("ok")]).Standby);
+        Assert.True(ReadFrom(launch, [.. start, Compacted("[Message] content=" + Finished), Ended(Finished, task: 9), .. last]).Standby);
+        // Of an earlier launch, whose command is gone with it. agy dates by the second.
+        Assert.False(ReadFrom(began.AddSeconds(1), [.. start, .. last]).Standby);
+        Assert.True(ReadFrom(began.AddSeconds(0.9), [.. start, .. last]).Standby);
+        // The newest counts: one that took the place of another, and one before it that no end is recorded of.
+        Assert.Equal(began.AddMinutes(5), ReadFrom(launch, [.. start, Runs(task: 5, at: began.AddMinutes(5)), Told(Finished), .. last]).StandbyAt);
+        Assert.False(ReadFrom(launch, [Runs(task: 1), .. start, Told(Finished), .. last]).Standby);
+        Assert.False(ReadFrom(launch, [.. start, .. last[..^2], Runs(task: 5), Ended("x", task: 5), .. last[^2..]]).Standby);
+        // Another command's, and a turn that goes on, which asks for none.
+        Assert.False(ReadFrom(launch, [User("go"), Runs("npm run dev"), .. last]).Standby);
+        Assert.Equal((AgyTurnState.Open, false), ReadFrom(launch, [.. start, .. last[..^1]]) is var open ? (open.State, open.Standby) : default);
+    }
+
+    /// <summary>The waiting command was started ahead of the part that is read first, which alone shows nothing of it: another command that quotes a click sent to it undoes no stop all the same, whoever asks.</summary>
+    [Theory]
+    [InlineData(300, false)]
+    [InlineData(300, true)]
+    [InlineData(3000, false)]
+    [InlineData(3000, true)]
+    public void AClickQuotedByAnother_IsNone_WhereTheWaitingCommandStartedFarAhead(int kilobytes, bool waits)
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        DateTimeOffset? launch = waits ? T0.AddHours(-2) : null;
+        object[] stopped = [User("go"), Calls("run_command"), Runs(), .. Much(kilobytes), User("on"), Reply("one", "CANCELED")];
+        AgyTurn After(params object[] last) => ReadFrom(launch, Issued((click, 8)), [.. stopped, .. last]);
+        var quoted = After(Ended(click.Text, task: 9), Reply("ok"));
+        Assert.True(quoted is { State: AgyTurnState.Ended, User.Stopped: true, Woken: null });
+        Assert.Equal(waits, quoted.Standby);
+        // In a turn that goes on, too.
+        Assert.True(After(Ended(click.Text, task: 9)) is { State: AgyTurnState.Open, User.Stopped: true, Woken: null });
+        // Its own end counts, also behind the quotation.
+        foreach (var last in new object[][] { [Ended(click.Text), Reply("ok")], [Ended(click.Text, task: 9), Ended(click.Text), Reply("ok")] })
+            Assert.True(After(last) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+    }
+
+    /// <summary>The same where the waiting command was started ahead of the part that is read first, and ended with no wake there or in the part.</summary>
+    [Theory]
+    [InlineData(300, false, false)]
+    [InlineData(300, false, true)]
+    [InlineData(300, true, false)]
+    [InlineData(300, true, true)]
+    [InlineData(3000, false, false)]
+    [InlineData(3000, false, true)]
+    [InlineData(3000, true, false)]
+    [InlineData(3000, true, true)]
+    public void AClickQuotedByAnother_IsNone_WhereTheWaitingCommandStartedFarAheadHasEnded(int kilobytes, bool waits, bool endsInPart)
+    {
+        var click = new WakeMessage(WakeMessage.NewId(), Pressed: true);
+        object[] start = [User("go"), Calls("run_command"), Runs()], stop = [.. Much(kilobytes), User("on"), Reply("one", "CANCELED")];
+        object[] stopped = endsInPart ? [.. start, .. stop, Ended(click.Text, task: 9), Ended("done")] : [.. start, Ended("done"), .. stop];
+        AgyTurn After(params object[] last) => ReadFrom(waits ? T0.AddHours(-2) : null, Issued((click, 8)), [.. stopped, .. last]);
+        Assert.True(After(Ended(click.Text, task: 10), Reply("ok")) is { State: AgyTurnState.Ended, User.Stopped: true, Standby: false, Woken: null });
+        // In a turn that goes on, too.
+        Assert.True(After(Ended(click.Text, task: 10)) is { State: AgyTurnState.Open, User.Stopped: true, Woken: null });
+        // The next waiting command's own end counts.
+        Assert.True(After(Ended(click.Text, task: 10), Runs(task: 11), Ended(click.Text, task: 11), Reply("ok")) is { User.Stopped: false, Standby: false } turn && turn.Woken == click.Id);
+    }
+
+    /// <summary>What was found ahead of the part that is read first, or that nothing was, is not looked for again while the transcript stays as it is.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheLookFarAhead_IsTakenOnce_WhileTheTranscriptStaysAsItIs(bool started)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".jsonl");
+        var starts = new AgyTurn.StandbyStarts();
+        bool Standby(double launched) => AgyTurn.Read(path, _ => null, T0.AddHours(launched), starts).Standby;
+        try
+        {
+            File.WriteAllText(path, Lines([User("go"), .. started ? new[] { Runs() } : [], .. Much(3000), User("on"), Reply("PARKED")]));
+            Assert.Equal(started, Standby(-2));
+            var read = starts.BytesRead;
+            // No part of it is read more than once, but for the lines at which one chunk ends.
+            Assert.InRange(read, new FileInfo(path).Length - 256 * 1024 - 1, new FileInfo(path).Length);
+            foreach (var _ in new[] { 1, 2, 3 }) Assert.Equal(started, Standby(-2));
+            // Another launch goes by the same answer.
+            Assert.False(Standby(0));
+            Assert.Equal(read, starts.BytesRead);
+            File.AppendAllText(path, Lines(Runs(), Reply("PARKED")));
+            Assert.True(Standby(-2));
+            File.AppendAllText(path, Lines([Ended("x"), .. Much(), User("on"), Reply("ok")]));
+            Assert.False(Standby(-2));
+            Assert.True(starts.BytesRead > read);
+        }
+        finally { File.Delete(path); }
+    }
+
+    /// <summary>The line at which what is read first begins is cut there, and one may be longer than what is read at once farther back: neither hides a start or an end.</summary>
+    [Fact]
+    public void AWaitingCommand_IsFound_WhereverTheLinesAreCut()
+    {
+        var launch = T0.AddHours(-2);
+        // The line of the step before these is cut when as much as is read first begins within it.
+        object[] Last(int spare) => [User("on"), Reply(new string('x', 256 * 1024 - spare - Lines(User("on"), Reply("")).Length))];
+        foreach (var spare in new[] { 0, 1, 10 })
+        {
+            Assert.Equal(256 * 1024 - spare, Encoding.UTF8.GetByteCount(Lines(Last(spare))));
+            Assert.True(ReadFrom(launch, [User("go"), Runs(), .. Last(spare)]).Standby);
+            Assert.False(ReadFrom(launch, [User("go"), Runs(), Ended("x"), .. Last(spare)]).Standby);
+        }
+        object[] length = [Reply(new string('x', 3 * 1024 * 1024))];
+        Assert.True(ReadFrom(launch, [User("go"), Runs(), .. length, .. Much(), User("on"), Reply("ok")]).Standby);
+        Assert.False(ReadFrom(launch, [User("go"), Runs(), .. length, Ended("x"), .. Much(1200), User("on"), Reply("ok")]).Standby);
+    }
+
+    /// <summary>One of an earlier launch is gone with it, also where its start is in the part that is read first. What has no date cannot be told to be one.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(300)]
+    public void AWaitingCommandOfAnEarlierLaunch_IsNone_WhereverItsStartIs(int kilobytes)
+    {
+        var began = T0.AddHours(-1);
+        object[] last = [.. Much(kilobytes), User("on"), Reply("PARKED")];
+        Assert.False(ReadFrom(began.AddSeconds(1), [User("go"), Runs(), .. last]).Standby);
+        Assert.True(ReadFrom(began.AddSeconds(0.9), [User("go"), Runs(), .. last]).Standby);
+        // Without a command that holds the place there is no launch to go by.
+        Assert.Equal(kilobytes == 0, ReadFrom(null, [User("go"), Runs(), .. last]).Standby);
+        var undated = new { source = "MODEL", type = "GENERIC", status = "RUNNING", content = "Tool is running as a background task with task id: " + Session + "/task-2\nTask Description: " + StandbyCommand.Line };
+        Assert.True(ReadFrom(began, [User("go"), undated, .. last]).Standby);
+    }
+
+    [Fact]
+    public void AWaitingCommand_FartherBackThanIsEverRead_IsNotFound() =>
+        Assert.Equal((AgyTurnState.Ended, false), ReadFrom(T0.AddHours(-2), [User("go"), Runs(), .. Much(17 * 1024), User("on"), Reply("PARKED")]) is var turn ? (turn.State, turn.Standby) : default);
+
+    /// <summary>The user's compaction is the first thing in the part that is read first: whether the turn before it was over stands ahead of that.</summary>
+    [Fact]
+    public void ACompaction_AtTheBeginningOfThePartRead_HasTheTurnBeforeItLookedFor()
+    {
+        // Ten bytes short of what is read first: of the line before it, only its end is in the part.
+        object[] after = [Compacts, Compacted(new string('x', 256 * 1024 - 10 - Lines(Compacts, Compacted()).Length))];
+        Assert.Equal(256 * 1024 - 10, Encoding.UTF8.GetByteCount(Lines(after)));
+        Assert.Equal(AgyTurnState.Ended, ReadFrom(null, [.. Parked, .. after]).State);
+        Assert.Equal(AgyTurnState.Open, ReadFrom(null, [User("go"), Calls("ls"), .. after]).State);
+    }
+
+    /// <summary>On real files, as the app looks: the command's hold on its place has its start looked for, and both are needed for a lead that reports work.</summary>
+    [Fact]
+    public async Task ALeadThatReportsWork_IsWoken_ByACommandStartedLongAgo_WhileThatWaits()
+    {
+        using var files = new Lead(Parked);
+        var home = Path.Combine(files.Data, "agy");
+        var path = TranscriptTail.AgyTranscript(home, Session);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        await File.WriteAllTextAsync(path, Lines([.. Parked, .. Much(), User("on"), Reply("PARKED")]));
+        var pane = Path.GetFileNameWithoutExtension(files.SheetPath);
+        AgySeen See(double launched = -7200) => AgySeen.Read(home, Session, files.Data, pane, T0.AddSeconds(launched));
+        var now = T0;
+        var carrier = new AgyStandby(files.Host, () => Task.FromResult<AgySeen?>(See()), () => false, _ => { }, () => now);
+        Assert.False(See().Turn.Standby);
+        _ = files.Command();
+        Assert.True(See().Turn.Standby);
+        Assert.False(See(launched: 0).Turn.Standby);
+        Assert.Equal(WakeReason.Working, (await carrier.HoldsAsync(default))?.Reason);
+        now = T0.AddSeconds(3);
+        Assert.Null(await carrier.HoldsAsync(default));
+    }
+
+    /// <summary>The log is told what holds a wake as it changes, and not at each look.</summary>
+    [Fact]
+    public async Task WhatHoldsAWake_IsToldOnce_UntilItIsAnother()
+    {
+        using var lead = new Lead(User("go")) { Rests = false };
+        foreach (var _ in new[] { 1, 2, 3 }) await lead.After(10);
+        Assert.Equal([new(AgyTurnState.Open, false, false, false, WakeReason.Working)], lead.Held);
+        _ = lead.Command();
+        lead.Steps = Parked;
+        foreach (var _ in new[] { 1, 2, 3 }) await lead.After(10);
+        Assert.Equal([new(AgyTurnState.Ended, true, true, false, WakeReason.Working), new(AgyTurnState.Ended, true, true, false, null)], lead.Held[1..]);
+        lead.Session = null;
+        foreach (var _ in new[] { 1, 2 }) await lead.Holds();
+        Assert.Equal(new(null, false, false, false, WakeReason.UnverifiedSession), Assert.Single(lead.Held[3..]));
     }
 
     public static TheoryData<bool, object[]> Stops => new()
@@ -1132,18 +1529,18 @@ public sealed class AgyStandbyTests
     [Fact]
     public async Task AClickThatWasSent_IsKnown_InItsConversationAlone_AndAfterTheLaunch()
     {
-        using var lead = new Lead(Parked);
+        using var lead = new Lead(AppsPace, Parked);
         var command = lead.Command();
         Assert.Null(await lead.Holds());
         var (pressed, byItself) = (new WakeMessage(WakeMessage.NewId(), Pressed: true), new WakeMessage(WakeMessage.NewId()));
         bool Known(WakeMessage wake, string conversation = Session) => IssuedWakes.In(lead.Data, conversation)(wake.Id) is not null;
         Assert.False(Known(pressed));
         var (sent, became) = Send(lead, pressed);
-        Assert.Equal(pressed.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.Equal(pressed.Text, (await command.WaitAsync(Soon)).Words);
         Assert.True(Known(pressed) && Known(pressed, Session.ToUpperInvariant()));
         Assert.False(Known(pressed, Other) || Known(byItself));
         lead.Steps = [.. Parked, Ended(pressed.Text)];
-        Assert.Null(await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Null(await sent.WaitAsync(Soon));
         Assert.Equal([WakeState.Taken], became);
         // Its end takes the pane's own files along, and a new launch clears what was left.
         lead.Carrier.End();
@@ -1167,7 +1564,7 @@ public sealed class AgyStandbyTests
         await lead.Holds();
         Assert.False(command.IsCompleted);
         Assert.True(lead.Host.Release(sent, Session));
-        Assert.Equal(sent.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.Equal(sent.Text, (await command.WaitAsync(Soon)).Words);
         var known = IssuedWakes.In(lead.Data, Session);
         Assert.True(known(sent.Id) is not null && known(lost.Id) is null);
     }
@@ -1202,7 +1599,7 @@ public sealed class AgyStandbyTests
         lead.Host.Published = () => saw = !command.Wait(TimeSpan.FromMilliseconds(300));
         Assert.True(lead.Host.Release(sent, Session));
         Assert.True(saw);
-        Assert.Equal(sent.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.Equal(sent.Text, (await command.WaitAsync(Soon)).Words);
     }
 
     /// <summary>SicTerm ended between the two: what it left in the sheet never counts, however long the command looks.</summary>
@@ -1222,7 +1619,7 @@ public sealed class AgyStandbyTests
         // By itself, a wake needs no note.
         var next = new WakeMessage(WakeMessage.NewId());
         Assert.True(lead.Host.Release(next, Session));
-        Assert.Equal(next.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.Equal(next.Text, (await command.WaitAsync(Soon)).Words);
     }
 
     /// <summary>Asked without the wakes that were sent, the transcript's words of a click are not believed.</summary>
@@ -1306,11 +1703,11 @@ public sealed class AgyStandbyTests
     [Fact]
     public async Task AWake_EndsTheCommandWithItsOwnWords_AndIsTaken_WhenAgyRecordsThem()
     {
-        using var lead = new Lead(Parked);
+        using var lead = new Lead(AppsPace, Parked);
         var command = lead.Command();
         Assert.Null(await lead.Holds());
         var (sent, became) = Send(lead, Wake);
-        var ended = await command.WaitAsync(TimeSpan.FromSeconds(15));
+        var ended = await command.WaitAsync(Soon);
         Assert.Equal((StandbyEnd.Ready, Wake.Text), (ended.End, ended.Words));
         // The one before, another command's end, the words quoted by the user or by the model, or another wake: none is this one.
         foreach (var other in new object[][] { [Ended("done")], [Ended(StandbyCommand.Words(StandbyEnd.Replaced))], [User(Wake.Text), Reply(Wake.Text)], [Ended(new WakeMessage(WakeMessage.NewId()).Text)], [Ended("[" + Wake.Id + "]")] })
@@ -1320,7 +1717,7 @@ public sealed class AgyStandbyTests
             Assert.Empty(became);
         }
         lead.Steps = [.. Parked, Ended(Wake.Text)];
-        Assert.Null(await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Null(await sent.WaitAsync(Soon));
         Assert.Equal([WakeState.Taken], became);
         // Taken back, so the next command waits.
         Assert.Null(lead.Sheet.Wake);
@@ -1405,7 +1802,7 @@ public sealed class AgyStandbyTests
         await Task.Delay(300);
         Assert.False(command.IsCompleted);
         lead.Carrier.End();
-        Assert.Equal(StandbyEnd.Closed, (await command.WaitAsync(TimeSpan.FromSeconds(15))).End);
+        Assert.Equal(StandbyEnd.Closed, (await command.WaitAsync(Soon)).End);
     }
 
     /// <summary>As after a sleep of the PC: the command is not told, and still waits as the wake is given up.</summary>
@@ -1422,7 +1819,7 @@ public sealed class AgyStandbyTests
         var wakes = new List<bool>();
         lead.Seen = () => { looks++; wakes.Add(lead.Sheet.Wake is not null); };
         var (sent, became) = Send(lead, Wake);
-        Assert.Equal(WakeReason.EvidenceChanged, await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Equal(WakeReason.EvidenceChanged, await sent.WaitAsync(Soon));
         Assert.Empty(became);
         Assert.Equal(AgyStandby.MostLooks + 1, looks);
         Assert.Equal([.. Enumerable.Repeat(true, AgyStandby.MostLooks), false], wakes);
@@ -1434,10 +1831,11 @@ public sealed class AgyStandbyTests
     public async Task AWakeThatEndedTheCommand_IsNotSentAgain_AndMayShowLate()
     {
         using var lead = new Lead(Parked);
-        _ = lead.Command();
+        var command = lead.Command();
         await lead.Holds();
+        lead.LooksOnceOver = command;
         var (sent, became) = Send(lead, Wake);
-        Assert.Null(await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Null(await sent.WaitAsync(Soon));
         Assert.Equal([WakeState.NotTaken], became);
         lead.Steps = [.. Parked, Ended(Wake.Text)];
         await lead.Holds();
@@ -1445,9 +1843,9 @@ public sealed class AgyStandbyTests
         Assert.Equal([WakeState.NotTaken, WakeState.Taken], became);
         // Stopped by the user meanwhile, agy keeps it back.
         lead.Steps = [.. Parked, User("on"), Reply("one", "CANCELED")];
-        _ = lead.Command();
+        lead.LooksOnceOver = lead.Command();
         var (_, kept) = Send(lead, new(WakeMessage.NewId()));
-        Assert.True(SpinWait.SpinUntil(() => { lock (kept) return kept.Count > 0; }, TimeSpan.FromSeconds(15)));
+        Assert.True(SpinWait.SpinUntil(() => { lock (kept) return kept.Count > 0; }, Soon));
         Assert.Equal([WakeState.Stopped], kept);
     }
 
@@ -1455,7 +1853,7 @@ public sealed class AgyStandbyTests
     [Fact]
     public async Task WithTheCore_WhatIsGivenBackGoesAgain_AndWhatWasSentDoesNot()
     {
-        using var lead = new Lead(Parked);
+        using var lead = new Lead(AppsPace, Parked);
         var core = new LeadWake(new WakeLedger());
         WakeKey key = new("child", 1, "turn_1");
         async Task<WakeDecision> At(double seconds) => core.Evaluate(new WakeFacts
@@ -1473,9 +1871,9 @@ public sealed class AgyStandbyTests
         var second = (await At(11)).Wake!;
         Assert.Equal([key], second.Keys);
         var sent = lead.Carrier.WakeAsync(second.Message, () => true, state => core.Became(second, state));
-        Assert.Equal(second.Message.Text, (await command.WaitAsync(TimeSpan.FromSeconds(15))).Words);
+        Assert.Equal(second.Message.Text, (await command.WaitAsync(Soon)).Words);
         lead.Steps = [.. Parked, Ended(second.Message.Text), Calls("run_command"), Runs(task: 5), Reply("WOKEN")];
-        Assert.Null(await sent.WaitAsync(TimeSpan.FromSeconds(15)));
+        Assert.Null(await sent.WaitAsync(Soon));
         Assert.Null(core.InFlight);
         _ = lead.Command();
         Assert.Equal(WakeReason.AlreadyAttempted, (await At(60)).Hold!.Reason);

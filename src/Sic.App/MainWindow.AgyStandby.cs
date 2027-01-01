@@ -28,7 +28,8 @@ internal sealed partial class MainWindow
             Diagnostics.Log($"teams: {id} can have no waiting command: " + exception.Message);
         }
         return new(host, () => SeeAgyAsync(lead), () => _paneTeams.GetValueOrDefault(id)?.LeadRests == true, after => QueueWakeScan(id, after),
-            stopped: () => _paneTeams.GetValueOrDefault(id)?.Stop.Last);
+            stopped: () => _paneTeams.GetValueOrDefault(id)?.Stop.Last,
+            held: hold => Diagnostics.Log($"teams: {id}, what holds a wake: {hold.Reason ?? "nothing"} (turn={hold.State?.ToString() ?? "not certain"}, standby={hold.Standby}, waiting={hold.Waiting}, rests={hold.Rests})"));
     }
 
     /// <summary>The conversation an Antigravity lead is in, only where that is certain, and how its last turn stands by its transcript.</summary>
@@ -41,7 +42,7 @@ internal sealed partial class MainWindow
             var pane = lead.Descriptor with { SessionId = team.Conversation.SessionId ?? lead.Descriptor.SessionId };
             var (data, launchedAt, process, others, mark) = (_options.DataDirectory, team.LaunchedAt, lead.AgentProcess, OtherSessionsOf(lead), team.LeadMark);
             return await Task.Run(() => LeadSession.Current(pane, "agy", data, launchedAt, process, others, mark, certain: true) is { } session
-                ? new AgySeen(session, AgyTurn.Read(TranscriptTail.AgyTranscript(pane.HistoryDirectory, session), IssuedWakes.In(data, session))) : (AgySeen?)null);
+                ? AgySeen.Read(pane.HistoryDirectory, session, data, pane.Id, launchedAt) : (AgySeen?)null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
