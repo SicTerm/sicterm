@@ -93,13 +93,17 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>The task a spawn or send names (<c>task_id</c>), checked before anything is started or typed; null when it names none.</summary>
-    private string? TaskNamed(LeadCall call, JsonObject parameters) => Text(parameters, "task_id") is { } id ? TasksFor(call).Find(id).Id : null;
+    private string? TaskNamed(LeadCall call, JsonObject parameters) => Text(parameters, "task_id") is { } id ? TasksFor(call).ToGive(id).Id : null;
 
-    /// <summary>A spawn or send that named a task went: its sub-agent is on it. A task the lead took off the list meanwhile stays off.</summary>
-    private void PutOnTask(LeadCall call, string? task, string childId, string? role)
+    /// <summary>
+    /// A spawn or send that named a task went: its sub-agent is on it. A task the lead took off the list meanwhile stays off, and a done one that the list has no room for any more stays done, which
+    /// <paramref name="answer"/> then says: the sub-agent has its work by now, so that is no refusal.
+    /// </summary>
+    private void PutOnTask(LeadCall call, string? task, string childId, string? role, JsonObject answer)
     {
-        if (task is null || RecordsHeld || TasksFor(call) is not { } tasks || tasks.Tasks.All(item => item.Id != task)) return;
-        KeepTasks(call.Lead, tasks.Given(task, childId, role), call);
+        if (task is null || RecordsHeld || TasksFor(call) is not { } tasks || tasks.Tasks.FirstOrDefault(item => item.Id == task) is not { } named) return;
+        if (tasks.HasRoomFor(named)) KeepTasks(call.Lead, tasks.Given(task, childId, role), call);
+        else answer["task_note"] = LeadTaskList.NotReopened(task);
     }
 
     /// <summary>A sub-agent was joined to its lead again: one that is in another pane than before has its tasks there from now on.</summary>

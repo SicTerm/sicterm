@@ -1208,7 +1208,7 @@ internal sealed partial class MainWindow
             ["permission_mode"] = profile.PermissionMode, ["model"] = effort.Model ?? "the agent's default", ["folder"] = targetFolder,
             ["effort"] = effort.Report()
         };
-        PutOnTask(call, listed, pane.Descriptor.Id, role);
+        PutOnTask(call, listed, pane.Descriptor.Id, role, response);
         Started(call, response);
         if (effort.ModelReport() is { } modelRequest) response["model_request"] = modelRequest;
         if (profile.Id != profileId)
@@ -1820,10 +1820,11 @@ internal sealed partial class MainWindow
         }
         // It has them now, whole; with none to give, what it is to be told of later counts from here.
         if (due != RulesDue.None && pane.IsCurrentRun(run)) ChildHasRules(childId, child, voice);
-        PutOnTask(call, listed, childId, child.Role);
+        var answer = new JsonObject { ["pane"] = TeamPaneName(childId), ["turn"] = turn };
+        PutOnTask(call, listed, childId, child.Role, answer);
         Diagnostics.Log($"teams: {paneId} sent {childId} {turn} ({message.Length} characters)");
         _comms.Add(paneId, CommsKind.Message, childId, child.Role ?? "", message, profile: child.Profile?.Id, turn: turn, via: !grok && inline ? "typed line" : "task file", saidIn: SaidIn(call, child));
-        return Started(call, new JsonObject { ["pane"] = TeamPaneName(childId), ["turn"] = turn });
+        return Started(call, answer);
     }
 
     /// <summary>

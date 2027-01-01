@@ -135,9 +135,24 @@ public sealed record LeadTaskList(IReadOnlyList<LeadTask> Tasks, int LastId = 0)
     public LeadTask Find(string id) => Tasks.FirstOrDefault(task => string.Equals(task.Id, id.Trim(), StringComparison.OrdinalIgnoreCase))
         ?? throw Bad("There is no task " + TeamText.OneLine(id, 40) + " on the list.");
 
+    /// <summary>
+    /// Whether a sub-agent can be put on <paramref name="task"/>: one that is done opens again by that, which takes a place among the <see cref="MaxOpen"/>. One more would be left out as the list
+    /// is read from its file, and pass for done (<see cref="IsDone"/>).
+    /// </summary>
+    public bool HasRoomFor(LeadTask task) => task.State != LeadTaskState.Done || Open.Count() < MaxOpen;
+
+    /// <summary>The task a spawn or send names, asked before anything is started or sent.</summary>
+    /// <exception cref="TeamRefusal">There is none, or it is done and the list has no room for one more open task.</exception>
+    public LeadTask ToGive(string id) => Find(id) is var task && HasRoomFor(task) ? task
+        : throw Bad($"{task.Id} is done, and opening it again would make more than the {MaxOpen} open tasks the list holds. Nothing was started or sent. Set a task to done or remove one with tasks first, or leave task_id out.");
+
+    /// <summary>What a lead is told whose list filled up while its spawn or send for the done task <paramref name="id"/> was under way.</summary>
+    public static string NotReopened(string id) => $"The sub-agent has its work, but {id} stays done on the task list: it holds {MaxOpen} open tasks by now, and no more fit. Nothing that waits on {id} should start for that. Make room with tasks, then set {id} to running with this pane.";
+
     /// <summary>The list with the sub-agent of <paramref name="pane"/> on the task, which runs from then on.</summary>
+    /// <exception cref="TeamRefusal">As for <see cref="ToGive"/>.</exception>
     public LeadTaskList Given(string id, string pane, string? role) =>
-        With(Find(id) with { State = LeadTaskState.Running, WaitsFor = null, BlockedBy = null, Pane = pane, Role = Words(role, MaxTitle) });
+        With(ToGive(id) with { State = LeadTaskState.Running, WaitsFor = null, BlockedBy = null, Pane = pane, Role = Words(role, MaxTitle) });
 
     /// <summary>
     /// The list after <paramref name="updates"/>, all of them or, when one cannot be taken, none. An item with <c>id</c> changes that task

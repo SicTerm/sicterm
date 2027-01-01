@@ -483,6 +483,54 @@ public sealed class LeadTasksTests
         Assert.Null(LeadTaskList.Empty.SeenBy(new LeadCall("lead", null), null, null)!.Session);
     }
 
+    /// <summary>A spawn or send for a task that is done opens it again. With as many open as the list holds, that is refused: saved and read again, the last open one was gone and passed for done, and what waits on it for free to start.</summary>
+    [Fact]
+    public void ADoneTask_IsNotOpenedAgain_InAFullList()
+    {
+        static LeadTaskList Again(LeadTaskList list) => JsonSerializer.Deserialize<SavedPane>(JsonSerializer.Serialize(Pane with { Tasks = list }))!.Tasks!;
+        var tasks = string.Join(",", Enumerable.Range(1, LeadTaskList.MaxOpen - 1).Select(index => $$"""{"title":"T{{index}}"}"""));
+        var almost = Apply(LeadTaskList.Empty, "[" + tasks + """,{"title":"Was done","state":"done"},{"title":"Waits","blocked_by":["t29"]}]""");
+        var full = Again(almost);
+        Assert.Equal((LeadTaskList.MaxOpen, 1, "t30"), (full.Open.Count(), full.DoneCount, full.In(LeadTaskState.Done).Single().Id));
+        foreach (var give in new Action[] { () => full.ToGive("t30"), () => full.Given("t30", "p1", "Builder") })
+        {
+            var refused = Assert.Throws<TeamRefusal>(give);
+            Assert.Equal(TeamRefusal.BadRequest, refused.Reason);
+            Assert.Contains("t30 is done", refused.Message);
+            Assert.Contains("the 30 open tasks the list holds. Nothing was started or sent.", refused.Message);
+        }
+        // The lead's own word for it has the same limit, and an open one takes no further place.
+        foreach (var update in new[] { """[{"id":"t30","state":"running"}]""", """[{"id":"t30","state":"ready"}]""", """[{"id":"t30","blocked_by":["t1"]}]""" })
+            Assert.Contains("at most 30 open tasks", Assert.Throws<TeamRefusal>(() => Apply(full, update)).Message);
+        Assert.Equal("t1", full.ToGive("t1").Id);
+        Assert.Equal(LeadTaskList.MaxOpen, Again(full.Given("t1", "p1", null)).Open.Count());
+        // With one done there is room: opened again, every task is there after a restart as it was, and what waits on an open one still does.
+        var given = Apply(full, """[{"id":"t2","state":"done"}]""").Given("t30", "p1", "Builder");
+        var read = Again(given);
+        Assert.Equal(given.Tasks.Select(task => (task.Id, task.State)), read.Tasks.Select(task => (task.Id, task.State)));
+        Assert.Equal((LeadTaskList.MaxOpen, LeadTaskState.Running, false), (read.Open.Count(), read.Find("t30").State, read.IsDone("t30")));
+        Assert.Equal(["t29"], read.OpenPrerequisites(read.Find("t31")));
+        Assert.Empty(read.Unblocked);
+    }
+
+    /// <summary>The window asks for the room before it starts or types anything; where the list filled up meanwhile, the answer says so, and the sub-agent is not taken for one that did not start.</summary>
+    [Fact]
+    public void ASpawnOrSend_AsksForTheRoomFirst_AndSaysWhereItIsGoneSince()
+    {
+        static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file));
+        var tasks = Source("MainWindow.TeamTasks.cs");
+        Assert.Contains("TasksFor(call).ToGive(id).Id", tasks);
+        Assert.Contains("if (tasks.HasRoomFor(named)) KeepTasks(call.Lead, tasks.Given(task, childId, role), call);", tasks);
+        Assert.Contains("answer[\"task_note\"] = LeadTaskList.NotReopened(task);", tasks);
+        Assert.Contains("t30 stays done on the task list: it holds 30 open tasks by now", LeadTaskList.NotReopened("t30"));
+        var teams = Source("MainWindow.Teams.cs");
+        foreach (var (begins, acts) in new[] { ("JsonNode?> SpawnAsync(LeadCall call", "StartChildAsync("), ("JsonNode?> SendReservedAsync(LeadCall call", "terminal.WriteAsync(") })
+        {
+            var own = teams[teams.IndexOf(begins, StringComparison.Ordinal)..];
+            Assert.InRange(own.IndexOf("TaskNamed(call, parameters)", StringComparison.Ordinal), 0, own.IndexOf(acts, StringComparison.Ordinal));
+        }
+    }
+
     [Fact]
     public void AnEditedList_IsReadWithinItsBounds()
     {
