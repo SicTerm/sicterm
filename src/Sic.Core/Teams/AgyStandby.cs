@@ -30,11 +30,11 @@ public enum AgyTurnState
 /// <param name="Woken">The id of the newest wake that agy recorded as the output of an ended command, of a waiting one where the start of any is known; null for none in the part read.</param>
 /// <param name="StandbyAt">Since when a waiting command (<see cref="StandbyCommand"/>) runs in the background, as agy recorded it, with no end recorded: the newest such one, as a lead may have started another while one waits. Null for none.</param>
 /// <param name="RemindedAt">When the hook at the turn's end last reminded the lead in this turn (<see cref="AgyStopHook"/>); null when it has not.</param>
-/// <param name="User">What the user did last, and where the transcript has it: stopped a turn, whatever has begun by itself since, or wrote or clicked Resume lead; null when the part read shows neither.</param>
+/// <param name="User">What the user did last, and where the transcript has it: stopped a turn, whatever has begun by itself since, or wrote or clicked Resume lead; null when the part read shows neither. Having the conversation compacted is neither.</param>
 /// <param name="Model">The model of its last step.</param>
 /// <param name="Asked">The number agy gave the step in which the user last wrote or clicked, the same in each of its two transcripts of a conversation (1.6.4); null for none in the part read.</param>
 /// <param name="AskedAt">When that was, by agy's own date, which is to the second.</param>
-/// <param name="BeganAt">When its last turn began, by the user's message or by itself after one that was over, by the same date.</param>
+/// <param name="BeganAt">When its last turn began, by the user's message, or by itself or with the user's compaction after one that was over, by the same date.</param>
 public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woken = null, DateTimeOffset? StandbyAt = null, DateTimeOffset? RemindedAt = null, (bool Stopped, long At)? User = null, string? Model = null, long? Asked = null, DateTimeOffset? AskedAt = null, DateTimeOffset? BeganAt = null)
 {
     public bool Standby => StandbyAt is not null;
@@ -194,7 +194,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         }
     }
 
-    /// <param name="asked">A message of the user's is in the part, with what it came after where that tells how the turn stands.</param>
+    /// <param name="asked">A message of the user's is in the part: nothing ahead of it changes what comes out. One that only has the conversation compacted is none.</param>
     /// <param name="issued">As for <see cref="Read(string, Func{string, DateTimeOffset?})"/>; null where none was.</param>
     internal static AgyTurn Of(ReadOnlySpan<byte> bytes, out bool asked, long from = 0, Func<string, DateTimeOffset?>? issued = null) => Of(bytes, from, issued, null, out asked, out _);
 
@@ -218,10 +218,8 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
         // step has no date of its own: one before it says nothing of when the user did it.
         DateTimeOffset? latest = null, acted = null;
         var since = false;
-        // The user had the conversation compacted after a turn that was over, and nothing has followed yet.
-        var compacts = false;
-        // Whether the part itself tells how the turn stands. Compactions alone do not, however many follow each other: what the first of them came after lies ahead of the part.
-        var tells = from == 0;
+        // How a turn that was over stood, its end or the user's stop, as the user had the conversation compacted after it and nothing has followed yet.
+        AgyTurnState? over = null;
         // The wakes that came: one that comes again is quoted.
         var wakes = new HashSet<string>(StringComparer.Ordinal);
         var at = from;
@@ -237,22 +235,26 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 var (source, type, status) = (Text(step, "source"), Text(step, "type"), Text(step, "status"));
                 if (At(step) is { } dated && !(dated <= latest)) latest = dated;
                 var own = At(step) is null ? null : latest;
-                var compacted = compacts;
+                var compacted = over;
                 // agy may record the compaction as it begins, and again once it is done.
-                compacts = compacted && type == Checkpoint && status == "RUNNING";
-                if (source is "USER" or "USER_EXPLICIT")
+                if (type != Checkpoint || status != "RUNNING") over = null;
+                if (source is "USER" or "USER_EXPLICIT" && IsCompact(Text(step, "content")))
                 {
-                    var compact = IsCompact(Text(step, "content"));
-                    compacts = compact && state == AgyTurnState.Ended;
-                    tells |= !compact;
-                    // What the turn before came to may lie ahead of this part, and has to be known for that one.
-                    asked |= tells;
+                    // No message to the lead: what the user did before stands, a stop above all, and whatever follows was begun by something else.
+                    if (state is AgyTurnState.Ended or AgyTurnState.Stopped) over = state;
+                    // Behind a turn that shows no end it begins none: that one may have been stopped with nothing written of it, before this.
+                    if (state != AgyTurnState.Open) beganAt = At(step);
+                    since |= stop is not null;
+                    (state, calls, asks, reminded) = (AgyTurnState.Open, 0, false, null);
+                }
+                else if (source is "USER" or "USER_EXPLICIT")
+                {
+                    asked = true;
                     acted = own;
                     (state, calls, asks, reminded, stop, wrote, number, askedAt, beganAt, since) = (AgyTurnState.Open, 0, false, null, null, at, Number(step), At(step), At(step), false);
                 }
                 else if (source == "SYSTEM")
                 {
-                    tells |= type != Checkpoint;
                     // Within a turn it is part of it; after one it begins the next, unless a hook goes on with that one.
                     var said = Text(step, "content") ?? "";
                     // Only what the message itself begins with is a hook's: a command's output, or the summary of a compaction (CHECKPOINT), may quote anything said before it.
@@ -268,7 +270,7 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                     }
                     since |= stop is not null;
                     // A compaction within a turn is part of it, and one agy makes by itself after a turn begins the next. One the user asked for begins none.
-                    if (state != AgyTurnState.Asking) state = compacted && type == Checkpoint && status is (null or "DONE") ? AgyTurnState.Ended : AgyTurnState.Open;
+                    if (state != AgyTurnState.Asking) state = compacted is { } stood && type == Checkpoint && status is (null or "DONE") ? stood : AgyTurnState.Open;
                     var ended = Ended(step);
                     var woke = ended is not null && Wakes(step);
                     var ends = Over(running, ended, woke);
@@ -283,7 +285,6 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 }
                 else if (source == "MODEL" && type == "PLANNER_RESPONSE")
                 {
-                    tells = true;
                     var named = step.TryGetProperty("tool_calls", out var list) && list.ValueKind == JsonValueKind.Array ? list.EnumerateArray().Select(call => Text(call, "name")).ToList() : [];
                     (calls, asks) = (named.Count, named.Contains("ask_question"));
                     model = Text(step, "model") ?? model;
@@ -295,7 +296,6 @@ public readonly record struct AgyTurn(AgyTurnState State, long End, string? Woke
                 else if (source == "MODEL")
                 {
                     // An output: when each call has one, no question is open any more. One that was refused or canceled ends the turn, unless a step follows.
-                    tells = true;
                     calls--;
                     if (Starts(step) is { } run)
                     {

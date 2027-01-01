@@ -464,9 +464,14 @@ public sealed class AgyStandbyTests
         { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nx\n</ADDITIONAL_METADATA>\nextra", 9), Compacted()] },
         { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA> extra </ADDITIONAL_METADATA>", 9), Compacted()] },
         { AgyTurnState.Open, [.. Parked, Asks("<USER_REQUEST>\n/compact", 9), Compacted()] },
+        // A turn the user stopped stays stopped, by Esc or by a permission not given, unless something follows.
+        { AgyTurnState.Stopped, [User("go"), Reply("one", "CANCELED"), Compacts, Compacted()] },
+        { AgyTurnState.Stopped, [User("go"), Calls("run_command"), Output("CANCELED"), Compacts, Checkpoint("RUNNING"), Compacted(), Compacts, Compacted()] },
+        { AgyTurnState.Open, [User("go"), Reply("one", "CANCELED"), Compacts] },
+        { AgyTurnState.Open, [User("go"), Reply("one", "CANCELED"), Compacts, Compacted(), Ended("x", task: 9)] },
+        { AgyTurnState.Open, [User("go"), Reply("one", "CANCELED"), Compacts, Compacted(), User("on")] },
         // No turn was over before it; and agy's own compaction begins one.
         { AgyTurnState.Open, [User("go"), Calls("ls"), Compacts, Compacted()] },
-        { AgyTurnState.Open, [User("go"), Reply("one", "CANCELED"), Compacts, Compacted()] },
         { AgyTurnState.Open, [Compacts, Compacted()] },
         { AgyTurnState.Open, [.. Parked, Compacted()] }
     };
@@ -709,7 +714,7 @@ public sealed class AgyStandbyTests
             {
                 object[] chain = [.. Enumerable.Range(0, compactions).SelectMany(_ => (object[])[.. noted, Compacted()])];
                 var whole = Turn([.. turn, .. chain]).State;
-                Assert.Equal(ReferenceEquals(turn, Parked) ? AgyTurnState.Ended : AgyTurnState.Open, whole);
+                Assert.Equal(ReferenceEquals(turn, Parked) ? AgyTurnState.Ended : ReferenceEquals(turn, before[2]) ? AgyTurnState.Stopped : AgyTurnState.Open, whole);
                 for (var first = 0; first < chain.Length; first++)
                 {
                     // Ten bytes short of what is read first: of the line before that step, only its end is in the part.
@@ -723,6 +728,18 @@ public sealed class AgyStandbyTests
         object[] row = [.. Enumerable.Range(0, compactions).SelectMany(_ => (object[])[Compacts, Compacted(new string('x', 300 * 1024))])];
         Assert.Equal(AgyTurnState.Ended, ReadFrom(null, [.. Parked, .. row]).State);
         Assert.Equal(AgyTurnState.Open, ReadFrom(null, [.. Parked, .. Enumerable.Repeat(row, 30).SelectMany(steps => steps)]).State);
+    }
+
+    /// <summary>The user's compaction lies in the part that is read first, and the stop before it ahead of that: it is looked for.</summary>
+    [Fact]
+    public void AStopAheadOfThePartRead_IsFound_BehindTheUsersCompaction()
+    {
+        object[] after = [.. Much(), Reply("ok"), Compacts, Compacted()];
+        foreach (var steps in new object[][] { after, [.. after, Ended("done", task: 9), Reply("ok")] })
+        {
+            Assert.True(ReadFrom(null, [User("go"), Reply("one", "CANCELED"), Ended("done", task: 9), .. steps]) is { State: AgyTurnState.Ended, User.Stopped: true });
+            Assert.True(ReadFrom(null, [User("go"), Reply("one"), Ended("done", task: 9), .. steps]) is { State: AgyTurnState.Ended, User.Stopped: false });
+        }
     }
 
     /// <summary>A lead at rest whose user had it compacted twice, the second summary filling the part read first: it is woken as before.</summary>
@@ -791,10 +808,84 @@ public sealed class AgyStandbyTests
         { true, [Ended("done"), Calls("run_command"), Output(), Reply("ok")] },
         { true, [new { source = "SYSTEM", type = "CHECKPOINT", status = "DONE", content = "summary" }, Reply("ok")] },
         { true, [Ended("done"), Reply("ok"), Ended("done"), Reply("ok")] },
+        // Nor does the user's own compaction end it, which is no message to the lead, whatever goes on behind it.
+        { true, [Ended("done"), Reply("ok"), Compacts, Compacted()] },
+        { true, [Ended("done"), Reply("ok"), Compacts, Checkpoint("RUNNING"), Compacted(), Ended("done"), Reply("ok")] },
+        { true, [Compacts, Compacted(), Ended("done"), Reply("ok")] },
+        { true, [Compacts, Reply("ok")] },
         // Only the user's own message ends it, also when it comes after those.
         { false, [User("on"), Reply("PARKED")] },
-        { false, [Ended("done"), Reply("ok"), User("on"), Reply("PARKED")] }
+        { false, [Ended("done"), Reply("ok"), User("on"), Reply("PARKED")] },
+        { false, [Compacts, Compacted(), User("on"), Reply("PARKED")] },
+        { false, [Ended("done"), Reply("ok"), Compacts, Compacted(), User("on"), Reply("PARKED")] }
     };
+
+    /// <summary>The user's compaction right after Esc: nothing wakes the lead, which is not taken for one at work either, until the user's next message.</summary>
+    [Fact]
+    public async Task TheUsersCompaction_RightAfterEsc_LeavesTheLeadStopped()
+    {
+        using var lead = new Lead(User("go"));
+        var wake = new LeadWake(new WakeLedger());
+        _ = lead.Command();
+        Assert.False(await Stopped(lead, wake, 1));
+        foreach (var steps in new object[][] { [Reply("one", "CANCELED")], [Compacts], [Compacted()] })
+        {
+            lead.Steps = [.. lead.Steps, .. steps];
+            Assert.True(await Stopped(lead, wake, 30));
+        }
+        Assert.Equal(new WakeHold(WakeReason.Stopped), await lead.Carrier.HoldsAsync(default));
+        lead.Steps = [.. lead.Steps, User("on"), Reply("PARKED")];
+        Assert.False(await Stopped(lead, wake, 30));
+        Assert.Null(await lead.Carrier.HoldsAsync(default));
+    }
+
+    /// <summary>
+    /// The same over a stop that the transcript leaves out, whether the compaction comes once that is certain or before, and agy reports work for it or not: for the wake, and for the hook at the
+    /// end of a turn that begins later.
+    /// </summary>
+    [Theory]
+    [InlineData(5, false)]
+    [InlineData(5, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    public async Task TheUsersCompaction_LeavesAStopTheTranscriptHasNothingOf_Standing(double after, bool reportsWork)
+    {
+        using var lead = new Lead(Asks("go", 4));
+        var wake = new LeadWake(new WakeLedger());
+        lead.Carrier.Tell(new(true, [], [One]));
+        Assert.False(await Stopped(lead, wake, 10));
+        var stop = lead.Now.AddSeconds(1);
+        lead.Stop = new(T0, stop, Begun: false);
+        await Stopped(lead, wake, 1);
+        await Stopped(lead, wake, after);
+        lead.Steps = [.. lead.Steps, Asks("/compact", 5, at: 11 + after), Compacted(at: 12 + after)];
+        if (reportsWork) lead.Stop = new(T0, stop, Begun: true);
+        await Stopped(lead, wake, 2);
+        Assert.True(await Stopped(lead, wake, 5));
+        Assert.Equal(WakeReason.Stopped, await lead.Holds());
+        Assert.Equal([new(Session, 4)], lead.Stops);
+        // Another command's end begins a turn.
+        lead.Steps = [.. lead.Steps, Ended("done", task: 9, at: 30), Reply("ok", at: 31)];
+        lead.Carrier.Tell(new(true, [], [One]));
+        Assert.Equal((StandbyWork.Ready, AgyStopHook.Nothing), (lead.Sheet.Work, lead.Ends()));
+        Assert.True(await Stopped(lead, wake, 60));
+        // The user's message ends it.
+        lead.Steps = [.. lead.Steps, Asks("on", 9, at: 80), Reply("ok", at: 81)];
+        Assert.Contains(AgyStopHook.CollectReason, JsonNode.Parse(lead.Ends())!["reason"]!.GetValue<string>());
+        Assert.False(await Stopped(lead, wake, 60));
+        Assert.Empty(lead.Stops);
+    }
+
+    /// <summary>With no stop before it the user's compaction stops nothing, and is not told as a message either.</summary>
+    [Fact]
+    public void TheUsersCompaction_IsNoMessage()
+    {
+        var before = Turn(Asks("go", 4, at: 1), Reply("ok"));
+        var turn = Turn(Asks("go", 4, at: 1), Reply("ok"), Asks("/compact", 5, at: 6), Compacted());
+        Assert.Equal((AgyTurnState.Ended, (false, 0L), 4L, T0.AddSeconds(1)), (turn.State, turn.User, turn.Asked, turn.AskedAt));
+        Assert.Equal((before.User, before.Asked, before.AskedAt), (turn.User, turn.Asked, turn.AskedAt));
+        Assert.Null(Turn(Compacts, Compacted()).User);
+    }
 
     [Theory]
     [MemberData(nameof(Stops))]
