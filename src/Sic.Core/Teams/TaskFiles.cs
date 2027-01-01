@@ -1,5 +1,6 @@
 using System.Text;
 using Sic.Core.Agents;
+using Sic.Core.Shell;
 
 namespace Sic.Core.Teams;
 
@@ -186,16 +187,17 @@ public static class TaskFiles
     /// The ask in a few words: <paramref name="summary"/> on one line when given, else the first meaningful line of
     /// <paramref name="text"/> (markdown heading marks, bullets, quotes, emphasis and code fences dropped; blank lines, rules and
     /// boilerplate headings such as "Task" or "Context" passed over). Cut at a word within <paramref name="maxChars"/>; empty when
-    /// there is nothing to take.
+    /// there is nothing to take. It names files, a folder and a branch, and is kept with Team Comms, so a key, token or password is taken
+    /// out first, of the whole line: what a cut leaves of one is none any more to whoever looks for it.
     /// </summary>
     public static string SummaryOf(string? summary, string? text, int maxChars = 80)
     {
-        if (TeamText.OneLine(summary, TeamText.MaxLength) is { Length: > 0 } given) return TeamText.Shorten(given, maxChars).TrimEnd('.', ' ');
+        if (TeamText.OneLine(summary, TeamText.MaxLength) is { Length: > 0 } given) return TeamText.Shorten(Hidden(given), maxChars).TrimEnd('.', ' ');
         foreach (var raw in TeamText.Clean(text).Split('\n'))
         {
             var line = raw.Trim();
             if (line.StartsWith("```", StringComparison.Ordinal) || line.Trim('-', '=', '*', '_', ' ').Length == 0) continue;
-            line = line.TrimStart('#', '>', ' ', '\t');
+            line = Hidden(line).TrimStart('#', '>', ' ', '\t');
             if (line.Length > 1 && line[0] is '-' or '*' or '+' && line[1] == ' ') line = line[2..];
             line = line.Replace("**", "", StringComparison.Ordinal).Replace("__", "", StringComparison.Ordinal).Replace("`", "", StringComparison.Ordinal);
             line = TeamText.OneLine(line).TrimEnd(':', ' ');
@@ -206,6 +208,14 @@ public static class TaskFiles
         }
         return "";
     }
+
+    /// <summary>A sub-agent's role as it is named everywhere, on one line and without a key, token or password, which is looked for before the cut (<see cref="SummaryOf"/>).</summary>
+    public static string RoleOf(string? role) => TeamText.OneLine(Hidden(TeamText.OneLine(role)), 60);
+
+    /// <summary>A line without what <see cref="SecretScanner"/> finds in it. Of a very long one its start alone, far more than any cut of it keeps: the window's thread waits for this.</summary>
+    private static string Hidden(string line) => RedactedCopy.LookAtMarkdown(line.Length > MostLooked ? line[..MostLooked] : line).Clean.Text;
+
+    private const int MostLooked = 8 * 1024;
 
     /// <summary>
     /// The teammate guidelines at the head of a sub-agent's first brief: who leads, the user's name, an opening line when Settings →

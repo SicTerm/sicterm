@@ -124,6 +124,21 @@ public sealed class TeamCommsJournalTests : IDisposable
         Assert.Equal("codex:1", line.Conversation);
     }
 
+    /// <summary>The ask of a task is cut long before its line is kept: its start of a key would be known for none by then.</summary>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(30)]
+    public void ASecretTheAsksCutGoesThrough_IsNotKept(int before)
+    {
+        var task = string.Concat(Enumerable.Repeat("word ", 20))[..(80 - before)].TrimEnd() + " " + Key + " and so on.";
+        var role = TaskFiles.RoleOf("Reviewer of the many parts of the whole application " + Key);
+        var summary = TaskFiles.SummaryOf(null, task);
+        var worktree = TeamWorktrees.BranchName(role, "k3m9ab", summary);
+        _log.Add(Lead, CommsKind.Task, "child", role, task, via: "task file · worktree " + worktree, summary: summary);
+        Assert.True(_journal.Flush());
+        Assert.DoesNotContain("ghp", File.ReadAllText(PathOf()), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public void ASecretInAnyOfItsWords_IsHidden()
     {
