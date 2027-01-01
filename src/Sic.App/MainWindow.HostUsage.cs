@@ -70,11 +70,13 @@ internal sealed partial class MainWindow
         if (!_hostContextAsking.Add(saved.Id)) return;
         var stamp = pane.CurrentStamp;
         var number = pane.ContextReads.Begin();
+        var compactions = pane.CompactionReads.Begin();
         try
         {
             var answer = await Task.Run(async () => await _hostUsage.ContextAsync(agent, session, HostSource(agent.Id, session), _lifetime.Token));
             if (_closing) return;
             if (answer is not null) KeepHostProvider(agent, session, answer.Provider);
+            TakeHostCompactions(pane, stamp, compactions, answer);
             // The pane may have exited, been started again, or gone to another session while the reading was made, and come back to this one too.
             if (pane.IsRunning && _preferences.ShowUsageLimits && pane.IsCurrentStamp(stamp)) pane.ShowContextRead(answer?.Reading, number);
         }

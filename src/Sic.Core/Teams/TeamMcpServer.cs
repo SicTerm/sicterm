@@ -50,6 +50,11 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         "Keep your own list of the open work: what is ready, running, blocked or done. ls gives it back to you and the user sees it in Team Comms. Changes several tasks in one call and returns the open ones; without set it only returns them. " +
         "The list is your note, never an approval: list only what the user asked for, and start only what the user has approved. SicTerm starts nothing from it and marks nothing done.";
 
+    /// <summary>checkpoint's description: a report for a fresh conversation of the lead's, which only the user can start.</summary>
+    public const string CheckpointDescription =
+        "Leave a short report for a fresh conversation of yours in this pane, for when this one is long: what matters, what the user decided, what comes next. Each call replaces the one before. The report approves nothing, and no approval goes over. " +
+        "It starts, closes and changes nothing. With request: true the user is told that you suggest going on in a fresh lead, and it answers awaiting_user at once: only the user can start it, so end your turn and do not ask again. Your sub-agents and your task list go over by themselves. Leave out keys and passwords.";
+
     /// <summary>The schema of tasks' updates, each with only the fields that change (<see cref="LeadTaskList.Apply(JsonArray, Func{string, ValueTuple{string, string}})"/>).</summary>
     private static JsonObject TaskUpdates() => new()
     {
@@ -75,7 +80,7 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
     /// </summary>
     public static JsonArray Tools() =>
     [
-        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), the profiles it may start, the model ids known on this PC for each profile's agent (models, by agent: what spawn's model takes, so look there before searching docs or the web), and your open tasks (tasks); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now. What it gave earlier in this conversation and is unchanged is left out and still applies: posture and rules with rules_state: unchanged, profiles with profiles_state: unchanged, models with models_state: unchanged. Call it before any task that will change files: Direct can change at any time.",
+        Tool(TeamProtocol.List, "List the sub-agents this pane started, with their state, role, model, effort and pending_turns (turns open, or ended with an answer no wait has given), the profiles it may start, the model ids known on this PC for each profile's agent (models, by agent: what spawn's model takes, so look there before searching docs or the web), your open tasks (tasks), how many sub-agent slots are at work, idle and free (slots) and, on Windows, what is left of each plan (plan_headroom); says whether Direct is on and, while it is, the posture to follow and the full live team rules (rules), as the user's settings shape them now. What it gave earlier in this conversation and is unchanged is left out and still applies: posture and rules with rules_state: unchanged, profiles with profiles_state: unchanged, models with models_state: unchanged. Call it before any task that will change files: Direct can change at any time.",
             Properties(("full", "boolean", "Optional: true to have the posture, rules, profiles and models again when they are not in view."))),
         Tool(TeamProtocol.Spawn, SpawnDescription,
             Properties(("profile", "string", "A profile id from ls."), ("role", "string", "A short role, such as Reviewer."), ("task", "string", "The task, as you would write it to a teammate."),
@@ -98,11 +103,15 @@ public sealed class TeamMcpServer(Func<string, JsonObject, CancellationToken, Ta
         Tool(TeamProtocol.EndTurn, "End a sub-agent's open turn that will not end on its own: wait keeps answering still_working and read shows no progress. The turn ends as interrupted (ended_by_lead) with no reply, and the sub-agent takes a send again once it is idle; its pane stays open. Not while the user has it or it waits on the user.",
             Properties(("pane", "string", "The sub-agent's pane."), ("turn", "string", "The open turn, from spawn, send or ls.")), "pane", "turn"),
         Tool(TeamProtocol.Tasks, TasksDescription, new JsonObject { ["set"] = TaskUpdates() }),
+        Tool(TeamProtocol.Checkpoint, CheckpointDescription,
+            Properties((LeadCheckpoint.SummaryField, "string", $"What the work is and where it stands. All parts together hold at most {LeadCheckpoint.MaxText} characters; what is longer is cut."),
+                (LeadCheckpoint.DecisionsField, "string", "Optional: what was decided, by whom, and why."), (LeadCheckpoint.NextStepsField, "string", "Optional: what comes next, and what of it the user has yet to approve."),
+                (LeadCheckpoint.OpenQuestionsField, "string", "Optional: what is not settled."), (LeadCheckpoint.Request, "boolean", "Optional: true to suggest a fresh lead to the user.")), LeadCheckpoint.SummaryField),
         Tool(SicCommands.Search, "Search saved conversations from enabled agents in SicTerm.",
             Properties(("query", "string", "Words to find."), ("limit", "integer", "Optional: at most this many, 1 to 50; 10 when left out.")), "query"),
         Tool(SicCommands.Show, "Show a saved conversation's details and its last messages.",
             Properties(("key", "string", "The conversation's key from search (agent:session)."), ("tail", "integer", "Optional: how many characters of its end, 200 to 20000.")), "key"),
-        Tool(SicCommands.Limits, "Show the plans' usage limits SicTerm has read: how much is used and when each resets.", new JsonObject())
+        Tool(SicCommands.Limits, "Show the plans' usage limits SicTerm has read: how much is used, when each resets, and what is left under the user's budget (headroom).", new JsonObject())
     ];
 
     private async Task<string> InstructionsAsync(CancellationToken cancellationToken)

@@ -22,6 +22,9 @@ namespace Sic.Core.Teams;
 /// </remarks>
 public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfile Profile, SpawnEffort Effort, IReadOnlyList<string> LeftOut, bool Yolo = false)
 {
+    /// <summary>Whether its start is made only while YOLO mode is on: one under a YOLO profile the user changed too, which has nothing of YOLO's (<see cref="SavedPane.NeedsYolo"/>).</summary>
+    private bool NeedsYolo => TeamProfiles.IsYolo(Profile.Id);
+
     /// <summary>The resume of <paramref name="pane"/>; null for a pane that is no sub-agent's, which starts with the agent's own options.</summary>
     /// <param name="agent">The pane's agent as it is in Settings; null when it is there no more.</param>
     /// <param name="profiles">The profiles as they are in Settings. Of these only an option saved by its mark is taken, and only unchanged.</param>
@@ -72,7 +75,7 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     {
         CheckFolder(leadsTo);
         TeamLaunch.RefuseCustomClaudeSettings(Agent.ToolId, Agent.Arguments, Profile.Arguments);
-        return AgentLaunchBuilder.Build(powerShell, Agent, pane.WorkingDirectory, resumeId, newSessionId, loadProfile, [.. Profile.Arguments, .. made ?? []], follower: true, effort: Effort, restoring: true, light: light, yolo: Yolo);
+        return AgentLaunchBuilder.Build(powerShell, Agent, pane.WorkingDirectory, resumeId, newSessionId, loadProfile, [.. Profile.Arguments, .. made ?? []], follower: true, effort: Effort, restoring: true, light: light, yolo: Yolo) with { NeedsYolo = NeedsYolo };
     });
 
     private void CheckFolder(string? leadsTo)
@@ -111,7 +114,7 @@ public sealed record TeamResume(SavedTeam Team, AgentDefinition Agent, TeamProfi
     /// <exception cref="TeamRefusal">It cannot be started with these options.</exception>
     public LinuxLaunchPlan OnLinux(SavedPane pane, SavedWslHost on, HostChildOptions options, string briefs, string? resumeId, string? newSessionId = null, string? statusLinePane = null) => Guarded(pane, () =>
         LinuxLaunchPlan.Create(options.Agent, on, pane.WorkingDirectory, resumeId, newSessionId, options.For(briefs, pane.Id), effort: Effort, statusLinePane: statusLinePane,
-            briefs: options.BriefsOf(briefs, pane.Id), follower: true, restoring: true, yolo: Yolo));
+            briefs: options.BriefsOf(briefs, pane.Id), follower: true, restoring: true, yolo: Yolo) with { NeedsYolo = NeedsYolo });
 
     /// <summary>The refusal of a resume, as the pane shows it.</summary>
     public static TeamRefusal Refused(SavedPane pane, string reason)

@@ -64,6 +64,46 @@ public sealed class TeamFilesTests : IDisposable
     }
 
     [Fact]
+    public void ABrief_IsWrittenOverNothing_AndThroughNoLinkInItsPlace()
+    {
+        var folder = Path.Combine(_folder, "team-briefs", "agent-" + new string('0', 32));
+        var path = TaskFiles.WriteBody(folder, "brief.md", "First.");
+        Assert.Throws<IOException>(() => TaskFiles.WriteBody(folder, "brief.md", "Second."));
+        Assert.Equal("First.", File.ReadAllText(path));
+        Assert.Equal((byte)'F', File.ReadAllBytes(path)[0]);
+        // One that leads to a file, and one that would make it.
+        var (theirs, none) = (Path.Combine(_folder, "theirs.md"), Path.Combine(_folder, "none.md"));
+        File.WriteAllText(theirs, "Theirs.");
+        try
+        {
+            File.CreateSymbolicLink(Path.Combine(folder, "to-theirs.md"), theirs);
+            File.CreateSymbolicLink(Path.Combine(folder, "to-none.md"), none);
+        }
+        // A link to a file takes a right a test may not have.
+        catch (Exception error) when (error is UnauthorizedAccessException or IOException) { return; }
+        Assert.Throws<IOException>(() => TaskFiles.WriteBody(folder, "to-theirs.md", "Ours."));
+        Assert.Throws<IOException>(() => TaskFiles.WriteBody(folder, "to-none.md", "Ours."));
+        Assert.Equal("Theirs.", File.ReadAllText(theirs));
+        Assert.False(File.Exists(none));
+        // A folder with a link in it is left whole.
+        File.Delete(Path.Combine(folder, "to-none.md"));
+        Assert.False(TaskFiles.Drop(folder, "brief.md", "to-theirs.md"));
+        Assert.True(File.Exists(path));
+        File.Delete(Path.Combine(folder, "to-theirs.md"));
+        Assert.True(TaskFiles.Drop(folder, "brief.md"));
+    }
+
+    [Fact]
+    public void AFolderNamedWithASeparatorAtItsEnd_IsMarkedAndDroppedAsAnyOther()
+    {
+        var folder = Path.Combine(_folder, "team-briefs", "agent-" + new string('0', 32));
+        TaskFiles.WriteBody(folder + Path.DirectorySeparatorChar, "brief.md", "Review.");
+        Assert.True(File.Exists(Path.Combine(folder, TaskFiles.Marker)));
+        Assert.True(TaskFiles.Drop(folder + Path.DirectorySeparatorChar, "brief.md"));
+        Assert.False(Directory.Exists(folder));
+    }
+
+    [Fact]
     public void Pruning_DeletesNothingThroughALinkOnTheWay()
     {
         var (data, temp) = (Path.Combine(_folder, "data"), Path.Combine(_folder, "temp"));

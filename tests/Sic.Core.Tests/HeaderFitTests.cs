@@ -18,7 +18,7 @@ public sealed class HeaderFitTests
     {
         double Part(bool there, double size) => there && size > 0 ? size + parts.Gap : 0;
         return parts.Fixed + shown.Title + Part(shown.Tools, parts.Tools) + Part(!shown.Tools, parts.Menu) + Part(shown.Model, parts.Model) + Part(shown.Mode, parts.Mode)
-            + Part(shown.Context, parts.Context) + Part(shown.Host, parts.Host) + Part(shown.Role, parts.Role) + Part(shown.Link, parts.Link)
+            + Part(shown.Context, parts.Context) + Part(shown.Compactions, parts.Compactions) + Part(shown.Host, parts.Host) + Part(shown.Role, parts.Role) + Part(shown.Link, parts.Link)
             + Part(true, shown.State) + Part(true, shown.TeamState) + Part(true, shown.Waiting) + Part(true, shown.ControlWhole ? parts.Control : parts.ControlShort)
             + Part(shown.Chip, shown.ChipWhole ? parts.Chip : parts.ChipShort) + Part(shown.Direct, shown.DirectWhole ? parts.Direct : parts.DirectShort) + Part(shown.Alert, parts.Alert);
     }
@@ -30,7 +30,7 @@ public sealed class HeaderFitTests
     public void WhateverThePane_TheTitleCloseAndTheMenuFit(int width)
     {
         foreach (var parts in new[] { Plain, Child, Lead, Child with { TeamState = 0 }, Child with { Waiting = 0 }, Child with { Waiting = 0, TeamState = 0 },
-            Error, Orphan })
+            Error, Orphan, Child with { Compactions = 34 }, Lead with { Compactions = 34 } })
         {
             var shown = HeaderFit.Fit(width, parts);
             Assert.True(Taken(parts, shown) <= width, $"{Taken(parts, shown)} in {width}");
@@ -64,6 +64,32 @@ public sealed class HeaderFitTests
             last = count;
         }
         Assert.Equal(8, last);
+    }
+
+    [Fact]
+    public void TheCompactionsGoAfterTheContextAndBeforeTheRole()
+    {
+        var parts = Child with { TeamState = 0, Waiting = 0, Compactions = 34 };
+        var alone = 0;
+        for (var width = 160; width <= 1000; width++)
+        {
+            var shown = HeaderFit.Fit(width, parts);
+            bool[] order = [shown.ControlWhole, shown.Host, shown.Role, shown.Compactions, shown.Context, shown.Mode, shown.Model, shown.Tools, shown.Path];
+            Assert.Equal(order.TakeWhile(there => there).Count(), order.Count(there => there));
+            if (shown is { Compactions: true, Context: false }) alone++;
+        }
+        Assert.True(alone > 0);
+        Assert.True(HeaderFit.Fit(1200, parts).Compactions);
+    }
+
+    [Theory]
+    [MemberData(nameof(Widths))]
+    public void WithoutCompactionsNoRoomIsTakenForThem(int width)
+    {
+        // As wide as the count and its gap, a header with one shows the rest as one without does.
+        var parts = Child with { TeamState = 0, Waiting = 0 };
+        var with = HeaderFit.Fit(width + 34 + Gap, parts with { Compactions = 34 });
+        if (with.Compactions) Assert.Equal(HeaderFit.Fit(width, parts), with);
     }
 
     [Fact]

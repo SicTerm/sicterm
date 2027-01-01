@@ -33,10 +33,11 @@ internal sealed partial class MainWindow
     /// </summary>
     private void SaveLayout() { _saveLayout.Request(); SyncGroups(); RefreshWorkspacePanel(); }
 
-    /// <summary>Writes whatever save is still waiting and returns once both files are on disk: before quitting, and before a check reads them.</summary>
+    /// <summary>Writes whatever save is still waiting and returns once both files, and Team Comms, are on disk: before quitting, and before a check reads them.</summary>
     private void FlushState()
     {
         _savePreferences.Flush();
         _saveLayout.Flush();
+        FlushComms();
     }
 }

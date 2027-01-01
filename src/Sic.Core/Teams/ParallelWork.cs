@@ -1,4 +1,61 @@
+using System.Text.Json.Nodes;
+
 namespace Sic.Core.Teams;
+
+/// <summary>A sub-agent with a process, as its lead's slots count it (<see cref="SlotCounts.Of"/>).</summary>
+/// <param name="Uncollected">It holds a result no <c>wait</c> has given yet (<see cref="ChildTurns.Uncollected"/>).</param>
+/// <param name="Elsewhere">It is of another conversation of its lead's pane, which alone may collect its results.</param>
+public readonly record struct SlotChild(ChildState? State, ChildControl? Control, bool Uncollected = false, bool Elsewhere = false);
+
+/// <summary>
+/// A lead's sub-agent slots as they are now, in ls's <c>slots</c>. One the user has taken over, or that stopped at its usage
+/// limit, holds a slot and is in <paramref name="Active"/> alone.
+/// </summary>
+/// <param name="Active">What the running limit counts (<see cref="TeamPolicy.Room"/>): every sub-agent started and not exited, an idle one left open among them, since its process still runs.</param>
+/// <param name="Working">Those at work for the lead (<see cref="ParallelWork.AtWork"/>), or being started; not one the user has taken over.</param>
+/// <param name="IdleOpen">Those that finished, whose results are collected, and were left open, which the lead may close; not one the user has taken over.</param>
+/// <param name="Max">The running limit in Settings → SicTeams.</param>
+/// <param name="Free">How many more the count limits leave room for: the running limit, the hourly one and the workspace's panes. The budgets may still refuse one.</param>
+public readonly record struct SlotCounts(int Active, int Working, int IdleOpen, int Max, int Free)
+{
+    /// <summary>Those that finished with a result the lead is still to collect with <c>wait</c>: never among <see cref="IdleOpen"/>, since closing one now would lose sight of its reply.</summary>
+    public int DoneUncollected { get; init; }
+
+    /// <summary>What leaves fewer free than the running limit would, a <see cref="TeamRefusal"/> reason: <see cref="TeamRefusal.HourlyLimit"/> or <see cref="TeamRefusal.PaneLimit"/>; null when nothing does.</summary>
+    public string? FreeLimitedBy { get; init; }
+
+    /// <summary>The counts of a lead with <paramref name="starting"/> sub-agents on their way to a pane or a process, and <paramref name="open"/> ones running or exited.</summary>
+    /// <param name="spawnsLastHour">As <see cref="TeamPolicy.Room"/> takes it.</param>
+    /// <param name="panesRunning">As <see cref="TeamPolicy.Room"/> takes it: the lead's own pane among them.</param>
+    public static SlotCounts Of(int starting, IEnumerable<SlotChild> open, TeamLimits limits, int spawnsLastHour, int panesRunning)
+    {
+        var (active, working, idle, uncollected) = (starting, starting, 0, 0);
+        foreach (var child in open)
+        {
+            if (child.State == ChildState.Exited) continue;
+            active++;
+            if (child.Control == ChildControl.User) continue;
+            if (ParallelWork.AtWork(child.State)) working++;
+            else if (child.State != ChildState.Idle) continue;
+            else if (!child.Uncollected) idle++;
+            else if (!child.Elsewhere) uncollected++;
+        }
+        var (running, hourly, panes) = (limits.RunningChildren - active, limits.SpawnsPerHour - spawnsLastHour, limits.PanesRunning - panesRunning);
+        var free = Math.Max(0, Math.Min(running, Math.Min(hourly, panes)));
+        return new(active, working, idle, limits.RunningChildren, free)
+        {
+            DoneUncollected = uncollected,
+            FreeLimitedBy = free >= Math.Max(0, running) ? null : hourly <= panes ? TeamRefusal.HourlyLimit : TeamRefusal.PaneLimit
+        };
+    }
+
+    public JsonObject Json()
+    {
+        var json = new JsonObject { ["active"] = Active, ["working"] = Working, ["idle_open"] = IdleOpen, ["done_uncollected"] = DoneUncollected, ["max"] = Max, ["free"] = Free };
+        if (FreeLimitedBy is { } by) json["free_limited_by"] = by;
+        return json;
+    }
+}
 
 /// <summary>
 /// The one line that reminds a lead, as it is about to wait, that other work the user has approved may run beside its sub-agents:

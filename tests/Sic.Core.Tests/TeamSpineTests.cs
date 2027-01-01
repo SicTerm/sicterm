@@ -197,6 +197,36 @@ public sealed class TeamSpineTests
     }
 
     [Fact]
+    public void Membership_RestoredWithoutItsLead_GoesWithItsLastSubAgent()
+    {
+        var teams = new TeamMembership();
+        teams.Restore("lead", leadOpen: false, ["b", "a"]);
+        Assert.True(teams.Retains("lead"));
+        Assert.False(teams.LeadOpen("lead"));
+        Assert.Equal(["b", "a"], teams.OpenMembersOf("lead"));
+        Assert.Empty(teams.Close("b"));
+        var closed = Assert.Single(teams.Close("a"));
+        Assert.Equal("lead", closed.LeadId);
+        Assert.Equal(["b", "a"], closed.Members);
+        Assert.False(teams.Retains("lead"));
+        // Nothing would ever close one that has nobody.
+        teams.Restore("lead", leadOpen: false, []);
+        Assert.Null(teams.TeamOf("lead"));
+    }
+
+    [Fact]
+    public void Membership_RestoredWithItsLead_StaysUntilBothHaveClosed()
+    {
+        var teams = new TeamMembership();
+        teams.Restore("lead", leadOpen: true, ["a"]);
+        Assert.Empty(teams.Close("a"));
+        Assert.True(teams.Retains("lead"));
+        Assert.Single(teams.Close("lead"));
+        teams.Restore("alone", leadOpen: true, []);
+        Assert.Equal("alone", Assert.Single(teams.Close("alone")).LeadId);
+    }
+
+    [Fact]
     public void Membership_APaneOfNoTeam_IsItsOwnLead()
     {
         var teams = new TeamMembership();

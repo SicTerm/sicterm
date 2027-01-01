@@ -45,7 +45,7 @@ public static class TaskFiles
     public static string ChildFolder(AgentAdapter adapter, string dataDirectory, string tempDirectory, string name) => IsChildFolderName(name)
         ? Path.Combine(Folder(adapter, dataDirectory, tempDirectory), name) : throw new ArgumentException("Not a sub-agent's folder of briefs.", nameof(name));
 
-    private static bool IsChildFolder(string folder) => IsChildFolderName(Path.GetFileName(folder));
+    private static bool IsChildFolder(string folder) => IsChildFolderName(Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)));
 
     internal static bool IsChildFolderName(string name) => name.StartsWith(ChildPrefix, StringComparison.Ordinal) && name.Length == ChildPrefix.Length + 32
         && name[ChildPrefix.Length..].All(char.IsAsciiHexDigit);
@@ -83,6 +83,7 @@ public static class TaskFiles
     }
 
     /// <summary>Writes a file an agent is pointed at, as it is to stand, in a folder <see cref="NewChildFolder"/> named; its path.</summary>
+    /// <exception cref="IOException">The folder is behind a link, or something has the file's name already: nothing is written over or through it.</exception>
     internal static string WriteBody(string folder, string name, string body)
     {
         // Looked for before the folders are made, so none is made through a link, and again once they are there.
@@ -92,16 +93,20 @@ public static class TaskFiles
         Directory.CreateDirectory(full);
         Unlinked();
         var path = System.IO.Path.Combine(folder, name);
-        File.WriteAllText(path, body, new UTF8Encoding(false));
+        // A new file is made through a link that leads nowhere yet, so one is looked for by itself.
+        if (IsLink(path)) throw new IOException("The brief is a link.");
+        using (var writer = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false))) writer.Write(body);
         // Mark after writing so a concurrent prune cannot mistake a new folder for an empty one.
         if (IsChildFolder(folder) && !File.Exists(Path.Combine(folder, Marker)))
             File.Open(Path.Combine(folder, Marker), FileMode.CreateNew, FileAccess.Write).Dispose();
         return path;
     }
 
+    private static bool IsLink(string file) => new FileInfo(file).LinkTarget is not null;
+
     /// <summary>
     /// Removes <paramref name="file"/> and its <paramref name="beside"/> from a folder <see cref="NewChildFolder"/> named, and then the folder, once nobody needs them.
-    /// It is looked at first: one that a link leads to, that has no mark of SicTerm's, that does not hold that very file, or that holds anything else at all is left
+    /// It is looked at first: one that a link leads to, that has no mark of SicTerm's, that does not hold that very file, or that holds a link or anything else at all is left
     /// whole. What is in use goes by its age (<see cref="PruneAll"/>).
     /// </summary>
     /// <returns>Whether the folder is gone.</returns>
@@ -113,7 +118,7 @@ public static class TaskFiles
             var marker = Path.Combine(full, Marker);
             if (!IsChildFolder(full) || FolderLinks.Below(BaseOf(full), full) || !File.Exists(marker) || !File.Exists(Path.Combine(full, file))) return false;
             string[] known = [Marker, file, .. beside];
-            if (Directory.EnumerateFileSystemEntries(full).Any(path => !known.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase) || Directory.Exists(path))) return false;
+            if (Directory.EnumerateFileSystemEntries(full).Any(path => !known.Contains(Path.GetFileName(path), StringComparer.OrdinalIgnoreCase) || Directory.Exists(path) || IsLink(path))) return false;
             // By name alone, the mark last: what comes meanwhile stays, with a folder that is still known for SicTerm's.
             foreach (var name in known.Skip(1)) File.Delete(Path.Combine(full, name));
             if (Directory.EnumerateFileSystemEntries(full).Any(path => path != marker)) return false;

@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+using Sic.Core.Agents;
 using Sic.Core.Teams;
 using Xunit;
 
@@ -95,5 +97,95 @@ public sealed class ParallelWorkTests
         var note = ParallelWork.Note(true, 1, Room)!;
         Assert.Equal(note + " " + TeamProtocol.StartedNext, ParallelWork.Before(note, TeamProtocol.StartedNext));
         Assert.Equal(TeamProtocol.StartedNext, ParallelWork.Before(null, TeamProtocol.StartedNext));
+    }
+
+    [Fact]
+    public void Start_BeginsAsItDid_WithinWhatCodexPromises()
+    {
+        // Codex reads the first 512 characters for certain: when to call ls, and what it says.
+        var start = TeamSkill.Start(TeamVoice.Default);
+        Assert.StartsWith("SicTerm team rules. You can start sub-agents in visible panes beside yours, where the user watches them work and reads them in Team Comms, and work with them.\n"
+            + "- Call ls before starting any task that will change files, before spawning, and when an answer has a rules_note: while Direct is on it gives your posture and these rules as they stand now (rules), the user's own instructions whole; follow those over any older copy. "
+            + "It also says whether Direct is on in this pane (direct, may_direct).", start);
+        Assert.True(start.IndexOf(TeamSkill.LeadPosture, StringComparison.Ordinal) > 512);
+    }
+
+    [Fact]
+    public void Slots_CountAnIdleSubAgentLeftOpen_AgainstTheLimit()
+    {
+        var slots = Count(1, new(ChildState.Working, ChildControl.Lead), new(ChildState.Blocked, ChildControl.Lead), new(ChildState.Idle, ChildControl.Lead), new(ChildState.Exited, ChildControl.Lead));
+        Assert.Equal(new SlotCounts(Active: 4, Working: 3, IdleOpen: 1, Max: 6, Free: 2), slots);
+        Assert.Equal("""{"active":4,"working":3,"idle_open":1,"done_uncollected":0,"max":6,"free":2}""", slots.Json().ToJsonString());
+        // One at its usage limit, or the user's, holds a slot, and is not one the lead is told to close as finished.
+        Assert.Equal(new SlotCounts(3, 0, 0, 6, 3), Count(0, new(ChildState.Quota, ChildControl.Lead), new(ChildState.Idle, ChildControl.User), new(null, null)));
+        // The limit was lowered since they started.
+        Assert.Equal(0, SlotCounts.Of(0, [new(ChildState.Working, ChildControl.Lead), new(ChildState.Working, ChildControl.Lead)], TeamLimits.From(1, 60), 0, 3).Free);
+        Assert.Equal(new SlotCounts(0, 0, 0, 6, 6), Count(0));
+    }
+
+    private static readonly TeamLimits SixSlots = new(6, 60, PanesRunning: 64);
+
+    private static SlotCounts Count(int starting, params SlotChild[] open) => SlotCounts.Of(starting, open, SixSlots, 0, 1 + starting + open.Length);
+
+    [Fact]
+    public void Slots_NeverCallOneWithAResultToCollect_OneToClose()
+    {
+        var turns = new ChildTurns(TurnSignal.StatusAndTranscript);
+        var turn = turns.Begin();
+        turns.Reported(ProgramState.Working);
+        turns.Reported(ProgramState.Done);
+        Assert.True(turns.TryConfirm(turn, turns.EndGeneration, "The reply."));
+        SlotChild Now() => new(turns.State, turns.Control, turns.Uncollected.Count > 0);
+        // An ls before the wait.
+        var before = Count(0, Now());
+        Assert.Equal(new SlotCounts(1, 0, 0, 6, 5) { DoneUncollected = 1 }, before);
+        Assert.Equal("""{"active":1,"working":0,"idle_open":0,"done_uncollected":1,"max":6,"free":5}""", before.Json().ToJsonString());
+        Assert.Equal(WaitAnswer.Done, turns.Answer(turn).Status);
+        Assert.Equal(new SlotCounts(1, 0, 1, 6, 5), Count(0, Now()));
+        // One of another conversation is neither this one's to collect nor, before that one did, to close.
+        Assert.Equal(new SlotCounts(2, 0, 1, 6, 4), Count(0, new(ChildState.Idle, ChildControl.Lead, Uncollected: true, Elsewhere: true), new(ChildState.Idle, ChildControl.Lead, Elsewhere: true)));
+    }
+
+    [Theory]
+    [InlineData(ChildState.Starting)]
+    [InlineData(ChildState.Working)]
+    [InlineData(ChildState.Blocked)]
+    [InlineData(ChildState.Idle)]
+    public void Slots_OneTheUserHasTakenOver_HoldsASlotAndNothingElse(ChildState state)
+    {
+        var slots = Count(0, new SlotChild(state, ChildControl.User));
+        Assert.Equal(new SlotCounts(1, 0, 0, 6, 5), slots);
+    }
+
+    [Theory]
+    [InlineData(0, 2, 5, null)]
+    [InlineData(57, 2, 3, TeamRefusal.HourlyLimit)]
+    [InlineData(60, 2, 0, TeamRefusal.HourlyLimit)]
+    [InlineData(75, 2, 0, TeamRefusal.HourlyLimit)]
+    [InlineData(0, 62, 2, TeamRefusal.PaneLimit)]
+    [InlineData(0, 64, 0, TeamRefusal.PaneLimit)]
+    [InlineData(0, 70, 0, TeamRefusal.PaneLimit)]
+    [InlineData(59, 62, 1, TeamRefusal.HourlyLimit)]
+    public void Slots_AreFreeOnlyWhereEveryCountLimitLeavesRoom(int lastHour, int panes, int free, string? by)
+    {
+        var limits = SixSlots;
+        var slots = SlotCounts.Of(0, [new(ChildState.Working, ChildControl.Lead)], limits, lastHour, panes);
+        Assert.Equal((free, by), (slots.Free, slots.FreeLimitedBy));
+        Assert.Equal(by, (string?)slots.Json()["free_limited_by"]);
+        Assert.Equal(by is not null, slots.Json().ContainsKey("free_limited_by"));
+        // The slots and the policy never disagree on whether another may start.
+        Assert.Equal(TeamPolicy.Room(limits, 1, lastHour, panes).Allowed, slots.Free > 0);
+    }
+
+    [Fact]
+    public void Ls_MakesTheSubAgentsBeforeWhatIsSaidOfThem()
+    {
+        // The window has no unit tests: a look at a sub-agent takes a reset usage limit off it, and must come before the slots, the reminder and the tasks are counted.
+        var window = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Teams.cs")).ReplaceLineEndings("\n");
+        var list = window[window.IndexOf("private JsonNode List(LeadCall call", StringComparison.Ordinal)..];
+        var made = list.IndexOf("            return (JsonNode)item;\n        }).ToArray();", StringComparison.Ordinal);
+        Assert.InRange(list.IndexOf("TakeQuotaReset(id, child);", StringComparison.Ordinal), 0, made);
+        foreach (var field in new[] { "[\"slots\"]", "[\"parallel\"]", "[\"tasks\"]", "[\"children\"] = new JsonArray(children)" })
+            Assert.True(list.IndexOf(field, StringComparison.Ordinal) > made, field);
     }
 }

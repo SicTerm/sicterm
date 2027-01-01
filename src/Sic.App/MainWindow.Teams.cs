@@ -80,8 +80,14 @@ internal sealed partial class MainWindow
         public SavedWorktree? WorktreeBefore { get; init; }
         /// <summary>The sub-agent's worktree, whether SicTerm would remove it or not.</summary>
         public SavedWorktree? WorktreeShown => SavedWorktree.Of(Worktree) ?? WorktreeBefore;
-        /// <summary>For a sub-agent joined to its lead again (MainWindow.TeamRejoin.cs), the conversations the two were joined in; null for one that was never apart.</summary>
-        public (SavedConversation Lead, SavedConversation Child)? Joined { get; init; }
+        /// <summary>For a sub-agent joined to its lead again (MainWindow.TeamRejoin.cs), the conversations the two were joined in; null for one that was never apart. The lead's changes only as the user has a fresh lead take over (MainWindow.LeadContinuation.cs).</summary>
+        public (SavedConversation Lead, SavedConversation Child)? Joined { get; set; }
+        /// <summary>For a lead that took over from the conversation before it, what went over, until its agent has named its own conversation (LearnConversation); null for any other.</summary>
+        public LeadTransfer? Transfer { get; set; }
+        /// <summary>For a lead, the newest checkpoint it left in this launch, which is kept nowhere else.</summary>
+        public LeadCheckpoint? Checkpoint { get; set; }
+        /// <summary>For a lead, whether it asked that the user be offered a fresh one.</summary>
+        public ContinuationRequest Continuation { get; } = new();
         /// <summary>The line the user submitted that the pane's conversation was last looked at after (CheckJoinsAsync).</summary>
         public DateTimeOffset? JoinCheckedAt { get; set; }
         /// <summary>For a lead, the look for that conversation, one for all its calls.</summary>
@@ -123,6 +129,8 @@ internal sealed partial class MainWindow
         /// linked it, or its process went on to it from there. Null while a link of its pane is only a guess.
         /// </summary>
         public string? KnownSession { get; set; }
+        /// <summary>For a sub-agent whose pane closed or went on to a session of the user's own, the conversation it left, as the catalog names it, for what Team Comms says of it after that; null until then, or when it was not known.</summary>
+        public string? LeftConversation { get; set; }
         /// <summary>The one look for its transcript under way (TranscriptAsync).</summary>
         public SingleFlight<TranscriptSource?> TranscriptSearch { get; } = new();
         /// <summary>1 while a send to this sub-agent is under way, from before its first await until it is submitted or withdrawn (SendAsync).</summary>
@@ -340,11 +348,11 @@ internal sealed partial class MainWindow
         var named = TakeCodexCall(paneId, parameters);
         // Whose call it is, is taken as it arrives: the looks below take a while.
         var (call, submitted) = await OnUi(() => (Arrived(paneId, named), SubmittedSince(paneId, DateTimeOffset.MinValue)));
-        if (method is TeamProtocol.List or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks)
+        if (method is TeamProtocol.List or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks or TeamProtocol.Checkpoint)
             await OnUi(() => CheckJoinsAsync(paneId, Text(parameters, "pane"), cancellationToken, notes: method == TeamProtocol.Tasks));
         // ls asks the carrier for more, and settles then (ListAsync).
-        if (method is TeamProtocol.Spawn or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks)
-            await OnUi(async () => { await SeeConversationAsync(paneId, always: method is TeamProtocol.Spawn or TeamProtocol.Tasks); Settle(call); });
+        if (method is TeamProtocol.Spawn or TeamProtocol.Wait or TeamProtocol.Read or TeamProtocol.Send or TeamProtocol.Close or TeamProtocol.EndTurn or TeamProtocol.Tasks or TeamProtocol.Checkpoint)
+            await OnUi(async () => { await SeeConversationAsync(paneId, always: method is TeamProtocol.Spawn or TeamProtocol.Tasks or TeamProtocol.Checkpoint); Settle(call); });
         if (method == TeamProtocol.WaitAck) return await OnUi(() => WaitWritten(paneId, parameters));
         if (method == TeamProtocol.Wait && WaitAny.Asked(parameters, out var panes)) return await WaitOnAnyAsync(call, panes, parameters, cancellationToken);
         if (method == TeamProtocol.Wait)
@@ -464,6 +472,7 @@ internal sealed partial class MainWindow
                 TeamProtocol.Close => await CloseChildAsync(call, parameters),
                 TeamProtocol.EndTurn => await EndTurnAsync(call, parameters, cancellationToken),
                 TeamProtocol.Tasks => TasksCall(call, parameters, submitted),
+                TeamProtocol.Checkpoint => CheckpointCall(call, parameters, submitted),
                 TeamProtocol.HookStop => await HookStopAsync(paneId, parameters),
                 TeamProtocol.HookStopFailure => await HookStopFailureAsync(paneId, parameters),
                 // The rules as Settings → SicTeams has them now, so a change there reaches every lead started after it, with the
@@ -602,6 +611,7 @@ internal sealed partial class MainWindow
         // Where each profile can start now: the hosts the caller reaches on which its agent is on. An agent not found, or switched off, has its
         // profiles listed as none agents may start, until it is found.
         var starts = TeamProfiles.Starts(caller.Host, HostChoices, Profiles, _preferences.Agents);
+        // Made before the answer: a sub-agent whose usage limit has reset is taken off it here (TakeQuotaReset), and the slots, the reminder and the tasks are to say the same of it.
         var children = _paneTeams.Where(entry => entry.Value.LeadId == paneId && PaneById(entry.Key) is not null).Select(entry =>
         {
             var (id, child) = entry;
@@ -627,7 +637,7 @@ internal sealed partial class MainWindow
             if (child.WorktreeShown is { } wt) item["worktree"] = new JsonObject { ["path"] = wt.Path, ["branch"] = wt.Branch };
             if (TeamWake.NotHere(child.LeadConversation, call.Caller(LeadIsIn(paneId))) is { } notHere) item["auto_wake"] = notHere;
             return (JsonNode)item;
-        });
+        }).ToArray();
         // Its sub-agents from before SicTerm was closed that it does not have again.
         var apart = UnjoinedPanes(paneId).Select(pane =>
         {
@@ -645,11 +655,13 @@ internal sealed partial class MainWindow
             [AgyHistoryReader.LeadMarkKey] = _paneTeams.GetValueOrDefault(paneId) is { Tool: "agy", LeadMark: { } mark } ? mark : null,
             // Whether SicTerm can wake this lead when results are ready, live as Settings → SicTeams has it (MainWindow.TeamWake.cs).
             ["auto_wake"] = directing && _paneTeams.GetValueOrDefault(paneId) is { } team && PaneById(paneId) is { } leadPane ? WakeStatusOf(paneId, team, leadPane).For(call, LeadIsIn(paneId)).Json() : null,
-            // Other approved work may start beside what is running; null while none runs or no more may.
+            // How many more sub-agents may run; null for a pane that may not direct.
+            ["slots"] = SlotsFor(call)?.Json(),
+            // Other approved work may start beside what is running; null while none runs, with no result to collect, or no more may.
             ["parallel"] = ParallelNoteOf(call),
             // The lead's own open tasks; null for one that noted none, and for a sub-agent.
             ["tasks"] = caller.IsChild ? null : TasksJson(call),
-            ["children"] = new JsonArray([.. children]),
+            ["children"] = new JsonArray(children),
             // Where else sub-agents may run, and the folders they may be given there; null while no distribution is on.
             ["hosts"] = HostsJson(caller.Host),
             ["profiles"] = new JsonArray([.. TeamProfiles.Presented(Profiles).Select(profile =>
@@ -664,6 +676,8 @@ internal sealed partial class MainWindow
                 return (JsonNode)item;
             })])
         };
+        // Of this PC's accounts, so for a lead here alone. Beside the profiles, never in them: it changes with every reading, and they are left out while they do not.
+        if (PlanHeadroomFor(scope, directing) is { } headroom) answer["plan_headroom"] = headroom;
         if (models is not null) answer[SpawnModels.Field] = models;
         if (apart.Length > 0) answer["not_joined"] = new JsonArray(apart);
         // The whole rules, live as Settings → SicTeams has them, for leads that never read the server's instructions or read
@@ -741,10 +755,9 @@ internal sealed partial class MainWindow
     // One ContentDialog at a time per window. Re-evaluate each request after its predecessors have answered. The gate is
     // held until the request is refused or has reserved its slot, never while a worktree or a pane is made.
     private readonly SemaphoreSlim _spawnGate = new(1, 1);
+    /// <summary>Spawn requests waiting or being asked about, per lead and across the window; at most <see cref="SpawnQueueFor"/>.</summary>
     private readonly Dictionary<string, int> _pendingByLead = new(StringComparer.Ordinal);
     private int _pendingSpawns;
-    /// <summary>Spawn requests waiting or being asked about, per lead and across the window.</summary>
-    private const int PendingPerLead = 4, PendingInWindow = 16;
     /// <summary>
     /// Awaited by a spawn after its worktree and its last look at the lead's conversation, just before the launch is checked
     /// and its pane made; null except while the smoke checks a launch whose approval changes at that moment.
@@ -758,7 +771,8 @@ internal sealed partial class MainWindow
         var paneId = call.Lead;
         if (RecordsHeld) throw Quitting();
         var count = _pendingByLead.GetValueOrDefault(paneId);
-        if (count >= PendingPerLead || _pendingSpawns >= PendingInWindow)
+        var (perLead, inWindow) = SpawnQueueFor(call, parameters);
+        if (count >= perLead || _pendingSpawns >= inWindow)
             throw new TeamRefusal(TeamRefusal.Busy, "The SicTerm sub-agent queue is full. No sub-agent started.");
         _pendingByLead[paneId] = count + 1;
         _pendingSpawns++;
@@ -1187,7 +1201,7 @@ internal sealed partial class MainWindow
         Diagnostics.Log($"teams: {lead.Descriptor.Id} started {pane.Descriptor.Id} ({profile.Id}, {role}" + (worktree is null ? "" : $", worktree {worktree.Branch}") + ")");
         _commsAgents[paneId] = lead.Descriptor.AgentId;
         _commsAgents[pane.Descriptor.Id] = definition.Id;
-        _comms.Add(paneId, CommsKind.Task, pane.Descriptor.Id, role, task, profile: profile.Id, turn: turn, model: effort.ModelLabel, detail: effort.Label, via: worktree is null ? "task file" : "task file · worktree " + worktree.Branch, summary: summary);
+        _comms.Add(paneId, CommsKind.Task, pane.Descriptor.Id, role, task, profile: profile.Id, turn: turn, model: effort.ModelLabel, detail: effort.Label, via: worktree is null ? "task file" : "task file · worktree " + worktree.Branch, summary: summary, saidIn: SaidIn(call));
         var response = new JsonObject
         {
             ["pane"] = TeamPaneName(pane.Descriptor.Id), ["turn"] = turn, ["host"] = target.ToString(), ["profile"] = profile.Id, ["agent"] = definition.Id, ["role"] = role,
@@ -1505,7 +1519,9 @@ internal sealed partial class MainWindow
             Conversation = existing?.Conversation.Relaunch(pane.Descriptor.SessionId, resume && existing.Tool == definition.ToolId)
                 ?? new(pane.Descriptor.SessionId),
             // New with each launch, so a session's record of it names this launch of this pane alone.
-            LeadMark = equipped && definition.ToolId is "codex" or "agy" ? TeamSkill.NewMark() : null
+            LeadMark = equipped && definition.ToolId is "codex" or "agy" ? TeamSkill.NewMark() : null,
+            Transfer = existing?.Transfer is { IsPending: true } waits ? waits : null,
+            Checkpoint = resume ? existing?.Checkpoint : null
         };
         Leads(pane.Descriptor.Id, team);
         if (!equipped) { ShowTeamBadges(pane); return null; }
@@ -1806,7 +1822,7 @@ internal sealed partial class MainWindow
         if (due != RulesDue.None && pane.IsCurrentRun(run)) ChildHasRules(childId, child, voice);
         PutOnTask(call, listed, childId, child.Role);
         Diagnostics.Log($"teams: {paneId} sent {childId} {turn} ({message.Length} characters)");
-        _comms.Add(paneId, CommsKind.Message, childId, child.Role ?? "", message, profile: child.Profile?.Id, turn: turn, via: !grok && inline ? "typed line" : "task file");
+        _comms.Add(paneId, CommsKind.Message, childId, child.Role ?? "", message, profile: child.Profile?.Id, turn: turn, via: !grok && inline ? "typed line" : "task file", saidIn: SaidIn(call, child));
         return Started(call, new JsonObject { ["pane"] = TeamPaneName(childId), ["turn"] = turn });
     }
 
@@ -2031,7 +2047,7 @@ internal sealed partial class MainWindow
             case TurnEndResult.NotOpen: throw new TeamRefusal(TeamRefusal.TurnEnded, turnId + " is not open; wait gives its answer.");
         }
         Diagnostics.Log($"teams: {paneId} ended {childId} {turnId} with no reply");
-        _comms.Add(paneId, CommsKind.TurnEnded, childId, child.Role ?? "", TeamCommsLog.EndedWords(child.Role ?? "", turnId, byUser: false), turn: turnId);
+        _comms.Add(paneId, CommsKind.TurnEnded, childId, child.Role ?? "", TeamCommsLog.EndedWords(child.Role ?? "", turnId, byUser: false), turn: turnId, saidIn: SaidIn(call, child));
         // A stop at the usage limit held for the turn ends it at quota instead (ChildTurns.End); wait gives its details.
         var atQuota = turns.Turns.FirstOrDefault(item => item.Id == turnId)?.Status == TurnStatus.Quota;
         return new JsonObject
@@ -2056,7 +2072,7 @@ internal sealed partial class MainWindow
         finally { closing.ClosedByLead = PaneById(childId) is null; }
         // Said once it is so: the user's own question about closing the pane may be open, and may be cancelled. With the lead gone too, its lines are.
         if (closing.ClosedByLead && PaneById(paneId) is not null)
-            _comms.Add(paneId, CommsKind.Closed, childId, closing.Role ?? "", (closing.Role ?? "The sub-agent") + " closed by its lead.", profile: closing.Profile?.Id);
+            _comms.Add(paneId, CommsKind.Closed, childId, closing.Role ?? "", (closing.Role ?? "The sub-agent") + " closed by its lead.", profile: closing.Profile?.Id, saidIn: SaidIn(call, closing));
         Diagnostics.Log($"teams: {paneId} " + (closing.ClosedByLead ? "closed " : "asked to close, and did not, ") + childId);
         var response = new JsonObject { ["pane"] = name, ["closed"] = closing.ClosedByLead };
         QueueCommsRefresh();
@@ -2065,7 +2081,7 @@ internal sealed partial class MainWindow
         if (closing.WorktreeBefore is { } earlier)
         {
             const string Kept = "it was made before the sub-agent was resumed";
-            if (closing.ClosedByLead) NoteWorktreeKept(paneId, childId, closing.Role, closing.RunsOn, earlier, Kept);
+            if (closing.ClosedByLead) NoteWorktreeKept(paneId, childId, closing.Role, closing.RunsOn, earlier, Kept, SaidIn(call, closing));
             if (Elsewhere(closing)) response["worktree_host"] = closing.RunsOn!.ToString();
             response["worktree_removed"] = false;
             response["worktree_path"] = earlier.Path;
@@ -2076,7 +2092,7 @@ internal sealed partial class MainWindow
         {
             // A pane the user is closing already is still open here, and its agent may still write: its own end says where the worktree is.
             var cleanup = closing.ClosedByLead ? await DropWorktreeAsync(closing.RunsOn ?? HostTarget.Local, wt, childId) : new(false, "Kept worktree: the sub-agent's pane is still open.");
-            if (closing.ClosedByLead && !cleanup.Removed) NoteWorktreeKept(paneId, childId, closing.Role, closing.RunsOn, wt, cleanup.Reason);
+            if (closing.ClosedByLead && !cleanup.Removed) NoteWorktreeKept(paneId, childId, closing.Role, closing.RunsOn, wt, cleanup.Reason, SaidIn(call, closing));
             if (Elsewhere(closing)) response["worktree_host"] = closing.RunsOn!.ToString();
             Diagnostics.Log($"teams: worktree {wt.Branch} for {childId}: {TeamWorktrees.LogWords(cleanup.Reason)}");
             response["worktree_removed"] = cleanup.Removed;
@@ -2868,6 +2884,7 @@ internal sealed partial class MainWindow
         };
         // After the handlers above, so the Direct switch is already set when the tools check reads it.
         WireTeamTools(pane);
+        WireLeadContinuation(pane);
         WireCodexWake(pane);
         // One that comes back with a sub-agent's record shows whose work it is and what it is limited to.
         if (pane.Descriptor.Team is not null) ShowTeamBadges(pane);
@@ -2884,7 +2901,7 @@ internal sealed partial class MainWindow
             var leadOf = _paneTeams.GetValueOrDefault(id)?.LeadId;
             // Only its lead's close looks at its worktree; any other leaves it where it is.
             if (_paneTeams.GetValueOrDefault(id) is { LeadId: { } leader, WorktreeShown: { } tree, ClosedByLead: false } ended)
-                NoteWorktreeKept(leader, id, ended.Role, ended.RunsOn, tree, "its pane was not closed by its lead");
+                NoteWorktreeKept(leader, id, ended.Role, ended.RunsOn, tree, "its pane was not closed by its lead", new(Child: ended.LeftConversation));
             CloseMembership(id);
             _leadWaits.Remove(id);
             if (_paneTeams.Remove(id, out var removed)) removed.TokenLifetime.Cancel();
@@ -2923,7 +2940,8 @@ internal sealed partial class MainWindow
     /// Says in Team Comms that a sub-agent's worktree stays, why and where; in a notice when the team's last pane has gone meanwhile, and
     /// its lines with it. A quit says nothing: neither would be seen.
     /// </summary>
-    private void NoteWorktreeKept(string leadId, string childId, string? role, HostTarget? host, SavedWorktree worktree, string reason)
+    /// <param name="saidIn">The conversations that is of, where the panes do not tell them any more.</param>
+    private void NoteWorktreeKept(string leadId, string childId, string? role, HostTarget? host, SavedWorktree worktree, string reason, CommsSaidIn? saidIn = null)
     {
         Diagnostics.Log($"teams: worktree {worktree.Branch} of {childId} was kept: {TeamWorktrees.LogWords(reason)}");
         if (_closing || _exitDecided) return;
@@ -2932,12 +2950,12 @@ internal sealed partial class MainWindow
         else
         {
             _keptWorktrees.Add(leadId, host ?? HostTarget.Local, worktree.Path, words);
-            _comms.Add(leadId, CommsKind.Worktree, childId, role ?? "", words, detail: worktree.Path);
+            _comms.Add(leadId, CommsKind.Worktree, childId, role ?? "", words, detail: worktree.Path, saidIn: saidIn);
         }
     }
 
-    private void NoteWorktreeKept(string leadId, string childId, string? role, HostTarget? host, TeamWorktree worktree, string reason) =>
-        NoteWorktreeKept(leadId, childId, role, host, SavedWorktree.Of(worktree)!, reason);
+    private void NoteWorktreeKept(string leadId, string childId, string? role, HostTarget? host, TeamWorktree worktree, string reason, CommsSaidIn? saidIn = null) =>
+        NoteWorktreeKept(leadId, childId, role, host, SavedWorktree.Of(worktree)!, reason, saidIn);
 
     private readonly KeptWorktrees _keptWorktrees = new();
 
@@ -2959,11 +2977,13 @@ internal sealed partial class MainWindow
         // A request that waits for its Enter is not sent now (SendReservedAsync).
         child.SendingRequest = null;
         NoteTeam(childId);
+        // Its pane alone does not tell it for certain.
+        var conversation = ConversationOfChild(childId);
         if (_paneTeams.Remove(childId, out var removed)) removed.TokenLifetime.Cancel();
         _orphans[childId] = (leadId, child.Role ?? "");
         _notJoined[childId] = new("its lead was closed", null, null);
         ForgetStartAtWork(childId, child);
-        if (child.WorktreeShown is { } tree) NoteWorktreeKept(leadId, childId, child.Role, child.RunsOn, tree, "its lead's pane is closed");
+        if (child.WorktreeShown is { } tree) NoteWorktreeKept(leadId, childId, child.Role, child.RunsOn, tree, "its lead's pane is closed", new(Child: conversation));
         if (PaneById(childId) is { } pane) ShowTeamBadges(pane);
     }
 

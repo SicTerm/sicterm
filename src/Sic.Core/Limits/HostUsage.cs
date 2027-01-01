@@ -8,7 +8,8 @@ namespace Sic.Core.Limits;
 
 /// <summary>What a host said of a session: its context window, when its agent has written one down, and the provider it draws on.</summary>
 /// <param name="Provider">One of <see cref="UsageRequests.Providers"/>; null for any other, and for one the agent has not confirmed.</param>
-public sealed record HostContext(ContextReading? Reading, string? Provider);
+/// <param name="Compactions">How often the session was compacted; null when the host did not say.</param>
+public sealed record HostContext(ContextReading? Reading, string? Provider, int? Compactions = null);
 
 /// <summary>What came of asking a host for a plan.</summary>
 /// <param name="Answered">The host was asked and read it. Otherwise nothing is known now.</param>
@@ -56,6 +57,9 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
     /// <summary>Whether the tool's sessions are read this way. The other two have a status line.</summary>
     public static bool ReadsContext(string tool) => tool is "codex" or "opencode" or "grok";
 
+    /// <summary>Whether a host's answer counts the tool's compactions (<see cref="HostContext.Compactions"/>): of those read this way Grok writes none down.</summary>
+    public static bool CountsCompactions(string tool) => tool is "codex" or "opencode";
+
     /// <summary>
     /// Asks for each plan once the one before it was answered, and only if it is still <paramref name="wanted"/> as its turn comes: its last pane
     /// may have closed while another's answer was waited for. It goes on in the caller's context, whose panes these are.
@@ -78,7 +82,7 @@ public sealed class HostUsage(IHostStreams hosts, HostReadings readings, TimePro
             var reading = Whole(ContextWindow.Deserialize(answer.Context), session);
             // By this PC's clock, and counted from the asking, so never later than it was.
             if (reading?.UsedAt is { } used) reading = reading with { UsedAt = Ahead(used, answer.At) ? null : Moved(used, answer.At, asked) };
-            return new(reading, answer.Provider is { } provider && UsageRequests.Providers.Contains(provider) ? provider : null);
+            return new(reading, answer.Provider is { } provider && UsageRequests.Providers.Contains(provider) ? provider : null, answer.Compactions is >= 0 ? answer.Compactions : null);
         }
         catch (HostUnavailableException) { return null; }
     }

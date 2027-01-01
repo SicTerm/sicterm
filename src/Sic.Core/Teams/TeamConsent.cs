@@ -75,6 +75,24 @@ public sealed class SpawnChoice
         settings.TeamSpawnPrompt == SpawnPrompts.Never && Level != TeamLevel.Custom ? TeamTiers.DefaultCeiling(settings.TeamDefaultCeiling, settings.AllowYoloMode) : null;
 
     /// <summary>
+    /// Whether this request may open a question once its turn comes, by what is known as it joins the queue (<see cref="TeamLimits.SpawnQueuePerLead"/>): not one that starts unasked
+    /// (<see cref="UnaskedTier"/>), nor, with Once per conversation, one that an approval holding for <paramref name="confirmedFor"/> covers. Every other may: each one with Every time,
+    /// a custom profile with Never, and one whose launch cannot be told.
+    /// </summary>
+    /// <param name="profiles">The profiles on the request's host.</param>
+    public bool MayAsk(TeamConversation conversation, IReadOnlyList<TeamProfile> profiles, string? requestedModel, string? confirmedFor, State.AppPreferences settings)
+    {
+        if (UnaskedTier(settings) is not null) return false;
+        if (settings.TeamSpawnPrompt != SpawnPrompts.Once || !conversation.Holds(confirmedFor, Agent.RunsOn)) return true;
+        try
+        {
+            return TeamTiers.Resolve(Profile, conversation.ConsentOn(Agent.RunsOn)!.Tier, profiles, Agent.ToolId) is not { } starts
+                || conversation.QuestionFor(starts, Agent, SpawnEffort.ForStart(Agent, Profile, starts, _requestedEffort, requestedModel, profiles).ConsentModel, confirmedFor, SpawnPrompts.Once) != SpawnQuestion.None;
+        }
+        catch (TeamRefusal) { return true; }
+    }
+
+    /// <summary>
     /// <see cref="StartsNow"/> for a start no question was asked for (<see cref="UnaskedTier"/>), under the default level as it is now: null too once Never is chosen no more, or the
     /// default was changed to one <paramref name="starts"/> is not what starts under.
     /// </summary>

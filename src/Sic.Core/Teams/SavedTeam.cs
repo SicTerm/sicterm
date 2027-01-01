@@ -260,6 +260,12 @@ public sealed record SavedTeam(int Version, string PaneId, string LeadPaneId, Sa
     public SavedTeam Naming(string session) => Problem is null && Child.SessionId is null ? this with { Child = Child with { SessionId = session } } : this;
 
     /// <summary>
+    /// The record with <paramref name="lead"/> as the conversation the sub-agent is of, which the user has take over from the one that is named (<see cref="LeadContinuation"/>). Its limits, its turns and
+    /// who has it stay as they are, and it is joined again under that conversation alone. Nothing else changes a conversation that is named already (<see cref="Now"/>).
+    /// </summary>
+    public SavedTeam HandedTo(SavedConversation lead) => Problem is null ? this with { Lead = lead } : this;
+
+    /// <summary>
     /// Whether a save of the records was on disk within <paramref name="limit"/>. Nothing that goes by a record, a sub-agent's start or a request to
     /// it, is done before it is: a SicTerm that ended then would leave a conversation whose limits nobody knows.
     /// </summary>

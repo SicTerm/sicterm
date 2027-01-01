@@ -175,6 +175,11 @@ public sealed class TeamOpenCodeTests : IDisposable
         Assert.Contains("a read-only researcher or reviewer beside a builder", TeamSkill.ParallelRule);
         Assert.Contains("editing sub-agents each with worktree: true", TeamSkill.ParallelRule);
         Assert.Contains("Check limits first", TeamSkill.ParallelRule);
+        // The fields ls has for it are in its description.
+        var tools = TeamMcpServer.Tools().ToDictionary(tool => (string)tool!["name"]!, tool => (string)tool!["description"]!);
+        foreach (var field in new[] { "slots", "plan_headroom" })
+            Assert.Contains("(" + field + ")", tools[TeamProtocol.List]);
+        Assert.Contains("(headroom)", tools[SicCommands.Limits]);
         // Two writers, the lead itself among them.
         Assert.Contains("Never let two writers edit files in the same folder at the same time", TeamSkill.SecondWriterRule);
         Assert.Contains("sub-agents or you beside an editing sub-agent", TeamSkill.SecondWriterRule);

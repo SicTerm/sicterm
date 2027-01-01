@@ -314,6 +314,9 @@ public static class SicCommands
                         if (HostReadings.ReadLimits(dataDirectory, caller, file) is { } own) result[plan] = JsonNode.Parse(UsageLimits.Serialize(own));
                     return result;
                 }
+                // Without the settings the budgets are not known, and what is left under them would be a guess; so it would be while usage limits are hidden, when nothing keeps the readings up.
+                var settings = Settings(dataDirectory) is { ShowUsageLimits: true } read ? read : null;
+                var budgets = TeamBudget.Clean(settings?.TeamBudgets);
                 foreach (var (plan, file) in HostReadings.Plans)
                 {
                     var path = Path.Combine(ClaudeStatusLine.LimitsFolder(dataDirectory), file);
@@ -322,7 +325,11 @@ public static class SicCommands
                     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
                     // A ChatGPT reading taken before Codex's login moved to another account is that account's, not the plan in use.
                     if (plan == "chatgpt") reading = ChatGptPlan.Counted(dataDirectory, reading);
-                    if (reading is not null) result[plan] = JsonNode.Parse(UsageLimits.Serialize(reading));
+                    if (reading is null) continue;
+                    // The reading's own fields as they are kept, which UsageLimits.Deserialize reads back, and one beside them.
+                    var item = JsonNode.Parse(UsageLimits.Serialize(reading))!.AsObject();
+                    if (settings is not null && PlanHeadroom.InUse(plan, settings.Agents ?? []) && PlanHeadroom.ForPlan(plan, reading, budgets, DateTimeOffset.UtcNow) is { } headroom) item["headroom"] = headroom;
+                    result[plan] = item;
                 }
                 return result;
             }
@@ -528,14 +535,13 @@ public static class SicCommands
     private static string? Folder(string? folder, HostTarget caller) =>
         string.IsNullOrWhiteSpace(folder) || caller.IsLocal && !HostPath.IsMalformedKey(folder) ? folder : HostPath.KeyOf(caller, folder) is { Length: > 0 } key ? key : throw new ArgumentException("--folder needs a full path.");
 
-    private static AgentDefinition[] Agents(string dataDirectory)
+    private static AgentDefinition[] Agents(string dataDirectory) => (Settings(dataDirectory)?.Agents ?? []).Where(agent => agent is { Id: not null }).ToArray();
+
+    /// <summary>SicTerm's settings, the defaults when none are saved; null when they cannot be read.</summary>
+    private static AppPreferences? Settings(string dataDirectory)
     {
-        try
-        {
-            var settings = new JsonStateStore<AppPreferences>(Path.Combine(dataDirectory, "settings.json")).Load(() => new());
-            return (settings.Agents ?? []).Where(agent => agent is { Id: not null }).ToArray();
-        }
-        catch (StateFileException) { return []; }
+        try { return new JsonStateStore<AppPreferences>(Path.Combine(dataDirectory, "settings.json")).Load(() => new()); }
+        catch (StateFileException) { return null; }
     }
 
     private static ConversationCatalog? OpenCatalog(string dataDirectory)
@@ -579,6 +585,7 @@ public static class SicCommands
                 {
                     var read = UsageLimits.Deserialize(reading!.ToJsonString());
                     if (read is null) continue;
+                    var headroom = reading["headroom"];
                     string Window(LimitWindow? window)
                     {
                         if (window is null) return "–";
@@ -589,11 +596,11 @@ public static class SicCommands
                     {
                         var label = read.Long?.Length == UsageLimits.SevenDays ? "7 d " : "";
                         var billing = read.PayAsYouGo?.Note is { } note ? " · " + note : "";
-                        lines.Add($"{plan}: {label}{Window(read.Long)}{billing} (read {CommsLayout.FormatTime(read.ReadAt)})");
+                        lines.Add($"{plan}: {label}{Window(read.Long)}{billing}{PlanHeadroom.Words(headroom, plan)} (read {CommsLayout.FormatTime(read.ReadAt)})");
                         continue;
                     }
-                    lines.Add($"{plan}: 5 h {Window(read.Short)} · 7 d {Window(read.Long)} (read {CommsLayout.FormatTime(read.ReadAt)})");
-                    foreach (var pool in read.Pools ?? []) lines.Add($"  {pool.DisplayName}: {Window(pool.Short)} · {Window(pool.Long)}");
+                    lines.Add($"{plan}: 5 h {Window(read.Short)} · 7 d {Window(read.Long)}{PlanHeadroom.Words(headroom, plan)} (read {CommsLayout.FormatTime(read.ReadAt)})");
+                    foreach (var pool in read.Pools ?? []) lines.Add($"  {pool.DisplayName}: {Window(pool.Short)} · {Window(pool.Long)}{PlanHeadroom.Words(headroom, plan, pool.Id)}");
                 }
                 if (lines.Count == 0) lines.Add("SicTerm has read no plan's limits yet.");
                 break;

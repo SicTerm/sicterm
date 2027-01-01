@@ -15,7 +15,8 @@ namespace Sic.App;
 /// How an agent team looks: each team pane's header spine and a lead's Lead · N chip with its roster (SessionPane, TeamSpine),
 /// the tab strip's team marks, and Team Comms' roster strip and pinned prompts. A team's lines are kept until the last of its
 /// panes closes (TeamMembership), so a sub-agent its lead left behind (an orphan) still shows what was said, under a muted
-/// Lead closed chip. Nothing of this is saved but a sub-agent's record with its pane (MainWindow.TeamRecord.cs).
+/// Lead closed chip. A sub-agent's record is saved with its pane (MainWindow.TeamRecord.cs), and a team's lines in a file of
+/// their own, from which they are back after a restart (MainWindow.CommsHistory.cs).
 /// </summary>
 internal sealed partial class MainWindow
 {

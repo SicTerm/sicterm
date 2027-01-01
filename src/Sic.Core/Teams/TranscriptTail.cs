@@ -1,6 +1,9 @@
+using System.IO.Enumeration;
 using System.Text;
 using System.Text.Json;
 using Sic.Core.Agents;
+using Sic.Core.Bridges;
+using Sic.Core.Limits;
 using Sic.Core.Sessions;
 
 namespace Sic.Core.Teams;
@@ -1530,8 +1533,13 @@ public static class TranscriptTail
 
     /// <summary>The one rollout under <paramref name="codexHome"/>'s sessions, reached by no link, that is of <paramref name="session"/> by its name and by what it holds.</summary>
     /// <param name="known">Where it was last found.</param>
-    /// <remarks>Codex begins a rollout with what names its session. One that does not do so within <see cref="CodexHeader"/> is of none, and no more of it is read.</remarks>
-    internal static string? CodexOfSession(string codexHome, string session, string? known)
+    /// <param name="files">A test's own; the system's when null.</param>
+    /// <remarks>
+    /// Codex begins a rollout with what names its session. One that does not do so within <see cref="CodexHeader"/> is of none, and no more of it is read. Nor is
+    /// anything but a regular file, which is refused before it is waited for (<see cref="AgentFiles.OpenOwn"/>).
+    /// </remarks>
+    /// <exception cref="OperationCanceledException"><paramref name="stop"/> was cancelled while the folders were looked through.</exception>
+    internal static string? CodexOfSession(string codexHome, string session, string? known, IPlainFiles? files = null, CancellationToken stop = default)
     {
         if (!AgentLaunchBuilder.IsExactSessionId("codex", session)) return null;
         bool Its(string? path) => path is not null && CodexSessionIndex.SessionIdOf(path) == session;
@@ -1539,15 +1547,35 @@ public static class TranscriptTail
         {
             if (!Its(known))
             {
-                var anywhere = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false };
-                var found = Listed(() => Directory.GetFiles(Path.Combine(codexHome, "sessions"), "rollout-*-" + session + ".jsonl", anywhere));
+                var found = Listed(() => RolloutsNamed(Path.Combine(codexHome, "sessions"), session, MostListed, stop));
                 known = found.Length == 1 ? found[0] : null;
             }
             if (CodexFile(codexHome, known) is not { } file || !Its(file)) return null;
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = AgentFiles.OpenOwn(file, files);
             return TranscriptReader.ReadSessionId("codex", stream, CodexHeader) == session ? file : null;
         }
         catch (Exception exception) when (exception is ArgumentException or IOException or UnauthorizedAccessException or JsonException or InvalidDataException) { return null; }
+    }
+
+    /// <summary>How many files and folders are looked through for a session's rollout at the most: far more than years of use leave.</summary>
+    internal const int MostListed = 500_000;
+
+    /// <summary>The rollouts under <paramref name="folder"/> named for <paramref name="session"/>, no link followed; two at the most, since more than one is none.</summary>
+    /// <exception cref="IOException">There is more there than <paramref name="most"/>: whether another is named for it is not known.</exception>
+    internal static string[] RolloutsNamed(string folder, string session, int most, CancellationToken stop)
+    {
+        var (name, seen) = ("rollout-*-" + session + ".jsonl", 0);
+        // Asked of every entry there is, whatever it is named: between two that match there may be any number.
+        bool Looked()
+        {
+            stop.ThrowIfCancellationRequested();
+            return ++seen <= most ? true : throw new IOException("There are too many files to look through.");
+        }
+        return new FileSystemEnumerable<string>(folder, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath(),
+            new() { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint, IgnoreInaccessible = false })
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) => Looked() && !entry.IsDirectory && FileSystemName.MatchesSimpleExpression(name, entry.FileName, ignoreCase: OperatingSystem.IsWindows())
+        }.Take(2).ToArray();
     }
 
     /// <summary>How many characters of a rollout's beginning are looked through for its session. Its first record holds Codex's instructions too: some 20,000 characters in December 2026.</summary>

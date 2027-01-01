@@ -276,6 +276,9 @@ internal sealed partial class MainWindow
     private void KeepRecord(SessionPane pane)
     {
         var id = pane.Descriptor.Id;
+        NoteCommsConversation(pane, leaves: true);
+        // What is said of it from here on is of that one still, and its pane tells it no more.
+        if (_paneTeams.GetValueOrDefault(id) is { LeadId: not null } left) left.LeftConversation = ConversationOfChild(id) ?? LikelyConversationOf(pane);
         if (RecordsHeld || pane.Descriptor.Team is null) return;
         if (_paneTeams.GetValueOrDefault(id) is { } child) child.SendingRequest = null;
         NoteTeamRecords(id);

@@ -143,6 +143,10 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private readonly TextBlock _contextModel, _contextText, _contextVerified;
     /// <summary>Whether the context has a model and a share to show; the header's width decides whether it does (FitHeader).</summary>
     private bool _contextWanted, _contextModelWanted, _contextMeterWanted, _contextVerifiedWanted;
+    /// <summary>How often the session was compacted, beside its context; there once it was (<see cref="ShowCompactions"/>).</summary>
+    private readonly Border _compactionsBadge;
+    private readonly FontIcon _compactionsIcon;
+    private readonly TextBlock _compactionsText;
     private readonly Button _linkButton;
     private readonly Button _splitButton;
     private readonly MenuFlyoutItem _splitRight, _splitDown;
@@ -640,6 +644,14 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         _contextText = _theme.Tertiary("");
         _contextText.Sized(11); _contextText.Foreground = chrome.HeaderInkMuted;
         _context.Children.Add(_contextVerified); _context.Children.Add(_contextModel); _context.Children.Add(_contextMeter); _context.Children.Add(_contextText);
+        // How often the session was compacted: a mark and the number, in the warning ink once there were many.
+        _compactionsIcon = new FontIcon { Glyph = "\uE72C", FontFamily = Theme.Icons, FontSize = 9, VerticalAlignment = VerticalAlignment.Center };
+        _compactionsText = _theme.Tertiary("");
+        _compactionsText.Sized(10);
+        var compactions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = CompactionsGap, VerticalAlignment = VerticalAlignment.Center };
+        compactions.Children.Add(_compactionsIcon); compactions.Children.Add(_compactionsText);
+        _compactionsBadge = new Border { Child = compactions, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(3), Padding = new Thickness(4, 0, 4, 1), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        PaintCompactions();
         Border Badge(string tip)
         {
             var text = _theme.Tertiary(""); text.Sized(10); text.Foreground = chrome.HeaderInk; text.MaxWidth = BadgeMost; text.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -718,7 +730,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // An agent asked for a second opinion says so, and what it is held to (SessionPane.Consult.cs).
         _consultRole = Badge("This agent was asked for a second opinion");
         _consultMode = Badge("");
-        foreach (var part in new UIElement[] { _teamWaiting, _alert, _yoloBadge, _teamState, _teamRole, _teamMode, _consultRole, _consultMode, _teamModel, _teamControl, _leadChip, _direct, _context, _status, _state }) status.Children.Add(part);
+        foreach (var part in new UIElement[] { _teamWaiting, _alert, _yoloBadge, _teamState, _teamRole, _teamMode, _consultRole, _consultMode, _teamModel, _teamControl, _leadChip, _direct, _context, _compactionsBadge, _status, _state }) status.Children.Add(part);
         SetColumn(status, 2); header.Children.Add(status);
         _linkButton = Theme.TextButton("Link", "Associate this pane with an exact saved conversation");
         _linkButton.Padding = new Thickness(6, 0, 6, 1); _linkButton.MinHeight = 20; _linkButton.Sized(11);
@@ -1046,6 +1058,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             State = Of(_state, state), StateUrgent = StatusMarks.Wanted(_status.Shown) || Status == PaneStatus.Failed || error,
             Alert = error || teamState.Length > 0 && control.Length == 0 ? PartWidth(_alert, "alert") : 0,
             Model = model, Mode = Badge(_teamMode) + Badge(_consultMode), Context = _contextWanted && _contextMeterWanted ? ContextMeterWidth + ContextGap + PartWidth(_contextText, _contextText.Text + _contextText.FontWeight.Weight) : 0,
+            Compactions = _compactionsWanted ? PartWidth(_compactionsIcon, _compactionsIcon.Glyph) + CompactionsGap + PartWidth(_compactionsText, _compactionsText.Text + _compactionsText.FontWeight.Weight) + BadgeEdges : 0,
             Host = _hostBadge is { } on ? Badge(on) + 2 : 0, Role = Badge(_teamRole) + Badge(_consultRole), TeamState = Of(_teamState, teamState), Waiting = Of(_teamWaiting, Words(_teamWaiting)),
             Control = control.Length > 0 ? PartWidth(_teamControlText, control) + PillEdges : 0, ControlShort = control.Length > 0 ? PartWidth(_teamControlIcon, _teamControlIcon.Glyph) + PillShortEdges : 0,
             Chip = _leadWanted ? chipWords + (pips > 0 ? ContextGap + pips * (_theme.Sizes.PipSlot + PipGap) - PipGap : 0) + (_leadMore ? PartWidth(_leadChipMore, _leadChipMore.Text) + ContextGap : 0) : 0, ChipShort = chipWords,
@@ -1072,6 +1085,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         var meterShown = _contextWanted && _contextMeterWanted && shown.Context;
         Set(_contextModel, modelShown); Set(_contextVerified, modelShown && _contextVerifiedWanted); Room(_contextModel, ModelMost * TextSizes.Scale);
         Set(_contextMeter, meterShown); Set(_contextText, meterShown); Set(_context, modelShown || meterShown);
+        Set(_compactionsBadge, _compactionsWanted && shown.Compactions);
         Set(_teamControl, badges?.UserHasControl is not null); Set(_teamControlText, shown.ControlWhole); Set(_teamControlIcon, !shown.ControlWhole);
         var controlPadding = shown.ControlWhole ? DirectPadding : DirectCompactPadding;
         if (_teamControl.Padding != controlPadding) _teamControl.Padding = controlPadding;
@@ -1549,6 +1563,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (_hostBadge is { } on) { on.BorderBrush = chrome.HeaderInkMuted; ((TextBlock)on.Child).Foreground = chrome.HeaderInk; }
         _teamWaiting.BorderBrush = chrome.HeaderDanger; ((TextBlock)_teamWaiting.Child).Foreground = chrome.SelectedInk;
         PaintYolo();
+        PaintCompactions();
         RenderTeamChrome();
         RefreshStatusMark();
         foreach (var button in _tools.Children.Concat(_actions.Children).OfType<Button>()) if (button.Content is FontIcon icon) icon.Foreground = chrome.HeaderInk;
@@ -1649,6 +1664,55 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         ToolTipService.SetToolTip(_context, words);
         AutomationProperties.SetName(_context, words);
         RenderTeamModel();
+    }
+
+    // ---- how often the session was compacted ----
+
+    /// <summary>The room between the mark and the number.</summary>
+    private const double CompactionsGap = 3;
+
+    /// <summary>The count the header has; null while none is known.</summary>
+    internal CompactionReading? Compactions { get; private set; }
+    /// <summary>The counts under way: whatever is shown makes those that began before it late.</summary>
+    internal ReadingOrder CompactionReads { get; } = new();
+    private bool _compactionsWanted;
+
+    /// <summary>Shows what the read <paramref name="number"/> of <see cref="CompactionReads"/> found, unless something newer is shown.</summary>
+    internal void ShowCompactionsRead(CompactionReading reading, long number)
+    {
+        if (CompactionReads.Take(number)) SetCompactions(reading);
+    }
+
+    /// <summary>Shows a count that was not read for, or with null takes it away: every read under way is late.</summary>
+    internal void ShowCompactions(CompactionReading? reading)
+    {
+        CompactionReads.Supersede();
+        SetCompactions(reading);
+    }
+
+    /// <summary>Shows how often the session was compacted, once it was; nothing for an agent that does not say.</summary>
+    private void SetCompactions(CompactionReading? reading)
+    {
+        if (Compactions == reading) return;
+        Compactions = reading;
+        _compactionsWanted = reading is { Supported: true, Count: > 0 };
+        if (_compactionsWanted)
+        {
+            var count = reading!.Count;
+            _compactionsText.Text = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _compactionsText.FontWeight = CompactionFormat.IsWarning(count) ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+            ToolTipService.SetToolTip(_compactionsBadge, CompactionFormat.Tooltip(count));
+            AutomationProperties.SetName(_compactionsBadge, CompactionFormat.AccessibleName(count));
+            PaintCompactions();
+        }
+        FitHeader();
+    }
+
+    private void PaintCompactions()
+    {
+        var warns = Compactions is { Supported: true } reading && CompactionFormat.IsWarning(reading.Count);
+        _compactionsBadge.BorderBrush = warns ? _chrome.HeaderWarning : _chrome.HeaderInkMuted;
+        _compactionsIcon.Foreground = _compactionsText.Foreground = warns ? _chrome.HeaderWarning : _chrome.HeaderInkMuted;
     }
 
     private TeamBadges? _teamBadges;
@@ -2427,6 +2491,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         Descriptor = descriptor;
         _views.Show(descriptor.ViewMode);
         RefreshAppView();
+        // Another conversation's count is not this one's.
+        if (sessionChanged) ShowCompactions(null);
         if (sessionChanged) IdentityChanged?.Invoke(this);
         RefreshName();
         RefreshFolderMark();

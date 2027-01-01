@@ -51,6 +51,23 @@ public sealed class ChildLinkTests : IDisposable
         Assert.Equal((Own, Own), Settled(Pane(null, Own)));
     }
 
+    /// <summary>What is said to a sub-agent goes with the conversation it is in: also with one that its pane is not linked to, since another has it.</summary>
+    [Theory]
+    // Linked, and read there or proved to be there.
+    [InlineData(Own, null, Own, false, Own)]
+    [InlineData(Own, null, null, true, Own)]
+    [InlineData(Own, null, null, false, null)]
+    [InlineData(Other, null, Own, true, null)]
+    // Known, and linked to none.
+    [InlineData(null, Own, Own, false, Own)]
+    [InlineData(null, Own, null, false, Own)]
+    [InlineData(null, null, Own, false, null)]
+    // The user linked it to another, and its replies are read from the one before still.
+    [InlineData(Other, Other, Own, true, null)]
+    [InlineData(null, Other, Own, false, null)]
+    public void TheSessionASubAgentIsIn_IsTheLinkedOneOrTheOneKnown(string? linked, string? known, string? read, bool proved, string? expected) =>
+        Assert.Equal(expected, ChildLink.CertainSession("codex", linked, known, read is null ? null : new(@"C:\h\codex\sessions\rollout-2026-12-31T09-30-00-" + read + ".jsonl"), session => proved && session == linked));
+
     [Fact]
     public void WhatCannotBeTold_IsRefused_AndNotResumedAsAGuess()
     {

@@ -140,6 +140,51 @@ public sealed class HostUsageTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CompactionsAreCountedWhereTheFilesAre()
+    {
+        var log = Log(One, new DateTime(2026, 1, 2));
+        const string Compacted = """{"type":"compacted","payload":{"message":""}}""", Said = """{"type":"response_item","payload":{"type":"message"}}""";
+        Rollout(log, Meta(One), Turn("gpt-x"), Compacted, Said, Compacted, Said);
+        Assert.Equal(2, (await _usage.ContextAsync(Agent("codex"), One, Key(log)))!.Compactions);
+        OpenCodeDatabase();
+        Assert.Equal(0, (await _usage.ContextAsync(Agent("opencode"), OpenCode1, null))!.Compactions);
+        Database(Agent("opencode").HistoryDirectory + "/opencode.db", """INSERT INTO session_message VALUES('m2',$id,'compaction',2,1,1,'{"status":"completed"}')""", ("$id", OpenCode1));
+        Assert.Equal(1, (await _usage.ContextAsync(Agent("opencode"), OpenCode1, null))!.Compactions);
+        // Grok writes none down.
+        Assert.Null((await UsageRequests.AnswerAsync(new(UsageRequest.Context, Named("grok"), One), _far.Machine, new HostFiles(_far.Root), NoCommand, default)).Compactions);
+    }
+
+    [Fact]
+    public async Task OpenCode_ARecordThatIsNoJson_LeavesTheContextAndTheCount()
+    {
+        OpenCodeDatabase();
+        Database(Agent("opencode").HistoryDirectory + "/opencode.db", """
+            INSERT INTO session_message VALUES('m0',$id,'compaction',0,1,1,'{"status":"completed"}');
+            INSERT INTO session_message VALUES('m2',$id,'compaction',2,1,1,'{"status":"compl');
+            INSERT INTO session_message VALUES('m3',$id,'assistant',3,1,1,'{"tokens":{"inp');
+            """, ("$id", OpenCode1));
+        var answer = await _usage.ContextAsync(Agent("opencode"), OpenCode1, null);
+        Assert.Equal((25_000L, 25d, 1), (answer!.Reading!.UsedTokens, answer.Reading.UsedPercent, answer.Compactions));
+    }
+
+    [Fact]
+    public void OnlyAgentsThatWriteTheirCompactionsDown_AreAskedForThemAlone()
+    {
+        string[] tools = ["agy", "claude", "codex", "grok", "opencode", "shell"];
+        Assert.Equal(["codex", "opencode"], tools.Where(HostUsage.CountsCompactions));
+        // Grok's context is still asked for.
+        Assert.Equal(["codex", "grok", "opencode"], tools.Where(HostUsage.ReadsContext));
+    }
+
+    [Fact]
+    public async Task AHelperThatSaysNothingOfCompactions_OrNoCount_LeavesThemUnknown()
+    {
+        var now = DateTimeOffset.UtcNow;
+        async Task<int?> Of(int? said) => (await Told(_ => new(now, Compactions: said)).ContextAsync(Agent("codex"), One, null))!.Compactions;
+        Assert.Equal((null, null, 0, 4), (await Of(null), await Of(-1), await Of(0), await Of(4)));
+    }
+
+    [Fact]
     public async Task AProviderWhosePlanIsNotShown_IsNotNamed()
     {
         OpenCodeDatabase(provider: "someones-own-server");

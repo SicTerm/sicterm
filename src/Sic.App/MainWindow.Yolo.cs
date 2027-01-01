@@ -105,10 +105,11 @@ internal sealed partial class MainWindow
     /// The last question before the process of <paramref name="pane"/> is made (<see cref="YoloLaunch.Begin"/>), on the worker that makes it: null when it is to be. Once Windows asked to end its session
     /// and the agents were asked to exit, a sub-agent whose record is held then is not started any more; that too is looked at only after <paramref name="checks"/>.
     /// </summary>
+    /// <param name="launch">What is to be started. Whether that needs YOLO mode was settled with its arguments; the pane may have been linked to another conversation since, and is not asked.</param>
     /// <param name="off">What it is refused with while YOLO mode is off.</param>
     /// <param name="checks">What may wait, the catalog's answer among it.</param>
-    private string? BeginPane(SessionPane pane, string off, Func<string?>? checks = null) =>
-        YoloLaunch.Begin(_preferences, () => pane.Descriptor.NeedsYolo, off, checks, () => _teamRecordsFrozen && pane.Descriptor.Team is not null ? QuittingText : null);
+    private string? BeginPane(SessionPane pane, Sic.Core.Terminals.TerminalLaunchRequest launch, string off, Func<string?>? checks = null) =>
+        YoloLaunch.Begin(_preferences, launch.NeedsYolo, off, checks, () => _teamRecordsFrozen && pane.Descriptor.Team is not null ? QuittingText : null);
 
     private const string YoloResumeOff = "This session was started in YOLO mode, which is off in Settings → SicTeams. Nothing was started; the pane keeps its session.";
 }

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Sic.Core.Agents;
+using Sic.Core.Bridges;
 using Sic.Core.Hosts;
 using Sic.Core.Sessions;
 using Sic.Core.State;
@@ -112,6 +113,14 @@ public sealed class YoloTests
         var yolo = LinuxLaunchPlan.Create(agent, on, "/home/me/repo", yolo: true).Arguments;
         Assert.Contains("--dangerously-bypass-approvals-and-sandbox", yolo);
         Assert.DoesNotContain("--sandbox", yolo);
+        // The terminal it is started in needs YOLO mode as the plan does, and the bridge is told nothing of it.
+        foreach (var needs in new[] { false, true })
+        {
+            var plan = LinuxLaunchPlan.Create(agent, on, "/home/me/repo", yolo: needs);
+            var ticket = new LaunchRegistry(new ManualTime()).Register(new(Ubuntu, BridgeProtocol.NewGeneration(), "p1", BridgeProtocol.NewGeneration(), 1), 1000, WslLaunch.Descriptor(plan));
+            Assert.Equal(needs, (WslLaunch.Agent("wsl.exe", on.Installation, ticket, plan, @"C:\Users\Me", null) with { Light = true }).NeedsYolo);
+            Assert.DoesNotContain("NeedsYolo", JsonSerializer.Serialize(plan), StringComparison.OrdinalIgnoreCase);
+        }
         var ordinary = LinuxLaunchPlan.Create(agent, on, "/home/me/repo").Arguments;
         Assert.Contains("--sandbox", ordinary);
         Assert.DoesNotContain("--dangerously-bypass-approvals-and-sandbox", ordinary);
@@ -588,7 +597,12 @@ public sealed class YoloTests
         // One started under the profile as the user changed it, without its switch, is resumed as the custom one it was: no badge, nothing of YOLO's, and not while the mode is off.
         var mine = bare with { Team = SavedTeamTests.Record(agent, Yolo("codex-yolo") with { Name = "Mine", PermissionMode = "Mine", Arguments = ["--sandbox", "read-only", "--ask-for-approval", "never"] }, @"C:\work\tree\src") };
         Assert.True(mine.NeedsYolo && !mine.StartsYolo);
-        Assert.False(TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine), yolo: true)!.Yolo);
+        var changed = TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine), yolo: true)!;
+        Assert.False(changed.Yolo);
+        // What its start needs is in the launch, for each of them as its record says.
+        TerminalLaunchRequest Launch(TeamResume its, SavedPane of) => its.OnWindows(of, of.Team!.ResolvedDirectory, "pwsh.exe", of.SessionId);
+        Assert.True(Launch(resume, pane).NeedsYolo && Launch(changed, mine).NeedsYolo);
+        Assert.False(Launch(TeamResume.Of(ask, agent, TeamProfiles.Defaults(), SavedTeamTests.Open(ask), yolo: true)!, ask).NeedsYolo);
         Assert.Contains("YOLO mode is off", Assert.Throws<TeamRefusal>(() => TeamResume.Of(mine, agent, [], SavedTeamTests.Open(mine))).Message);
     }
 
@@ -644,20 +658,20 @@ public sealed class YoloTests
 
     /// <summary>The last question of a pane started in YOLO, its beginning kept in <paramref name="launch"/>.</summary>
     private static string? Begin(AppPreferences settings, FirstLaunch launch, Func<string?>? checks = null, bool needs = true) =>
-        YoloLaunch.Begin(settings, () => needs, Off, checks, () => launch.TryBegin() ? null : Held);
+        YoloLaunch.Begin(settings, needs, Off, checks, () => launch.TryBegin() ? null : Held);
 
     [Fact]
     public void AYoloPane_BeginsWhileItIsOn_AndAnyOtherWhateverItIs()
     {
         var settings = new AppPreferences { AllowYoloMode = true };
         Assert.Null(Begin(settings, new()));
-        Assert.Null(YoloLaunch.Begin(settings, () => true, Off));
+        Assert.Null(YoloLaunch.Begin(settings, true, Off));
         settings.AllowYoloMode = false;
         var refused = new FirstLaunch();
         Assert.Equal(Off, Begin(settings, refused));
         // Nothing of it has begun.
         Assert.True(refused.Hold());
-        Assert.Equal(Off, YoloLaunch.Begin(settings, () => true, Off));
+        Assert.Equal(Off, YoloLaunch.Begin(settings, true, Off));
         Assert.Null(Begin(settings, new(), needs: false));
         // What else refuses it counts, and comes first.
         var removed = new FirstLaunch();
@@ -698,7 +712,7 @@ public sealed class YoloTests
         var launch = new FirstLaunch();
         var off = Task.CompletedTask;
         using var turning = new ManualResetEventSlim();
-        Assert.Null(YoloLaunch.Begin(settings, () => true, Off, begins: () =>
+        Assert.Null(YoloLaunch.Begin(settings, true, Off, begins: () =>
         {
             off = Task.Factory.StartNew(() => { turning.Set(); settings.AllowYoloMode = false; }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
             Assert.True(turning.Wait(TimeSpan.FromSeconds(10)));
@@ -711,9 +725,52 @@ public sealed class YoloTests
         Assert.Equal(Off, Begin(settings, new()));
     }
 
+    /// <summary>Linking a pane at rest to another conversation clears its YOLO (LinkPaneAsync) while the arguments that have it wait to be started.</summary>
+    [Theory]
+    [InlineData("claude")]
+    [InlineData("codex")]
+    [InlineData("agy")]
+    [InlineData("grok")]
+    [InlineData("opencode")]
+    public void ALaunchBuiltInYolo_IsRefusedOnceTheModeIsOff_WhateverBecameOfItsPane(string tool)
+    {
+        var session = FreshStart.NewIdentity(tool, DateTimeOffset.UtcNow);
+        var pane = new SavedPane("p1", tool, "T", @"C:\w", @"C:\h", session) { Yolo = true };
+        TerminalLaunchRequest Build() => AgentLaunchBuilder.Build("pwsh.exe", Agent(tool), pane.WorkingDirectory, newSessionId: AgentAdapters.Of(tool).AssignsSessionId ? session : null, yolo: pane.Yolo);
+        var launch = Build();
+        pane = pane with { SessionId = null, Yolo = false };
+        Assert.False(pane.NeedsYolo);
+        Assert.Contains(YoloLaunch.Flags(tool)![^1], Text(launch));
+        Assert.Equal(Off, YoloLaunch.Begin(new() { AllowYoloMode = false }, launch.NeedsYolo, Off));
+        Assert.Null(YoloLaunch.Begin(new() { AllowYoloMode = true }, launch.NeedsYolo, Off));
+        // As the terminal is given it, at its own size.
+        Assert.True((launch with { Columns = 80, Rows = 25 }).NeedsYolo);
+        // Nor is one built without it held up by a pane that says otherwise later.
+        var ordinary = Build();
+        pane = pane with { Yolo = true };
+        Assert.DoesNotContain(YoloLaunch.Flags(tool)![^1], Text(ordinary));
+        Assert.Null(YoloLaunch.Begin(new() { AllowYoloMode = false }, ordinary.NeedsYolo, Off));
+    }
+
     // ---- the app's own part ----
 
     private static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
+
+    [Fact]
+    public void App_AsksTheLaunchAndNotThePane_AsTheProcessIsMade()
+    {
+        var yolo = Source("MainWindow.Yolo.cs");
+        var begin = yolo[yolo.IndexOf("private string? BeginPane(", StringComparison.Ordinal)..];
+        begin = begin[..begin.IndexOf(";\n", StringComparison.Ordinal)];
+        Assert.Contains("YoloLaunch.Begin(_preferences, launch.NeedsYolo, off, checks,", begin);
+        Assert.DoesNotContain("Descriptor.NeedsYolo", begin);
+        Assert.DoesNotContain("Descriptor.Yolo", begin);
+        // Every start that asks it hands over the very launch it starts.
+        var start = Source("MainWindow.Start.cs");
+        Assert.Equal(2, Count(start, "BeginPane("));
+        Assert.Equal(2, Count(start, "BeginPane(pane, launch, "));
+        Assert.Equal(2, Count(start, "pane.StartAsync(launch, "));
+    }
 
     [Fact]
     public void App_AsksBeforeItIsOn_AndTicksNothingBeforehand()

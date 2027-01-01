@@ -69,6 +69,9 @@ public sealed record CommsEntry(long Id, DateTimeOffset At, CommsKind Kind, stri
     /// <summary>For an upgrade prompt, which one of its turn's it is (<see cref="TurnRecord.Upgrade"/>): a line of the same one is added again after a takeover and a hand-back.</summary>
     public long? Upgrade { get; init; }
 
+    /// <summary>The conversations it was said in, where whoever added it knows better than the panes tell as it comes; null for any other.</summary>
+    public CommsSaidIn? SaidIn { get; init; }
+
     /// <summary>What a message's card says of it until it is opened, worked out once as the line was added; null for a note.</summary>
     public CommsSummary? Brief { get; init; }
 
@@ -80,6 +83,12 @@ public sealed record CommsEntry(long Id, DateTimeOffset At, CommsKind Kind, stri
 
     public string TaskCaption => Kind != CommsKind.Task ? "" : " · task" + (Model is { } model ? " · model " + model : "") + (Detail is null ? "" : " · effort " + Detail);
 }
+
+/// <summary>
+/// The conversations a line of Team Comms was said in, as the catalog names them. A call of a lead's may run on after its pane went to another conversation, and what is said of a sub-agent may come once its pane is
+/// closed: the panes tell neither by then. Null for one that is as the panes tell.
+/// </summary>
+public sealed record CommsSaidIn(string? Lead = null, string? Child = null);
 
 /// <summary>
 /// Which reply a line of Team Comms shows, noted as the line was added: turns are counted anew for a sub-agent begun again in the same pane, and its pane may be in
@@ -98,8 +107,9 @@ public sealed record ReplyOrigin(string Digest, string? Conversation)
 }
 
 /// <summary>
-/// What a lead and its sub-agents said to each other, and what happened to them, as Team Comms shows it: kept in memory for each
-/// lead, the newest <see cref="MaxEntries"/> only, and gone when the lead's pane goes. The transcripts in Sessions stay the record.
+/// What a lead and its sub-agents said to each other, and what happened to them, as Team Comms shows it: kept for each lead, the
+/// newest <see cref="MaxEntries"/> only, and gone when the last pane of its team goes. <see cref="TeamCommsJournal"/> has them on disk,
+/// for the next launch (<see cref="Restore"/>). The transcripts in Sessions stay the record.
 /// The host adds what it does itself (a spawn, a send, a close); <see cref="Observe"/> reads the rest from a sub-agent's turns as
 /// they change, whatever told them (a Stop hook, a transcript, the user's keys), so nothing depends on an agent reporting back.
 /// </summary>
@@ -133,30 +143,71 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
     /// <summary>Raised after a line is added, with the lead it belongs to, outside the lock.</summary>
     public event Action<string, CommsEntry>? Added;
 
-    /// <summary>Raised with the lines that are gone, the oldest past <see cref="MaxEntries"/> or a lead's whole, outside the lock.</summary>
+    /// <summary>Raised before <see cref="Added"/> with the same line and all of its message, of which the line may hold only the start: what is kept on disk is made of that (<see cref="TeamCommsJournal"/>). Outside the lock.</summary>
+    public event Action<string, CommsEntry, string>? Recorded;
+
+    /// <summary>Raised with the lines that are gone, the oldest past <see cref="MaxEntries"/>, one whose place another took or a lead's whole, outside the lock.</summary>
     public event Action<IReadOnlyList<long>>? Dropped;
 
-    /// <summary>Adds a line to <paramref name="leadId"/>'s comms and returns it.</summary>
+    /// <summary>Adds a line to <paramref name="leadId"/>'s comms and returns it. A notice that a sub-agent was joined, or was not, takes the place of the one before it (<see cref="TakePlace"/>).</summary>
     public CommsEntry Add(string leadId, CommsKind kind, string childId, string role, string text, string? profile = null, string? turn = null,
-        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null, string? summary = null, long? upgrade = null)
+        string? via = null, string? model = null, string? detail = null, ReplyOrigin? origin = null, string? summary = null, long? upgrade = null, CommsSaidIn? saidIn = null)
     {
         // Of the whole text: what a reply leaves open stands at its end, which a long one's line may not hold.
-        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin, Summary = summary, Upgrade = upgrade, Brief = CommsSummary.Of(kind, text, summary) };
+        var entry = new CommsEntry(0, _clock(), kind, childId, role, Bounded(text), profile, turn, via, model, detail) { Origin = origin, Summary = summary, Upgrade = upgrade, SaidIn = saidIn, Brief = CommsSummary.Of(kind, text, summary) };
         long[] dropped = [];
         lock (_gate)
         {
             entry = entry with { Id = ++_next };
             if (!_byLead.TryGetValue(leadId, out var entries)) _byLead[leadId] = entries = [];
+            if (TakePlace(entries, entry) is { } before) dropped = [before.Id];
             entries.Add(entry);
             if (entries.Count > MaxEntries)
             {
-                dropped = [.. entries.Take(entries.Count - MaxEntries).Select(old => old.Id)];
-                entries.RemoveRange(0, dropped.Length);
+                dropped = [.. dropped, .. entries.Take(entries.Count - MaxEntries).Select(old => old.Id)];
+                entries.RemoveRange(0, entries.Count - MaxEntries);
             }
         }
         if (dropped.Length > 0) Dropped?.Invoke(dropped);
+        Recorded?.Invoke(leadId, entry, text ?? "");
         Added?.Invoke(leadId, entry);
         return entry;
+    }
+
+    /// <summary>
+    /// Puts back the lines <paramref name="leadId"/> had when SicTerm was closed, oldest first, under ids of this run. They are no news: neither <see cref="Added"/> nor <see cref="Recorded"/> is raised.
+    /// It is for the launch, before anything is added: a lead that has lines keeps those. A prompt among them is over, so it names no turn that could be taken for one that waits now. Of the notices
+    /// that a sub-agent was joined, or was not, which each launch adds one to, only the last stays where nothing else came between.
+    /// </summary>
+    public void Restore(string leadId, IEnumerable<CommsEntry> entries)
+    {
+        var lines = new List<CommsEntry>();
+        foreach (var entry in entries)
+        {
+            TakePlace(lines, entry);
+            lines.Add(entry.Kind == CommsKind.Blocked ? entry with { Turn = "" } : entry);
+        }
+        lock (_gate)
+        {
+            if (_byLead.ContainsKey(leadId)) return;
+            var kept = lines.TakeLast(MaxEntries).Select(entry => entry with { Id = ++_next }).ToList();
+            if (kept.Count > 0) _byLead[leadId] = kept;
+        }
+    }
+
+    /// <summary>
+    /// Makes room for <paramref name="next"/>, a notice that a sub-agent was joined or was not: the last line about that sub-agent goes when it is a notice of the same kind. Each launch adds one, and they would
+    /// take the place of what was said.
+    /// </summary>
+    /// <returns>The line that went.</returns>
+    private static CommsEntry? TakePlace(List<CommsEntry> lines, CommsEntry next)
+    {
+        if (next.Kind is not (CommsKind.Joined or CommsKind.NotJoined)) return null;
+        var at = lines.FindLastIndex(line => line.ChildId == next.ChildId);
+        if (at < 0 || lines[at].Kind != next.Kind) return null;
+        var before = lines[at];
+        lines.RemoveAt(at);
+        return before;
     }
 
     /// <summary>The lines of <paramref name="leadId"/>'s comms, oldest first.</summary>
@@ -336,7 +387,8 @@ public sealed class TeamCommsLog(Func<DateTimeOffset>? clock = null)
     /// </summary>
     public static string WaitingLabel(string? userName) => "Waiting on " + (new TeamVoice(userName).Name ?? "prompt");
 
-    private static string Bounded(string? text)
+    /// <summary>As much of a text as a line holds (<see cref="MaxText"/>).</summary>
+    internal static string Bounded(string? text)
     {
         text ??= "";
         return text.Length <= MaxText ? text : text[..MaxText] + "…";

@@ -312,6 +312,7 @@ internal sealed partial class MainWindow
         if (deleted.Count == 0) return;
         var gone = deleted.ToHashSet(StringComparer.Ordinal);
         _recentCopies.Forget(gone);
+        PurgeComms(gone);
         // A pane open or kept in a pinned tab still carries its conversation's name, color and folder; only the pin goes for it.
         var held = new HashSet<string>(AllPanes.Select(pane => pane.ConversationKey).OfType<string>(), StringComparer.Ordinal);
         held.UnionWith(RemovedConversations.HeldBy(_preferences.TabGroups));

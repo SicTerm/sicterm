@@ -322,7 +322,7 @@ internal sealed partial class MainWindow
             // The bridges go last, on a time of their own rather than the window's, which has ended: the panes' ends were asked for and heard over them.
             finally { await CloseBridgesAsync(); }
         }
-        finally { _tray?.Dispose(); _sizeMoveWatch?.Dispose(); _terminalPool?.Close(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
+        finally { _commsJournal?.Dispose(); _tray?.Dispose(); _sizeMoveWatch?.Dispose(); _terminalPool?.Close(); ApplyUpdateOnQuit(); _allowClose = true; Close(); }
     }
 
     /// <summary>

@@ -38,7 +38,7 @@ public static class AgentLaunchBuilder
         if (history.Key.Length > 0) environment[history.Key] = history.Value;
         if (grokVariables is not null) foreach (var (name, value) in grokVariables) environment[name] = value;
         if (light is not null) foreach (var (name, value) in light.Variables) environment[name] = value;
-        return new TerminalLaunchRequest(powerShell, shellArguments, directory, Environment: environment, Tool: tool, Light: light is not null);
+        return new TerminalLaunchRequest(powerShell, shellArguments, directory, Environment: environment, Tool: tool, Light: light is not null) { NeedsYolo = yolo };
     }
 
     /// <summary>

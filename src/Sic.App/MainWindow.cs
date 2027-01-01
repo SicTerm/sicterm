@@ -238,6 +238,7 @@ internal sealed partial class MainWindow : Window
         // The control pipe for agent teams (MainWindow.Teams.cs), one per data folder; it closes with the window.
         StartTeamServer();
         WireCommsCopies();
+        StartCommsHistory();
         CreateUpdates();
         BuildShell();
         Content = _root;
@@ -249,6 +250,7 @@ internal sealed partial class MainWindow : Window
         ApplyThemeChrome();
         // The old folder lists (pinned, Workplaces) and the saved workspaces' homes fill the Folders list here too (Workspaces.AdoptFolders), on the first launch that finds them.
         RestoreLayout(_layoutStore.Load(() => new WorkspaceLayout()));
+        RestoreCommsHistory();
         UpdateStatus();
 
         _appIconPath = AppIconPath(ShellIcons.LightTaskbar());

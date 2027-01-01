@@ -147,6 +147,21 @@ public sealed class TeamMembership
         team.Open.Add(childId);
     }
 
+    /// <summary>
+    /// Has a team as it was when SicTerm was closed, of the panes that are back. Unlike <see cref="AddMember"/> it takes no sub-agent for a sign that the lead is open: where the lead's pane is gone,
+    /// the team goes with the last of <paramref name="members"/>.
+    /// </summary>
+    /// <param name="members">The lead's sub-agents that have a pane, in the order they started.</param>
+    public void Restore(string leadId, bool leadOpen, IEnumerable<string> members)
+    {
+        var open = members.ToList();
+        // Nothing would ever close it.
+        if (!leadOpen && open.Count == 0) return;
+        foreach (var member in open) AddMember(leadId, member);
+        if (!_teams.TryGetValue(leadId, out var team)) _teams[leadId] = team = new Team();
+        team.LeadOpen = leadOpen;
+    }
+
     /// <summary>The lead of the team <paramref name="paneId"/> belongs to, its own id for a lead; null for a pane of no team.</summary>
     public string? TeamOf(string paneId)
     {

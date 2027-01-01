@@ -174,6 +174,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private void FollowLimits()
     {
+        FollowCompactions();
         var key = LimitPanesKey();
         if (key == _limitPanesShown) return;
         _limitPanesShown = key;
@@ -785,6 +786,8 @@ internal sealed partial class MainWindow
     /// <summary>The same of one pane.</summary>
     private async Task RefreshPaneContextAsync(SessionPane pane, CancellationToken cancellationToken = default)
     {
+        // Whatever has the context read again may have come with a compaction, which is counted whether or not the context is shown.
+        _ = RefreshPaneCompactionsAsync(pane);
         if (!_preferences.ShowUsageLimits || !pane.IsRunning || pane.Descriptor.SessionId is not { } id) { pane.ShowContext(null); return; }
         var stamp = pane.CurrentStamp;
         var number = pane.ContextReads.Begin();

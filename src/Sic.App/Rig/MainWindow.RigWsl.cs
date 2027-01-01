@@ -24,7 +24,7 @@ internal sealed partial class MainWindow
 
     /// <summary>The calls a stand-in lead makes. The hooks' own calls are the agents' alone.</summary>
     private static readonly HashSet<string> RigTeamCalls = new(StringComparer.Ordinal)
-        { TeamProtocol.List, TeamProtocol.Spawn, TeamProtocol.Wait, TeamProtocol.Read, TeamProtocol.Send, TeamProtocol.Close, TeamProtocol.EndTurn, TeamProtocol.Tasks };
+        { TeamProtocol.List, TeamProtocol.Spawn, TeamProtocol.Wait, TeamProtocol.Read, TeamProtocol.Send, TeamProtocol.Close, TeamProtocol.EndTurn, TeamProtocol.Tasks, TeamProtocol.Checkpoint };
 
     private readonly HashSet<string> _rigLeads = new(StringComparer.Ordinal);
 

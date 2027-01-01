@@ -32,7 +32,8 @@ public sealed record UsageRequest(string Operation, HistoryAgent Agent, string? 
 /// <param name="Ahead">The times of Codex's records left out for being dated ahead of the host's clock (<see cref="UsageRequests.MostAhead"/>): they are no truer once it has caught up.</param>
 /// <param name="Light">Whether the agent can be told of a light terminal. Nothing its settings or variables hold is said.</param>
 /// <param name="Dark">What keeps it dark, in <see cref="LightLaunch"/>'s own words.</param>
-public sealed record UsageAnswer(DateTimeOffset At, string? Problem = null, string? Context = null, string? Provider = null, string? Limits = null, string? Account = null, IReadOnlyList<DateTimeOffset>? Ahead = null, bool? Light = null, string? Dark = null)
+/// <param name="Compactions">How often the session was compacted, by its agent's own records (<see cref="CompactionTracker"/>); null when that is not known.</param>
+public sealed record UsageAnswer(DateTimeOffset At, string? Problem = null, string? Context = null, string? Provider = null, string? Limits = null, string? Account = null, IReadOnlyList<DateTimeOffset>? Ahead = null, bool? Light = null, string? Dark = null, int? Compactions = null)
 {
     // Whose account it is is nobody's to log.
     public override string ToString() => nameof(UsageAnswer) + " { " + Problem + " }";
@@ -112,7 +113,24 @@ internal static class UsageRequests
             "grok" => (GrokContext.Read(session, agent.HistoryDirectory, now, cancellationToken), null),
             _ => (OpenCodeContext.Read(agent, session, now, MostPluginLists, cancellationToken), OpenCodeHistoryReader.Provider(agent, session, cancellationToken))
         };
-        return new(DateTimeOffset.UtcNow, Context: reading is { HasContent: true } ? ContextWindow.Serialize(reading) : null, Provider: Known(provider));
+        return new(DateTimeOffset.UtcNow, Context: reading is { HasContent: true } ? ContextWindow.Serialize(reading) : null, Provider: Known(provider), Compactions: CompactionsOf(agent, request, files, cancellationToken));
+    }
+
+    /// <summary>The sessions' places, kept as long as the helper runs, so that a log is read whole once.</summary>
+    private static readonly CompactionTracker Compactions = new();
+    /// <summary>How long a count may keep the rest of the answer waiting. A log that takes longer is gone on with at the next request.</summary>
+    private static readonly TimeSpan CompactionsLimit = TimeSpan.FromSeconds(4);
+
+    private static int? CompactionsOf(AgentDefinition agent, UsageRequest request, HostFiles files, CancellationToken cancellationToken)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(CompactionsLimit);
+        try
+        {
+            return Compactions.Read(agent, request.Session!, () => (request.Sources ?? []).Select(source => AgentRequests.SourceOf(agent, source, files)).OfType<string>().FirstOrDefault(), limit.Token)
+                is { Supported: true } reading ? reading.Count : null;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
     }
 
     private static string? Known(string? provider) => provider is not null && Providers.Contains(provider) ? provider : null;

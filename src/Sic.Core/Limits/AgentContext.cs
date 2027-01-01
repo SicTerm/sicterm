@@ -204,8 +204,8 @@ public static class OpenCodeContext
             using var last = connection.CreateCommand();
             // When the message began: its row's last change may be of old tool output taken out of it, long after its tokens were counted.
             last.CommandText = "SELECT data," + (messageColumns.Contains("time_created") ? "time_created" : "NULL") + """
-                 FROM session_message WHERE session_id=$id AND type='assistant' AND json_extract(data,'$.tokens') IS NOT NULL
-                  AND seq > COALESCE((SELECT MAX(seq) FROM session_message WHERE session_id=$id AND type='compaction' AND json_extract(data,'$.status')='completed'), -1)
+                 FROM session_message WHERE session_id=$id AND type='assistant' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.tokens') END IS NOT NULL
+                  AND seq > COALESCE((SELECT MAX(seq) FROM session_message WHERE session_id=$id AND type='compaction' AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status') END='completed'), -1)
                 ORDER BY seq DESC LIMIT 1
                 """;
             last.Parameters.AddWithValue("$id", sessionId);

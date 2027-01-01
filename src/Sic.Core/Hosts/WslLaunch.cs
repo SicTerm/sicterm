@@ -107,7 +107,7 @@ public static class WslLaunch
     /// What it runs is in the launch's descriptor alone (<see cref="LaunchDescriptor.Agent"/>), and not in this command.
     /// </summary>
     public static TerminalLaunchRequest Agent(string program, WslInstallation installation, LaunchTicket ticket, LinuxLaunchPlan plan, string windowsFolder, string? inherited) =>
-        Shell(program, installation, ticket, windowsFolder, inherited) with { Tool = plan.ToolId };
+        Shell(program, installation, ticket, windowsFolder, inherited) with { Tool = plan.ToolId, NeedsYolo = plan.NeedsYolo };
 
     /// <summary>
     /// What the launch of <paramref name="plan"/> is registered with. What tells an agent of a light terminal is in the environment its login shell

@@ -125,10 +125,17 @@ internal sealed partial class MainWindow
         // An agent that writes its usage to its own log or database has done so by the time its turn ends: the pane's model and
         // context window are read again then, rather than at the timer's next tick. Claude Code's comes by its own file, and
         // Codex's rollout is watched too (WatchCodexRollouts); this is the fallback for a day folder the watcher had not found.
+        // How often the session was compacted is counted again with them (RefreshPaneContextAsync), and for Claude Code by itself: its
+        // file is written for the usage limits alone, which may not be shown. In view or not.
         for (var index = 0; index < host.Panes.Count; index++)
         {
             if (before[index] != PaneState.Working || after[index] == PaneState.Working) continue;
-            if (host.Panes[index].Descriptor is { SessionId: { } session } descriptor && ToolOfAgent(descriptor.AgentId) is "codex" or "opencode" or "agy" or "grok") _ = RefreshContextAsync(session);
+            if (host.Panes[index].Descriptor is { SessionId: { } session } descriptor)
+            {
+                var tool = ToolOfAgent(descriptor.AgentId);
+                if (tool is "codex" or "opencode" or "agy" or "grok") _ = RefreshContextAsync(session);
+                else if (tool == "claude") _ = RefreshPaneCompactionsAsync(host.Panes[index]);
+            }
             // A turn's end is when an agent names its conversation: its title is read from its history shortly after (MainWindow.AutoTitles.cs).
             if (host.Panes[index].AwaitsAgentTitle) ScheduleTitleRefresh(host.Panes[index], TurnEndTitleDelays);
         }

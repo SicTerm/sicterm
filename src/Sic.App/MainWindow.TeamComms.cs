@@ -12,7 +12,7 @@ namespace Sic.App;
 
 /// <summary>
 /// Team Comms: what a lead and its sub-agents say to each other, as cards, in a drawer docked opposite the sidebar or opposite
-/// the tab bar (Sic.Core.Teams.TeamCommsLog keeps it, in memory). It shows the team of the tab on screen, the focused pane's
+/// the tab bar (Sic.Core.Teams.TeamCommsLog keeps it, and MainWindow.CommsHistory.cs has it on disk). It shows the team of the tab on screen, the focused pane's
 /// when it has one, while Settings → SicTeams → Let agents direct other panes is on and an agent in the tab directs others; the
 /// status bar's Comms button at the bottom right hides it and shows it again, also for a tab without a team. The drawer keeps
 /// clear of the tab strip, in the room the tab content gives up (the TabView's content presenter keeps clear of it), and its

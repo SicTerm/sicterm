@@ -212,13 +212,13 @@ internal sealed partial class MainWindow
     });
 
     /// <summary>
-    /// The conversation a sub-agent's pane is in, for certain: the one the pane is linked to, where the transcript its replies are read from is that conversation's, or,
-    /// with no transcript known, where the pane is proved to be in it. Null for any other.
+    /// The conversation a sub-agent's pane is in, for certain (<see cref="ChildLink.CertainSession"/>), also one known to be its own that another pane is linked to. Null for any other.
     /// </summary>
     private string? ConversationOfChild(string childId)
     {
-        if (PaneById(childId) is not { ConversationKey: { } key, Descriptor.SessionId: { } session } pane || _paneTeams.GetValueOrDefault(childId) is not { } child) return null;
-        return (child.Transcript is { } transcript ? string.Equals(transcript.SessionOf(child.Tool), session, StringComparison.OrdinalIgnoreCase) : pane.Proof.Holds(session)) ? key : null;
+        if (PaneById(childId) is not { } pane || _paneTeams.GetValueOrDefault(childId) is not { } child) return null;
+        return ChildLink.CertainSession(child.Tool, pane.Descriptor.SessionId, child.KnownSession, child.Transcript, pane.Proof.Holds) is { } session
+            ? Sic.Core.Appearance.TabLabels.Key(pane.Descriptor.AgentId, session) : null;
     }
 
     // ---- the clipboard ----

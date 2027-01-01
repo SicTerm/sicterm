@@ -58,6 +58,109 @@ public sealed class TeamCommsLogTests
     }
 
     [Fact]
+    public void Restore_IsNoNews_AndItsIdsRise()
+    {
+        var log = new TeamCommsLog();
+        log.Add("other", CommsKind.Message, "x", "X", "Before.");
+        var raised = new List<string>();
+        log.Added += (_, entry) => raised.Add("added " + entry.Text);
+        log.Recorded += (_, entry, whole) => raised.Add("recorded " + whole);
+        log.Dropped += _ => raised.Add("dropped");
+        var at = DateTimeOffset.UtcNow.AddDays(-1);
+        log.Restore("lead", Enumerable.Range(0, TeamCommsLog.MaxEntries + 5).Select(line => new CommsEntry(0, at, CommsKind.Message, "child", "Reviewer", "line " + line)));
+        Assert.Empty(raised);
+        var restored = log.Of("lead");
+        Assert.Equal((TeamCommsLog.MaxEntries, "line 5", at), (restored.Count, restored[0].Text, restored[0].At));
+        var whole = new string('a', TeamCommsLog.MaxText + 10);
+        var next = log.Add("lead", CommsKind.Reply, "child", "Reviewer", whole);
+        Assert.Equal(["dropped", "recorded " + whole, "added " + next.Text], raised);
+        var ids = log.Of("other").Concat(log.Of("lead")).Select(entry => entry.Id).ToList();
+        Assert.Equal(ids.Distinct().Order(), ids);
+        // For the launch alone: a lead that has lines keeps those.
+        log.Restore("other", restored);
+        Assert.Equal("Before.", Assert.Single(log.Of("other")).Text);
+        log.Restore("none", []);
+        Assert.False(log.Has("none"));
+    }
+
+    [Fact]
+    public void Restore_ThenARejoin_TellsNothingTwice()
+    {
+        var turns = new ChildTurns(TurnSignal.StatusAndTranscript);
+        var before = new TeamCommsLog();
+        var turn = turns.Begin();
+        before.Add("lead", CommsKind.Task, "child", "Reviewer", "Read it.", turn: turn);
+        turns.Reported(ProgramState.Working);
+        turns.Reported(ProgramState.Idle);
+        Assert.True(turns.TryConfirm(turn, "Three things."));
+        Assert.Single(before.Observe("lead", "child", "Reviewer", turns));
+
+        var after = new TeamCommsLog();
+        after.Restore("lead", before.Of("lead"));
+        after.Rejoined("child", turns);
+        Assert.Empty(after.Observe("lead", "child", "Reviewer", turns));
+        Assert.Equal(["Read it.", "Three things."], after.Of("lead").Select(entry => entry.Text));
+        var second = turns.Begin();
+        turns.Reported(ProgramState.Working);
+        turns.Reported(ProgramState.Idle);
+        Assert.True(turns.TryConfirm(second, "And one more."));
+        Assert.Equal("And one more.", Assert.Single(after.Observe("lead", "child", "Reviewer", turns)).Text);
+    }
+
+    [Fact]
+    public void Restore_LeavesOneNoticeOfSeveralJoins_AndNoPromptThatWaits()
+    {
+        CommsEntry Line(CommsKind kind, string child, string text) => new(0, DateTimeOffset.UtcNow, kind, child, child, text, Turn: "turn_1");
+        var log = new TeamCommsLog();
+        log.Restore("lead", [Line(CommsKind.Joined, "a", "1"), Line(CommsKind.Joined, "b", "2"), Line(CommsKind.Joined, "a", "3"), Line(CommsKind.Reply, "a", "4"), Line(CommsKind.Joined, "a", "5"),
+            Line(CommsKind.NotJoined, "a", "6"), Line(CommsKind.NotJoined, "a", "7"), Line(CommsKind.Blocked, "b", "8")]);
+        Assert.Equal(["2", "3", "4", "5", "7", "8"], log.Of("lead").Select(entry => entry.Text));
+        // Neither of a turn that waits now nor, with null, of a pane that has none.
+        Assert.Equal("", log.Of("lead")[^1].Turn);
+        Assert.Equal("turn_1", log.Of("lead")[2].Turn);
+    }
+
+    [Fact]
+    public void AJoinToldAgain_TakesThePlaceOfTheOneBefore()
+    {
+        var log = new TeamCommsLog();
+        var gone = new List<long>();
+        log.Dropped += gone.AddRange;
+        CommsEntry Say(CommsKind kind, string child, string text) => log.Add("lead", kind, child, child, text);
+        // As it is after a restart: the notice of the launch before is there again.
+        log.Restore("lead", [new(0, DateTimeOffset.UtcNow, CommsKind.Joined, "a", "a", "1")]);
+        var restored = Assert.Single(log.Of("lead")).Id;
+        Say(CommsKind.Message, "b", "2");
+        Say(CommsKind.Joined, "a", "3");
+        Assert.Equal([restored], gone);
+        Assert.False(log.Holds(restored));
+        // Not where something came between, nor another's, nor one that says otherwise.
+        Say(CommsKind.Message, "a", "4");
+        Say(CommsKind.Joined, "a", "5");
+        Say(CommsKind.Joined, "b", "6");
+        Say(CommsKind.NotJoined, "a", "7");
+        var before = Say(CommsKind.NotJoined, "b", "8").Id;
+        Say(CommsKind.NotJoined, "b", "9");
+        Assert.Equal(["2", "3", "4", "5", "6", "7", "9"], log.Of("lead").Select(entry => entry.Text));
+        Assert.Equal([restored, before], gone);
+        // Other notices are told each time.
+        Say(CommsKind.TakenOver, "a", "10");
+        Say(CommsKind.TakenOver, "a", "11");
+        Assert.Equal(9, log.Of("lead").Count);
+    }
+
+    [Fact]
+    public void AJoinToldAgainInAFullLog_TakesNoOtherLineWithIt()
+    {
+        var log = new TeamCommsLog();
+        for (var line = 0; line < TeamCommsLog.MaxEntries - 1; line++) log.Add("lead", CommsKind.Message, "b", "b", "line " + line);
+        log.Add("lead", CommsKind.Joined, "a", "a", "joined");
+        log.Add("lead", CommsKind.Joined, "a", "a", "joined again");
+        var lines = log.Of("lead");
+        Assert.Equal((TeamCommsLog.MaxEntries, "line 0", "joined again"), (lines.Count, lines[0].Text, lines[^1].Text));
+    }
+
+    [Fact]
     public void ReadNoticeIsOncePerTakeoverEvenAcrossQuickHandBacks()
     {
         var log = new TeamCommsLog();

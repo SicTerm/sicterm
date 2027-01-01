@@ -21,6 +21,10 @@ namespace Sic.Core.Agents;
 public sealed record LinuxLaunchPlan(string AgentId, string ToolId, string Executable, IReadOnlyList<string> Arguments, string WorkingDirectory, string HistoryDirectory,
     IReadOnlyDictionary<string, string?> Environment, string? StatusLinePane = null, string? Drives = null, string? Briefs = null, bool? Light = null)
 {
+    /// <summary>Whether it is started only while YOLO mode is on (<see cref="TerminalLaunchRequest.NeedsYolo"/>). For SicTerm alone, and not told over the bridge.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool NeedsYolo { get; init; }
+
     /// <summary>
     /// The plan of a start: of a new conversation, or of exactly the one <paramref name="resumeId"/> names. The same checks and the same
     /// arguments as a start on Windows, with the host's own paths and nothing of PowerShell's.
@@ -58,7 +62,7 @@ public sealed record LinuxLaunchPlan(string AgentId, string ToolId, string Execu
         if (follower && agent.ToolId == "claude" && briefs is null) throw new ArgumentException("A sub-agent of Claude Code's needs the folder of its briefs.", nameof(briefs));
         var pane = statusLinePane is not null && Limits.ClaudeStatusLine.StatusLineTool(agent) is not null && !Teams.TeamLaunch.HasSettingsOption(arguments)
             ? Limits.PaneOrigin.IsPaneId(statusLinePane) ? statusLinePane : throw new ArgumentException("Not a pane's id.", nameof(statusLinePane)) : null;
-        return new(agent.Id, agent.ToolId, executable, arguments, folder, HostPath.NormalizePosix(agent.HistoryDirectory)!, environment, pane, host.Drives, follower && agent.ToolId == "claude" ? briefs : null);
+        return new(agent.Id, agent.ToolId, executable, arguments, folder, HostPath.NormalizePosix(agent.HistoryDirectory)!, environment, pane, host.Drives, follower && agent.ToolId == "claude" ? briefs : null) { NeedsYolo = yolo };
     }
 
     /// <summary>

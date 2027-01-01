@@ -47,8 +47,8 @@ internal sealed partial class MainWindow
     {
         SettleTasks(paneId);
         if (_paneTeams.GetValueOrDefault(paneId) is not { LeadId: null } team) return;
-        // Its carrier's word goes first for them, and may be older than this: it looks again.
-        if (team.Carrier is not null && PaneById(paneId)?.Descriptor.Tasks is { Tasks.Count: > 0 }) _ = SeeConversationAsync(paneId, always: true);
+        // Its carrier's word goes first for them, and may be older than this: it looks again. So it does for a fresh lead whose sub-agents wait for the name of its conversation, where nothing else may ask.
+        if (team.Carrier is not null && (team.Transfer is { IsPending: true } || PaneById(paneId)?.Descriptor.Tasks is { Tasks.Count: > 0 })) _ = SeeConversationAsync(paneId, always: true);
         team.Safety.Bump();
         team.Hooks?.InSession(PaneById(paneId)?.Descriptor.SessionId);
         QueueWakeScan(paneId);
@@ -114,6 +114,8 @@ internal sealed partial class MainWindow
     private void LearnConversation(string leadId, PaneTeam team)
     {
         if (team.Carrier?.Conversation is not { } now) return;
+        // First of all: a fresh lead's agent has named its conversation, and what went over to it is that one's, whatever was typed there meanwhile. Until it has, the word is of the one before.
+        if (team.Transfer is { IsPending: true } && !BindTransfer(leadId, team, now)) return;
         foreach (var wait in _waitCalls.Where(wait => wait.Lead == leadId).ToArray()) wait.See(now);
         if (!RecordsHeld) SettleTasks(leadId);
         var learned = false;

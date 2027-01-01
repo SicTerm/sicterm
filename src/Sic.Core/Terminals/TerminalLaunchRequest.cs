@@ -30,6 +30,12 @@ public sealed record TerminalLaunchRequest(
     /// <summary>The run the start was prepared as (<see cref="Sessions.Runtime.SessionRunTracker.ReserveRun"/>), where something was made for it ahead of its process; null when nothing was.</summary>
     public Sessions.Runtime.RunKey? Run { get; init; }
 
+    /// <summary>
+    /// Whether this is started only while YOLO mode is on, settled as its arguments were made. The last question before the process (<see cref="Agents.YoloLaunch.Begin"/>) goes by this and never by the
+    /// pane, which can be linked to another conversation, and lose its YOLO, while the arguments wait.
+    /// </summary>
+    public bool NeedsYolo { get; init; }
+
     /// <summary>The terminal's one palette.</summary>
     public Appearance.TerminalPalette Palette => Light ? Appearance.ThemeCatalog.LightTerminal : Appearance.ThemeCatalog.Terminal;
 }

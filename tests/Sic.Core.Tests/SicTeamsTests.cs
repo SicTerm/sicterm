@@ -57,6 +57,63 @@ public sealed class SicTeamsTests : IDisposable
         Assert.Contains("answer the user first", rules);
     }
 
+    [Theory]
+    [InlineData(1, 4)]
+    [InlineData(4, 4)]
+    [InlineData(10, 10)]
+    [InlineData(TeamLimits.MaxRunning, TeamLimits.MaxRunning)]
+    [InlineData(int.MaxValue, TeamLimits.MaxRunning)]
+    [InlineData(int.MinValue, 4)]
+    public void SpawnQueue_HoldsAsManyAsTheLeadMayRun_UnlessTheStartMayBeAskedAbout(int running, int unasked)
+    {
+        Assert.Equal(unasked, TeamLimits.SpawnQueuePerLead(running, mayAsk: false));
+        // Four questions in a row at the most, whatever the lead may run.
+        Assert.Equal(4, TeamLimits.SpawnQueuePerLead(running, mayAsk: true));
+    }
+
+    [Theory]
+    [InlineData(1, 16)]
+    [InlineData(4, 16)]
+    [InlineData(5, 20)]
+    [InlineData(TeamLimits.MaxRunning, TeamLimits.MaxRunning * 4)]
+    [InlineData(int.MaxValue, TeamLimits.MaxRunning * 4)]
+    [InlineData(int.MaxValue / 2, TeamLimits.MaxRunning * 4)]
+    [InlineData(int.MinValue, 16)]
+    public void SpawnQueue_OfTheWindow_HasRoomForFourLeads(int perLead, int inWindow) => Assert.Equal(inWindow, TeamLimits.SpawnQueueInWindow(perLead));
+
+    [Fact]
+    public void SpawnQueue_ARequestMayAsk_UnlessItStartsUnasked_OrAnApprovalThatHoldsCoversIt()
+    {
+        const string here = "11111111-1111-4111-8111-111111111111", other = "22222222-2222-4222-8222-222222222222";
+        AgentDefinition codex = new("codex", "Codex", "codex", [], _folder, true), claude = new("claude", "Claude Code", "claude", [], _folder, true);
+        var custom = new TeamProfile("mine", "Mine", "codex", ["--model", "gpt-6.2-sol"], "custom", AllowSpawn: true);
+        var profiles = TeamProfiles.Known.Select(profile => profile with { AllowSpawn = true }).Append(custom).ToList();
+        var auto = profiles.Single(profile => profile.Id == "codex-auto");
+        var conversation = new TeamConversation(here);
+        bool MayAsk(string word, TeamProfile profile, AgentDefinition agent, string? confirmed = here, string? model = null) =>
+            new SpawnChoice(profile, agent).MayAsk(conversation, profiles, model, confirmed, new AppPreferences { TeamSpawnPrompt = word });
+        // Before any approval each is a question of its own, once per conversation too: the first answer may cover none of the others.
+        Assert.True(MayAsk(SpawnPrompts.Every, auto, codex));
+        Assert.True(MayAsk(SpawnPrompts.Once, auto, codex));
+        // With Never a built-in starts unasked, and a custom profile is asked about each time.
+        Assert.False(MayAsk(SpawnPrompts.Never, auto, codex));
+        Assert.True(MayAsk(SpawnPrompts.Never, custom, codex));
+        conversation.Approve(new TeamConsent(TeamTiers.Auto, SpawnChoice.ForTier([codex], profiles, TeamTiers.Auto), []), here, allowRest: false);
+        Assert.False(MayAsk(SpawnPrompts.Once, auto, codex));
+        // Not covered: the profile that was not ticked, an agent that was not shown, another conversation, and one that cannot be confirmed.
+        Assert.True(MayAsk(SpawnPrompts.Once, custom, codex));
+        Assert.True(MayAsk(SpawnPrompts.Once, profiles.Single(profile => profile.Id == "claude-auto"), claude));
+        Assert.True(MayAsk(SpawnPrompts.Once, auto, codex, confirmed: other));
+        Assert.True(MayAsk(SpawnPrompts.Once, auto, codex, confirmed: null));
+        // A model the lead asks for is no question of its own (SpawnEffort.ConsentModel).
+        Assert.False(MayAsk(SpawnPrompts.Once, auto, codex, model: "gpt-6.2-sol"));
+        // Nor on another host.
+        Assert.True(MayAsk(SpawnPrompts.Once, auto, codex with { Host = HostTarget.Wsl("Ubuntu") }));
+        // An approval changes nothing with the other two choices.
+        Assert.True(MayAsk(SpawnPrompts.Every, auto, codex));
+        Assert.True(MayAsk(SpawnPrompts.Never, custom, codex));
+    }
+
     // ---- What a sub-agent holds for its lead ----
 
     [Fact]

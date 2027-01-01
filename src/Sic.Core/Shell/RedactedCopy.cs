@@ -1,0 +1,55 @@
+using Sic.Core.Markdown;
+
+namespace Sic.Core.Shell;
+
+/// <summary>A text without what <see cref="SecretScanner"/> found in it, looked through again.</summary>
+/// <param name="Text">What may be kept and shown.</param>
+/// <param name="Count">How many values were hidden.</param>
+public sealed record Redacted(string Text, int Count)
+{
+    // What is around a key is nobody's to log either.
+    public override string ToString() => nameof(Redacted) + " { " + Text.Length + ", " + Count + " }";
+}
+
+/// <summary>
+/// Texts without keys, tokens and passwords. What is made is looked through again before it is given: one that still seems to hold a key, or could not be looked through in time, is
+/// <see cref="SecretScanner.HiddenMark"/> alone. Not quick on a long text, so not for the window's thread.
+/// </summary>
+public static class RedactedCopy
+{
+    private static readonly Redacted Hidden = new(SecretScanner.HiddenMark, 1);
+
+    /// <summary>
+    /// What a Markdown text holds, looked for in it as written and as it reads (<see cref="CleanCopy.Look"/>), and the text without it. A key with a character of it escaped, or with a color or a code mark within
+    /// it, is one only in the latter: it cannot be taken out of the text as written, which is given as it reads then.
+    /// </summary>
+    public static (SecretVerdict Verdict, Redacted Clean) LookAtMarkdown(string markdown)
+    {
+        ArgumentNullException.ThrowIfNull(markdown);
+        var verdict = Look(markdown);
+        if (verdict == SecretVerdict.Clear) return (verdict, new(markdown, 0));
+        if (verdict == SecretVerdict.Unread) return (verdict, Hidden);
+        if (Without(markdown) is { } written) return (verdict, written);
+        var document = SafeMarkdown.Parse(TerminalSequences.Strip(markdown));
+        // One that is longer than what is read of it would lose its end without a word.
+        return (verdict, document.Truncated ? Hidden : Without(SafeMarkdown.ToPlainText(document)) ?? Hidden);
+    }
+
+    /// <summary><paramref name="text"/> without what is found in it; null when nothing was, or something still is.</summary>
+    private static Redacted? Without(string text)
+    {
+        var (clean, count) = SecretScanner.Hide(text);
+        return count > 0 && Look(clean) == SecretVerdict.Clear ? new(clean, count) : null;
+    }
+
+    private static SecretVerdict Look(string markdown)
+    {
+        var written = CleanCopy.Look(markdown);
+        if (written != SecretVerdict.Clear) return written;
+        var plain = TerminalSequences.Strip(markdown);
+        return plain == markdown ? written : CleanCopy.Look(plain);
+    }
+
+    /// <summary>How many values were hidden, in words.</summary>
+    public static string Words(int count) => count == 1 ? "1 value was hidden." : count + " values were hidden.";
+}

@@ -30,6 +30,7 @@ internal sealed partial class MainWindow
     private void NoteTeam(string paneId)
     {
         if (NoteTeamRecords(paneId)) _ = _saveLayout.SaveNowAsync();
+        if (PaneById(paneId) is { } pane) NoteCommsConversation(pane);
     }
 
     /// <summary>The same once what is happening now is over: a pane's session changes before what SicTerm knows of its team does.</summary>
@@ -208,7 +209,7 @@ internal sealed partial class MainWindow
     /// </summary>
     private void FreezeTeamRecords()
     {
-        if (_teamRecordsFrozen) return;
+        if (_teamRecordsFrozen) { FlushComms(); return; }
         // One still waiting for its save or its Enter is not sent any more (SendReservedAsync). One whose Enter was pressed has its turn, and stays.
         _recordFreezes++;
         foreach (var team in _paneTeams.Values) team.SendingRequest = null;
@@ -218,6 +219,8 @@ internal sealed partial class MainWindow
             if (_paneTeams.GetValueOrDefault(pane.Descriptor.Id) is { Launching: true, FirstLaunch: var launch } && launch.Hold() && pane.Descriptor.Team is { Problem: null } record)
                 pane.KeepTeam(record with { LastTurn = 0, Turns = null });
         _teamRecordsFrozen = true;
+        // A team whose sub-agents have closed still has its lines.
+        FreezeComms();
         if (!AllPanes.Any(pane => pane.Descriptor.Team is not null)) return;
         SaveLayout();
         FlushState();
@@ -228,6 +231,7 @@ internal sealed partial class MainWindow
     {
         if (!_teamRecordsFrozen || _closing || _exitDecided) return;
         _teamRecordsFrozen = false;
+        _commsJournal.Thaw();
         foreach (var team in _paneTeams.Values) team.FirstLaunch.Release();
         foreach (var lead in LeadsWithSubAgents()) NoteTeam(lead);
         QueueJoins();
@@ -323,7 +327,7 @@ internal sealed partial class MainWindow
         pane.TeamEnvironment = null;
         _teamStarts.Remove(id);
         _notJoined.Remove(id);
-        if (child?.WorktreeShown is { } tree) NoteWorktreeKept(child.LeadId!, id, child.Role, child.RunsOn, tree, "its pane went on to another session");
+        if (child?.WorktreeShown is { } tree) NoteWorktreeKept(child.LeadId!, id, child.Role, child.RunsOn, tree, "its pane went on to another session", new(Child: child.LeftConversation));
         if (child is not null)
         {
             _paneTeams.Remove(id);
@@ -336,7 +340,7 @@ internal sealed partial class MainWindow
         QueueCommsRefresh();
     }
 
-    /// <summary>The pane is no member of a team any more. A team's lines go with the last of its panes, its lead or a sub-agent, those its lead left behind included (<see cref="TeamMembership"/>).</summary>
+    /// <summary>The pane is no member of a team any more. A team's lines go with the last of its panes, its lead or a sub-agent, those its lead left behind included (<see cref="TeamMembership"/>), and from disk too, but for a quit.</summary>
     private void CloseMembership(string paneId)
     {
         foreach (var closed in _teamMembers.Close(paneId))
@@ -344,6 +348,8 @@ internal sealed partial class MainWindow
             ShowKeptWorktrees(closed.LeadId);
             _comms.Forget(closed.LeadId, closed.Members);
             _commsUnseen.Remove(closed.LeadId);
+            // A quit closes every pane, and what was said is there again at the next launch.
+            if (!RecordsHeld) _commsJournal.Delete(closed.LeadId);
         }
     }
 }

@@ -22,17 +22,16 @@ public static class YoloLaunch
     /// are done, the YOLO switch, and with it <paramref name="begins"/>, in one moment in which the switch is not changed (<see cref="State.AppPreferences.WhileStartsStand"/>). So a
     /// switch turned off while a check waits counts, and one turned off after that moment finds the launch begun, as for a sub-agent's first start (<see cref="Teams.SpawnChoice.TryBegin"/>).
     /// </summary>
-    /// <param name="needs">Whether the pane starts only while YOLO mode is on, as it is at that moment (<see cref="State.SavedPane.NeedsYolo"/>).</param>
+    /// <param name="needs">Whether the launch is made only while YOLO mode is on, as it was settled with its arguments (<see cref="Terminals.TerminalLaunchRequest.NeedsYolo"/>), whatever its pane says by now.</param>
     /// <param name="off">What it is refused with while the mode is off.</param>
     /// <param name="checks">Why it may not start, whatever YOLO mode is; null when it may.</param>
     /// <param name="begins">Begins the launch, and waits for nothing: null once it has, or why it may not. Null for a launch with nothing more to it: it is begun as this returns null.</param>
     /// <returns>Why nothing is started; null when the process is to be made.</returns>
-    public static string? Begin(State.AppPreferences settings, Func<bool> needs, string off, Func<string?>? checks = null, Func<string?>? begins = null)
+    public static string? Begin(State.AppPreferences settings, bool needs, string off, Func<string?>? checks = null, Func<string?>? begins = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        ArgumentNullException.ThrowIfNull(needs);
         if (checks?.Invoke() is { } refused) return refused;
-        return settings.WhileStartsStand(() => needs() && !settings.AllowYoloMode ? off : begins?.Invoke());
+        return settings.WhileStartsStand(() => needs && !settings.AllowYoloMode ? off : begins?.Invoke());
     }
 
     /// <summary>

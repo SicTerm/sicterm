@@ -1376,7 +1376,7 @@ public sealed class RigExclusionTests
         // No allowlist allows every tool; the gated and ungated tools are the delegation tools, each once.
         foreach (var tool in RigRules.GatedTools) Assert.True(RigRules.ToolAllowed(null, tool));
         Assert.Equal(RigRules.DelegationTools.Order(StringComparer.Ordinal), RigRules.GatedTools.Concat(RigRules.UngatedTools).Order(StringComparer.Ordinal));
-        Assert.Equal(new[] { TeamProtocol.Close, TeamProtocol.EndTurn, TeamProtocol.List, TeamProtocol.Read, TeamProtocol.Send, TeamProtocol.Spawn, TeamProtocol.Tasks, TeamProtocol.Wait }.Order(StringComparer.Ordinal), RigRules.GatedTools);
+        Assert.Equal(new[] { TeamProtocol.Checkpoint, TeamProtocol.Close, TeamProtocol.EndTurn, TeamProtocol.List, TeamProtocol.Read, TeamProtocol.Send, TeamProtocol.Spawn, TeamProtocol.Tasks, TeamProtocol.Wait }.Order(StringComparer.Ordinal), RigRules.GatedTools);
         Assert.Equal(new[] { SicCommands.Limits, SicCommands.Search, SicCommands.Show }.Order(StringComparer.Ordinal), RigRules.UngatedTools);
     }
 

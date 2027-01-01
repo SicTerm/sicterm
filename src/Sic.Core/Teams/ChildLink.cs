@@ -41,6 +41,22 @@ public static class ChildLink
     public static bool IsGuess(SavedPane pane) => pane.SessionId is not null && MustSearch(pane);
 
     /// <summary>
+    /// The session a sub-agent is in, for certain: the one its pane is linked to, where the transcript its replies are read from is that one's, or, with no transcript known, where the pane is proved to be in it. Else the
+    /// one known to be its own, which its pane is not linked to while another has it, unless the transcript is of yet another. Null when neither is so.
+    /// </summary>
+    /// <param name="linked">The session its pane is linked to.</param>
+    /// <param name="known">The one known to be its own, for an agent that names its session itself.</param>
+    /// <param name="proved">Whether the pane is proved to be in a session.</param>
+    public static string? CertainSession(string tool, string? linked, string? known, TranscriptSource? transcript, Func<string, bool> proved)
+    {
+        var read = transcript?.SessionOf(tool);
+        if (linked is not null && (transcript is not null ? Same(read, linked) : proved(linked))) return linked;
+        return known is not null && (read is null || Same(read, known)) ? known : null;
+
+        static bool Same(string? one, string other) => string.Equals(one, other, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// The pane once its session has begun again: that session does not begin with the first request, so no look finds it. While its conversation is not
     /// known the pane counts as one that has saved something: it is not begun a third time as if nothing were lost, and Link says which is its own. Its
     /// record says when that was, for a conversation begun since that may be it (<see cref="ClosedSubAgents"/>).

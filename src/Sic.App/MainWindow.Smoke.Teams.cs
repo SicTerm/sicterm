@@ -35,7 +35,7 @@ internal sealed partial class MainWindow
     /// <summary>Words a hook's input carries that must never reach the lead, Team Comms or a header.</summary>
     private const string TeamSmokeInjected = "INJECTED_PROSE_DO_NOT_LEAK";
 
-    private static readonly string[] TeamSmokeTools = ["close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
+    private static readonly string[] TeamSmokeTools = ["checkpoint", "close", "end_turn", "limits", "ls", "read", "search", "send", "show", "spawn", "tasks", "wait"];
     private static readonly string[] TeamSmokeReadOnlyTools = ["limits", "ls", "wait"];
 
     private const string TeamSmokeMcpStart =
@@ -118,7 +118,7 @@ internal sealed partial class MainWindow
 
             // ---- teamPipeAndMcp and teamPolicyRefusals ----
             // ls with Direct off says so, with no posture and no rules; a spawn is refused for it. Direct on, from the header: may
-            // direct, the posture to follow, the live rules, the profiles and the four sub-agents. sic mcp answers initialize with the rules and lists the eleven tools,
+            // direct, the posture to follow, the live rules, the profiles and the four sub-agents. sic mcp answers initialize with the rules and lists the twelve tools,
             // three of them read-only.
             var lsOff = Json((await RunSicAsync(leadEnvironment, null, "ls")).Output);
             var offShown = lsOff is not null && Bool(lsOff, "direct") == false && Bool(lsOff, "may_direct") == false && lsOff.ContainsKey("posture") && lsOff["posture"] is null
@@ -165,7 +165,7 @@ internal sealed partial class MainWindow
             var readOnly = tools?.OfType<JsonObject>().Where(tool => tool["annotations"] is JsonObject annotations && Bool(annotations, "readOnlyHint") == true)
                 .Select(tool => Str(tool, "name") ?? "").Order(StringComparer.Ordinal).ToArray() ?? [];
             var unannotated = tools?.OfType<JsonObject>().Count(tool => !tool.ContainsKey("annotations")) ?? 0;
-            var mcpListed = mcp.Exit == 0 && instructions is { Length: > 0 } && toolNames.SequenceEqual(TeamSmokeTools) && readOnly.SequenceEqual(TeamSmokeReadOnlyTools) && unannotated == 8;
+            var mcpListed = mcp.Exit == 0 && instructions is { Length: > 0 } && toolNames.SequenceEqual(TeamSmokeTools) && readOnly.SequenceEqual(TeamSmokeReadOnlyTools) && unannotated == 9;
             var teamPipeAndMcp = offShown && directClicked && onShown && mcpListed && toolsMissing && toolsCleared;
             if (!teamPipeAndMcp)
                 throw new InvalidOperationException($"sic ls and sic mcp did not answer over the control pipe as expected: off={offShown} ({lsOff?.ToJsonString()}) clicked={directClicked} on={onShown} (custom rule carried={Str(lsCustom, "rules")?.Contains(smokeLeadRule, StringComparison.Ordinal) ?? false} child rules={(lsChild?["rules"] is { } childRules ? "present, " + childRules.ToJsonString().Length + " chars" : "absent")}) "
@@ -1548,16 +1548,20 @@ internal sealed partial class MainWindow
         var (child, turn) = (_paneTeams[childId], Str(spawned, "turn")!);
         JsonObject Wait() => WaitReply(Arrived(leadId), child, child.Turns!.Answer(turn));
         JsonObject off;
-        JsonNode? offListed;
+        JsonObject offListed;
         lead.DirectOn = false;
-        try { (off, offListed) = (Wait(), List(Arrived(leadId))["parallel"]); }
+        try { (off, offListed) = (Wait(), List(Arrived(leadId)).AsObject()); }
         finally { lead.DirectOn = true; }
         var (first, second) = (Wait(), Wait());
+        var slots = SlotsFor(Arrived(leadId));
+        if (slots is not { Working: > 0 } now || now.Active != RunningChildrenOf(leadId, lead) || now.Free != Math.Clamp(Math.Min(TeamLimitsNow.SpawnsPerHour - TeamLimits.LastHour(lead.Spawns, DateTimeOffset.UtcNow), TeamLimitsNow.PanesRunning - LiveOrStarting(PaneById(leadId)) - 1), 0, now.Max - now.Active)
+            || !JsonNode.DeepEquals(listed?["slots"], now.Json()))
+            throw new InvalidOperationException($"The slots were not told as expected: now={slots} ls={listed?["slots"]?.ToJsonString()}.");
         if (!Reminds(Str(spawned, "next"), TeamProtocol.StartedNext) || Str(listed, "parallel")?.Contains(reminder, StringComparison.Ordinal) != true
             || new[] { off, first, second }.Any(answer => Str(answer, "status") != WaitAnswer.StillWorking)
-            || offListed is not null || Str(off, "next") != again || !Reminds(Str(first, "next"), again) || Str(second, "next") != again)
+            || offListed["parallel"] is not null || offListed["slots"] is not null || offListed.ContainsKey("plan_headroom") || Str(off, "next") != again || !Reminds(Str(first, "next"), again) || Str(second, "next") != again)
             throw new InvalidOperationException($"The reminder of other approved work was not given as expected: spawn='{Str(spawned, "next")}' ls='{Str(listed, "parallel")}' "
-                + $"Direct off: ls='{offListed}' wait={off.ToJsonString()} first wait={first.ToJsonString()} second={second.ToJsonString()}.");
+                + $"Direct off: ls='{offListed["parallel"]}' slots='{offListed["slots"]?.ToJsonString()}' plan_headroom='{offListed["plan_headroom"]?.ToJsonString()}' wait={off.ToJsonString()} first wait={first.ToJsonString()} second={second.ToJsonString()}.");
     }
 
     /// <summary>
@@ -1575,7 +1579,7 @@ internal sealed partial class MainWindow
         var states = string.Join(" ", listed?["tasks"]?["open"]?.AsArray().OfType<JsonObject>().Select(task => Str(task, "state")) ?? []);
         var carried = answered?["open"] is JsonArray { Count: 3 } && JsonNode.DeepEquals(answered["open"], listed?["tasks"]?["open"]) && states == "ready blocked running"
             && Str(listed, "parallel") is { } reminder && reminder.Contains(" has ready: t2. ", StringComparison.Ordinal) && !reminder.Contains("Smoke", StringComparison.Ordinal)
-            && Str(listed?["tasks"] as JsonObject, "note") == LeadTaskList.Note && leadPane.Descriptor.Tasks is { DoneCount: 1 };
+            && listed?["slots"] is JsonObject && Str(listed?["tasks"] as JsonObject, "note") == LeadTaskList.Note && leadPane.Descriptor.Tasks is { DoneCount: 1 };
         var foreign = await RunSicAsync(TeamEnvironment(childId, child.Token), null, "tasks");
         var foreignList = Json((await RunSicAsync(TeamEnvironment(childId, child.Token), null, "ls")).Output);
         var kept = foreign.Exit == 1 && foreignList is not null && foreignList.ContainsKey("tasks") && foreignList["tasks"] is null;
@@ -2001,11 +2005,24 @@ internal sealed partial class MainWindow
             _paneTeams[leadId] = temporary;
             try
             {
-                Task<JsonNode?> Pending() => QueuedSpawnAsync(Arrived(leadId), new JsonObject
+                JsonObject Request(string profile) => new() { ["profile"] = profile, ["role"] = "Cancelled", ["task"] = "Cancelled fixture." };
+                Task<JsonNode?> Pending() => QueuedSpawnAsync(Arrived(leadId), Request(customId), temporary.TokenLifetime.Token);
+                // While a start may be asked about, a lead may have four waiting, whatever it may run; otherwise as many as it may run.
+                var (perLead, inWindow) = SpawnQueueFor(Arrived(leadId), Request(customId));
+                if ((perLead, inWindow) != (4, 16)) throw new InvalidOperationException($"With a question for each start the queue holds {perLead} and {inWindow}.");
+                var asks = _preferences.TeamSpawnPrompt;
+                try
                 {
-                    ["profile"] = customId, ["role"] = "Cancelled", ["task"] = "Cancelled fixture."
-                }, temporary.TokenLifetime.Token);
-                var requests = Enumerable.Range(0, 4).Select(_ => Pending()).ToList();
+                    // Nothing is approved in this fixture, and a custom profile is asked about with Never too: only a built-in with Never opens no question.
+                    var most = Math.Max(4, TeamLimitsNow.RunningChildren);
+                    foreach (var (word, profile, holds) in new[] { (SpawnPrompts.Once, "grok-auto", 4), (SpawnPrompts.Once, customId, 4), (SpawnPrompts.Never, customId, 4), (SpawnPrompts.Never, "grok-auto", most) })
+                    {
+                        _preferences.TeamSpawnPrompt = word;
+                        if (SpawnQueueFor(Arrived(leadId), Request(profile)) is var queue && queue != (holds, holds * 4)) throw new InvalidOperationException($"With {word} the queue holds {queue} for {profile}, for {most} running.");
+                    }
+                }
+                finally { _preferences.TeamSpawnPrompt = asks; }
+                var requests = Enumerable.Range(0, perLead).Select(_ => Pending()).ToList();
                 var open = await Question();
                 try { await Pending(); throw new InvalidOperationException("The per-lead queue accepted a fifth request."); }
                 catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Busy) { }
@@ -2017,8 +2034,8 @@ internal sealed partial class MainWindow
                     {
                         ["profile"] = customId, ["role"] = "Queued", ["task"] = "Queued fixture."
                     }, others.Token);
-                    var queued = Enumerable.Range(0, 3).SelectMany(number => Enumerable.Range(0, PendingPerLead).Select(_ => Queued("window-cap-" + number))).ToList();
-                    if (_pendingSpawns != PendingInWindow) throw new InvalidOperationException($"The window queued {_pendingSpawns} requests, not {PendingInWindow}.");
+                    var queued = Enumerable.Range(0, 3).SelectMany(number => Enumerable.Range(0, perLead).Select(_ => Queued("window-cap-" + number))).ToList();
+                    if (_pendingSpawns != inWindow) throw new InvalidOperationException($"The window queued {_pendingSpawns} requests, not {inWindow}.");
                     try { await Queued("window-cap-extra"); throw new InvalidOperationException("The window accepted a seventeenth request."); }
                     catch (TeamRefusal refusal) when (refusal.Reason == TeamRefusal.Busy) { }
                     others.Cancel();
@@ -2027,7 +2044,7 @@ internal sealed partial class MainWindow
                         try { await request; throw new InvalidOperationException("A cancelled queued request was answered."); }
                         catch (OperationCanceledException) { }
                     }
-                    if (_pendingSpawns != PendingPerLead || _pendingByLead.Keys.Any(key => key.StartsWith("window-cap-", StringComparison.Ordinal)))
+                    if (_pendingSpawns != perLead || _pendingByLead.Keys.Any(key => key.StartsWith("window-cap-", StringComparison.Ordinal)))
                         throw new InvalidOperationException("Cancelled queued requests stayed in the window.");
                 }
                 temporary.TokenLifetime.Cancel();

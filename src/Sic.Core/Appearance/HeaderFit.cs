@@ -17,6 +17,8 @@ public sealed record HeaderParts
     public double Model { get; init; }
     public double Mode { get; init; }
     public double Context { get; init; }
+    /// <summary>How often the session was compacted; 0 while it was not, or that is not known.</summary>
+    public double Compactions { get; init; }
     public double Host { get; init; }
     public double Role { get; init; }
     /// <summary>What a sub-agent's label says beside its name that is a state and not its role, such as having no lead.</summary>
@@ -42,6 +44,7 @@ public sealed record HeaderShown
     public bool Model { get; init; } = true;
     public bool Mode { get; init; } = true;
     public bool Context { get; init; } = true;
+    public bool Compactions { get; init; } = true;
     public bool Host { get; init; } = true;
     public bool Role { get; init; } = true;
     public bool Link { get; init; } = true;
@@ -61,8 +64,8 @@ public sealed record HeaderShown
 
 /// <summary>
 /// One rule for what every pane's header shows at its width, whatever the pane is. As it narrows it gives up, in this order: the
-/// folder, the buttons the menu also has, the model, the permission mode, the context, the role, words for a state that wants
-/// nobody, the host; then the words of Direct, of the lead's chip and of Take over, which keep their icons, and the first two
+/// folder, the buttons the menu also has, the model, the permission mode, the context, the compactions, the role, words for a
+/// state that wants nobody, the host; then the words of Direct, of the lead's chip and of Take over, which keep their icons, and the first two
 /// wholly. The title, the marks of an urgent state, Take over or Hand back, the menu and Close are never given up: under that the
 /// urgent words and then the title are cut short, and words with no mark of their own have <see cref="HeaderParts.Alert"/> beside them.
 /// </summary>
@@ -104,7 +107,7 @@ public static class HeaderFit
         double Words(double size) => size > 0 ? Math.Min(size, wordsLeast) + parts.Gap : 0;
         double Needed(HeaderShown now) => parts.Fixed + title
             + (now.Tools ? Part(parts.Tools) : Part(parts.Menu)) + (now.Model ? Part(parts.Model) : 0) + (now.Mode ? Part(parts.Mode) : 0)
-            + (now.Context ? Part(parts.Context) : 0) + (now.Host ? Part(parts.Host) : 0) + (now.Role ? Part(parts.Role) : 0) + (now.Link ? Part(parts.Link) : 0)
+            + (now.Context ? Part(parts.Context) : 0) + (now.Compactions ? Part(parts.Compactions) : 0) + (now.Host ? Part(parts.Host) : 0) + (now.Role ? Part(parts.Role) : 0) + (now.Link ? Part(parts.Link) : 0)
             + (now.State > 0 ? parts.StateUrgent ? Words(parts.State) : Part(parts.State) : 0) + Words(parts.TeamState) + Words(parts.Waiting)
             + Part(now.ControlWhole ? parts.Control : parts.ControlShort)
             + (now.Chip ? Part(now.ChipWhole ? parts.Chip : parts.ChipShort) : 0) + (now.Direct ? Part(now.DirectWhole ? parts.Direct : parts.DirectShort) : 0);
@@ -112,7 +115,7 @@ public static class HeaderFit
         Func<HeaderShown, HeaderShown>[] steps =
         [
             now => now with { Tools = false }, now => now with { Model = false }, now => now with { Mode = false }, now => now with { Context = false },
-            now => now with { Role = false }, now => parts.StateUrgent ? now : now with { State = 0 }, now => now with { Host = false },
+            now => now with { Compactions = false }, now => now with { Role = false }, now => parts.StateUrgent ? now : now with { State = 0 }, now => now with { Host = false },
             now => now with { DirectWhole = false }, now => now with { ChipWhole = false }, now => now with { Link = false }, now => now with { ControlWhole = false },
             now => now with { Direct = false }, now => now with { Chip = false }
         ];

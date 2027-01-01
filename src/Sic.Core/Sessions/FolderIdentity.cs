@@ -65,6 +65,17 @@ public static class FolderIdentity
         && Resolved(folder) is { } root && FinalPath(file) is { } at && string.Equals(at, Path.Join(root, below), StringComparison.OrdinalIgnoreCase)
         && GetFileInformationByHandle(file, out var known) && known.Links == 1;
 
+    /// <summary>Whether the file that is open has a second name (a hard link), so that a change to it is one to another's file; so too where that cannot be told. Windows only; false elsewhere.</summary>
+    internal static bool HasOtherNames(SafeFileHandle file) => OperatingSystem.IsWindows() && !(GetFileInformationByHandle(file, out var known) && known.Links == 1);
+
+    /// <summary>The same of the file at <paramref name="path"/>, whoever holds it. False for one that is not there, or that cannot be looked at: nor can it be opened then.</summary>
+    internal static bool HasOtherNames(string path)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        using var handle = CreateFileW(Normalize(path), ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        return !handle.IsInvalid && HasOtherNames(handle);
+    }
+
     /// <summary>A test's own ear for each path that is looked at on disk (<see cref="Resolved"/>).</summary>
     internal static Action<string>? Looked { get => s_looked.Value; set => s_looked.Value = value; }
     private static readonly AsyncLocal<Action<string>?> s_looked = new();
