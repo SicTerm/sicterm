@@ -491,8 +491,12 @@ public static class FinishedReplyReader
     {
         var database = Path.Combine(home, OpenCodeHistoryReader.DatabaseName);
         if (!File.Exists(database)) return FinishedReplyResult.Without(FinishedReplyStatus.Missing);
-        using var connection = SqliteHistory.OpenReadOnly(database);
-        using var transaction = connection.BeginTransaction(deferred: true);
+        return OpenCodeHistoryReader.ReadDatabase(database, connection => OpenCode(connection, session, count, cancellationToken), cancellationToken);
+    }
+
+    private static FinishedReplyResult OpenCode(SqliteConnection connection, string session, int count, CancellationToken cancellationToken)
+    {
+        if (!OpenCodeHistoryReader.AreTables(connection, ["session_v2", "session_message"], "session_part")) throw new InvalidDataException("This OpenCode history schema is not supported.");
         using (var query = connection.CreateCommand())
         {
             query.CommandText = "SELECT 1 FROM session_v2 WHERE id=$id";

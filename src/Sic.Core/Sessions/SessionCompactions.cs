@@ -1,7 +1,6 @@
 using System.Buffers;
 using System.Globalization;
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 using Sic.Core.Agents;
 using Sic.Core.Bridges;
 using Sic.Core.Hosts;
@@ -81,14 +80,10 @@ public sealed class CompactionTracker
 
     // ---- OpenCode's database ----
 
-    private static CompactionReading OpenCode(string home, string session, CancellationToken stop)
-    {
-        using var connection = AgentFiles.OpenDatabase(Path.Combine(home, OpenCodeHistoryReader.DatabaseName), stop);
-        if (connection is null) return new(0, Supported: true);
-        try
+    private static CompactionReading OpenCode(string home, string session, CancellationToken stop) =>
+        OpenCodeHistoryReader.ReadInBackground(Path.Combine(home, OpenCodeHistoryReader.DatabaseName), connection =>
         {
-            // A view or a virtual table of that name is not what OpenCode wrote, and a crafted one can go on for ever.
-            if (SqliteHistory.KindOf(connection, "session_message") != "table" || !new[] { "session_id", "type", "data" }.All(SqliteHistory.Columns(connection, "session_message").Contains))
+            if (!OpenCodeHistoryReader.AreTables(connection, ["session_message"]) || !new[] { "session_id", "type", "data" }.All(SqliteHistory.Columns(connection, "session_message").Contains))
                 return CompactionReading.Unsupported;
             using var query = connection.CreateCommand();
             query.CommandText = """
@@ -96,11 +91,8 @@ public sealed class CompactionTracker
                   AND CASE WHEN json_valid(data) THEN json_extract(data,'$.status')='completed' ELSE 0 END
                 """;
             query.Parameters.AddWithValue("$id", session);
-            return new(Convert.ToInt32(query.ExecuteScalar(), CultureInfo.InvariantCulture), Supported: true);
-        }
-        // A query that was stopped ends with an error of SQLite's.
-        catch (SqliteException) when (stop.IsCancellationRequested) { throw new OperationCanceledException(stop); }
-    }
+            return new CompactionReading(Convert.ToInt32(query.ExecuteScalar(), CultureInfo.InvariantCulture), Supported: true);
+        }, stop) ?? new(0, Supported: true);
 
     // ---- the transcripts ----
 

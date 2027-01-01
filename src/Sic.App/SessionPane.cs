@@ -252,12 +252,14 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal PresenceTracker Presence { get; private set; }
     /// <summary>The state <see cref="RefreshPresence"/> last read.</summary>
     internal PaneState PresenceState { get; private set; }
+    /// <summary>For an Antigravity lead, whether it is shown at rest though it reports work (MainWindow.AgyPresence.cs); null for every other pane.</summary>
+    internal AgyPresenceWatch? AgyPresence { get; set; }
 
     /// <summary>
     /// The pane's state as every surface shows it: its process, its agent and its team together (<see cref="SessionState"/>).
     /// <see cref="PresenceState"/> is the agent's own part, for what follows its turns (wakes, the chime, a turn's end).
     /// </summary>
-    internal SessionState Session => SessionState.Of(ProcessState, PresenceState, Presence.BlockedKind, _teamBadges switch { { QuotaStopped: true } => TeamHold.LimitReached, { Spine: SpineState.Blocked } => TeamHold.Waiting, { Held: not null } => TeamHold.Results, _ => TeamHold.None });
+    internal SessionState Session => SessionState.Of(ProcessState, AgyPresence?.Shown(PresenceState) ?? PresenceState, Presence.BlockedKind, _teamBadges switch { { QuotaStopped: true } => TeamHold.LimitReached, { Spine: SpineState.Blocked } => TeamHold.Waiting, { Held: not null } => TeamHold.Results, _ => TeamHold.None });
     private SessionProcess ProcessState => Status switch
     {
         PaneStatus.Starting => SessionProcess.Starting, PaneStatus.Running => SessionProcess.Running, PaneStatus.Exited => SessionProcess.Exited, PaneStatus.Failed => SessionProcess.Failed,

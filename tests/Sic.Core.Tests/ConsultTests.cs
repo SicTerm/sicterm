@@ -956,7 +956,7 @@ public sealed class ConsultTests : IDisposable
         Put(agent.HistoryDirectory, "cache/model-catalog/" + OrgA + "-0123-cc.badges.json", Catalog("badges"));
         Put(agent.HistoryDirectory, "stats-cache.json", """{"dailyModelTokens":[{"date":"2026-12-01","tokensByModel":{"used":5}}]}""");
         Assert.Equal([new("a-main", "Main"), new("a-on", "On"), new("a-older", "Older")], ModelFiles.Find(agent));
-        Assert.Equal([null, "opus", "sonnet", "haiku", "a-main", "a-on", "a-older"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+        Assert.Equal([null, "opus", "sonnet", "haiku", "a-main", "a-on", "a-older"], IdsOf(await new ConsultModels(ModelFiles.Find, new ManualTime()).SuggestAsync(agent)));
     }
 
     [Fact]
@@ -986,7 +986,7 @@ public sealed class ConsultTests : IDisposable
         // Two of one organization may be two accounts'.
         Put(home, "cache/model-catalog/" + OrgB + "-89ab-cc.json", Catalog("c"));
         Assert.Equal(["used"], IdsOf(agent));
-        Assert.Equal([null, "opus", "sonnet", "haiku", "used"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+        Assert.Equal([null, "opus", "sonnet", "haiku", "used"], IdsOf(await new ConsultModels(ModelFiles.Find, new ManualTime()).SuggestAsync(agent)));
     }
 
     [Fact]
@@ -1077,7 +1077,7 @@ public sealed class ConsultTests : IDisposable
         var catalog = "cache/model-catalog/" + OrgA + "-" + OneHash + "-cc.json";
         Put(home, catalog, """{"catalog":{"config":{"models":[""" + only + "]}}}");
         Assert.Empty(IdsOf(agent));
-        Assert.Equal([null, "opus", "sonnet", "haiku"], IdsOf(await new ConsultModels(ModelFiles.Find).SuggestAsync(agent)));
+        Assert.Equal([null, "opus", "sonnet", "haiku"], IdsOf(await new ConsultModels(ModelFiles.Find, new ManualTime()).SuggestAsync(agent)));
         // One that is no catalog says nothing of any model.
         foreach (var text in new[] { "", "{", "[]", "{\"catalog\":{\"config\":{}}}", "{\"catalog\":{\"config\":{\"models\":{}}}}" })
         {
@@ -1191,7 +1191,7 @@ public sealed class ConsultTests : IDisposable
         List<string?> without = [null, tool == "opencode" ? "own/typed" : "typed", tool == "opencode" ? "own/pinned" : "pinned", .. tool == "claude" ? ["opus", "sonnet", "haiku"] : Array.Empty<string>()];
         async Task CheckAsync()
         {
-            var models = new ConsultModels(ModelFiles.Find);
+            var models = new ConsultModels(ModelFiles.Find, new ManualTime());
             models.Remember(agent, tool == "opencode" ? "own/typed" : "typed");
             Assert.Equal(without, IdsOf(await models.SuggestAsync(agent)));
         }
@@ -1218,8 +1218,10 @@ public sealed class ConsultTests : IDisposable
     [Fact]
     public async Task Models_AreInOrder_OnceEach_NamedWhereTheAgentNamesThem_AndNotWithoutEnd()
     {
+        // The clock stands still, so a busy PC never makes the read of the list too late (ConsultModels.Deadline).
+        var time = new ManualTime();
         ConsultModel[] found = [new("listed", "Listed"), new("typed", "Typed"), new("Listed"), new("bad id"), new("--yolo"), new("a/../b"), new((string?)null), .. Enumerable.Range(0, 100).Select(i => new ConsultModel("m" + i))];
-        var models = new ConsultModels((_, _) => found);
+        var models = new ConsultModels((_, _) => found, time);
         var agent = Definition("codex", "-m", "pinned");
         models.Remember(agent, "typed");
         // Not in any list yet, the day it came out.
@@ -1229,7 +1231,7 @@ public sealed class ConsultTests : IDisposable
         Assert.Equal(ConsultModels.Most + 1, offered.Count);
         Assert.Null(offered[0].Id);
         // A pin that cannot be given is not suggested, nor one OpenCode cannot look up.
-        models = new ConsultModels((_, _) => [new("model"), new("provider/model")]);
+        models = new ConsultModels((_, _) => [new("model"), new("provider/model")], time);
         Assert.Equal([null, "provider/model"], IdsOf(await models.SuggestAsync(Definition("opencode", "--model", "provider/own#high"))));
     }
 
@@ -1286,7 +1288,7 @@ public sealed class ConsultTests : IDisposable
     public async Task Models_OfOpenCodeInADistribution_AreFixed_WithAModelInSettingsOrWithout(params string[] own)
     {
         var agent = Far("opencode", own);
-        var models = new ConsultModels((_, _) => [new("provider/found")]);
+        var models = new ConsultModels((_, _) => [new("provider/found")], new ManualTime());
         models.Remember(agent, "provider/typed");
         Assert.Equal([ConsultModel.AgentDefault], await models.SuggestAsync(agent));
         Assert.Equal("OpenCode's own configuration in Ubuntu sets the model.", ConsultModels.Fixed(agent));

@@ -606,6 +606,24 @@ public sealed class TeamFilesTests : IDisposable
         Assert.Empty(TranscriptTail.Messages("codex", Path.Combine(_folder, "missing.jsonl")));
     }
 
+    /// <summary>A part of a transcript that begins right at a line has that line whole; one that begins within it, its line break alone included, has nothing of it.</summary>
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, true)]
+    [InlineData(-1, false)]
+    public void APartOfATranscript_KeepsALineItHoldsWhole_AndNoPieceOfOne(int more, bool kept)
+    {
+        const string first = """{"timestamp":"2026-12-28T10:00:00Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"first"}}""";
+        const string last = """{"timestamp":"2026-12-28T10:00:01Z","type":"event_msg","payload":{"type":"task_complete","last_agent_message":"last"}}""";
+        var path = Path.Combine(Path.GetTempPath(), "sic-part-" + Guid.NewGuid().ToString("N") + ".jsonl");
+        try
+        {
+            File.WriteAllText(path, first + "\n" + last + "\n");
+            Assert.Equal(kept ? "last" : null, TranscriptTail.LastReply("codex", path, tailBytes: last.Length + 1 + more)?.Text);
+        }
+        finally { File.Delete(path); }
+    }
+
     private static string ClaudeUser(string content) => JsonSerializer.Serialize(new { type = "user", message = new { role = "user", content } });
 
     private static string ClaudeSays(string id, string text) =>

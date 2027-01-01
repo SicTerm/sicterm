@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
@@ -13,10 +14,11 @@ namespace Sic.Core.Sessions;
 /// the others nor makes them. That it did not change is checked after the read, and one that did is no read.</item>
 /// <item>With a WAL and a <c>-shm</c>, as while the program runs, it is opened as any reader opens it. SQLite's own shared lock is held on the file from before they are
 /// looked for until SQLite has them open, since the last to close the database takes them away only while nobody holds it.</item>
-/// <item>With a WAL alone, as after a crash, a private copy is read (<see cref="SqliteHistory.ReadPrivateCopy{T}"/>).</item>
+/// <item>With a WAL alone, as after a crash, a private copy is read (<see cref="SqliteHistory.ReadPrivateCopy{T}"/>), if the program did not come back while it was made.</item>
 /// <item>Not in WAL mode, it is opened as any reader opens it, which makes nothing.</item>
 /// </list>
-/// Nothing reached through a link is opened.
+/// Nothing reached through a link is opened. Except on Windows, a process that closes any handle of a file loses every lock it has on it, SQLite's own included. So there a database
+/// is read by one at a time (<see cref="Turns"/>), and what was opened beside SQLite is closed only after SQLite has closed the database.
 /// </summary>
 internal static class SqliteUntouched
 {
@@ -39,15 +41,18 @@ internal static class SqliteUntouched
     /// What <paramref name="read"/> makes of the database, in one transaction. What keeps it from being read is thrown, as one of the failures
     /// <see cref="SqliteHistory.IsReadFailure"/> names, and says nothing for good.
     /// </summary>
+    /// <param name="files">A test's own files, of which a private copy is made; the system's when null.</param>
     /// <exception cref="FileNotFoundException">There is no database.</exception>
+    /// <exception cref="IOException">The database was opened, closed or written by another just then: read again at once, it may be read.</exception>
     /// <exception cref="OperationCanceledException"><paramref name="stop"/> was cancelled, a query under way included.</exception>
-    internal static T Read<T>(string database, Func<SqliteConnection, FileIdentity, T> read, CancellationToken stop)
+    internal static T Read<T>(string database, Func<SqliteConnection, FileIdentity, T> read, CancellationToken stop, Bridges.IPlainFiles? files = null)
     {
         stop.ThrowIfCancellationRequested();
         foreach (var path in new[] { database, database + "-wal", database + "-shm", database + "-journal" })
             if (Linked(path) is { } linked) throw new InvalidDataException(linked);
         try
         {
+            using var turn = OperatingSystem.IsWindows() ? null : InTurn.Take(Path.GetFullPath(database), stop);
             using var guard = new Guard(database);
             var header = guard.Header();
             var identity = guard.Identity();
@@ -57,9 +62,11 @@ internal static class SqliteUntouched
             if (Written(database))
             {
                 if (File.Exists(database + "-shm")) return Direct(database, identity, guard, read, stop);
-                guard.Dispose();
-                var copy = SqliteHistory.ReadPrivateCopy(database, connection => { Watch(connection, stop); return new StrongBox<T>(read(connection, identity)); });
-                return copy.Ok ? copy.Value!.Value! : throw new InvalidDataException(copy.Reason);
+                var found = Files(database);
+                // Whoever opens the database makes a -shm, which stays while the guard is held: it tells of one who came and went.
+                var copy = SqliteHistory.ReadPrivateCopy(database, connection => { Watch(connection, stop); return new StrongBox<T>(read(connection, identity)); }, files: files,
+                    same: () => found is { Log: not null, Index: null } && Files(database) == found);
+                return copy.Ok ? copy.Value!.Value! : throw (copy.Passing ? new IOException(copy.Reason) : new InvalidDataException(copy.Reason));
             }
             var before = guard.Stamp();
             using var alone = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Immutable(database), Mode = SqliteOpenMode.ReadOnly, Pooling = false, DefaultTimeout = BusySeconds }.ToString());
@@ -89,7 +96,8 @@ internal static class SqliteUntouched
             first.CommandText = "SELECT COUNT(*) FROM sqlite_master";
             first.ExecuteScalar();
         }
-        guard.Dispose();
+        // Only on Windows: elsewhere it would take the lock SQLite has just got along.
+        if (OperatingSystem.IsWindows()) guard.Dispose();
         return read(connection, identity);
     }
 
@@ -101,14 +109,49 @@ internal static class SqliteUntouched
     /// <summary>Whether there is a WAL with anything in it.</summary>
     private static bool Written(string database) => new FileInfo(database + "-wal") is { Exists: true, Length: > 0 };
 
-    private static string Immutable(string database)
+    /// <summary>What there is of a database: each of its files' size and times, null for one that is not there.</summary>
+    private static ((long, DateTime, DateTime)? Database, (long, DateTime, DateTime)? Log, (long, DateTime, DateTime)? Index) Files(string database)
     {
-        var path = Path.GetFullPath(database).Replace('\\', '/');
+        return (Of(""), Of("-wal"), Of("-shm"));
+
+        (long, DateTime, DateTime)? Of(string end) => new FileInfo(database + end) is { Exists: true } file ? (file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc) : null;
+    }
+
+    private static string Immutable(string database) => Immutable(Path.GetFullPath(database), OperatingSystem.IsWindows());
+
+    /// <summary>The URI by which SQLite opens the file at a full path as one that does not change. A backslash parts folders on Windows alone; elsewhere it is a letter of a name.</summary>
+    internal static string Immutable(string path, bool windows)
+    {
+        if (windows) path = path.Replace('\\', '/');
         return "file://" + (path.StartsWith('/') ? "" : "/") + string.Join('/', path.Split('/').Select(Uri.EscapeDataString)).Replace("%3A", ":", StringComparison.Ordinal) + "?immutable=1";
     }
 
+    private static readonly Turns InTurn = new();
+
+    /// <summary>One at a time for each path, in no order.</summary>
+    internal sealed class Turns
+    {
+        // Never taken out: there are as many as there are histories.
+        private readonly ConcurrentDictionary<string, SemaphoreSlim> _paths = new(StringComparer.Ordinal);
+
+        /// <summary>Waits until nobody has the turn at <paramref name="path"/>, which is then the caller's until it is disposed. The one who has it must not ask for it again.</summary>
+        /// <exception cref="OperationCanceledException"><paramref name="stop"/> was cancelled meanwhile.</exception>
+        internal IDisposable Take(string path, CancellationToken stop)
+        {
+            var one = _paths.GetOrAdd(path, _ => new(1, 1));
+            one.Wait(stop);
+            return new Turn(one);
+        }
+
+        private sealed class Turn(SemaphoreSlim one) : IDisposable
+        {
+            private SemaphoreSlim? _one = one;
+            public void Dispose() => Interlocked.Exchange(ref _one, null)?.Release();
+        }
+    }
+
     /// <summary>
-    /// The database's file, open with everything allowed to others and, on Windows, with a shared lock on the bytes SQLite locks for a reader. Whoever closes the database
+    /// The database's file, open with everything allowed to others and, on Windows and Linux, with a shared lock on the bytes SQLite locks for a reader. Whoever closes the database
     /// last needs them for itself alone before it takes the WAL away, and so does whoever changes the journal mode; writing does not in WAL mode.
     /// </summary>
     private sealed class Guard : IDisposable
@@ -119,11 +162,16 @@ internal static class SqliteUntouched
         internal Guard(string database)
         {
             _file = File.OpenHandle(database, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (!OperatingSystem.IsWindows()) return;
+            try { if (!Lock()) throw new IOException("The database is locked."); }
+            catch { _file.Dispose(); throw; }
+        }
+
+        private bool Lock()
+        {
+            if (OperatingSystem.IsLinux()) return Bridges.LinuxNative.TryLockShared(_file, SharedFirst, SharedSize);
+            if (!OperatingSystem.IsWindows()) return true;
             var place = new NativeOverlapped { OffsetLow = unchecked((int)SharedFirst) };
-            if (LockFileEx(_file, FailImmediately, 0, SharedSize, 0, ref place)) return;
-            _file.Dispose();
-            throw new IOException("The database is locked.");
+            return LockFileEx(_file, FailImmediately, 0, SharedSize, 0, ref place);
         }
 
         internal byte[] Header()

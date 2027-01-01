@@ -28,16 +28,17 @@ public static class LeadSession
     /// (<see cref="CodexSessions.WrittenSince"/>). Null when nothing was, or to go by the launch alone.
     /// </param>
     /// <param name="certain">Whether the only new session in the folder is not enough without a mark: it may be any other program's.</param>
+    /// <param name="agyMarks">What is kept of Antigravity's transcripts between one look and the next; null to read each in full.</param>
     public static string? Current(SavedPane pane, string tool, string data, DateTimeOffset launchedAt, int? process,
-        IReadOnlySet<string> otherSessions, string? mark = null, DateTimeOffset? submittedAt = null, bool certain = false)
+        IReadOnlySet<string> otherSessions, string? mark = null, DateTimeOffset? submittedAt = null, bool certain = false, AgyLeadMarks? agyMarks = null)
     {
-        var id = Found(pane, tool, data, launchedAt, process, otherSessions, mark, submittedAt, certain);
+        var id = Found(pane, tool, data, launchedAt, process, otherSessions, mark, submittedAt, certain, agyMarks);
         // A session picked up again in the pane shows nowhere else: it began before the launch, or is one of another pane's, passed over here.
         return id is not null && tool == "codex" && submittedAt is { } at && !CodexSessions.WrittenSince(pane.HistoryDirectory, id, at) ? null : id;
     }
 
     private static string? Found(SavedPane pane, string tool, string data, DateTimeOffset launchedAt, int? process,
-        IReadOnlySet<string> otherSessions, string? mark, DateTimeOffset? submittedAt, bool certain)
+        IReadOnlySet<string> otherSessions, string? mark, DateTimeOffset? submittedAt, bool certain, AgyLeadMarks? agyMarks)
     {
         // A pane on another host keeps its history there, unread here: which session it is in is not known.
         if (pane.Host is not null) return null;
@@ -85,7 +86,7 @@ public static class LeadSession
             {
                 var evidence = ordered.Select(id => (Id: id, Of: tool == "codex"
                     ? CodexSessions.LeadEvidenceOf(rollouts[id], mark)
-                    : AgyHistoryReader.LeadEvidenceOf(agent, id, mark, pane.Id))).Where(item => item.Of != SessionEvidence.NotOurs).ToList();
+                    : agyMarks?.Of(pane.HistoryDirectory, id, mark, pane.Id) ?? AgyHistoryReader.LeadEvidenceOf(agent, id, mark, pane.Id))).Where(item => item.Of != SessionEvidence.NotOurs).ToList();
                 // Every new session holds another pane's mark: this pane is still where it was linked.
                 if (evidence.Count == 0) return pane.SessionId;
                 // The newest of this pane's own; a newer session that cannot tell yet may be this pane's latest, so unknown.

@@ -26,21 +26,24 @@ public sealed class OpenCodeWakeTests : IDisposable
     private static OpenCodeReport Report(OpenCodeTurn turn = OpenCodeTurn.Idle, string link = Link, string? session = First, bool asking = false, OpenCodeSupport support = OpenCodeSupport.Ok,
         string? error = null, (string, OpenCodeOutcome)? wake = null, int process = Pid) => new(link, process, support, session, turn, error, asking, wake);
 
-    private static readonly TimeSpan Within = TimeSpan.FromMilliseconds(150);
+    /// <summary>When a link gives a wake up here, for what comes of that. A test that has more to do before it than the PC may get to in time has its link do so <see cref="Late"/>, or <see cref="Never"/>.</summary>
+    private static readonly TimeSpan Within = TimeSpan.FromMilliseconds(150), Late = TimeSpan.FromSeconds(3), Never = Timeout.InfiniteTimeSpan;
+    /// <summary>How long what has to come is waited for. Only a failure takes it.</summary>
+    private static readonly TimeSpan Soon = TimeSpan.FromSeconds(60);
     private DateTimeOffset _now = T0;
 
     /// <summary>The link of a launch, with both processes the pane's own.</summary>
-    private OpenCodeLink Launched(Func<string, string?>? provider = null)
+    private OpenCodeLink Launched(Func<string, string?>? provider = null, TimeSpan? within = null)
     {
-        var link = new OpenCodeLink(T0, provider, () => _now, Within);
+        var link = new OpenCodeLink(T0, provider, () => _now, within ?? Within);
         foreach (var own in new[] { Link, Other }) link.Prove(own, Pid, true);
         return link;
     }
 
     /// <summary>A lead's plugin that is connected and at rest.</summary>
-    private (OpenCodeLink Link, OpenCodeWaiter Waiter) Rested()
+    private (OpenCodeLink Link, OpenCodeWaiter Waiter) Rested(TimeSpan? within = null)
     {
-        var link = Launched();
+        var link = Launched(within: within);
         Assert.True(link.Report(Report()));
         return (link, link.Wait(Link, Pid)!);
     }
@@ -53,11 +56,11 @@ public sealed class OpenCodeWakeTests : IDisposable
 
     private static async Task Until(Func<bool> done)
     {
-        for (var tries = 0; !done() && tries < 500; tries++) await Task.Delay(10);
+        for (var since = System.Diagnostics.Stopwatch.StartNew(); !done() && since.Elapsed < Soon;) await Task.Delay(10);
         Assert.True(done());
     }
 
-    private static async Task<OpenCodeNotice?> Given(OpenCodeWaiter waiter) => await waiter.Answer.WaitAsync(TimeSpan.FromSeconds(5));
+    private static async Task<OpenCodeNotice?> Given(OpenCodeWaiter waiter) => await waiter.Answer.WaitAsync(Soon);
 
     private static string PluginSource([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", "src", "Sic.App", "Assets", "opencode"));
@@ -235,10 +238,11 @@ public sealed class OpenCodeWakeTests : IDisposable
         link.Report(Report(OpenCodeTurn.Working, session: null) with { Looking = true });
         Assert.Null(link.Conversation);
         var asked = link.HoldsAsync(default);
-        await Task.Delay(120);
+        // On this thread: the look is waited for 2 seconds, and a turn on the shared ones may take as long to come.
+        Thread.Sleep(120);
         Assert.False(asked.IsCompleted);
         link.Report(Report(OpenCodeTurn.Working));
-        Assert.Equal(WakeReason.Working, (await asked.WaitAsync(TimeSpan.FromSeconds(5)))?.Reason);
+        Assert.Equal(WakeReason.Working, (await asked.WaitAsync(Soon))?.Reason);
         Assert.Equal((First, null), (link.Conversation, Ls(link, await asked)));
     }
 
@@ -247,7 +251,7 @@ public sealed class OpenCodeWakeTests : IDisposable
     {
         var (link, _) = Rested();
         link.Report(Report(OpenCodeTurn.Working, session: null) with { Looking = true });
-        Assert.Equal(WakeReason.UnverifiedSession, Ls(link, await link.HoldsAsync(default).WaitAsync(TimeSpan.FromSeconds(20))));
+        Assert.Equal(WakeReason.UnverifiedSession, Ls(link, await link.HoldsAsync(default).WaitAsync(Soon)));
     }
 
     [Fact]
@@ -730,40 +734,52 @@ public sealed class OpenCodeWakeTests : IDisposable
     [Fact]
     public async Task ThePluginMaySend_OnlyWhileTheWakeStands()
     {
+        // No time ends these: each is ended here, whatever became of it.
+        var handed = new List<(OpenCodeLink Link, string Id, Task<string?> Sent)>();
         async Task<(OpenCodeLink Link, string Id, Task<string?> Sent, List<WakeState> Told)> Handed(Func<bool> still)
         {
-            var (link, waiter) = Rested();
+            var (link, waiter) = Rested(Never);
             var told = new List<WakeState>();
-            var sent = link.WakeAsync(new(WakeMessage.NewId()), still, told.Add);
-            var id = (await Given(waiter))!.Id;
+            var id = WakeMessage.NewId();
+            var sent = link.WakeAsync(new(id), still, told.Add);
+            handed.Add((link, id, sent));
+            Assert.Equal(id, (await Given(waiter))!.Id);
             Assert.True(link.Report(Report(wake: (id, OpenCodeOutcome.Received))));
             Assert.NotNull(link.Wait(Link, Pid));
             return (link, id, sent, told);
         }
-        var direct = true;
-        var (link, id, sent, told) = await Handed(() => direct);
-        Assert.True(link.MaySend(Link, Pid, id));
-        // Another process, another link or another wake has no say in it.
-        Assert.False(link.MaySend(Link, Pid + 1, id));
-        Assert.False(link.MaySend(Other, Pid, id));
-        Assert.False(link.MaySend(Link, Pid, WakeMessage.NewId()));
-        // Direct is turned off.
-        direct = false;
-        Assert.False(link.MaySend(Link, Pid, id));
-        link.Report(Report(wake: (id, OpenCodeOutcome.Refused)));
-        Assert.Equal(WakeReason.EvidenceChanged, await sent);
-        Assert.Empty(told);
-        direct = true;
-        Assert.False(link.MaySend(Link, Pid, id));
-        // The user went on to another session, by its prompt or by the title of the pane alone.
-        (link, id, _, _) = await Handed(() => true);
-        link.Report(Report(session: Second, wake: (id, OpenCodeOutcome.Received)));
-        Assert.False(link.MaySend(Link, Pid, id));
-        (link, id, _, _) = await Handed(() => true);
-        link.Titled("OC | Work");
-        Assert.True(link.MaySend(Link, Pid, id));
-        link.Titled("OpenCode");
-        Assert.False(link.MaySend(Link, Pid, id));
+        try
+        {
+            var direct = true;
+            var (link, id, sent, told) = await Handed(() => direct);
+            Assert.True(link.MaySend(Link, Pid, id));
+            // Another process, another link or another wake has no say in it.
+            Assert.False(link.MaySend(Link, Pid + 1, id));
+            Assert.False(link.MaySend(Other, Pid, id));
+            Assert.False(link.MaySend(Link, Pid, WakeMessage.NewId()));
+            // Direct is turned off.
+            direct = false;
+            Assert.False(link.MaySend(Link, Pid, id));
+            link.Report(Report(wake: (id, OpenCodeOutcome.Refused)));
+            Assert.Equal(WakeReason.EvidenceChanged, await sent.WaitAsync(Soon));
+            Assert.Empty(told);
+            direct = true;
+            Assert.False(link.MaySend(Link, Pid, id));
+            // The user went on to another session, by its prompt or by the title of the pane alone.
+            (link, id, _, _) = await Handed(() => true);
+            link.Report(Report(session: Second, wake: (id, OpenCodeOutcome.Received)));
+            Assert.False(link.MaySend(Link, Pid, id));
+            (link, id, _, _) = await Handed(() => true);
+            link.Titled("OC | Work");
+            Assert.True(link.MaySend(Link, Pid, id));
+            link.Titled("OpenCode");
+            Assert.False(link.MaySend(Link, Pid, id));
+        }
+        finally
+        {
+            foreach (var (left, wake, _) in handed) left.Report(Report(wake: (wake, OpenCodeOutcome.Refused)));
+            await Task.WhenAll(handed.Select(one => one.Sent)).WaitAsync(Soon);
+        }
     }
 
     /// <summary>Direct goes off while the plugin looks at the session: the results are free at once, and not only by its answer. Told that it may, it has it.</summary>
@@ -772,7 +788,8 @@ public sealed class OpenCodeWakeTests : IDisposable
     [InlineData(true)]
     public async Task TakenBack_AWakeThePluginDidNotAskFor_IsFreeAtOnce(bool asked)
     {
-        var (link, waiter) = Rested();
+        // By its time it would be free as well: that never comes here, so what frees it is the taking back alone.
+        var (link, waiter) = Rested(Never);
         var told = new List<WakeState>();
         var sent = link.WakeAsync(new(WakeMessage.NewId()), () => true, told.Add);
         var id = (await Given(waiter))!.Id;
@@ -781,13 +798,13 @@ public sealed class OpenCodeWakeTests : IDisposable
         link.TakeBack();
         // On again at once, it is still no for that one.
         Assert.Equal(asked, link.MaySend(Link, Pid, id));
-        if (!asked) Assert.Equal(WakeReason.EvidenceChanged, await sent.WaitAsync(TimeSpan.FromMilliseconds(500)));
+        if (!asked) Assert.Equal(WakeReason.EvidenceChanged, await sent.WaitAsync(Soon));
         else
         {
             await Task.Delay(50);
             Assert.False(sent.IsCompleted);
             link.Report(Report(OpenCodeTurn.Working, wake: (id, OpenCodeOutcome.Taken)));
-            Assert.Null(await sent);
+            Assert.Null(await sent.WaitAsync(Soon));
         }
         Assert.Equal(asked ? [WakeState.Taken] : [], told);
         // With nothing on its way there is nothing to take back.
@@ -798,7 +815,7 @@ public sealed class OpenCodeWakeTests : IDisposable
     [Fact]
     public async Task ATurnThatTakesTheWake_IsToldOnce()
     {
-        var (link, waiter) = Rested();
+        var (link, waiter) = Rested(Late);
         var (sent, told) = Send(link);
         var id = (await Given(waiter))!.Id;
         link.Wait(Link, Pid);
@@ -810,7 +827,8 @@ public sealed class OpenCodeWakeTests : IDisposable
         link.Report(Report(OpenCodeTurn.Working, wake: (id, OpenCodeOutcome.Taken)));
         // Every later report says it again.
         link.Report(Report(wake: (id, OpenCodeOutcome.Taken)));
-        await Task.Delay(Within * 2);
+        // Past the time it would be given up at.
+        await Task.Delay(Late + Within);
         Assert.Equal([WakeState.Taken], told);
         Assert.Null(link.Holds());
     }
@@ -840,7 +858,7 @@ public sealed class OpenCodeWakeTests : IDisposable
             var lastId = (await Given(open))!.Id;
             left.Report(Report(wake: (lastId, OpenCodeOutcome.Received)));
             if (asked) Assert.True(left.MaySend(Link, Pid, lastId));
-            Assert.Equal(asked ? null : WakeReason.EvidenceChanged, await last.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.Equal(asked ? null : WakeReason.EvidenceChanged, await last.WaitAsync(Soon));
             Assert.Equal(asked ? [WakeState.NotTaken] : [], became);
             Assert.False(left.MaySend(Link, Pid, lastId));
         }

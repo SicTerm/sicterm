@@ -139,6 +139,10 @@ internal sealed partial class MainWindow
             Check(asked is not null && !asked.ContainsKey("wake_note"), "ls says nothing once it waits");
             Reply("PARKED");
             Check((await TurnEnds())?.Count == 0, "the turn ends");
+            // Every surface shows it at rest, and what follows its turns goes by its report as before.
+            bool ShownAtWork() => lead.Session.State == PaneState.Working;
+            Check(await EventuallyAsync(() => !ShownAtWork() && lead.HeaderMark != StatusMark.Working && host.Shown[0].State == PaneState.Idle, 10000), "with its command waiting it is shown at rest");
+            Check(lead.PresenceState == PaneState.Working && lead.Presence.Reported == ProgramState.Working && !command.IsCompleted, "its own report stands");
 
             // Its result: one wake, in the core's words, and Team Comms has it once agy recorded it. agy reports work all along, as it does without IsDaemon.
             End(first, "Built.");
@@ -147,6 +151,7 @@ internal sealed partial class MainWindow
             Check(woken.StartsWith(WakeMessage.Ready, StringComparison.Ordinal) && Wakes(WakeDetail.Sent) == 0, "it prints the wake");
             Ended(1, woken);
             Check(await EventuallyAsync(() => Wakes(WakeDetail.Sent) == 1, 5000), "the wake shows as taken");
+            Check(await EventuallyAsync(() => ShownAtWork() && host.Shown[0].State == PaneState.Working, 3000), "woken, it is shown at work");
             Calls("wait");
             var given = Json((await RunSicAsync(environment, null, "wait")).Output);
             Check(Str(given, "status") == WaitAnswer.Done && !given!.ContainsKey("wake_note") && await EventuallyAsync(() => child.Turns.Uncollected.Count == 0, 3000), "the result is collected, with nothing left to wait for");

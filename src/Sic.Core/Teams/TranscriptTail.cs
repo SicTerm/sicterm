@@ -849,13 +849,16 @@ public static class TranscriptTail
         if (!File.Exists(database)) return null;
         try
         {
-            using var connection = SqliteHistory.OpenReadOnly(database);
-            using var query = connection.CreateCommand();
-            query.CommandText = sql;
-            query.Parameters.AddWithValue("$id", session);
-            return query.ExecuteScalar() is { } value and not DBNull ? Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+            return OpenCodeHistoryReader.ReadDatabase(database, connection =>
+            {
+                if (!OpenCodeHistoryReader.AreTables(connection, ["session_message"])) return (long?)null;
+                using var query = connection.CreateCommand();
+                query.CommandText = sql;
+                query.Parameters.AddWithValue("$id", session);
+                return query.ExecuteScalar() is { } value and not DBNull ? Convert.ToInt64(value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+            });
         }
-        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or InvalidCastException or FormatException or OverflowException or InvalidOperationException) { return null; }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or InvalidCastException or FormatException or OverflowException or InvalidOperationException) { return null; }
     }
 
     /// <summary>
@@ -1226,8 +1229,10 @@ public static class TranscriptTail
     /// Without <paramref name="after"/>, such a row is said of the turn's last words (<see cref="QuotaSignals.OpenCodeEnded"/>).
     /// </remarks>
     private static IReadOnlyList<TranscriptMessage> OpenCode(string database, string session, long? after = null, int skip = 0,
-        System.Runtime.CompilerServices.StrongBox<int>? read = null, bool noted = false, bool outcomes = false) => Sqlite(database, connection =>
+        System.Runtime.CompilerServices.StrongBox<int>? read = null, bool noted = false, bool outcomes = false) => Sqlite(database, read, connection =>
     {
+        // Before any row is asked for; no read, rather than an empty one.
+        if (!OpenCodeHistoryReader.AreTables(connection, ["session_message"], "session_part")) return ([], -1);
         // The newest rows, or the rows after a baseline: the same filter for the messages and for their parts.
         var which = after is null ? " ORDER BY seq DESC LIMIT $rows" : " AND seq>$after ORDER BY seq LIMIT $rows OFFSET $skip";
         var limit = after is null ? SessionRows : MarkedRows;
@@ -1315,8 +1320,7 @@ public static class TranscriptTail
             if (text.Length > 0) messages.Add(new("assistant", text, at, TranscriptReader.Text(TranscriptReader.Property(root, "model"), "id")) { UsesTool = tools, Final = finish == "stop", End = seq });
             else if (tools && after is not null) messages.Add(new("turn", "", at, null) { UsesTool = true, End = seq });
         }
-        if (read is not null) read.Value = count;
-        return messages;
+        return (messages, count);
     });
 
     /// <summary>
@@ -1398,16 +1402,26 @@ public static class TranscriptTail
         return new GrokTurnEvidence(turn.Index, turn.TurnId, turn.Reply, turn.Model, turn.EndedAt);
     }
 
-    /// <summary>A read of an agent's database, read-only; a database that cannot be read, or rows that do not parse, yield nothing.</summary>
-    private static IReadOnlyList<TranscriptMessage> Sqlite(string database, Func<Microsoft.Data.Sqlite.SqliteConnection, IReadOnlyList<TranscriptMessage>> read)
+    /// <summary>
+    /// A read of OpenCode's database, read-only and with nothing made beside it; a database that cannot be read, or rows that do not parse, yield nothing. How many rows
+    /// <paramref name="read"/> says it read is in <paramref name="counted"/> only once the read held: it may be made more than once, and what one that did not hold counted
+    /// is no page that was read (<see cref="Paged"/>), which is -1.
+    /// </summary>
+    internal static IReadOnlyList<TranscriptMessage> Sqlite(string database, System.Runtime.CompilerServices.StrongBox<int>? counted,
+        Func<Microsoft.Data.Sqlite.SqliteConnection, (IReadOnlyList<TranscriptMessage> Messages, int Count)> read)
     {
+        if (counted is not null) counted.Value = -1;
         if (!File.Exists(database)) return [];
         try
         {
-            using var connection = SqliteHistory.OpenReadOnly(database);
-            return read(connection);
+            var (messages, count) = OpenCodeHistoryReader.ReadDatabase(database, read);
+            if (counted is not null) counted.Value = count;
+            return messages;
         }
-        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or OverflowException or ArgumentOutOfRangeException) { return []; }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or InvalidDataException or IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or OverflowException or ArgumentOutOfRangeException)
+        {
+            return [];
+        }
     }
 
     /// <summary>
@@ -1626,15 +1640,28 @@ public static class TranscriptTail
     private static IReadOnlyList<string> ReadTail(string path, int tailBytes)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        var start = Math.Max(0, stream.Length - tailBytes);
+        // Asked for once: the file may be cut short meanwhile, and would then end before the start.
+        var length = stream.Length;
+        var start = Math.Max(0, length - tailBytes);
+        // Whether the tail begins within a line, its line break included: only the byte before it tells.
+        var cut = false;
+        if (start > 0)
+        {
+            stream.Seek(start - 1, SeekOrigin.Begin);
+            cut = stream.ReadByte() != '\n';
+        }
         stream.Seek(start, SeekOrigin.Begin);
-        var buffer = new byte[stream.Length - start];
+        var buffer = new byte[length - start];
         var read = stream.ReadAtLeast(buffer, buffer.Length, throwOnEndOfStream: false);
-        var text = Encoding.UTF8.GetString(buffer, 0, read);
-        var lines = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        // A tail that began mid-line drops that piece; the last line may still be being written, and fails to parse.
-        if (start > 0 && lines.Count > 0) lines.RemoveAt(0);
-        return lines;
+        var whole = 0;
+        if (cut)
+        {
+            // What is left of that line goes, be it no more than its line break. The line after it is whole, and stays.
+            var end = Array.IndexOf(buffer, (byte)'\n', 0, read);
+            whole = end < 0 ? read : end + 1;
+        }
+        // The last line may still be being written, and fails to parse.
+        return Encoding.UTF8.GetString(buffer, whole, read - whole).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
     }
 
     /// <summary>Whether <paramref name="offset"/> lies inside a line, so that what <see cref="LinesFrom"/> gives first is the rest of one.</summary>

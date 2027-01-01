@@ -290,7 +290,7 @@ public sealed class GrokHistoryTests : IDisposable
         var fixture = Session([TwoTurns[0]]);
         Assert.Equal(GrokReadStatus.Ready, Read(fixture).Status);
         fixture.Publish(TwoTurns);
-        using (new FileStream(fixture.Database, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (Hold(fixture.Database))
         {
             // A new root cannot be read while the file is held; the caller keeps what it had.
             Assert.Equal(GrokReadStatus.Unavailable, Read(fixture).Status);
@@ -300,7 +300,7 @@ public sealed class GrokHistoryTests : IDisposable
         Assert.Equal(2, read.Session!.Turns.Count);
         // For display, the same root again is taken as verified, the file held or not: a root's turns never change. A resume's
         // check and a sub-agent's turn read it in full, so while it is held they get nothing.
-        using (new FileStream(fixture.Database, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        using (Hold(fixture.Database))
         {
             Assert.Equal(2, GrokHistoryReader.Read(_home, fixture.SessionId, shown: true).Session!.Turns.Count);
             Assert.Equal(GrokReadStatus.Unavailable, Read(fixture).Status);
@@ -658,6 +658,19 @@ public sealed class GrokHistoryTests : IDisposable
             restored.RemoveAccessRule(rule);
             info.SetAccessControl(restored);
         });
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="database"/> from being opened until disposed. Grok's reader copies the file and has SQLite open the copy alone, so
+    /// a lock of SQLite's on the original does not stop it: only an open that is refused does. Windows refuses one while the file is shared with
+    /// nobody; elsewhere that is advice the reader does not ask for, so the right to read is taken away (which does not stop root).
+    /// </summary>
+    private static IDisposable Hold(string database)
+    {
+        if (OperatingSystem.IsWindows()) return new FileStream(database, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        var mode = File.GetUnixFileMode(database);
+        File.SetUnixFileMode(database, UnixFileMode.None);
+        return new Undo(() => { if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(database, mode); });
     }
 
     private sealed class Undo(Action undo) : IDisposable { public void Dispose() => undo(); }

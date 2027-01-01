@@ -175,8 +175,18 @@ public static class OpenCodeContext
     {
         if (agent.Host is not null) return null;
         var path = Path.Combine(agent.HistoryDirectory, OpenCodeHistoryReader.DatabaseName);
-        using var connection = AgentFiles.OpenDatabase(path, cancellationToken);
-        if (connection is null) return null;
+        // What a read that did not hold found is not kept: it may be of a file half written.
+        (string Key, long Stamp, long? Context)? found = null;
+        var reading = OpenCodeHistoryReader.ReadInBackground(path, connection => Read(connection, path, sessionId, readAt, mostPluginLists, out found, cancellationToken), cancellationToken);
+        if (found is { } limit) Limits[limit.Key] = (limit.Stamp, limit.Context);
+        return reading;
+    }
+
+    private static ContextReading? Read(Microsoft.Data.Sqlite.SqliteConnection connection, string path, string sessionId, DateTimeOffset readAt, int mostPluginLists,
+        out (string Key, long Stamp, long? Context)? found, CancellationToken cancellationToken)
+    {
+        found = null;
+        if (!OpenCodeHistoryReader.AreTables(connection, ["session_v2"], "session_message", "kv")) return null;
         var sessionColumns = SqliteHistory.Columns(connection, "session_v2");
         if (!sessionColumns.Contains("id") || !sessionColumns.Contains("model")) return null;
         string? modelId = null, providerId = null, variant = null;
@@ -243,14 +253,17 @@ public static class OpenCodeContext
             }
         }
         if (modelId is null && tokens is null) return null;
-        var window = modelId is null ? null : ContextLimit(connection, path, providerId, modelId, mostPluginLists, cancellationToken);
+        var window = modelId is null ? null : ContextLimit(connection, path, providerId, modelId, mostPluginLists, out found, cancellationToken);
         var percent = tokens is { } used && window is > 0 ? Math.Clamp(Math.Round(100.0 * used / window.Value), 0, 100) : (double?)null;
         return new ContextReading(sessionId, percent, window, tokens, modelId, readAt, Effort: modelId is null ? null : ContextWindow.EffortLevel(variant)) { UsedAt = tokens is null ? null : usedAt };
     }
 
     /// <summary>The model's context limit from the kv table: a provider plugin's list first, then the models.dev catalog; null when neither names it.</summary>
-    private static long? ContextLimit(Microsoft.Data.Sqlite.SqliteConnection connection, string path, string? providerId, string modelId, int mostPluginLists, CancellationToken cancellationToken)
+    /// <param name="read">What was read of the catalog now, to be kept.</param>
+    private static long? ContextLimit(Microsoft.Data.Sqlite.SqliteConnection connection, string path, string? providerId, string modelId, int mostPluginLists,
+        out (string Key, long Stamp, long? Context)? read, CancellationToken cancellationToken)
     {
+        read = null;
         var kvColumns = SqliteHistory.Columns(connection, "kv");
         if (!kvColumns.Contains("key") || !kvColumns.Contains("value")) return null;
         using (var plugins = connection.CreateCommand())
@@ -304,7 +317,7 @@ public static class OpenCodeContext
             }
         }
         catch (JsonException) { }
-        Limits[cacheKey] = (stamp, limit);
+        read = (cacheKey, stamp, limit);
         return limit;
     }
 }

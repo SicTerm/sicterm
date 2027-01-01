@@ -276,41 +276,51 @@ public static class AgyHistoryReader
     {
         if (agent.Host is not null || !AgentLaunchBuilder.IsExactSessionId("agy", conversationId)) return SessionEvidence.Unknown;
         var path = Path.Combine(agent.HistoryDirectory, "brain", conversationId, ".system_generated", "logs", "transcript_full.jsonl");
-        (string Pane, string Mark)? newest = null;
-        // The newest model step's tool calls whose outputs have not come yet, in order: whether each is SicTerm's ls.
-        var pending = new Queue<bool>();
+        var marks = new LeadMarks();
         try
         {
             if (!File.Exists(path)) return SessionEvidence.Unknown;
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             using var reader = new StreamReader(stream, Encoding.UTF8);
-            while (reader.ReadLine() is { } line)
-            {
-                // With no call waiting on its output, only a step that calls tools matters.
-                if (pending.Count == 0 && !line.Contains("\"tool_calls\"", StringComparison.Ordinal)) continue;
-                try
-                {
-                    using var document = JsonDocument.Parse(line);
-                    var step = document.RootElement;
-                    var source = TranscriptReader.Text(step, "source");
-                    var type = TranscriptReader.Text(step, "type");
-                    if (source == "MODEL" && type == "GENERIC")
-                    {
-                        if (pending.Count > 0 && pending.Dequeue() && LsMark(TranscriptReader.Text(step, "content")) is { } found) newest = found;
-                        continue;
-                    }
-                    // Any other step ends the outputs of the calls before it.
-                    pending.Clear();
-                    if (source == "MODEL" && type == "PLANNER_RESPONSE" && step.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
-                        foreach (var call in calls.EnumerateArray()) pending.Enqueue(IsSicTermLs(call));
-                }
-                catch (JsonException) { pending.Clear(); }
-            }
+            while (reader.ReadLine() is { } line) marks.Take(line);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return SessionEvidence.Unknown; }
-        if (newest is not { } said) return SessionEvidence.Unknown;
-        return mark is { Length: > 0 } && paneId is { Length: > 0 } && said.Mark == mark && string.Equals(said.Pane, paneId, StringComparison.OrdinalIgnoreCase)
-            ? SessionEvidence.Ours : SessionEvidence.NotOurs;
+        return marks.Of(mark, paneId);
+    }
+
+    /// <summary>What <see cref="LeadEvidenceOf"/> goes by, taken in line by line, so that it can be kept while a transcript stays as it was read (<see cref="Sic.Core.Teams.AgyLeadMarks"/>).</summary>
+    internal sealed class LeadMarks
+    {
+        private (string Pane, string Mark)? _newest;
+        /// <summary>The newest model step's tool calls whose outputs have not come yet, in order: whether each is SicTerm's ls.</summary>
+        private readonly Queue<bool> _pending = new();
+
+        public void Take(string line)
+        {
+            // With no call waiting on its output, only a step that calls tools matters.
+            if (_pending.Count == 0 && !line.Contains("\"tool_calls\"", StringComparison.Ordinal)) return;
+            try
+            {
+                using var document = JsonDocument.Parse(line);
+                var step = document.RootElement;
+                var source = TranscriptReader.Text(step, "source");
+                var type = TranscriptReader.Text(step, "type");
+                if (source == "MODEL" && type == "GENERIC")
+                {
+                    if (_pending.Count > 0 && _pending.Dequeue() && LsMark(TranscriptReader.Text(step, "content")) is { } found) _newest = found;
+                    return;
+                }
+                // Any other step ends the outputs of the calls before it.
+                _pending.Clear();
+                if (source == "MODEL" && type == "PLANNER_RESPONSE" && step.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
+                    foreach (var call in calls.EnumerateArray()) _pending.Enqueue(IsSicTermLs(call));
+            }
+            catch (JsonException) { _pending.Clear(); }
+        }
+
+        public SessionEvidence Of(string? mark, string? paneId) => _newest is not { } said ? SessionEvidence.Unknown
+            : mark is { Length: > 0 } && paneId is { Length: > 0 } && said.Mark == mark && string.Equals(said.Pane, paneId, StringComparison.OrdinalIgnoreCase)
+                ? SessionEvidence.Ours : SessionEvidence.NotOurs;
     }
 
     /// <summary>

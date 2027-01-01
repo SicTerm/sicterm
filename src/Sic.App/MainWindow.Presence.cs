@@ -105,6 +105,7 @@ internal sealed partial class MainWindow
     private void RefreshPresence(TabHost host)
     {
         var now = DateTimeOffset.UtcNow;
+        foreach (var pane in host.Panes) LookAtAgyPresence(pane);
         var before = host.Panes.Select(pane => pane.PresenceState).ToArray();
         var after = host.Panes.Select(pane => pane.RefreshPresence(now)).ToArray();
         foreach (var pane in host.Panes.ToArray()) LookAtAttention(pane);

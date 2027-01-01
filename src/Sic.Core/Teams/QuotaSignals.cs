@@ -134,15 +134,18 @@ public static class QuotaSignals
         if (!File.Exists(database)) return null;
         try
         {
-            using var connection = SqliteHistory.OpenReadOnly(database);
-            using var query = connection.CreateCommand();
-            query.CommandText = "SELECT time_created,data FROM session_message WHERE session_id=$id AND type='idle' ORDER BY seq DESC LIMIT 1";
-            query.Parameters.AddWithValue("$id", session);
-            using var reader = query.ExecuteReader();
-            if (!reader.Read() || reader.IsDBNull(1)) return null;
-            return FromOpenCodeIdle(reader.GetString(1), reader.IsDBNull(0) ? 0 : reader.GetInt64(0), since);
+            return OpenCodeHistoryReader.ReadDatabase(database, connection =>
+            {
+                if (!OpenCodeHistoryReader.AreTables(connection, ["session_message"])) return null;
+                using var query = connection.CreateCommand();
+                query.CommandText = "SELECT time_created,data FROM session_message WHERE session_id=$id AND type='idle' ORDER BY seq DESC LIMIT 1";
+                query.Parameters.AddWithValue("$id", session);
+                using var reader = query.ExecuteReader();
+                if (!reader.Read() || reader.IsDBNull(1)) return null;
+                return FromOpenCodeIdle(reader.GetString(1), reader.IsDBNull(0) ? 0 : reader.GetInt64(0), since);
+            });
         }
-        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or InvalidOperationException or InvalidCastException) { return null; }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or InvalidCastException) { return null; }
     }
 
     /// <summary>

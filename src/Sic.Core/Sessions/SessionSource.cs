@@ -19,7 +19,10 @@ public readonly record struct SqliteCopyRead<T>(T? Value, string? Reason) where 
 {
     public bool Ok => Reason is null && Value is not null;
 
-    internal static SqliteCopyRead<T> Unavailable(string reason) => new(null, reason);
+    /// <summary>Whether no copy could be made just then (the source changed or was held meanwhile), so that one made again at once may do; false for what was found in a copy, and for its size.</summary>
+    internal bool Passing { get; private init; }
+
+    internal static SqliteCopyRead<T> Unavailable(string reason, bool passing = false) => new(null, reason) { Passing = passing };
 }
 
 /// <summary>What the SQLite history readers (OpenCode, Grok) share.</summary>
@@ -100,7 +103,11 @@ internal static class SqliteHistory
     /// </summary>
     /// <param name="copyFolder">Where the copy is made; <see cref="CopyFolder"/> when null. A test's own folder in tests.</param>
     /// <param name="files">A test's own files, of which the copy is made; the system's when null.</param>
-    internal static SqliteCopyRead<T> ReadPrivateCopy<T>(string database, Func<SqliteConnection, T> read, string? copyFolder = null, Bridges.IPlainFiles? files = null) where T : class
+    /// <param name="same">
+    /// Asked once the copy is made: whether the database is still as it was before. If not, the copy is not read: a checkpoint between the two files, with the WAL then deleted, leaves
+    /// a copy that is whole and lacks what was in the WAL. When null, that is for the caller's own checks to find.
+    /// </param>
+    internal static SqliteCopyRead<T> ReadPrivateCopy<T>(string database, Func<SqliteConnection, T> read, string? copyFolder = null, Bridges.IPlainFiles? files = null, Func<bool>? same = null) where T : class
     {
         string folder;
         try
@@ -121,10 +128,15 @@ internal static class SqliteHistory
         try
         {
             var copy = Path.Combine(folder, "copy.sqlite");
-            var copied = CopyShared(database, copy, CopyLimit, files);
-            // The WAL after the database: a commit between the two leaves frames the copy's database does not need yet, which
-            // SQLite applies; a checkpoint between them leaves an older but whole state. A torn copy fails below, or fails the caller's checks.
-            if (File.Exists(database + "-wal")) CopyShared(database + "-wal", copy + "-wal", CopyLimit - copied, files);
+            try
+            {
+                var copied = CopyShared(database, copy, CopyLimit, files);
+                // The WAL after the database: a commit between the two leaves frames the copy's database does not need yet, which
+                // SQLite applies; a checkpoint between them leaves an older but whole state. A torn copy fails below, or fails the caller's checks.
+                if (File.Exists(database + "-wal")) CopyShared(database + "-wal", copy + "-wal", CopyLimit - copied, files);
+            }
+            catch (Exception exception) when (IsReadFailure(exception)) { return SqliteCopyRead<T>.Unavailable(exception.Message, passing: exception is IOException || same?.Invoke() == false); }
+            if (same?.Invoke() == false) return SqliteCopyRead<T>.Unavailable("The database was written while it was copied.", passing: true);
             using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
             {
                 DataSource = copy, Mode = SqliteOpenMode.ReadOnly, Cache = SqliteCacheMode.Private, Pooling = false, DefaultTimeout = 1

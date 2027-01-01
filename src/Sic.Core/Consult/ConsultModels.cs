@@ -354,23 +354,27 @@ public sealed class ConsultModelFiles(string? openCodeState = null, string? user
         var models = Parsed(Path.Combine(state, "model.json"), root => Items(root, "favorite").Concat(Items(root, "recent")).Select(Reference).OfType<ConsultModel>().ToList());
         try
         {
-            using var connection = AgentFiles.OpenDatabase(Path.Combine(home, OpenCodeHistoryReader.DatabaseName), stop);
-            if (connection is null || !new[] { "model", "time_updated" }.All(SqliteHistory.Columns(connection, "session_v2").Contains)) return models;
-            using var query = connection.CreateCommand();
-            query.CommandText = "SELECT model FROM session_v2 WHERE model IS NOT NULL ORDER BY time_updated DESC LIMIT " + MostRows.ToString(CultureInfo.InvariantCulture);
-            using var rows = query.ExecuteReader();
-            while (rows.Read())
+            models.AddRange(OpenCodeHistoryReader.ReadInBackground(Path.Combine(home, OpenCodeHistoryReader.DatabaseName), connection =>
             {
-                if (rows.GetValue(0) is not string text) continue;
-                try
+                var used = new List<ConsultModel>();
+                if (!OpenCodeHistoryReader.AreTables(connection, ["session_v2"]) || !new[] { "model", "time_updated" }.All(SqliteHistory.Columns(connection, "session_v2").Contains)) return used;
+                using var query = connection.CreateCommand();
+                query.CommandText = "SELECT model FROM session_v2 WHERE model IS NOT NULL ORDER BY time_updated DESC LIMIT " + MostRows.ToString(CultureInfo.InvariantCulture);
+                using var rows = query.ExecuteReader();
+                while (rows.Read())
                 {
-                    using var document = JsonDocument.Parse(text);
-                    if (Reference(document.RootElement) is { } model) models.Add(model);
+                    if (rows.GetValue(0) is not string text) continue;
+                    try
+                    {
+                        using var document = JsonDocument.Parse(text);
+                        if (Reference(document.RootElement) is { } model) used.Add(model);
+                    }
+                    catch (JsonException) { }
                 }
-                catch (JsonException) { }
-            }
+                return used;
+            }, stop) ?? []);
         }
-        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException) { stop.ThrowIfCancellationRequested(); }
+        catch (Exception exception) when (exception is Microsoft.Data.Sqlite.SqliteException or IOException or UnauthorizedAccessException or InvalidDataException) { stop.ThrowIfCancellationRequested(); }
         return models;
     }
 

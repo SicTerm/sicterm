@@ -210,27 +210,38 @@ public sealed class OpenCodeHistoryReaderTests : IDisposable
 
     /// <summary>What is read is what was checked: a view put in a table's place after that is seen by the next read alone, which refuses it.</summary>
     [Theory]
-    [InlineData("session_message")]
-    [InlineData("session_part")]
-    public void ATableExchangedWhileItIsRead_IsReadAsItWasChecked(string table)
+    [InlineData("session_message", true)]
+    [InlineData("session_part", true)]
+    [InlineData("session_message", false)]
+    [InlineData("session_part", false)]
+    public void ATableExchangedWhileItIsRead_IsReadAsItWasChecked_OrNotAtAll(string table, bool running)
     {
         Create(Parts);
         Execute("PRAGMA journal_mode=WAL;");
-        // Held open, as by OpenCode itself: the log stays.
+        // Held open, as by OpenCode itself: once it has written, the log stays.
         using var openCode = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
         openCode.Open();
+        if (running)
+        {
+            using var write = openCode.CreateCommand();
+            write.CommandText = "UPDATE session_v2 SET slug='written';";
+            write.ExecuteNonQuery();
+            Assert.NotEqual(0, new FileInfo(Database + "-wal").Length);
+        }
         var before = OpenCodeHistoryReader.Read(Agent).Select(session => session.Body).ToList();
         Assert.Contains("The emerald harbor", before[1]);
         var exchanged = false;
-        var read = OpenCodeHistoryReader.Read(Agent, _ =>
+        ImportedSessions Read() => OpenCodeHistoryReader.Read(Agent, _ =>
         {
             // Asked between the check and the messages.
             if (!exchanged) Execute($"ALTER TABLE {table} RENAME TO kept; CREATE VIEW {table} AS SELECT * FROM kept WHERE 0;");
             exchanged = true;
             return null;
         });
+        // With OpenCode running, its log keeps what the read began with. With none, the database was read as one that does not change: it did, so it is read anew, and refused.
+        if (running) Assert.Equal(before, Read().Imported.Select(item => item.Conversation.Body));
+        else Assert.Throws<InvalidDataException>(Read);
         Assert.True(exchanged);
-        Assert.Equal(before, read.Imported.Select(item => item.Conversation.Body));
         Assert.Throws<InvalidDataException>(() => OpenCodeHistoryReader.Read(Agent));
     }
 

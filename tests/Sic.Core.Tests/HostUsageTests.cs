@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using Microsoft.Win32.SafeHandles;
 using Sic.Core.Agents;
 using Sic.Core.Bridges;
 using Sic.Core.Hosts;
@@ -880,16 +882,53 @@ public sealed class HostUsageTests : IAsyncLifetime
         Assert.Throws<OperationCanceledException>(() => AgentFiles.OpenDatabase(path, stop.Token));
     }
 
-    /// <summary>A view that never ends in the place of a table: the reading is given up here, and its turn there comes back.</summary>
+    /// <summary>A database that is held, which a read waits for longer than it is waited for here: the reading is given up, and its turn there comes back.</summary>
     [Fact]
     public async Task ARequestGivenUp_GivesItsTurnBack()
     {
-        const string endless = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n) ";
-        Database(Agent("opencode").HistoryDirectory + "/opencode.db", "CREATE VIEW session_v2 AS " + endless + "SELECT 'x'||i AS id, '{}' AS model FROM n");
+        if (OperatingSystem.IsMacOS()) return;
+        OpenCodeDatabase();
+        using var writer = new PendingWriter(_far.File(Agent("opencode").HistoryDirectory + "/opencode.db"));
         var usage = new HostUsage(_far, _readings) { ReadLimit = TimeSpan.FromMilliseconds(500) };
+        var waited = System.Diagnostics.Stopwatch.StartNew();
         Assert.Null(await usage.ContextAsync(Agent("opencode"), OpenCode1, null).WaitAsync(Bridges.Plumbing));
+        // Given up, not refused at once.
+        Assert.True(waited.Elapsed > TimeSpan.FromMilliseconds(400), "It ended after " + waited.Elapsed);
         await Bridges.UntilAsync(() => _far.Turns.CurrentCount == LinuxBridge.RequestsAtOnce, "The turn");
         Assert.Single(_far.Opened);
+        writer.Dispose();
+        Assert.NotNull((await _usage.ContextAsync(Agent("opencode"), OpenCode1, null))!.Reading);
+    }
+
+    /// <summary>
+    /// Holds the byte SQLite locks for a writer about to write (PENDING), as another program would, until it is disposed: no reader may begin meanwhile. On Linux the lock is the
+    /// open file's (<c>F_OFD_SETLK</c>). The one <see cref="FileStream.Lock"/> takes there is the process's, and so SQLite's own too, which reads in this process and would not wait for it.
+    /// </summary>
+    private sealed class PendingWriter : IDisposable
+    {
+        private const long Pending = 0x40000000;
+        private readonly FileStream _file;
+
+        public PendingWriter(string database)
+        {
+            _file = new(database, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+            try
+            {
+                if (!OperatingSystem.IsLinux()) { if (!OperatingSystem.IsMacOS()) _file.Lock(Pending, 1); return; }
+                var place = new Place { Type = 1 /* F_WRLCK */, Start = Pending, Length = 1 };
+                if (fcntl(_file.SafeFileHandle, 37 /* F_OFD_SETLK */, ref place) != 0) throw new IOException("The database cannot be held (error " + Marshal.GetLastPInvokeError() + ").");
+            }
+            catch { _file.Dispose(); throw; }
+        }
+
+        /// <summary>Closing the file gives the lock back.</summary>
+        public void Dispose() => _file.Dispose();
+
+        /// <summary><c>struct flock</c>, on 64-bit Linux. The process must be 0 for an open file's lock.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Place { public short Type, Whence; public long Start, Length; public int Process; }
+
+        [DllImport("libc", SetLastError = true)] private static extern int fcntl(SafeFileHandle file, int command, ref Place place);
     }
 
     [Fact]

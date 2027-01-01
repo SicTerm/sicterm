@@ -158,6 +158,22 @@ internal static class LinuxNative
     }
 
     /// <summary>
+    /// Takes a shared lock on part of an open file, one that whoever locks the file with <c>fcntl</c> meets, as SQLite does; false while another has it for itself. It is the
+    /// open file's and not the process's (<c>F_OFD_SETLK</c>): it goes when this handle is closed, and no other handle of the file takes it along. Closing any handle of the file,
+    /// this one too, does take the locks that are the process's, which are SQLite's own.
+    /// </summary>
+    /// <exception cref="IOException">The file cannot be locked so.</exception>
+    public static unsafe bool TryLockShared(SafeFileHandle file, long first, long length)
+    {
+        // struct flock: F_RDLCK and SEEK_SET, both 0, then the start, the length and no process.
+        var place = stackalloc long[4] { 0, first, length, 0 };
+        int error;
+        do error = fcntl((int)file.DangerousGetHandle(), 37 /* F_OFD_SETLK */, (nint)place) == 0 ? 0 : Marshal.GetLastPInvokeError(); while (error == Interrupted);
+        GC.KeepAlive(file);
+        return error is 0 || (error is 11 /* EAGAIN */ or 13 /* EACCES */ ? false : throw new IOException("The file cannot be locked (error " + error + ")."));
+    }
+
+    /// <summary>
     /// Holds the installed version this process runs from, by a shared lock on the mark its installer left beside it, so that no upgrade
     /// or removal takes it away meanwhile (<see cref="VersionHold"/>).
     /// </summary>
