@@ -483,6 +483,81 @@ public sealed class TeamCommsJournalTests : IDisposable
         Assert.Equal(["ask another", "another's"], OnDisk());
     }
 
+    /// <summary>Whatever names the conversation a late line is of, it goes by the same rules as the purge that came before it.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatComesOfAConversationOnceThatWasDeleted_IsNotKept(bool held)
+    {
+        Tell(_journal, "before", "claude:now", "codex:here");
+        // Its conversation is not known yet.
+        Tell(_journal, "asked of one unknown", "claude:now", null, child: "unknown", open: ["child", "unknown"]);
+        Assert.True(_journal.Flush());
+        _journal.Purge(["codex:gone", "claude:gone"], []);
+        if (held) _journal.Freeze();
+        // By the reply's own conversation, by that of the pane, and by the lead's.
+        Say("reply", kind: CommsKind.Reply, turn: "turn_9", conversation: "codex:gone");
+        Tell(_journal, "ask", "claude:now", "codex:gone");
+        Tell(_journal, "ask from the lead's", "claude:gone", "codex:here");
+        Tell(_journal, "woke", "claude:gone", kind: CommsKind.Wake, child: Lead);
+        // What a sub-agent says is its own, whichever conversation its lead is in.
+        Tell(_journal, "answer", "claude:gone", "codex:here", CommsKind.Reply);
+        Tell(_journal, "asked of another unknown", "claude:now", null, child: "second", open: ["child", "unknown", "second"]);
+        await _journal.Settled;
+        // And once it is known later.
+        _journal.Learn(Lead, "unknown", "codex:gone");
+        _journal.Learn(Lead, "second", "codex:gone");
+        await _journal.Settled;
+        if (held)
+        {
+            // At once, as a purge is, and what is held is still held.
+            Assert.Equal(["before"], OnDisk());
+            _journal.Thaw();
+        }
+        await After(1);
+        Assert.Equal(["before", "answer"], OnDisk());
+    }
+
+    /// <summary>A line that is not kept takes no other's place.</summary>
+    [Fact]
+    public void WhatComesOfADeletedConversation_TakesNoLinesPlace()
+    {
+        for (var line = 0; line < TeamCommsLog.MaxEntries; line++) Tell(_journal, "line " + line, "claude:now", "codex:here");
+        _journal.Purge(["codex:gone"], []);
+        Tell(_journal, "late", "claude:now", "codex:gone", CommsKind.Reply);
+        Assert.True(_journal.Flush());
+        Assert.Equal(("line 0", TeamCommsLog.MaxEntries), (OnDisk()[0], OnDisk().Length));
+    }
+
+    /// <summary>Imported again, a conversation has lines as any other; while the catalog cannot say so, it counts as deleted.</summary>
+    [Fact]
+    public async Task AConversationThatIsImportedAgain_HasLinesAgain()
+    {
+        HashSet<string> deleted = ["codex:one", "codex:two"];
+        var fails = false;
+        var journal = new TeamCommsJournal(_store, _clock) { Deleted = keys => fails ? throw new InvalidOperationException() : keys.Where(deleted.Contains).ToHashSet() };
+        Tell(journal, "of one", "claude:now", "codex:one", CommsKind.Reply);
+        Tell(journal, "of two", "claude:now", "codex:two", CommsKind.Reply);
+        journal.Purge(deleted.ToArray(), []);
+        Tell(journal, "late", "claude:now", "codex:one", CommsKind.Reply);
+        await journal.Settled;
+        deleted.Remove("codex:one");
+        fails = true;
+        Tell(journal, "not known to be back", "claude:now", "codex:one", CommsKind.Reply);
+        await journal.Settled;
+        fails = false;
+        Tell(journal, "back", "claude:now", "codex:one", CommsKind.Reply);
+        Tell(journal, "late of two", "claude:now", "codex:two", CommsKind.Reply);
+        Assert.True(journal.Flush());
+        Assert.Equal(["back"], OnDisk());
+        // Deleted once more, it goes once more.
+        deleted.Add("codex:one");
+        journal.Purge(["codex:one"], []);
+        Tell(journal, "late again", "claude:now", "codex:one", CommsKind.Reply);
+        Assert.True(journal.Flush());
+        Assert.Empty(OnDisk());
+    }
+
     private static SavedCommsEntry Line(string kind, string text, string child, string? conversation, string? leads, string? turn = null) =>
         new(new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero), kind, child, "", text, Turn: turn, Conversation: conversation, LeadConversation: leads);
 
