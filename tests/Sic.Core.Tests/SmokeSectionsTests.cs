@@ -200,6 +200,16 @@ public sealed class SmokeTimingsTests
         Assert.Equal(4, made.Split("Team = Child(").Length - 1);
     }
 
+    /// <summary>The transcript the Antigravity checks write by hand has the start of each waiting command ahead of its end, as agy's own do: a wake that ends one with no start on record is taken for a quoted one.</summary>
+    [Fact]
+    public void TheAntigravityChecksRecordTheStartOfEachCommandThatEnds()
+    {
+        var source = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "MainWindow.Smoke.AgyStandby.cs"));
+        var ends = System.Text.RegularExpressions.Regex.Matches(source, @"(?<!void )\bEnded\((\d+),");
+        Assert.Equal(["1", "2", "3"], ends.Select(end => end.Groups[1].Value));
+        Assert.All(ends, end => Assert.InRange(source.IndexOf("Runs(" + end.Groups[1].Value + ");", StringComparison.Ordinal), 0, end.Index));
+    }
+
     [Fact]
     public void StepsThatTookNoTimeAreNotKept()
     {

@@ -192,6 +192,9 @@ internal sealed partial class MainWindow
             // And back, which it has not said yet as the lead starts it again.
             In(session);
             command = await Standby(session);
+            // agy records the start of every command it puts in the background, ahead of its end: without it, what ends here would be another command that quotes a wake.
+            Runs(3);
+            Reply("PARKED");
             await Ls();
             Check(await SmokeWait.StaysPendingAsync(command, TimeSpan.FromMilliseconds(2000)) && StandbySheet.Read(sheet)?.Work == StandbyWork.Ready, "back in the first its command waits, and the result not collected there is ready again");
 
