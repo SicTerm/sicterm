@@ -94,6 +94,8 @@ internal sealed partial class MainWindow
             {
                 _activePane = null;
                 var next = KeyboardPaneOf(host);
+                // Before the zoom follows, which gives the pane the keyboard too.
+                if (SelectedHost == host) BringKeyboard(next, byUser: !decided);
                 SetActivePane(next, moved: false);
                 if (SelectedHost == host) next.FocusInput();
             }

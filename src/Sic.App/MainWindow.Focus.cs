@@ -48,7 +48,11 @@ internal sealed partial class MainWindow
         // not the strip chosen from the keyboard; only moves that began on the strip are (StripMoves).
         var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item)
             && _stripMoves.Brought(focused);
-        if (pane is not null && host?.Editor is null && !onStrip && !(_tabClosedByLead && KeyboardHeldOutsidePanes())) pane.FocusInput();
+        if (pane is not null && host?.Editor is null && !onStrip && !(_tabClosedByLead && KeyboardHeldOutsidePanes()))
+        {
+            if (_tabClosedByLead) BringKeyboard(pane, byUser: false);
+            pane.FocusInput();
+        }
         if (_started && !_closing) SaveLayout();
     }
 
@@ -60,7 +64,7 @@ internal sealed partial class MainWindow
     private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true)
     {
         // As the user leaves it, before another pane of its tab takes the choice from it.
-        if (_activePane is { } left && left != pane) left.Choice.Leave();
+        if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.End(); }
         // The user's choice of a sub-agent stands until another pane of its tab is the active one.
         if (pane is not null && HostOf(pane) is { } home) foreach (var other in home.Panes) if (other != pane) other.Chosen = false;
         if (_activePane == pane) return;
@@ -95,10 +99,19 @@ internal sealed partial class MainWindow
     /// <summary>The pane that has the keyboard when it is meant for <paramref name="pane"/>, and whether that pane only holds it (<see cref="KeyboardGate.For"/>).</summary>
     private (SessionPane Pane, bool Hold) KeyboardFor(SessionPane pane)
     {
-        if (LeadIdOf(pane) is null || pane.Chosen || HostOf(pane) is not { } host) return (pane, false);
+        if (LeadIdOf(pane) is null || pane.Chosen || HostOf(pane) is not { } host) return (pane, pane.Handover.Waits);
         var (id, hold) = KeyboardGate.For(KeyboardPanes(host, pane), pane.Descriptor.Id);
-        return (host.Panes.First(other => other.Descriptor.Id == id), hold);
+        var to = host.Panes.First(other => other.Descriptor.Id == id);
+        return (to, hold || to.Handover.Waits);
     }
+
+    /// <summary>
+    /// A close is about to give <paramref name="pane"/> the keyboard. One the user did not ask for leaves it on the pane itself when that is a shell
+    /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. What ends that is the user's: a press in the
+    /// pane, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
+    /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
+    /// </summary>
+    private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id));
 
     /// <summary>The tab's panes for the gate: <paramref name="asked"/>, and the others that are not on their way out.</summary>
     private List<KeyboardPane> KeyboardPanes(TabHost host, SessionPane asked) =>
@@ -218,6 +231,7 @@ internal sealed partial class MainWindow
         if (!HasSubAgent(host) || FocusedPane(host) != pane || KeyboardGate.After(KeyboardPanes(host, pane), pane.Descriptor.Id) is not { } to) return;
         var next = host.Panes.First(other => other.Descriptor.Id == to.Pane);
         var had = !decided || pane.HoldsFocus() || pane.FocusWanted;
+        if (had && SelectedHost == host) BringKeyboard(next, byUser: !decided);
         if (_activePane == pane) SetActivePane(next, focusZoomed: false, moved: false); else next.LastActive = ++_activations;
         if (had && SelectedHost == host) next.FocusInput();
     }
@@ -383,13 +397,14 @@ internal sealed partial class MainWindow
     /// <summary>
     /// The window's Alt+Arrow keys, pressed anywhere but in a terminal: a terminal decides in its page, the only place that can
     /// still pass the key to the program. With the keyboard on the tab strip (a click, Tab), any of them gives it to the
-    /// selected tab's focused pane and switches no tab; anywhere else they move between the selected tab's panes.
+    /// selected tab's focused pane and switches no tab; anywhere else they move between the selected tab's panes. Where no pane lies
+    /// that way, they go into one that holds the keyboard since a close (<see cref="BringKeyboard"/>), which may be alone in its tab.
     /// </summary>
     private bool MoveFocus(PaneDirection direction) => FocusManager.GetFocusedElement(_root.XamlRoot) switch
     {
         WebView2 => false,
         _ when KeyboardOnStrip() => _tabs.SelectedItem is TabViewItem selected && EnterTab(selected),
-        _ => MovePaneFocus(direction)
+        _ => MovePaneFocus(direction) || _activePane is { Handover.Waits: true } && _tabs.SelectedItem is TabViewItem shown && EnterTab(shown)
     };
 
     /// <summary>Shows the tab and gives the keyboard to the pane focused last in it: Down, Enter or any Alt+Arrow on the tab strip (Up with the tabs at the bottom), and Esc for the tab showing.</summary>
@@ -399,6 +414,8 @@ internal sealed partial class MainWindow
         _tabs.SelectedItem = tab;
         var pane = KeyboardPaneOf(host);
         SetActivePane(pane);
+        // Not while the pane still loads: the tab has the keyboard only until then, and an Enter held since before the tab was shown comes here.
+        if (!pane.FocusWanted) pane.Handover.End();
         pane.FocusInput();
         return true;
     }
