@@ -149,6 +149,8 @@ public sealed class AppPreferences : IJsonStateMigration
                 TeamSpawnPrompt = item.Value.GetString()!;
         // SicTeams is on in a new install alone. A file from before it had the switch is an upgrade, where it stays off until it is turned on.
         if (!keys.Contains(nameof(AllowAgentTeams))) AllowAgentTeams = false;
+        // On by default since 0.9.84, and turned on once in a file from before that, whose off was mostly nobody's choice. An off saved since is one.
+        if (!keys.Contains(nameof(OnDefaultsTaken))) TeamAutoWake = true;
         // The density took the place of the two-line switch, whose off it keeps.
         if (!keys.Contains(nameof(InterfaceDensity)) && saved.EnumerateObject().Any(item =>
             item.Name.Equals(nameof(TwoLineSidebar), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.False))
@@ -164,6 +166,11 @@ public sealed class AppPreferences : IJsonStateMigration
     }
 
     public int Version { get; set; } = 1;
+    /// <summary>
+    /// Written with every save and never read for its value: a file without it is from before 0.9.84, and <see cref="TeamAutoWake"/> is
+    /// turned on as it is read. A choice of off is saved together with this, so it stays.
+    /// </summary>
+    public bool OnDefaultsTaken => true;
     /// <summary>A <see cref="Appearance.ThemeCatalog"/> identifier. The original "Dark"/"Light" values are still accepted.</summary>
     public string Theme { get; set; } = "sic-dark";
     /// <summary>Whether the rail's panel is open, and which panel it shows: workspaces, folders, sessions, or settings.</summary>
@@ -578,7 +585,8 @@ public sealed class AppPreferences : IJsonStateMigration
     public int TeamWakeLimit { get; set; } = Teams.TeamLimits.DefaultWakes;
     /// <summary>
     /// Settings → SicTeams → Wake leads when teammates finish (<see cref="Teams.TeamWake"/>): a lead at rest is
-    /// woken to collect the results of its sub-agents as they are ready, for every lead agent at once. Off by default.
+    /// woken to collect the results of its sub-agents as they are ready, for every lead agent at once. On by default, and turned on once
+    /// in a file from before that (<see cref="OnDefaultsTaken"/>).
     /// </summary>
     public bool TeamAutoWake { get; set; } = Teams.TeamWake.DefaultEnabled;
     /// <summary>

@@ -107,7 +107,7 @@ internal sealed partial class MainWindow
         page.Children.Add(Captioned(consent, InfoLine(consentCaption, "Ask before each sub-agent starts", () => SpawnPrompts.Details)));
         page.Children.Add(YoloSwitch(SettingsTabs.Teams));
 
-        // Host auto-wake (MainWindow.TeamWake.cs): one switch for every lead agent, off by default.
+        // Host auto-wake (MainWindow.TeamWake.cs): one switch for every lead agent, on by default.
         var autoWake = new ToggleSwitch { Header = "Wake leads when teammates finish", IsOn = _preferences.TeamAutoWake };
         autoWake.Toggled += (_, _) => { if (!pageSyncing) SetTeamAutoWake(autoWake.IsOn); };
         var autoWakeNote = InfoLine(_theme.Caption("Wakes a lead at rest. Nothing is typed."), "Wake leads when teammates finish", () => WakeCaption);

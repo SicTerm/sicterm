@@ -287,12 +287,12 @@ public static class WakeReason
 }
 
 /// <summary>
-/// When a lead is woken, whichever its agent: while Settings → SicTeams → Wake leads when teammates finish is on (off by default), once for
+/// When a lead is woken, whichever its agent: while Settings → SicTeams → Wake leads when teammates finish is on (the default), once for
 /// each set of results that is ready while the lead rests. A wake collects nothing: the lead still calls wait.
 /// </summary>
 public static class TeamWake
 {
-    public const bool DefaultEnabled = false;
+    public const bool DefaultEnabled = true;
 
     /// <summary>When the hour has room for another wake, its oldest that counts then an hour old; null while it has room now.</summary>
     /// <param name="limit">The most wakes in a sliding hour (<see cref="TeamLimits.WakesPerHour"/>).</param>

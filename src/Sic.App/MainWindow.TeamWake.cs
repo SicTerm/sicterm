@@ -428,7 +428,7 @@ internal sealed partial class MainWindow
 
     /// <summary>Settings → SicTeams → Wake leads when teammates finish: its (i), the facts of what it does.</summary>
     private string WakeCaption =>
-        "Auto-wake (off by default)\nWakes an idle lead when sub-agent results are ready, without typing into its pane or touching your draft text.\n\n" +
+        "Auto-wake (on by default)\nWakes an idle lead when sub-agent results are ready, without typing into its pane or touching your draft text.\n\n" +
         "Limits\nUp to " + TeamLimitsNow.WakesPerHour + " wakes per hour per lead (Wakes / hour in Limits & plan budgets), paused at plan budget limits, and never repeated for the same results.\n\n" +
         "After Esc, a lead stays paused until you message it.\n\n" +
         "Manual resume\nUncollected results show a Resume lead button after a minute (works even with auto-wake off, after Esc, or over limits).";

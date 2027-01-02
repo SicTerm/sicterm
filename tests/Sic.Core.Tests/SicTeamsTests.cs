@@ -341,6 +341,44 @@ public sealed class SicTeamsTests : IDisposable
         }
     }
 
+    [Fact]
+    public void AutoWake_IsOnInANewInstall()
+    {
+        Assert.True(new AppPreferences().TeamAutoWake);
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_folder, "settings.json"));
+        store.Save(store.Load(() => new()));
+        Assert.True(store.Load(() => throw new InvalidOperationException("The file was not read.")).TeamAutoWake);
+    }
+
+    [Theory]
+    [InlineData("{\"TeamAutoWake\": false}")]
+    [InlineData("{\"teamautowake\": false, \"AllowAgentTeams\": true, \"LastSeenVersion\": \"0.9.83\"}")]
+    [InlineData("{\"AllowAgentTeams\": true}")]
+    [InlineData("{}")]
+    [InlineData("{\"TeamAutoWake\": true}")]
+    public void AutoWake_IsTurnedOnOnceInAnOlderFile_AndAnOffChosenAfterThatStays(string json)
+    {
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_folder, "settings.json"));
+        AppPreferences Launch() => store.Load(() => throw new InvalidOperationException("The file was not read."));
+        File.WriteAllText(store.FilePath, json);
+        // Read again before anything was saved, it is on all the same.
+        Assert.True(Launch().TeamAutoWake);
+        var settings = Launch();
+        Assert.True(settings.TeamAutoWake);
+        // Turned off right after the upgrade: that save is the first this version makes.
+        settings.TeamAutoWake = false;
+        store.Save(settings);
+        for (var launch = 0; launch < 2; launch++)
+        {
+            settings = Launch();
+            Assert.False(settings.TeamAutoWake);
+            store.Save(settings);
+        }
+        settings.TeamAutoWake = true;
+        store.Save(settings);
+        Assert.True(Launch().TeamAutoWake);
+    }
+
     [Theory]
     [InlineData("{\"TeamSpawnPrompt\": \"never\"}", "never")]
     [InlineData("{\"TeamSpawnPrompt\": \"never\", \"TeamAskEverySpawn\": true}", "never")]

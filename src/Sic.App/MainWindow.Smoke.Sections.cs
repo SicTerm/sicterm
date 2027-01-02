@@ -36,6 +36,7 @@ internal sealed partial class MainWindow
         RefreshWorkspacePanel();
         _preferences.AlwaysExitCleanly = false;
         SetAllowAgentTeams(false);
+        SetTeamAutoWake(false);
         await SetGroupingAsync(ConversationListing.ByDate);
         OpenPanel("workspaces", animate: false);
         var shell = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "PowerShell · integration check", [SmokeFixture("shell", "PowerShell · integration check", data)]));

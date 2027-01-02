@@ -94,7 +94,7 @@ public sealed class TeamWakeTests : IDisposable
         Assert.Contains("not from the user", new WakeMessage(id).Text);
         // The click is the user's, and is said to be.
         Assert.Contains("the user clicked Resume lead", new WakeMessage(id, Pressed: true).Text);
-        Assert.False(TeamWake.DefaultEnabled);
+        Assert.True(TeamWake.DefaultEnabled);
     }
 
     /// <summary>Conversations kept from before the button had its name of now hold wakes in the words of then: each is still the click's.</summary>

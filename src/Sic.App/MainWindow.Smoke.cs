@@ -280,6 +280,9 @@ internal sealed partial class MainWindow
             if (!_preferences.AllowAgentTeams || _preferences.TeamSpawnPrompt != Sic.Core.Teams.SpawnPrompts.Every || TeamModeNow != Sic.Core.Teams.TeamTiers.Ask)
                 throw new InvalidOperationException($"A new install did not begin with SicTeams on, asking every time at Ask: on={_preferences.AllowAgentTeams} asks={_preferences.TeamSpawnPrompt} mode={TeamModeNow}.");
             SetAllowAgentTeams(false);
+            // Waking leads is on in a new install too. The checks' stand-in leads are not to be woken, so it is off until its own checks turn it on.
+            if (!_preferences.TeamAutoWake) throw new InvalidOperationException("A new install did not begin with Wake leads when teammates finish on.");
+            SetTeamAutoWake(false);
             // Six rail buttons since November 8, 2026: Folders, Workspaces, Sessions, New session, Resume all and Settings (Consolidate tabs left
             // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Four panels, Settings among them. The seeded folder list
             // became the Folders list (Workspaces.AdoptFolders), its one folder the one workspace, and the list is gone from the settings in
@@ -6035,7 +6038,7 @@ internal sealed partial class MainWindow
                 ["Opening acknowledgment"] = "one-line confirmation",
                 ["Ask before each sub-agent starts"] = "effort alone doesn't re-prompt", ["Conversation history"] = "sic search and sic show", ["Lead agents"] = "Codex and OpenCode can lead",
                 ["Allow YOLO (unrestricted) mode"] = "the YOLO level and profiles for sub-agents", ["Mode"] = "the default permission ceiling", ["Plan budgets"] = "An empty budget is off", ["Sub-agent profiles"] = "claude-auto-edit",
-                ["Team voice & instructions"] = $"up to {4096:N0} characters", ["Wake leads when teammates finish"] = "off by default"
+                ["Team voice & instructions"] = $"up to {4096:N0} characters", ["Wake leads when teammates finish"] = "on by default"
             },
             [SettingsTabs.Agents] = new() { ["Allow YOLO (unrestricted) mode"] = "box in New session, unticked for each session", ["Show usage limits"] = "use SicTerm's status line", ["WSL2"] = "Linux helper" },
             [SettingsTabs.Terminal] = new()
