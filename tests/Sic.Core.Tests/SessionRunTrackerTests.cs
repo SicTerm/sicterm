@@ -180,7 +180,7 @@ public sealed class SessionRunTrackerTests
         InOrder(Method("MainWindow.Start.cs", "private async Task<bool> StartPaneAsync("), "finally", "EndUnstarted(pane);");
         InOrder(Method("MainWindow.Runs.cs", "private void EndUnstarted("), "pane.AbandonRun(pane.CurrentRunKey);", "team.Carrier?.End();", "team.TokenLifetime.Cancel();");
         // A new session refused as its launch is made leaves no pane behind.
-        InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "try\n", "await NewSessionLaunchAsync(definition!, saved, pane)", "await ClosePaneAsync(failed, pane);");
+        InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "try\n", "await NewSessionLaunchAsync(definition!, saved, pane)", "await ClosePaneAsync(failed, pane, decided: true);");
     }
 
     [Fact]
