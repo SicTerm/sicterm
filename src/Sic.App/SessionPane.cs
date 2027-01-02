@@ -1891,6 +1891,17 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>How many times something in the window has been given the keyboard (MainWindow.TakesKeyboard).</summary>
     internal Func<long>? KeyboardTakes { get; set; }
 
+    /// <summary>Whether the user is in another pane or tab than this pane's (MainWindow.UserIsInAnotherPane).</summary>
+    internal Func<SessionPane, bool, bool>? IsInAnotherPane { get; set; }
+
+    /// <summary>
+    /// Whether the user went elsewhere since <paramref name="since"/> (<see cref="KeyboardTakes"/>), when something they asked of this pane began: to a search box, a name box or
+    /// another pane. What gives the keyboard at its end then leaves it there.
+    /// </summary>
+    /// <param name="startedAlone">It is a start the user asked of this pane alone.</param>
+    private bool UserWentElsewhere(long since, bool startedAlone = false) =>
+        !HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, startedAlone) == true);
+
     /// <summary>Verification: the pane's body, for a control that comes and goes in it.</summary>
     internal Panel BodyForCheck => _frame;
 
@@ -2176,6 +2187,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // gone elsewhere meanwhile. The header's name box and the find bar stay, and keep it.
         _keepsForStart = BesideSubAgent?.Invoke(this) == true;
         if (_keepsForStart && HoldsKeys()) FocusInput();
+        // In any other tab too it waits here, where nothing that goes lets it fall. What is given it after this, the user gave it.
+        var since = KeyboardTakes?.Invoke() ?? 0;
+        if (!_keepsForStart && takeKeyboard && HoldsKeys()) HoldKeyboard();
         // The tool started, which may differ from the pane's agent id for an agent the user defined to start one (AgentDefinition.ToolId).
         _launchedTool = request.Tool;
         _runsYolo = Descriptor.StartsYolo;
@@ -2330,7 +2344,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 began = true;
                 _keepsForStart = false;
                 if (KeyboardWaits) FocusInput();
-                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await _views.FocusInputAsync();
+                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentElsewhere(since, startedAlone: !origin.Together)) await _views.FocusInputAsync();
                 // Started before its page (a tab not showing): the settings reach the page when it loads.
                 if (!view.Ready.IsCompleted) _ = AppearanceWhenReadyAsync(view);
                 else await ApplyAppearanceAsync();

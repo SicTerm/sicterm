@@ -207,7 +207,7 @@ public sealed class TeamPolicyTests
         Assert.Equal(2, calls.Length);
         Assert.All(calls, call => Assert.EndsWith("takeKeyboard: false", call[..call.IndexOf(");", StringComparison.Ordinal)]));
         // The pane gives it, by what it is then, to the view that lies uppermost, and a terminal never takes it of itself.
-        Assert.Contains("else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true) await _views.FocusInputAsync();", Source("SessionPane.cs"));
+        Assert.Contains("else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentElsewhere(", Source("SessionPane.cs"));
         var terminal = Source("TerminalView.cs");
         var body = terminal[terminal.IndexOf("internal async Task StartAsync(", StringComparison.Ordinal)..];
         body = body[..body.IndexOf("\n    }\n", StringComparison.Ordinal)];

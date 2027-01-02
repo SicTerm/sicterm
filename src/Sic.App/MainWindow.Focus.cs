@@ -177,6 +177,10 @@ internal sealed partial class MainWindow
         pane.FocusedByStart = (_givingToStarted == pane || HostOf(pane) is { } host && host.Panes.Any(other => other.Starting)) && !PressedOn(pane) && !Tabbed(args.Direction);
     }
 
+    /// <summary>Whether another pane than <paramref name="pane"/> is the active one of the tab shown, or another tab is shown.</summary>
+    /// <param name="startedAlone">The user started this pane alone: one that is active only since the keyboard fell there from the start's button is none they went to.</param>
+    private bool UserIsInAnotherPane(SessionPane pane, bool startedAlone) => HostOf(pane) is not { } host || host != SelectedHost || _activePane != pane && !(startedAlone && _activePane is { FocusedByStart: true, Chosen: false });
+
     // The running pane a resume of several gives the keyboard, while it does.
     private SessionPane? _givingToStarted;
 
