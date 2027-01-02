@@ -179,7 +179,8 @@ public enum WorktreeLocation { Durable, LegacyTemp, Unverified }
 /// <param name="Record">What was saved of it; null when nothing was, or what was does not fit it: its base is unknown then.</param>
 /// <param name="Note">Why it is not verified, or why its record is not gone by; null when there is nothing to say.</param>
 /// <param name="FolderMade">When its folder was made, for one without a record.</param>
-public sealed record WorktreeEntry(string Path, WorktreeLocation Location, string? Repository, WorktreeRecord? Record, string? Note = null, DateTimeOffset? FolderMade = null)
+/// <param name="NotLookedFor">Whether nothing is known of its being there: its path is outside SicTerm's folders or behind a link, and is never looked at.</param>
+public sealed record WorktreeEntry(string Path, WorktreeLocation Location, string? Repository, WorktreeRecord? Record, string? Note = null, DateTimeOffset? FolderMade = null, bool NotLookedFor = false)
 {
     /// <summary>Whether git may be asked about it.</summary>
     public bool IsVerified => Location is WorktreeLocation.Durable or WorktreeLocation.LegacyTemp;
@@ -187,6 +188,32 @@ public sealed record WorktreeEntry(string Path, WorktreeLocation Location, strin
 
 /// <param name="Notes">What the list leaves out, and why.</param>
 public sealed record WorktreeListing(IReadOnlyList<WorktreeEntry> Entries, IReadOnlyList<string> Notes);
+
+/// <summary>
+/// The clicks on Open in Explorer and Open terminal in the list of copies, each of which has its folder looked at first: the last click counts, and an answer about an earlier one
+/// does not. None counts once the list is closed or a terminal was chosen. For one thread, the window's.
+/// </summary>
+/// <param name="look">Why a folder may not be opened, for a shell or not; null when it may (<see cref="WorktreeInventory.OpenProblem"/>). Called on that thread, and looks off it.</param>
+public sealed class CopyClicks(Func<string, bool, Task<string?>> look)
+{
+    private int _clicks;
+    private bool _over;
+
+    /// <summary>The list is closed.</summary>
+    public void End() => _over = true;
+
+    /// <summary>Whether the click still counts once its folder was looked at, and why the folder may not be opened; null when it may.</summary>
+    public async Task<(bool Counts, string? Problem)> ClickAsync(string path, bool forShell)
+    {
+        if (_over) return (false, null);
+        var mine = ++_clicks;
+        var problem = await look(path, forShell);
+        if (_over || mine != _clicks) return (false, null);
+        // The terminal is chosen, and the list closes for it.
+        if (forShell && problem is null) _over = true;
+        return (true, problem);
+    }
+}
 
 /// <summary>What git said of one worktree. Each part is null where it did not say.</summary>
 /// <param name="Problem">Why git was not asked, or gave no answer; null when it did.</param>
@@ -276,6 +303,29 @@ public static class WorktreeInventory
     /// </summary>
     public static WorktreeListing List(string dataDirectory, WorktreeFolders folders, CancellationToken stop = default) => List(dataDirectory, folders, WorktreeRecords.MostRecords, stop);
 
+    /// <summary>
+    /// The list, and which of it a pane is open in (<see cref="IsOpenIn"/>). Both are looked at off the caller's thread, the window's; the panes are asked for on it, once the
+    /// list is there: one that opened or closed meanwhile is told as it is.
+    /// </summary>
+    /// <exception cref="OperationCanceledException"><paramref name="stop"/> ended it, between two worktrees at the latest.</exception>
+    public static async Task<(WorktreeListing Listing, IReadOnlySet<WorktreeEntry> Open)> ListAsync(string dataDirectory, WorktreeFolders folders,
+        Func<(IReadOnlyList<SavedPane> Panes, Func<HostTarget, WslCapabilities?> Known)> panesNow, CancellationToken stop = default)
+    {
+        var listing = await Task.Run(() => List(dataDirectory, folders, stop), stop);
+        stop.ThrowIfCancellationRequested();
+        var (panes, known) = panesNow();
+        return (listing, await Task.Run(() =>
+        {
+            var open = new HashSet<WorktreeEntry>();
+            foreach (var entry in listing.Entries)
+            {
+                stop.ThrowIfCancellationRequested();
+                if (IsOpenIn(entry, panes, known)) open.Add(entry);
+            }
+            return open;
+        }, stop));
+    }
+
     internal static WorktreeListing List(string dataDirectory, WorktreeFolders folders, int mostRecords, CancellationToken stop = default)
     {
         var (records, unreadable, more, refused) = new WorktreeRecords(dataDirectory) { Most = mostRecords }.Read(stop);
@@ -315,10 +365,10 @@ public static class WorktreeInventory
         {
             stop.ThrowIfCancellationRequested();
             // A path outside the roots is anyone's to write in a file, and is not looked at.
-            var unfit = PlaceOf(record.Path, dataDirectory, folders) is not { } own ? "The record names a folder outside SicTerm's worktrees folders."
-                : own.Place.Linked(record.Path) ? IsLinked
-                : Directory.Exists(record.Path) ? "The folder was not listed." : null;
-            if (unfit is not null) entries.Add(new(record.Path, WorktreeLocation.Unverified, Path.GetFileName(record.Source), record, unfit));
+            var unseen = PlaceOf(record.Path, dataDirectory, folders) is not { } own ? "The record names a folder outside SicTerm's worktrees folders."
+                : own.Place.Linked(record.Path) ? IsLinked : null;
+            var unfit = unseen ?? (Directory.Exists(record.Path) ? "The folder was not listed." : null);
+            if (unfit is not null) entries.Add(new(record.Path, WorktreeLocation.Unverified, Path.GetFileName(record.Source), record, unfit, NotLookedFor: unseen is not null));
         }
         if (refused is not null) notes.Add(refused);
         if (more) notes.Add("Only " + mostRecords + " records of copies were read; a copy shown without its record may have one that was not.");
@@ -333,7 +383,7 @@ public static class WorktreeInventory
         DateTimeOffset? made = null;
         try { made = Directory.GetCreationTimeUtc(path); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
-        if (found is null) return new(path, WorktreeLocation.Unverified, null, null, problem, made);
+        if (found is null) return new(path, WorktreeLocation.Unverified, null, null, problem, made, NotLookedFor: problem == IsLinked);
         // In a folder the user chose its branch's name alone does not show whose it is.
         if (found.Place.IsChosen && found.Mark is null && saved.Count == 0) return new(path, WorktreeLocation.Unverified, found.Repository, null, NoRecord, made);
         // One of an earlier worktree at the same path is not this one's, whatever else is the same.
@@ -685,6 +735,26 @@ public static class WorktreeInventory
     {
         WorktreeLocation.Durable => "Durable", WorktreeLocation.LegacyTemp => "Legacy TEMP", _ => "Unverified"
     };
+
+    /// <summary>How many copies were seen to be there, and apart from them how many were not looked for.</summary>
+    public static string CountWords(IReadOnlyCollection<WorktreeEntry> entries)
+    {
+        var unseen = entries.Count(entry => entry.NotLookedFor);
+        var seen = entries.Count - unseen;
+        if (seen == 0) return unseen == 0 ? "No copies on this PC." : "No copies were found on this PC. " + unseen + (unseen == 1 ? " was" : " were") + " not looked for.";
+        var words = seen + (seen == 1 ? " copy" : " copies") + " on this PC.";
+        return unseen == 0 ? words : words + " " + unseen + " more " + (unseen == 1 ? "was" : "were") + " not looked for.";
+    }
+
+    /// <summary>The branch a worktree is on, where git named it; else that it is on none or that it is unknown, beside the branch it was made with, or its folder's name without a record.</summary>
+    /// <param name="status">What git said; null while it is still asked.</param>
+    public static string BranchWords(WorktreeEntry entry, WorktreeStatus? status)
+    {
+        if (status is { Problem: null, Branch: { } on }) return on;
+        var madeWith = entry.Record?.Branch;
+        if (status is null && entry.IsVerified) return madeWith is null ? "Folder " + Path.GetFileName(entry.Path) : "Made with branch " + madeWith;
+        return (status is { Problem: null, Detached: true } ? "On no branch · " : "Branch unknown · ") + (madeWith is null ? "folder " + Path.GetFileName(entry.Path) : "made with " + madeWith);
+    }
 
     /// <summary>The changed files of both kinds, each by its own count.</summary>
     public static string ChangesWords(WorktreeStatus status)

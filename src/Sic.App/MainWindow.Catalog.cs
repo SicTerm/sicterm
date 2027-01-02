@@ -584,6 +584,12 @@ internal sealed partial class MainWindow
         if (!Sic.Core.Hosts.WindowsFolders.CanOpen(folder)) { ShowError("File Explorer cannot open a folder on another host: " + folder); return; }
         // Off the UI thread: a folder on a share that has gone away can hold Directory.Exists for many seconds.
         if (!await Task.Run(() => Directory.Exists(folder))) { ShowError("That folder no longer exists: " + folder); return; }
+        StartExplorer(folder);
+    }
+
+    /// <summary>File Explorer in a folder of this PC's that was just looked at.</summary>
+    private void StartExplorer(string folder)
+    {
         LastExplorerFolder = folder;
         if (_options.SmokeTest) return;
         try { Paths.OpenInExplorer(folder); }

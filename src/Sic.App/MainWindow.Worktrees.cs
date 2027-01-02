@@ -77,28 +77,28 @@ internal sealed partial class MainWindow
             // An answer to an earlier Refresh, or after the dialog closed, is not shown.
             bool Current() => ReferenceEquals(asking, mine);
             var (data, folders, stop) = (_options.DataDirectory, CopiesFolders, mine.Token);
-            // The panes as they are now: where their folders lead is looked at for every copy, which is not the window's thread's to wait for.
-            var panes = AllPanes.Select(pane => pane.Descriptor).DistinctBy(pane => (pane.Host, pane.WorkingDirectory)).ToList();
-            var hosts = panes.Select(pane => pane.Host).OfType<HostTarget>().Distinct().ToDictionary(host => host, host => WslHostOf(host)?.Installation.User);
+            // Asked for on this thread. Where the panes' folders lead is looked at for every copy, which is not this thread's to wait for.
+            (IReadOnlyList<SavedPane>, Func<HostTarget, WslCapabilities?>) PanesNow()
+            {
+                var panes = AllPanes.Select(pane => pane.Descriptor).DistinctBy(pane => (pane.Host, pane.WorkingDirectory)).ToList();
+                var hosts = panes.Select(pane => pane.Host).OfType<HostTarget>().Distinct().ToDictionary(host => host, host => WslHostOf(host)?.Installation.User);
+                return (panes, hosts.GetValueOrDefault);
+            }
             try
             {
                 Say(null);
                 summary.Text = "Reading the copies…";
-                var (listing, open) = await Task.Run(() =>
-                {
-                    var found = WorktreeInventory.List(data, folders, stop);
-                    return (found, found.Entries.Where(entry => WorktreeInventory.IsOpenIn(entry, panes, hosts.GetValueOrDefault)).ToHashSet());
-                }, stop);
+                var (listing, open) = await WorktreeInventory.ListAsync(data, folders, PanesNow, stop);
                 if (!Current()) return;
                 rows.Children.Clear();
                 var waiting = new List<(WorktreeEntry Entry, Action<WorktreeStatus> Show)>();
                 foreach (var entry in listing.Entries)
                 {
-                    var (row, show) = WorktreeRow(entry, open.Contains(entry), OpenFolderAsync, OpenTerminalAsync);
+                    var (row, show) = WorktreeRow(entry, open.Contains(entry), OpenAsync);
                     rows.Children.Add(row);
                     if (entry.IsVerified) waiting.Add((entry, show));
                 }
-                var counted = listing.Entries.Count switch { 0 => "No copies on this PC.", 1 => "1 copy on this PC.", var count => count + " copies on this PC." };
+                var counted = WorktreeInventory.CountWords(listing.Entries);
                 summary.Text = string.Join(" ", listing.Notes.Prepend(waiting.Count > 0 ? counted + " Checking…" : counted));
                 using var places = new SemaphoreSlim(WorktreesAtOnce);
                 await Task.WhenAll(waiting.Select(async item =>
@@ -124,19 +124,26 @@ internal sealed partial class MainWindow
         }
 
         // The folder is looked at anew at each click: it may have been replaced since it was listed.
-        async Task<bool> MayOpenAsync(string path, bool forShell)
+        var clicks = new CopyClicks((path, forShell) =>
         {
             var (data, folders) = (_options.DataDirectory, CopiesFolders);
-            var problem = await Task.Run(() => WorktreeInventory.OpenProblem(path, data, folders, forShell));
+            return Task.Run(() => WorktreeInventory.OpenProblem(path, data, folders, forShell));
+        });
+        async Task OpenAsync(string path, bool forShell)
+        {
+            var (counts, problem) = await clicks.ClickAsync(path, forShell);
+            if (!counts) return;
             Say(problem is null ? null : "Not opened: " + problem);
-            return problem is null;
+            if (problem is not null) return;
+            // With no other wait, in which a later click could come.
+            if (!forShell) { StartExplorer(path); return; }
+            terminal = path;
+            dialog.Hide();
         }
-        async Task OpenFolderAsync(string path) { if (await MayOpenAsync(path, forShell: false)) await OpenInExplorerAsync(path); }
-        async Task OpenTerminalAsync(string path) { if (await MayOpenAsync(path, forShell: true)) { terminal = path; dialog.Hide(); } }
 
         refresh.Click += async (_, _) => await LoadAsync();
         _worktreesDialog = dialog;
-        dialog.Closed += (_, _) => { _worktreesDialog = null; StopAsking(); };
+        dialog.Closed += (_, _) => { _worktreesDialog = null; clicks.End(); StopAsking(); };
         var loading = LoadAsync();
         // Refused when another dialog was asked for in the same moment and has not opened yet.
         try { await dialog.ShowAsync(); }
@@ -158,13 +165,13 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>One worktree's row, and what puts git's answer in it.</summary>
-    private (FrameworkElement Row, Action<WorktreeStatus> Show) WorktreeRow(WorktreeEntry entry, bool open, Func<string, Task> openFolder, Func<string, Task> openTerminal)
+    private (FrameworkElement Row, Action<WorktreeStatus> Show) WorktreeRow(WorktreeEntry entry, bool open, Func<string, bool, Task> openIn)
     {
         var repository = entry.Repository ?? "Repository unknown";
         var name = repository + " · " + (entry.Record is { Role.Length: > 0 } saved ? saved.Role : "role unknown");
         var lines = new StackPanel { Spacing = 2 };
         var heading = _theme.BodyText(name, 13, 600);
-        var branch = _theme.MonoText(entry.Record?.Branch ?? Paths.Leaf(entry.Path));
+        var branch = Wrapped(_theme.MonoText(WorktreeInventory.BranchWords(entry, null)));
         // A folder without a record is dated by itself, and says so.
         var age = entry.Record is { } record ? "made " + Paths.RelativeTime(record.CreatedAt) : entry.FolderMade is { } made ? "folder dated " + Paths.RelativeTime(made) : "age unknown";
         lines.Children.Add(heading);
@@ -185,8 +192,8 @@ internal sealed partial class MainWindow
             button.Click += async (_, _) => await act();
             buttons.Children.Add(button);
         }
-        Add("Open in Explorer", "Open in File Explorer:", () => openFolder(entry.Path));
-        if (entry.IsVerified) Add("Open terminal", "Open a terminal in", () => openTerminal(entry.Path));
+        Add("Open in Explorer", "Open in File Explorer:", () => openIn(entry.Path, false));
+        if (entry.IsVerified) Add("Open terminal", "Open a terminal in", () => openIn(entry.Path, true));
 
         var grid = new Grid { ColumnSpacing = 12 };
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -199,8 +206,8 @@ internal sealed partial class MainWindow
 
         void Show(WorktreeStatus status)
         {
-            // The branch it is on now; the one it was made with is said beside the commits where they differ.
-            if (status.Branch is { } on) branch.Text = on;
+            // Where it is on another branch than the one it was made with, that is said beside the commits.
+            branch.Text = WorktreeInventory.BranchWords(entry, status);
             changes.Text = WorktreeInventory.ChangesWords(status);
             commits.Text = WorktreeInventory.CommitsWords(entry, status);
             note.Text = string.Join(" ", new[] { entry.Note, status.Problem, status.NotCompared }.OfType<string>());

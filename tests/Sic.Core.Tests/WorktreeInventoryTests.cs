@@ -388,6 +388,212 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.NotNull(EntryOf(there).Record);
     }
 
+    // ---- what the window says and does ----
+
+    /// <summary>A stand-in for the window's thread: what goes on after a wait has it as its own again.</summary>
+    private sealed class WindowsTurn : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback go, object? state) => ThreadPool.QueueUserWorkItem(_ => { SetSynchronizationContext(this); go(state); });
+    }
+
+    [Fact]
+    public async Task ThePanesAreAskedFor_OnceTheListIsThere_OnTheWindowsThread()
+    {
+        // In a folder the user chose, where a test hears the list being made.
+        var chosen = Directory.CreateDirectory(Path.Combine(_temp, "chosen")).FullName;
+        var folders = new WorktreeFolders(_temp, [chosen]);
+        var repo = Repo();
+        TeamWorktree In(string role) => TeamWorktrees.Create(repo, role, TeamWorktrees.Place.In(chosen, Data) with { Reader = null }, record: made => Records.Keep(made, role, Now));
+        var (opens, closes) = (In("Opens"), In("Closes"));
+        // One more, by its mark alone: only such a folder is looked in.
+        File.Delete(FileOf(In("Marked")));
+        SavedPane Pane(TeamWorktree tree) => new("p", "shell", "", tree.WorktreePath, "");
+        var (window, panes) = (new WindowsTurn(), new List<SavedPane> { Pane(closes) });
+        var (listed, listedOnWindow, askedOnWindow) = (false, false, false);
+        WorktreeInventory.LookedIn = _ =>
+        {
+            (listed, listedOnWindow) = (true, SynchronizationContext.Current == window);
+            lock (panes) { panes.Clear(); panes.Add(Pane(opens)); }
+        };
+        try
+        {
+            var (listing, open) = await Task.Run(() =>
+            {
+                SynchronizationContext.SetSynchronizationContext(window);
+                return WorktreeInventory.ListAsync(Data, folders, () =>
+                {
+                    askedOnWindow = SynchronizationContext.Current == window;
+                    lock (panes) return ([.. panes], _ => null);
+                });
+            });
+            Assert.Equal(3, listing.Entries.Count);
+            Assert.Equal(opens.WorktreePath, Assert.Single(open).Path);
+            Assert.Equal((true, false, true), (listed, listedOnWindow, askedOnWindow));
+        }
+        finally { WorktreeInventory.LookedIn = null; }
+    }
+
+    [Fact]
+    public async Task WhetherPanesAreOpen_IsNotLookedAtFurther_OnceTheLookIsCancelled()
+    {
+        var repo = Repo();
+        string[] copies = [Make(repo).WorktreePath, Make(repo).WorktreePath, Make(repo).WorktreePath];
+        using var stop = new CancellationTokenSource();
+        var looked = new List<string>();
+        FolderIdentity.Looked = path => { if (!copies.Contains(path)) return; looked.Add(path); stop.Cancel(); };
+        try
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WorktreeInventory.ListAsync(Data, _temp, () => { looked.Clear(); return ([new("p", "shell", "", _temp, "")], _ => null); }, stop.Token));
+            Assert.Single(looked);
+            // Nor are the panes asked for, when it was cancelled before.
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => WorktreeInventory.ListAsync(Data, _temp, () => throw new InvalidOperationException(), stop.Token));
+        }
+        finally { FolderIdentity.Looked = null; }
+    }
+
+    [Fact]
+    public void TheBranchIsSaidToBeTheCurrentOne_OnlyWhereGitNamedIt()
+    {
+        var tree = Make(Repo());
+        var (entry, name) = (EntryOf(tree), Path.GetFileName(tree.WorktreePath));
+        var unrecorded = entry with { Record = null };
+        string Words(WorktreeStatus? status) => WorktreeInventory.BranchWords(entry, status);
+        // While git is asked.
+        Assert.Equal(("Made with branch " + tree.Branch, "Folder " + name), (Words(null), WorktreeInventory.BranchWords(unrecorded, null)));
+        Assert.Equal(tree.Branch, Words(Ask(tree)));
+        Ok(tree.WorktreePath, "checkout", "-q", "-b", "other");
+        Assert.Equal("other", Words(Ask(tree)));
+        Ok(tree.WorktreePath, "checkout", "-q", "--detach");
+        Assert.Equal("On no branch · made with " + tree.Branch, Words(Ask(tree)));
+        Assert.Equal("On no branch · folder " + name, WorktreeInventory.BranchWords(unrecorded, Ask(tree)));
+        // Git gave no answer, or none about the branch.
+        foreach (var status in new[] { Ask(tree, place => place with { Git = "no-such-git-" + Guid.NewGuid().ToString("N") }), new() })
+        {
+            Assert.Equal("Branch unknown · made with " + tree.Branch, Words(status));
+            Assert.Equal("Branch unknown · folder " + name, WorktreeInventory.BranchWords(unrecorded, status));
+        }
+        // It is not asked about one that is not verified.
+        Assert.Equal("Branch unknown · made with " + tree.Branch, WorktreeInventory.BranchWords(entry with { Location = WorktreeLocation.Unverified }, null));
+    }
+
+    [Fact]
+    public void OnlyCopiesSeenToBeThere_AreCounted_AndTheOthersAreSaidApart()
+    {
+        var repo = Repo();
+        string Words() => WorktreeInventory.CountWords(List().Entries);
+        Assert.Equal("No copies on this PC.", Words());
+        var first = Make(repo);
+        Assert.Equal("1 copy on this PC.", Words());
+        var (second, linked) = (Make(repo, "Second"), Make(repo, "Linked"));
+        Assert.Equal("3 copies on this PC.", Words());
+
+        // A record of a folder that is nobody's to look at, whether it is there or not.
+        var record = Records.Find(first.RecordId)!;
+        var outside = Path.Combine(_temp, "outside");
+        Records.Save(record with { Id = Guid.NewGuid().ToString("N"), Path = outside });
+        Assert.Equal("3 copies on this PC. 1 more was not looked for.", Words());
+        // And a link where a copy was.
+        var moved = Path.Combine(_temp, "moved");
+        Directory.Move(linked.WorktreePath, moved);
+        TeamWorktreesTests.Link(linked.WorktreePath, moved);
+        try
+        {
+            Assert.Equal("2 copies on this PC. 2 more were not looked for.", Words());
+            // Each keeps its row and its reason.
+            var unseen = List().Entries.Where(entry => entry.NotLookedFor).ToDictionary(entry => entry.Path, entry => entry.Note);
+            Assert.Equal(("The record names a folder outside SicTerm's worktrees folders.", "The folder is a link, or a folder on the way to it is."), (unseen[outside], unseen[linked.WorktreePath]));
+            foreach (var tree in new[] { first, second }) Ok(repo, "worktree", "remove", "--", tree.WorktreePath);
+            Assert.Equal("No copies were found on this PC. 2 were not looked for.", Words());
+        }
+        finally { Directory.Delete(linked.WorktreePath); }
+        Assert.Equal("No copies were found on this PC. 1 was not looked for.", Words());
+    }
+
+    [Fact]
+    public void RecordsBehindALinkedRoot_AreNotCounted()
+    {
+        var tree = Make(Repo());
+        var (root, moved) = (TeamWorktrees.DurableRoot(Data), Path.Combine(_temp, "moved"));
+        Directory.Move(root, moved);
+        TeamWorktreesTests.Link(root, moved);
+        try
+        {
+            var entry = Assert.Single(List().Entries);
+            Assert.Equal((tree.WorktreePath, true), (entry.Path, entry.NotLookedFor));
+            Assert.Equal("No copies were found on this PC. 1 was not looked for.", WorktreeInventory.CountWords([entry]));
+        }
+        finally { Directory.Delete(root); }
+    }
+
+    [Fact]
+    public async Task OnlyTheLatestClickCounts_AndNoneOnceATerminalWasChosenOrTheListIsClosed()
+    {
+        var looks = new Dictionary<string, TaskCompletionSource<string?>>();
+        CopyClicks Clicks() => new((path, _) => (looks[path] = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task);
+        foreach (var forShell in new[] { true, false })
+        {
+            // The first is looked at longest: whether it is done before the second one's answer or after, it does not count.
+            var clicks = Clicks();
+            var (first, second) = (clicks.ClickAsync("a", forShell: true), clicks.ClickAsync("b", forShell));
+            looks["b"].SetResult(null);
+            Assert.Equal((true, null), await second);
+            looks["a"].SetResult(null);
+            Assert.Equal((false, null), await first);
+            clicks = Clicks();
+            (first, second) = (clicks.ClickAsync("a", forShell: true), clicks.ClickAsync("b", forShell));
+            looks["a"].SetResult("why");
+            Assert.Equal((false, null), await first);
+            looks["b"].SetResult(null);
+            Assert.Equal((true, null), await second);
+            // A terminal closes the list; File Explorer does not.
+            looks.Clear();
+            var next = clicks.ClickAsync("c", forShell: false);
+            Assert.Equal(!forShell, looks.ContainsKey("c"));
+            if (looks.TryGetValue("c", out var look)) look.SetResult(null);
+            Assert.Equal((!forShell, null), await next);
+        }
+
+        // A folder that may not be opened leaves the list as it is.
+        var refused = Clicks();
+        var click = refused.ClickAsync("a", forShell: true);
+        looks["a"].SetResult("why");
+        Assert.Equal((true, "why"), await click);
+        // Closed while a folder is looked at.
+        click = refused.ClickAsync("a", forShell: true);
+        refused.End();
+        looks["a"].SetResult(null);
+        Assert.Equal((false, null), await click);
+    }
+
+    [Fact]
+    public void ACopyOnABranchWithoutACommitYet_HasItsBranchAndFiles_AndUnknownCommits()
+    {
+        var tree = Make(Repo());
+        Ok(tree.WorktreePath, "checkout", "-q", "--orphan", "fresh");
+        var (entry, status) = (EntryOf(tree), Ask(tree));
+        Assert.Equal(new(null, "fresh", false, new(4, 0)), status);
+        Assert.Equal(("fresh", "4 tracked files changed · 0 untracked files", "Commits unknown · branch changed from " + tree.Branch),
+            (WorktreeInventory.BranchWords(entry, status), WorktreeInventory.ChangesWords(status), WorktreeInventory.CommitsWords(entry, status)));
+    }
+
+    [Fact]
+    public void ACopyWhoseBaseCommitIsMissing_HasItsBranchAndFiles_AndUnknownCommits()
+    {
+        var repo = Repo();
+        Ok(repo, "commit", "-q", "--allow-empty", "-m", "second");
+        var tree = Make(repo);
+        foreach (var checkout in new[] { repo, tree.WorktreePath }) Ok(checkout, "reset", "-q", "--hard", "HEAD~1");
+        // As git clears away a commit no branch has any more.
+        var commit = Path.Combine(repo, ".git", "objects", tree.BaseCommit[..2], tree.BaseCommit[2..]);
+        File.SetAttributes(commit, FileAttributes.Normal);
+        File.Delete(commit);
+        Assert.NotEqual(0, Git(repo, "cat-file", "-e", tree.BaseCommit).Exit);
+        var (entry, status) = (EntryOf(tree), Ask(tree));
+        Assert.Equal(tree.BaseCommit, entry.Record?.BaseCommit);
+        Assert.Equal(new(null, tree.Branch, false, new(0, 0)), status);
+        Assert.Equal((tree.Branch, "No changes", "Commits unknown"), (WorktreeInventory.BranchWords(entry, status), WorktreeInventory.ChangesWords(status), WorktreeInventory.CommitsWords(entry, status)));
+    }
+
     /// <summary>Each git started is most of what a look takes, so a list of many copies is as quick as there are few of them.</summary>
     [Fact]
     public void ALook_AsksGitNoMoreThanIsShown()
