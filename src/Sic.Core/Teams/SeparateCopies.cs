@@ -27,6 +27,21 @@ public static class SeparateCopies
     /// </summary>
     public static void UseRoot(string root) => Roots.TryAdd(HostPath.NormalizeLocal(Path.GetFullPath(root)), 0);
 
+    /// <summary>
+    /// The copies known one by one, by their folders' full paths: in a folder the user chose (<see cref="CopiesFolder"/>) only these are copies, and every other
+    /// folder there is the user's own.
+    /// </summary>
+    private static readonly ConcurrentDictionary<string, byte> Known = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Takes the copies in the folders the user chose, by their saved records (<see cref="WorktreeRecords"/>). None is looked at.</summary>
+    public static void UseChosen(WorktreeFolders folders, string dataDirectory)
+    {
+        if (folders.Chosen.Count == 0) return;
+        foreach (var record in new WorktreeRecords(dataDirectory).Read().Records)
+            if (Path.GetDirectoryName(record.Path) is { } parent && folders.Chosen.Any(root => TeamWorktrees.SamePath(parent, root)))
+                Remember(new TeamWorktree(record.Source, record.Path, record.Path, record.Branch, record.BaseCommit));
+    }
+
     /// <summary>What is known of each distribution, for where it has this PC's drives. Replaced, never changed.</summary>
     private static volatile IReadOnlyDictionary<HostTarget, WslCapabilities> s_drives = new Dictionary<HostTarget, WslCapabilities>();
 
@@ -55,6 +70,8 @@ public static class SeparateCopies
     public static void Remember(TeamWorktree copy, HostTarget? host = null)
     {
         ArgumentNullException.ThrowIfNull(copy);
+        // It may be in a folder of the user's choosing, which says nothing of what is in it.
+        if (host is null or { IsLocal: true } && HostPath.NormalizeLocal(copy.WorktreePath) is { Length: > 0 } made && Path.IsPathFullyQualified(made)) Known.TryAdd(made, 0);
         if (KeyOfCopy(host, copy.WorktreePath) is { } key) Repositories[key] = RepositoryOf(copy);
         KeepSource(host, copy.WorktreePath, copy.RepoRoot);
     }
@@ -149,6 +166,13 @@ public static class SeparateCopies
             var key = HostPath.TryParseHostKey(directory, out var elsewhere) ? elsewhere : null;
             if (OnDrive(key?.Host ?? (host is { IsLocal: false } ? host : null), key?.Path ?? directory) is var (windows, there))
                 return there.FromWindows(CopyRoot(windows)) is not { } top ? null : key is null ? top : HostPath.Create(key.Host, top).Key;
+        }
+        if (!Known.IsEmpty)
+        {
+            var copies = Known.GetAlternateLookup<ReadOnlySpan<char>>();
+            var written = directory.Contains('/') ? directory.Replace('/', '\\') : directory;
+            for (var end = written.Length; end > 0; end = written.LastIndexOf('\\', end - 1))
+                if (copies.ContainsKey(written.AsSpan(0, end))) return directory[..end];
         }
         // The folder this SicTerm was told of first: it may lie in a copy itself, as that of a build tried out in one does.
         foreach (var root in Roots.Keys)

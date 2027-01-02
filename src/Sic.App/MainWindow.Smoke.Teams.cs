@@ -735,7 +735,7 @@ internal sealed partial class MainWindow
             // Worktrees in the scratch repository made above: closing a sub-agent whose worktree is clean removes it and its branch;
             // a dirty one is kept.
             // Made as a spawn makes them: in the data folder, each with its record.
-            Task<TeamWorktree> MakeTree(string role, string summary) => Task.Run(() => MakeWorktree(repo, role, summary, leadId!, Guid.NewGuid().ToString("N"), _ => false));
+            Task<TeamWorktree> MakeTree(string role, string summary) => Task.Run(() => MakeWorktree(TeamWorktrees.Place.Durable(_options.DataDirectory), repo, role, summary, leadId!, Guid.NewGuid().ToString("N"), _ => false));
             List<WorktreeEntry> Inventory() => [.. WorktreeInventory.List(_options.DataDirectory, Path.GetTempPath()).Entries];
             var cleanTree = await MakeTree("Clean worker", "smoke clean");
             worktrees.Add(cleanTree);

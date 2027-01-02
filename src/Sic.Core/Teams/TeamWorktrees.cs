@@ -37,7 +37,7 @@ public sealed record WorktreeCleanupResult(bool Removed, string Reason)
 
 /// <summary>
 /// Safe git worktree lifecycle for opt-in <c>spawn(worktree: true)</c>. This PC's worktrees are made in a folder of their own
-/// (<see cref="DurableRoot(string)"/>), which outlives a cleanup of %TEMP% and an uninstall, and never dirty the parent repository's status.
+/// (<see cref="DurableRoot(string)"/>), or in one the user chose (<see cref="CopiesFolder"/>); either outlives a cleanup of %TEMP% and an uninstall, and never dirties the parent repository's status.
 /// Those of earlier versions are still under <c>%TEMP%\SicTerm\worktrees</c> (<see cref="Root"/>) and stay there. Every git invocation uses
 /// <see cref="ProcessStartInfo.ArgumentList"/> with <c>--</c> separators (never a shell), and cleanup never removes a worktree
 /// that has uncommitted changes, commits ahead of its base commit, or ignored files that would be a loss (<see cref="WorktreeIgnored"/>).
@@ -107,7 +107,16 @@ public static class TeamWorktrees
         /// <summary>Whether a folder on the way to <paramref name="path"/> is a link, or it is one itself, where this place is to have none.</summary>
         internal bool Linked(string path) => LinkFreeFrom is { } top && FolderLinks.Below(top, path);
 
-        /// <summary>This PC's, where new worktrees are made (<see cref="DurableRoot(string)"/>). Nothing falls back from it to %TEMP%. No folder up to the top of its drive may be a link.</summary>
+        /// <summary>Whether the user chose the folder (<see cref="CopiesFolder"/>). It has to be there and fit at every start, is never made, and may hold files of the user's own.</summary>
+        public bool IsChosen { get; init; }
+        /// <summary>The account Codex's sandbox reads as, which a worktree in a chosen folder is opened to (<see cref="CodexSandboxReads"/>); null where there is none.</summary>
+        internal Func<string?>? Reader { get; init; }
+
+        /// <summary>A folder the user chose for this PC's. Like the durable one, and no folder up to the top of its drive may be a link.</summary>
+        public static Place In(string root, string dataDirectory) =>
+            new(root, dataDirectory) { LinkFreeFrom = Path.GetPathRoot(root) ?? "", Shortens = true, IsChosen = true, Reader = OperatingSystem.IsWindows() ? CodexSandboxReads.Account : null };
+
+        /// <summary>This PC's, where new worktrees are made unless the user chose another folder (<see cref="DurableRoot(string)"/>). Nothing falls back from it to %TEMP%. No folder up to the top of its drive may be a link.</summary>
         public static Place Durable(string dataDirectory) =>
             new(DurableRoot(dataDirectory), dataDirectory) { LinkFreeFrom = Path.GetPathRoot(Path.GetFullPath(dataDirectory)), Shortens = true };
 
@@ -115,13 +124,16 @@ public static class TeamWorktrees
         public static Place Local(string tempDirectory, string dataDirectory) =>
             new(TeamWorktrees.Root(tempDirectory), dataDirectory) { LinkFreeFrom = Path.GetPathRoot(Path.GetFullPath(tempDirectory)) };
 
-        /// <summary>The place a worktree of this PC's is in, by its path: the durable one, or else the one under %TEMP%, which refuses a path that is not its own either.</summary>
-        public static Place Of(string worktreePath, string tempDirectory, string dataDirectory) =>
-            IsUnderRoot(worktreePath, DurableRoot(dataDirectory)) ? Durable(dataDirectory) : Local(tempDirectory, dataDirectory);
+        /// <summary>The place a worktree of this PC's is in, by its path: the durable one, a folder the user chose that it is right in, or else the one under %TEMP%, which refuses a path that is not its own either.</summary>
+        public static Place Of(string worktreePath, WorktreeFolders folders, string dataDirectory) =>
+            IsUnderRoot(worktreePath, DurableRoot(dataDirectory)) ? Durable(dataDirectory)
+            : folders.Chosen.FirstOrDefault(root => Path.GetDirectoryName(WorktreeRecord.Full(worktreePath)) is { } parent && SamePath(parent, root)) is { } chosen ? In(chosen, dataDirectory) : Local(folders.TempDirectory, dataDirectory);
     }
 
     /// <summary>The user's own data folder, and the folder beside it that holds the worktrees made with it, both in %LOCALAPPDATA%.</summary>
     private const string OwnDataFolder = "SuperIntelligentChat", OwnWorktreesFolder = "SicTermWorktrees";
+    /// <summary>SicTerm's own folders in %LOCALAPPDATA%: those two, and the one it is installed in.</summary>
+    internal static readonly IReadOnlyList<string> OwnFolderNames = [OwnDataFolder, OwnWorktreesFolder, "SicTerm"];
 
     /// <summary>
     /// The folder this PC's worktrees are made in. The user's own data folder is closed to the account Codex runs its sandbox as, which has to
@@ -141,6 +153,10 @@ public static class TeamWorktrees
     internal const int LongestFolder = 247;
     /// <summary>What is left at least of the repository's name and of the role in a shortened name; a topic shorter than it is left out.</summary>
     private const int LeastPart = 4;
+    /// <summary>The longest folder the user may choose for worktrees: one where the shortest name of any (<see cref="Leaf"/>) stays within <see cref="MostWorktreePath"/>.</summary>
+    internal const int MostRoot = MostWorktreePath - 1 - (2 * LeastPart + 2 + NonceLength);
+    /// <summary>The length of <see cref="TeamIds.NewNonce"/>.</summary>
+    private const int NonceLength = 6;
 
     /// <summary>The folder under <paramref name="tempDirectory"/> where SicTerm places sub-agent worktrees.</summary>
     public static string Root(string tempDirectory) => Path.Combine(Path.GetFullPath(tempDirectory), "SicTerm", FolderName);
@@ -334,6 +350,7 @@ public static class TeamWorktrees
     public static TeamWorktree Create(string folder, string role, Place place, string? nonce = null, string? summary = null, Action<TeamWorktree, string>? kept = null, Func<MadeWorktree, string>? record = null)
     {
         if (!Directory.Exists(folder)) throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder does not exist: " + folder);
+        if (place.IsChosen && CopiesFolder.Problem(place.Root, place.DataDirectory) is { } unfit) throw new TeamRefusal(TeamRefusal.Unavailable, CopiesFolder.Refusal(place.Root, unfit));
         try { Directory.CreateDirectory(HooksDirectory(place.DataDirectory)); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -384,7 +401,9 @@ public static class TeamWorktrees
         // A link anywhere on the way would have git check the files out elsewhere, and so would one where the new folder is to be: looked for
         // before the folders are made, so none is made through one, and again once they are there.
         if (place.Linked(worktreePath)) throw new TeamRefusal(TeamRefusal.Unavailable, "A folder on the way to SicTerm's worktrees is a link, so no worktree is made there: " + place.Root);
-        Directory.CreateDirectory(place.Root);
+        // One the user chose that is gone is not made anew: its drive may hold another by now.
+        if (!place.IsChosen) Directory.CreateDirectory(place.Root);
+        else if (!Directory.Exists(place.Root)) throw new TeamRefusal(TeamRefusal.Unavailable, CopiesFolder.Refusal(place.Root, CopiesFolder.Gone));
         if (place.Linked(worktreePath)) throw new TeamRefusal(TeamRefusal.Unavailable, "A folder on the way to SicTerm's worktrees is a link, so no worktree is made there: " + place.Root);
         if (Directory.Exists(worktreePath) || File.Exists(worktreePath))
             throw new TeamRefusal(TeamRefusal.Unavailable, "Something is already where the worktree was to be made: " + worktreePath);
@@ -394,7 +413,9 @@ public static class TeamWorktrees
         if (add.ExitCode != 0)
         {
             var detail = string.IsNullOrWhiteSpace(add.Stderr) ? add.Stdout.Trim() : add.Stderr.Trim();
-            throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm could not create a git worktree: " + (detail.Length > 240 ? detail[..240] + "…" : detail));
+            // A git that was stopped leaves what it made so far.
+            var remains = Directory.Exists(worktreePath) || File.Exists(worktreePath) ? ", and something is left at " + worktreePath : "";
+            throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm could not create a git worktree" + remains + ": " + (detail.Length > 240 ? detail[..240] + "…" : detail));
         }
         var found = relative.Length > 0 && Directory.Exists(Path.Combine(worktreePath, relative));
         var made = new TeamWorktree(repoRoot, worktreePath, found ? Path.Combine(worktreePath, relative) : worktreePath, branch, baseCommit);
@@ -407,10 +428,20 @@ public static class TeamWorktrees
                 throw new TeamRefusal(TeamRefusal.Unavailable, "The record of the new worktree could not be saved, so no sub-agent started. The worktree is at " + worktreePath + ".");
             }
         }
+        if (OperatingSystem.IsWindows() && place.Reader?.Invoke() is { } reader && !CodexSandboxReads.Allow(worktreePath, reader, () => IsAsMade(made, place)))
+        {
+            if (TryRemoveIfClean(made, place) is { Removed: false } shut) kept?.Invoke(made, shut.Reason);
+            else new WorktreeRecords(place.DataDirectory).Forget(made);
+            throw new TeamRefusal(TeamRefusal.Unavailable, CopiesFolder.Refusal(place.Root, "Codex's sandbox account could not be given read access to the copy."));
+        }
         if (found || relative.Length == 0 || !place.NeedsFolder) return made;
         if (TryRemoveIfClean(made, place) is { Removed: false } left) kept?.Invoke(made, left.Reason);
         throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder is not in the repository's last commit, so a worktree does not have it: " + folder);
     }
+
+    /// <summary>Whether the folder at a worktree's path is the one that was made, by its files, its mark and its record. No git is run.</summary>
+    private static bool IsAsMade(TeamWorktree made, Place place) => new WorktreeRecords(place.DataDirectory).Find(made.RecordId) is { } record
+        && SamePath(record.Path, made.WorktreePath) && WorktreeInventory.Verify(made.WorktreePath, place).Found is { } found && found.IsOf(record);
 
     /// <summary>The folder git keeps for a linked worktree alone, which names the worktree again; null when it cannot be told.</summary>
     private static string? OwnGitDir(Place place, string worktreePath, string commonDir)
@@ -493,11 +524,31 @@ public static class TeamWorktrees
     internal static bool IsLocked(string gitDir) => IsThere(Path.Combine(gitDir, "locked"));
 
     /// <summary>Whether something is at a path, or cannot be told not to be.</summary>
-    private static bool IsThere(string path)
+    internal static bool IsThere(string path)
     {
         try { File.GetAttributes(path); return true; }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return false; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>
+    /// Why a worktree of this PC's is not taken for gone; null when it surely is: nothing is at its path, and the folder it was made in is there and lists nothing by its
+    /// name. With that folder or its drive away the worktree may come back with them, so its record is not to be dropped.
+    /// </summary>
+    /// <param name="madeIn">The folder it was made in (<see cref="WorktreeRecord.MadeIn"/>), where another in its place is to say nothing; null to go by the path alone.</param>
+    internal static string? NotGone(string worktreePath, string? madeIn = null)
+    {
+        if (IsThere(worktreePath)) return "something is at its path, or it could not be looked for.";
+        try
+        {
+            if (Path.GetDirectoryName(WorktreeRecord.Full(worktreePath)) is { } parent)
+            {
+                if (madeIn is not null && FolderIdentity.IdOf(parent) is { } now && now != madeIn) return "another folder is in the place of the one it was made in.";
+                if (!Directory.EnumerateFileSystemEntries(parent).Any(item => SamePath(item, worktreePath))) return null;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        return "the folder it was made in is not there, or could not be read.";
     }
 
     /// <summary>Whether two paths name the same folder by their full names.</summary>
@@ -511,7 +562,7 @@ public static class TeamWorktrees
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
     }
 
-    /// <summary>The most of a linked worktree's <c>gitdir</c> file that is read: a path, and nothing else.</summary>
+    /// <summary>The most of a linked worktree's <c>gitdir</c> or <c>HEAD</c> file that is read: a path or a branch, and nothing else.</summary>
     private const int MostGitdirBytes = 4096;
 
     /// <summary>
@@ -553,6 +604,21 @@ public static class TeamWorktrees
             return text.Length == 0 ? null : Path.GetFullPath(Path.IsPathRooted(text) ? text : Path.Combine(gitDir, text));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>What <see cref="BranchIn"/> says in a repository that keeps its branches in tables (reftable): git writes this in place of the branch, whichever it is.</summary>
+    internal const string BranchInTables = ".invalid";
+
+    /// <summary>The branch a worktree is on, by the <c>HEAD</c> file in its folder of git's; null when it is on none, or the file cannot be read.</summary>
+    internal static string? BranchIn(string gitDir)
+    {
+        const string prefix = "ref: refs/heads/";
+        try
+        {
+            var file = new FileInfo(Path.Combine(gitDir, "HEAD"));
+            return file.Exists && !IsLink(file) && file.Length <= MostGitdirBytes && File.ReadAllText(file.FullName).TrimEnd('\r', '\n') is var text && text.StartsWith(prefix, StringComparison.Ordinal) ? text[prefix.Length..] : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
@@ -640,10 +706,10 @@ public static class TeamWorktrees
     /// (<see cref="WorktreeInventory.Verify(string, Place)"/>); only another host's goes without (<see cref="Place.OnAnotherHost"/>). Never uses <c>--force</c> or <c>-D</c>.
     /// </summary>
     /// <remarks>Ignored build leftovers do not keep it, as a sub-agent that built leaves them; the user's own Remove is stricter (<see cref="WorktreeCleanup"/>).</remarks>
-    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, string tempDirectory, string dataDirectory) =>
-        TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, tempDirectory, dataDirectory));
+    public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, WorktreeFolders folders, string dataDirectory) =>
+        TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, folders, dataDirectory));
 
-    /// <inheritdoc cref="TryRemoveIfClean(TeamWorktree, string, string)"/>
+    /// <inheritdoc cref="TryRemoveIfClean(TeamWorktree, WorktreeFolders, string)"/>
     public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, Place place)
     {
         try { return RemoveIfClean(worktree, place); }
@@ -659,8 +725,9 @@ public static class TeamWorktrees
         // Looked for on the whole way before anything is, as when it was made: one could lead to another worktree of the same names, or to a share.
         const string linked = "Kept worktree: a folder on the way to it is a link, or it is one itself.";
         if (place.Linked(worktree.WorktreePath)) return new(false, linked);
-        if (!Directory.Exists(worktree.WorktreePath))
-            return new(true, "Worktree directory was already gone.");
+        // On another host one that is not found is gone: its bridge there looks for it first, in the user's own state folder.
+        WorktreeCleanupResult Absent() => !place.OnAnotherHost && NotGone(worktree.WorktreePath, new WorktreeRecords(place.DataDirectory).Find(worktree.RecordId)?.MadeIn) is { } why ? new(false, KeptPrefix + why) : new(true, "Worktree directory was already gone.");
+        if (!Directory.Exists(worktree.WorktreePath)) return Absent();
         if (!IsSafeExistingDirectoryUnderRoot(worktree.WorktreePath, root))
             return new(false, "Kept worktree: directory is a link or resolves outside SicTerm's worktree root.");
         var repoCommon = RunGit(place, worktree.RepoRoot, "rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -671,7 +738,7 @@ public static class TeamWorktrees
         using var turn = RepositoryTurn.Take(commonDir);
         if (turn is null) return new(false, "Kept worktree: another worktree of its repository is still being made or removed.");
         // The one before may have removed it.
-        if (!Directory.Exists(worktree.WorktreePath)) return new(true, "Worktree directory was already gone.");
+        if (!Directory.Exists(worktree.WorktreePath)) return Absent();
         const string locked = "Kept worktree: it is locked.";
         // Git's own folder for it, as it was last told.
         string? own = null;

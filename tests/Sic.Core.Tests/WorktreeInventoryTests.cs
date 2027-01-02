@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Sic.Core.Hosts;
+using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Xunit;
@@ -93,7 +94,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         var repo = Repo();
         var tree = Make(Path.Combine(repo, "src"));
         var record = Assert.Single(Records.Read().Records);
-        Assert.Equal(new(1, tree.RecordId!, "local", tree.WorktreePath, "src", repo, Path.Combine(repo, ".git"), GitDirOf(tree), Git(repo, "rev-parse", "HEAD").Out, tree.Branch, "main", "Builder", Now, "lead", "child"), record);
+        Assert.Equal(new(1, tree.RecordId!, "local", tree.WorktreePath, "src", repo, Path.Combine(repo, ".git"), GitDirOf(tree), Git(repo, "rev-parse", "HEAD").Out, tree.Branch, "main", "Builder", Now, "lead", "child", FolderIdentity.IdOf(TeamWorktrees.DurableRoot(Data))), record);
         Assert.Equal(40, record.BaseCommit.Length);
         // Outside the checkout, which stays clean.
         Assert.False(TeamWorktrees.IsUnderRoot(FileOf(tree), tree.WorktreePath));
@@ -178,7 +179,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         Make(repo); Make(repo, "Second");
         Assert.Empty(WorktreeInventory.List(Data, _temp, mostRecords: 2).Notes);
         var listing = WorktreeInventory.List(Data, _temp, mostRecords: 1);
-        Assert.Equal("Only 1 worktree records were read; a worktree shown without its record may have one that was not.", Assert.Single(listing.Notes));
+        Assert.Equal("Only 1 records of copies were read; a copy shown without its record may have one that was not.", Assert.Single(listing.Notes));
         Assert.Single(listing.Entries, entry => entry.Record is null);
     }
 
@@ -329,7 +330,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         {
             var there = new WorktreeRecords(data);
             Assert.True(File.Exists(Path.Combine(there.Folder, record.Id + ".json")));
-            const string refused = "The folder of worktree records is on a network or behind a link.";
+            const string refused = "The folder with the records of the copies is on a network or behind a link.";
             var read = there.Read();
             Assert.Equal((0, 0, false, refused), (read.Records.Count, read.Unreadable, read.More, read.Refused));
             Assert.Contains(refused, WorktreeInventory.List(data, Path.Combine(_temp, "none")).Notes);
@@ -475,7 +476,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             var listing = WorktreeInventory.List(data, _temp);
             Assert.Empty(listing.Entries);
             Assert.Contains(TeamWorktrees.DurableRoot(data), listing.Notes[0]);
-            Assert.Equal("The folder of worktree records is on a network or behind a link.", listing.Notes[1]);
+            Assert.Equal("The folder with the records of the copies is on a network or behind a link.", listing.Notes[1]);
             Assert.NotNull(WorktreeInventory.OpenProblem(Path.Combine(TeamWorktrees.DurableRoot(data), "a"), data, _temp, forShell: false));
             // The same of the folder earlier versions used.
             Directory.CreateDirectory(Path.Combine(real, "inner", "SicTerm", "worktrees", "b"));
