@@ -153,28 +153,136 @@ public sealed class ShownFolderTests
         foreach (var folder in new[] { "", " ", "wsl:Ubuntu:/home/me/site" }) Assert.Null(Offered(Pane("a", folder), null, [Repo]));
     }
 
+    private static readonly TimeSpan Ample = TimeSpan.FromSeconds(30), Brief = TimeSpan.FromMilliseconds(50);
+
     [Fact]
     public async Task TheLookAtACopy_IsNotOnTheCallersThread_NorWaitedForWithoutEnd()
     {
-        var copy = Copy("new-session-4");
+        var (copy, looks) = (Copy("new-session-4"), new CopyLooks());
         SeparateCopies.Remember(Saved(copy, Repo));
         var caller = Environment.CurrentManagedThreadId;
         var looker = caller;
-        Assert.Equal(Repo, await Workspaces.NewSessionFolderAsync(Pane("a", copy), [Repo], () => { looker = Environment.CurrentManagedThreadId; return Repo; }, TimeSpan.FromSeconds(30)));
+        Assert.Equal(Repo, await looks.FolderBesideAsync(Pane("a", copy), [Repo], () => { looker = Environment.CurrentManagedThreadId; return Repo; }, Ample));
         Assert.NotEqual(caller, looker);
 
         // A drive that does not answer: the pane's own folder.
         using var answers = new ManualResetEventSlim();
-        try { Assert.Equal(copy, await Workspaces.NewSessionFolderAsync(Pane("a", copy), [Repo], () => { answers.Wait(TimeSpan.FromSeconds(30)); return Repo; }, TimeSpan.FromMilliseconds(50))); }
+        try { Assert.Equal(copy, await looks.FolderBesideAsync(Pane("a", copy), [Repo], () => { answers.Wait(Ample); return Repo; }, Brief)); }
         finally { answers.Set(); }
 
         // Beside any other pane, and a copy the user listed, nothing is looked at and the answer is there at once.
         foreach (var (pane, folders, own) in new (SavedPane?, string[], string?)[] { (Pane("a", Repo + @"\src\"), [Repo], Repo + @"\src\"), (Pane("a", copy), [Repo, copy], copy), (Pane("a", "/home/me/site", host: Ubuntu), [Repo], "/home/me/site"), (Pane("a", ""), [Repo], null), (null, [Repo], null) })
         {
-            var offered = Workspaces.NewSessionFolderAsync(pane, folders, () => throw new InvalidOperationException("Looked."), TimeSpan.Zero);
+            var offered = looks.FolderBesideAsync(pane, folders, () => throw new InvalidOperationException("Looked."), TimeSpan.Zero);
             Assert.True(offered.IsCompletedSuccessfully);
             Assert.Equal(own, await offered);
         }
+    }
+
+    [Fact]
+    public async Task AFolderThatDoesNotAnswer_IsLookedAtOnce_HoweverOftenASessionIsAskedFor()
+    {
+        var (copy, looks, begun) = (Copy("new-session-5"), new CopyLooks(), 0);
+        SeparateCopies.Remember(Saved(copy, Repo));
+        using var answers = new ManualResetEventSlim();
+        string? Silent() { Interlocked.Increment(ref begun); answers.Wait(Ample); return Repo; }
+        try
+        {
+            // However the folder is written.
+            foreach (var folder in new[] { copy, copy, copy.ToUpperInvariant(), copy }) Assert.Equal(folder, await looks.FolderBesideAsync(Pane("a", folder), [Repo], Silent, Brief));
+            Assert.Equal(1, Volatile.Read(ref begun));
+        }
+        finally { answers.Set(); }
+        // The drive answers again, and so does the next look.
+        Assert.Equal(Repo, await looks.FolderBesideAsync(Pane("a", copy), [Repo], () => Repo, Ample));
+        Assert.Equal(1, begun);
+    }
+
+    [Fact]
+    public async Task TheAnswerOfALookBegunBefore_IsNotGivenToASessionAskedForSince()
+    {
+        var (copy, looks) = (Copy("new-session-6"), new CopyLooks());
+        SeparateCopies.Remember(Saved(copy, Repo));
+        using var seen = new ManualResetEventSlim();
+        using var answers = new ManualResetEventSlim();
+        var stands = Repo;
+        // It has seen what stands there, and its drive is silent before it is done.
+        var first = looks.FolderBesideAsync(Pane("a", copy), [Repo], () => { var found = Volatile.Read(ref stands); seen.Set(); answers.Wait(Ample); return found; }, Ample);
+        Task<string?> second;
+        try
+        {
+            Assert.True(seen.Wait(Ample));
+            // Another project comes to the copy's path, and a session is asked for again.
+            Volatile.Write(ref stands, copy);
+            second = looks.FolderBesideAsync(Pane("a", copy), [Repo], () => Volatile.Read(ref stands), Ample);
+            Assert.False(second.IsCompleted);
+        }
+        finally { answers.Set(); }
+        Assert.Equal(Repo, await first);
+        Assert.Equal(copy, await second);
+    }
+
+    [Fact]
+    public async Task NoMoreThanAFewLooksAreUnderWay_AndPastThemThePanesOwnFolderIsOfferedAtOnce()
+    {
+        var looks = new CopyLooks();
+        var copies = Enumerable.Range(0, CopyLooks.MostAtOnce + 1).Select(number => Copy("new-session-7-" + number)).ToList();
+        foreach (var copy in copies) SeparateCopies.Remember(Saved(copy, Repo));
+        using var answers = new ManualResetEventSlim();
+        try
+        {
+            foreach (var copy in copies.SkipLast(1)) Assert.Equal(copy, await looks.FolderBesideAsync(Pane("a", copy), [Repo], () => { answers.Wait(Ample); return Repo; }, Brief));
+            var past = looks.FolderBesideAsync(Pane("a", copies[^1]), [Repo], () => throw new InvalidOperationException("Looked."), Ample);
+            Assert.True(past.IsCompletedSuccessfully);
+            Assert.Equal(copies[^1], await past);
+        }
+        finally { answers.Set(); }
+        // There is room again once one has ended, and one that failed has ended too.
+        Assert.Equal(Repo, await looks.FolderBesideAsync(Pane("a", copies[0]), [Repo], () => Repo, Ample));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => looks.FolderBesideAsync(Pane("a", copies[0]), [Repo], () => throw new InvalidOperationException("Failed."), Ample));
+        Assert.Equal(Repo, await looks.FolderBesideAsync(Pane("a", copies[0]), [Repo], () => Repo, Ample));
+    }
+
+    [Fact]
+    public void TheFolderOffered_IsTheOneNamedThenTheOneChosen_AndOnlyElseThePanes()
+    {
+        const string named = @"C:\named", chosen = @"C:\chosen", given = @"C:\given", home = @"C:\home", listed = @"C:\listed";
+        var offer = new NewSessionOffer(named, chosen, Pane("a", Repo), home, ["wsl:Ubuntu:/srv", listed], []);
+        // With a folder named or chosen nothing of the pane is asked, so nothing is waited for.
+        foreach (var (one, folder) in new[] { (offer, named), (offer with { Named = null }, chosen), (offer with { Named = "wsl:Ubuntu:/srv" }, chosen) })
+        {
+            Assert.False(one.GoesByPane(null));
+            Assert.Equal(folder, one.On(null, given));
+        }
+        var pane = offer with { Named = null, Chosen = null };
+        Assert.True(pane.GoesByPane(null));
+        Assert.Equal(given, pane.On(null, given));
+        // None of the pane's on this PC: the workspace's, the first listed one that is this PC's, the profile.
+        Assert.Equal(home, pane.On(null, null));
+        foreach (var other in new[] { pane with { Focused = null }, pane with { Focused = Pane("a", "/home/me/site", host: Ubuntu) } })
+        {
+            Assert.False(other.GoesByPane(null));
+            Assert.Equal(home, other.On(null, given));
+        }
+        Assert.Equal(listed, (pane with { Home = "wsl:Ubuntu:/srv" }).On(null, null));
+        Assert.Equal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), (pane with { Home = null, Listed = [] }).On(null, null));
+    }
+
+    [Fact]
+    public void TheFolderOfferedInADistribution_IsItsOwnNamedOneThenThePanesThere_ThenTheOneNamedOnADriveItHas()
+    {
+        var ubuntu = new SavedWslHost("Ubuntu", 1000, "/home/me", "1", "", Enabled: true, Drives: "/mnt");
+        var offer = new NewSessionOffer("wsl:Ubuntu:/srv", null, Pane("a", "/home/me/copy", host: Ubuntu), null, [], [HostTarget.Local, Ubuntu]);
+        Assert.False(offer.GoesByPane(ubuntu));
+        Assert.Equal("/srv", offer.On(ubuntu, "/given"));
+        // A Windows folder goes after the pane's there.
+        var windows = offer with { Named = @"C:\named" };
+        Assert.True(windows.GoesByPane(ubuntu));
+        Assert.Equal("/given", windows.On(ubuntu, "/given"));
+        var elsewhere = windows with { Focused = Pane("a", Repo) };
+        Assert.False(elsewhere.GoesByPane(ubuntu));
+        Assert.Equal("/mnt/c/named", elsewhere.On(ubuntu, "/given"));
+        Assert.Equal("/home/me", (elsewhere with { Named = null }).On(ubuntu, "/given"));
     }
 
     [Fact]

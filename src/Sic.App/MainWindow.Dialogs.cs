@@ -277,23 +277,28 @@ internal sealed partial class MainWindow
 
     private async Task ShowNewSessionDialogAsync(string? folder, SplitTarget? target, string? agent, bool besidePane)
     {
-        // What the focused pane gives is found out first, once: a pane in a separate copy has the copy looked at, off the window's thread, and any other is no wait.
-        var (ask, paneHost, deciding) = (++_newSessionAsks, _activePane?.Descriptor.Host, FolderBesideAsync());
-        if (!deciding.IsCompleted)
-        {
-            await deciding;
-            if (ask != _newSessionAsks || _dialogsOpen > 0 || _closing) return;
-        }
-        var given = await deciding;
-        string? Beside(HostTarget? host) => host == paneHost ? given : null;
-        if (besidePane) folder ??= NewSessionFolder(Beside(null));
-        var content = new StackPanel { Spacing = 14, MinWidth = 460 };
         // Windows and the distributions turned on in Settings → Agents → WSL2 (MainWindow.Wsl.cs), stopped or not: which, is not asked
         // here, and nothing in this dialog starts one. With none turned on there is no choice, and no row.
         var hosts = HostChoices;
-        var opened = folder ?? _selectedFolder;
+        // All that decides the folder is taken now, before any wait.
+        besidePane &= folder is null;
+        var (ask, asked, splitHost) = (++_newSessionAsks, OfferNow(folder, besidePane ? null : _selectedFolder), target?.Pane.Descriptor.Host);
         var wanted = _preferences.Agents.FirstOrDefault(item => item.Id == (agent ?? _preferences.PreferredAgent));
-        var runsOn = HostPicker.Initial(hosts, opened, agent is null ? null : wanted, target?.Pane.Descriptor.Host, wanted);
+        HostTarget OpensOn() => HostPicker.Initial(hosts, asked.Opened, agent is null ? null : wanted, splitHost, wanted);
+        // What the focused pane gives: one in a separate copy has the copy looked at, off the window's thread, and any other is no wait. Only the folder offered first is waited for;
+        // one that a choice of host may still ask for is looked at meanwhile, and until that is known it is the pane's own.
+        var deciding = hosts.Select(WslHostOf).Append(null).Any(asked.GoesByPane) ? FolderBesideAsync(asked) : Task.FromResult<string?>(null);
+        string? Given() => deciding.IsCompletedSuccessfully ? deciding.Result : asked.Focused?.WorkingDirectory;
+        if (!deciding.IsCompleted && asked.GoesByPane(besidePane ? null : WslHostOf(OpensOn())))
+        {
+            await deciding;
+            if (ask != _newSessionAsks || _dialogsOpen > 0 || _closing) return;
+            // The pane to split closed meanwhile, or its tab is full: the session gets a tab of its own, as StartNewAsync gives it, and the dialog says no other.
+            if (target is not null && !CanSplit(target)) target = null;
+        }
+        if (besidePane) asked = asked with { Named = asked.On(null, Given()) };
+        var runsOn = OpensOn();
+        var content = new StackPanel { Spacing = 14, MinWidth = 460 };
         var hostButtons = new List<(HostTarget Host, RadioButton Button)>();
         Action<HostTarget>? followHost = null;
         if (hosts.Count > 0)
@@ -425,15 +430,9 @@ internal sealed partial class MainWindow
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        // The folder a distribution's box begins with, as it writes it: the one the dialog was opened for when that is its own, else the
-        // focused pane's when that runs there (Workspaces.NewSessionFolder), else the one opened for where it has the Windows drives, else its home.
-        string FolderThere(SavedWslHost there) => (HostPicker.HostOfFolder(opened, hosts) == there.Host ? HostPicker.FolderOn(there, opened) : null)
-            ?? Beside(there.Host)
-            ?? HostPicker.FolderOn(there, opened) ?? there.Home;
         var directory = new TextBox
         {
-            // The folder named, else the one chosen in a folder tree, else the focused pane's, the current workspace's folder, the first listed folder, the profile (NewSessionFolder); one that is no Windows path is passed over.
-            Text = WslHostOf(runsOn) is { } first ? FolderThere(first) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder(Beside(null)),
+            Text = asked.On(WslHostOf(runsOn), Given()),
             FontFamily = Theme.Mono, MinWidth = 300
         };
         folderRow.Children.Add(directory);
@@ -496,7 +495,7 @@ internal sealed partial class MainWindow
             folders[runsOn] = directory.Text;
             runsOn = next;
             ShowTiles(before, sameTool: true);
-            directory.Text = folders.GetValueOrDefault(next) ?? (ChosenWsl() is { } there ? FolderThere(there) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder(Beside(null)));
+            directory.Text = folders.GetValueOrDefault(next) ?? asked.On(ChosenWsl(), Given());
             if (noAgents is not null) noAgents.Visibility = next.IsLocal ? Visibility.Visible : Visibility.Collapsed;
             ShowHint();
             Changed();

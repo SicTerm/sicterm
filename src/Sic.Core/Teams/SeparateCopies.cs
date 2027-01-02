@@ -121,7 +121,7 @@ public static class SeparateCopies
 
     /// <summary>
     /// The folder of the repository a new session is offered beside a session in one of its copies: <see cref="ShownFolder"/>, but only while what stands at each copy's path now is that
-    /// copy, by its files (<see cref="WorktreeInventory.Verify(string, string, WorktreeFolders)"/>), and what stands at the repository's is the repository it belongs to. Otherwise the
+    /// copy, by its files (<see cref="WorktreeInventory.Verify(string, TeamWorktrees.Place?)"/>), and what stands at the repository's is the repository it belongs to. Otherwise the
     /// folder as it was given: the record of a copy that was removed outside SicTerm stays, and another project may have come to its path. A copy whose folder is gone
     /// is followed by what is remembered, as nothing else is there. No git is run, and nothing on another host is looked at. Not on the window's thread: a drive may be slow to answer.
     /// </summary>
@@ -137,7 +137,9 @@ public static class SeparateCopies
             {
                 repository = one.Repository;
                 if (IsGone(one.Copy)) return true;
-                if (WorktreeInventory.Verify(one.Copy, dataDirectory, copies).Found is not { } found) return false;
+                // One of an earlier version is under the %TEMP% of its time, which may be another by now.
+                var place = WorktreeInventory.PlaceOf(one.Copy, dataDirectory, copies)?.Place ?? (one.RecordId is null ? TeamWorktrees.Place.OfEarlierTemp(one.Copy, dataDirectory) : null);
+                if (WorktreeInventory.Verify(one.Copy, place).Found is not { } found) return false;
                 // The mark in git's own folder for the copy goes with it. One of an earlier version has none, and no record.
                 if (found.Mark != one.RecordId || shared is not null && !TeamWorktrees.SamePath(shared, found.CommonDir)) return false;
                 shared = found.CommonDir;

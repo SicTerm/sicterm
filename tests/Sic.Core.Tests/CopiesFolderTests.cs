@@ -935,6 +935,23 @@ public sealed class CopiesFolderTests : IDisposable
     }
 
     [Fact]
+    public void ACopyOfAnEarlierVersion_IsKnownAfterTempChanged_WhileItIsWhatStandsThere()
+    {
+        var (repo, preferences) = (Repo(), new AppPreferences());
+        var tree = TeamWorktrees.Create(repo, "Builder", TeamWorktrees.Place.Local(Folder("earlier"), Data));
+        SeparateCopies.Remember(SavedWorktree.Of(tree));
+        Assert.Equal(repo, Offered(tree.WorktreePath, preferences));
+        // One with a record was never made there.
+        SeparateCopies.Remember(SavedWorktree.Of(tree with { RecordId = "another" }));
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+        SeparateCopies.Remember(SavedWorktree.Of(tree));
+
+        RemoveOutside(tree.WorktreePath);
+        Git(Directory.CreateDirectory(tree.WorktreePath).FullName, "init", "-q", "-b", "main");
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+    }
+
+    [Fact]
     public void AWorktreeOfAnotherMaking_AtACopysPath_IsNotTheCopy()
     {
         var (repo, other, preferences) = (Repo(), Repo("other"), Chosen(Folder("mine")));

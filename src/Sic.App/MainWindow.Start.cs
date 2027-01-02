@@ -516,8 +516,9 @@ internal sealed partial class MainWindow
         var tabTitle = saved.Title;
         SessionPane pane;
         // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
-        if (target is { Host: { Closing: false } into } && _open.ContainsKey(into.Item) && !_closingTabs.Contains(into.Item) && into.Panes.Count < PaneLayout.MaxPanes && into.Panes.Contains(target.Pane))
+        if (target is not null && CanSplit(target))
         {
+            var into = target.Host;
             went = WentToAnotherPane(into, from, target.Pane);
             pane = AddPane(into, saved, target.Pane, target.Direction);
             _tabs.SelectedItem = into.Item;
@@ -560,6 +561,9 @@ internal sealed partial class MainWindow
         if (agentId != "shell") { BindCreated(pane, definition!, launchedAt); pane.Proof.BeganEmpty(); }
         return pane;
     }
+
+    /// <summary>Whether the pane to split is still there, in a tab that stays open and has room for another.</summary>
+    private bool CanSplit(SplitTarget target) => target.Host is { Closing: false } into && _open.ContainsKey(into.Item) && !_closingTabs.Contains(into.Item) && into.Panes.Count < PaneLayout.MaxPanes && into.Panes.Contains(target.Pane);
 
     /// <summary>Whether the user went from <paramref name="from"/>, the active pane as they asked for a split, to another of the tab shown while the split was made ready. Not where that pane closed, or a start moved the keyboard.</summary>
     /// <param name="split">The pane to split, which they were in or named.</param>
