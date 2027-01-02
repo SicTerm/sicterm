@@ -703,7 +703,7 @@ internal sealed partial class MainWindow
             var closed = Leaving(pane) || CloseDecided(pane);
             DropConsultFile(saved, record);
             _consults.Remove(saved.Id);
-            if (HostOf(pane) is { } its && !closed) await ClosePaneAsync(its, pane, decided: true);
+            if (HostOf(pane) is { } its && !closed) await ClosePaneAsync(its, pane, decided: true, startFailed: true);
             if (failed.SourceException is OperationCanceledException && closed) return;
             throw new ConsultRefusal(agent.Name + " did not start: " + ConsultProfiles.Plain(failed.SourceException.Message), failed.SourceException);
         }

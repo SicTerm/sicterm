@@ -1402,7 +1402,7 @@ internal sealed partial class MainWindow
     private async Task TakeStartBackAsync(SessionPane pane)
     {
         if (_paneTeams.Remove(pane.Descriptor.Id, out var removed)) removed.TokenLifetime.Cancel();
-        if (HostOf(pane) is { } host) await ClosePaneAsync(host, pane, decided: true);
+        if (HostOf(pane) is { } host) await ClosePaneAsync(host, pane, decided: true, startFailed: true);
     }
 
     /// <summary>

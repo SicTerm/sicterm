@@ -38,7 +38,7 @@ internal sealed partial class MainWindow
         FitTabs();
         var pane = host is { Panes.Count: > 0 } ? KeyboardPaneOf(host) : null;
         // Before the zoom follows, which may give the pane the keyboard, and also where a menu, a dialog or a search box has it, and gives it back later.
-        if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false);
+        if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false, _closedTabUnstarted);
         // With the zoom on, the tab shown zooms that pane (MainWindow.Zoom.cs).
         if (host is not null) ShowZoom(host, pane);
         SetActivePane(pane, focusZoomed: host is not null && !HasSubAgent(host));
@@ -112,7 +112,9 @@ internal sealed partial class MainWindow
     /// terminal or placeholder, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
     /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
     /// </summary>
-    private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id), asks: AsksPermission(pane));
+    /// <param name="startFailed">What closes is a pane whose session did not start, which the notice then says (<see cref="TellKeyboardWaits"/>).</param>
+    private void BringKeyboard(SessionPane pane, bool byUser, bool startFailed) =>
+        pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id), asks: AsksPermission(pane), startFailed);
 
     /// <summary>Whether the pane's agent has a permission question open, by its newest report, which may be ahead of what the window was told.</summary>
     private static bool AsksPermission(SessionPane pane) => pane.IsRunning && pane.Terminal?.Watch?.Prompt is { AsksPermission: true };
@@ -134,8 +136,7 @@ internal sealed partial class MainWindow
             or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return;
         if (AltHeld || KeyHeld(VirtualKey.Control) && key != VirtualKey.V) return;
         if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;
-        var what = pane.Handover.ForQuestion ? "agent" : "shell";
-        string title = $"Keys do not reach this {what} yet", words = $"An agent's pane was closed, and the keyboard came here. A click in the {what} or Alt+Arrow lets it take keys.";
+        var (title, words) = pane.Handover.Notice;
         var open = _notice.IsOpen;
         var reader = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(_notice);
         NotifyBriefly(title, words);
@@ -263,16 +264,19 @@ internal sealed partial class MainWindow
 
     // Set while a tab goes that its lead closed: the tab shown next leaves the keyboard to a setting, a search box or a dialog that has it (OnTabSelected).
     private bool _tabClosedByLead;
+    // With it: no lead closed that tab, its last pane's session did not start.
+    private bool _closedTabUnstarted;
 
     /// <summary>Before a pane of a team's tab goes, so that nothing typed meanwhile is lost or lands in the next sub-agent: the keyboard goes on by <see cref="KeyboardGate.After"/>.</summary>
-    /// <param name="decided">Its lead closed it: the keyboard moves only when the pane had it.</param>
-    private void PassKeyboardOn(TabHost host, SessionPane pane, bool decided)
+    /// <param name="decided">Its lead closed it, or its session did not start: the keyboard moves only when the pane had it.</param>
+    /// <param name="startFailed">Its session did not start.</param>
+    private void PassKeyboardOn(TabHost host, SessionPane pane, bool decided, bool startFailed)
     {
         if (!HasSubAgent(host) || FocusedPane(host) != pane || KeyboardGate.After(KeyboardPanes(host, pane), pane.Descriptor.Id) is not { } to) return;
         var next = host.Panes.First(other => other.Descriptor.Id == to.Pane);
         var had = !decided || pane.HoldsFocus() || pane.FocusWanted;
         // Also where a menu, a dialog or a search box has the keyboard, and gives it to the tab's active pane later.
-        if (SelectedHost == host) BringKeyboard(next, byUser: !decided);
+        if (SelectedHost == host) BringKeyboard(next, byUser: !decided, startFailed);
         if (_activePane == pane) SetActivePane(next, focusZoomed: false, moved: false); else next.LastActive = ++_activations;
         if (had && SelectedHost == host) next.FocusInput();
     }

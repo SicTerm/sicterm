@@ -58,7 +58,8 @@ internal sealed partial class MainWindow
     private int _closeQuestions;
 
     /// <param name="decided">Closed by its lead (sic close) or after a failed start: no question; a running agent is asked to exit cleanly.</param>
-    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false)
+    /// <param name="startFailed">Of the two, after a failed start.</param>
+    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false, bool startFailed = false)
     {
         if (!host.Panes.Contains(pane) || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane)) return;
         // A pane whose close is decided counts as gone, and one whose question is open does not: it may be cancelled. Closing
@@ -81,13 +82,13 @@ internal sealed partial class MainWindow
             pane.Closing = true;
             // What is in the tab is looked at now, as others may have come or gone meanwhile: with none that stays, or is still exiting, the tab closes. Two
             // overlapping closes would otherwise each remove one and leave it with none.
-            if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }
+            if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided, startFailed); return; }
             _leavingPanes.Add(pane);
-            PassKeyboardOn(host, pane, decided);
+            PassKeyboardOn(host, pane, decided, startFailed);
             await pane.DisposeAsync();
             // The tab closed and took it with it, or the others were moved out.
             if (host.Closing || !_open.ContainsKey(host.Item)) return;
-            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }
+            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, decided: true, byLead: decided, startFailed); return; }
             host.Panes.Remove(pane);
             _paneHistory.Remove(pane.LiveId);
             // The pane's room goes to the other side of its split; a drag under way on another divider is kept.
@@ -99,7 +100,7 @@ internal sealed partial class MainWindow
                 _activePane = null;
                 var next = KeyboardPaneOf(host);
                 // Before the zoom follows, which gives the pane the keyboard too.
-                if (SelectedHost == host) BringKeyboard(next, byUser: !decided);
+                if (SelectedHost == host) BringKeyboard(next, byUser: !decided, startFailed);
                 SetActivePane(next, moved: false);
                 if (SelectedHost == host) next.FocusInput();
             }
@@ -114,7 +115,8 @@ internal sealed partial class MainWindow
     /// (an install's, MainWindow.Setup.cs), on a PowerShell tab back at its prompt, where there is nothing to exit cleanly.
     /// </summary>
     /// <param name="byLead">Its last pane was closed by its lead, not by the user: the tab shown next takes the keyboard from nothing that has it on purpose.</param>
-    private async Task CloseTabAsync(TabViewItem tab, bool decided = false, bool byLead = false)
+    /// <param name="startFailed">With <paramref name="byLead"/>: no lead closed that pane, its session did not start.</param>
+    private async Task CloseTabAsync(TabViewItem tab, bool decided = false, bool byLead = false, bool startFailed = false)
     {
         if (!_open.TryGetValue(tab, out var host) || !_closingTabs.Add(tab)) return;
         try
@@ -141,6 +143,7 @@ internal sealed partial class MainWindow
             if (byLead && ReferenceEquals(_tabs.SelectedItem, tab))
             {
                 _tabClosedByLead = true;
+                _closedTabUnstarted = startFailed;
                 // The strip selects another tab as this one goes, or in a pass right after.
                 if (!DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _tabClosedByLead = false)) _tabClosedByLead = false;
             }

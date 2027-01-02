@@ -553,7 +553,7 @@ internal sealed partial class MainWindow
         catch (Exception exception) when (!pane.IsRunning && HostOf(pane) is { } failed)
         {
             // No close of the user's: what they type on is meant for this pane, and a shell beside it holds the keyboard it is given.
-            await ClosePaneAsync(failed, pane, decided: true);
+            await ClosePaneAsync(failed, pane, decided: true, startFailed: true);
             throw new InvalidOperationException("The new " + Theme.PaneAgentName(saved, _preferences.Agents) + " session did not start: " + exception.Message, exception);
         }
         finally { pane.EndAsk(); }
