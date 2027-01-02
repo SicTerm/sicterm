@@ -826,10 +826,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // is selected only while it still holds the focus.
         GotFocus += (_, _) =>
         {
+            var returned = _keyboardReturns;
+            _keyboardReturns = false;
             if (!HoldsFocus()) return;
             // In the terminal or the placeholder the user has entered the pane. The find bar, the header's name box and a notice only give the keyboard back.
             if (HoldsKeys()) Handover.End();
-            Selected?.Invoke(this, !FocusedByStart);
+            if (returned) KeyboardReturned?.Invoke(this);
+            else Selected?.Invoke(this, !FocusedByStart);
         };
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };
         // A press anywhere in the pane chooses it, one that its terminal or a button takes for itself included. The terminal's own claim
@@ -1793,7 +1796,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     private void KeepForBrowser()
     {
         if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;
-        if (IsInAnotherPane?.Invoke(this, false) == true) Choice.Return();
+        if (IsInAnotherPane?.Invoke(this, false) == true) { Choice.Return(); _keyboardReturns = true; }
         _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);
         HoldKeyboard();
     }
@@ -1907,6 +1910,12 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>Whether the user is in another pane or tab than this pane's (MainWindow.UserIsInAnotherPane).</summary>
     internal Func<SessionPane, bool, bool>? IsInAnotherPane { get; set; }
+
+    // Set while this pane, not the active one, takes back the keyboard its browser had: the focus is told of later (GotFocus), and that once is no choice of the user's.
+    private bool _keyboardReturns;
+
+    /// <summary>SicTerm gave the pane back the keyboard it had, which makes it the active one though the user did not go there.</summary>
+    internal event Action<SessionPane>? KeyboardReturned;
 
     /// <summary>Whether the keyboard goes on from this pane as its browser is taken out (MainWindow.KeyboardGoesOnFrom).</summary>
     internal Func<SessionPane, bool>? KeyboardGoesOn { get; set; }

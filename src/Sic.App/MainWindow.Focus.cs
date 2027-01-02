@@ -79,10 +79,11 @@ internal sealed partial class MainWindow
 
     /// <param name="focusZoomed">False when the zoom follows without giving the pane the keyboard: the caller does, or it stays where it is.</param>
     /// <param name="moved">False when SicTerm passes the keyboard on by itself, which is no move of the user's to go back from (MainWindow.PaneSwitcher.cs).</param>
-    private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true)
+    /// <param name="own">SicTerm gave a pane back the keyboard it had: the one it takes the place of waits on, where it did.</param>
+    private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true, bool own = false)
     {
         // As the user leaves it, before another pane of its tab takes the choice from it.
-        if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.Left(byUser: _tabMoves == 0); }
+        if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.Left(byUser: !own && _tabMoves == 0); }
         // The user's choice of a sub-agent stands until another pane of its tab is the active one.
         if (pane is not null && HostOf(pane) is { } home) foreach (var other in home.Panes) if (other != pane) other.Chosen = false;
         if (_activePane == pane) return;

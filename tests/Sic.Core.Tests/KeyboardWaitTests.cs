@@ -187,7 +187,7 @@ public sealed class KeyboardWaitTests
         InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.BrowserBack += FocusWhenLoaded;", "view.BrowserLeaving += () => { if (Its()) KeepForBrowser(); };");
         // It names no pane and asks for none: a hold made just before stands, and a pane that is left or closes waits for nothing.
         var keep = Method("SessionPane.cs", "private void KeepForBrowser()");
-        InOrder(keep, "if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;", "if (IsInAnotherPane?.Invoke(this, false) == true) Choice.Return();", "_keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);", "HoldKeyboard();");
+        InOrder(keep, "if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;", "if (IsInAnotherPane?.Invoke(this, false) == true) { Choice.Return(); _keyboardReturns = true; }", "_keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);", "HoldKeyboard();");
         Assert.DoesNotContain("FocusInput(", keep);
         Assert.DoesNotContain("Handover", keep);
         Assert.Contains("_keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named,", Method("SessionPane.cs", "internal void FocusInput(bool named = false)"));
@@ -202,6 +202,17 @@ public sealed class KeyboardWaitTests
     [InlineData(false, true, false)]
     public void ABrowserTakenOutLosesTheKeyboardOnlyToAPaneThatIsGivenIt(bool anotherIsActive, bool onItsWay, bool goesOn) =>
         Assert.Equal(goesOn, KeyboardWait.GoesOn(anotherIsActive, onItsWay));
+
+    /// <summary>By the source alone, as above: the pane hears of the focus later than it was given, and takes that one time for SicTerm's own, so that the pane that was the active one waits on where it did.</summary>
+    [Fact]
+    public void TheSourceTakesTheKeyboardGivenBackForNoMoveOfTheUsers()
+    {
+        // Once, and not for a later focus where the pane no longer has this one.
+        InOrder(Source("SessionPane.cs"), "GotFocus += (_, _) =>", "var returned = _keyboardReturns;", "_keyboardReturns = false;", "if (!HoldsFocus()) return;", "if (returned) KeyboardReturned?.Invoke(this);", "else Selected?.Invoke(this, !FocusedByStart);");
+        Assert.Equal(1, Source("SessionPane.cs").Split("_keyboardReturns = true;").Length - 1);
+        Assert.Contains("pane.KeyboardReturned += back => SetActivePane(back, moved: false, own: true);", Source("MainWindow.Sessions.cs"));
+        Assert.Contains("left.Handover.Left(byUser: !own && _tabMoves == 0);", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+    }
 
     /// <summary>By the source alone, as above: what tells the zoom, and a pane that waits for the keyboard, from a pane that is only the active one.</summary>
     [Fact]

@@ -289,7 +289,7 @@ public sealed class KeyboardHandoverTests
         // The keyboard moved into it by Tab or a screen reader.
         Assert.Contains("if (HoldsKeys()) Handover.End();", Source("SessionPane.cs"));
         // Another pane or tab chosen.
-        Assert.Contains("left.Handover.Left(byUser: _tabMoves == 0);", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+        Assert.Contains("left.Handover.Left(byUser: !own && _tabMoves == 0);", Method("MainWindow.Focus.cs", "private void SetActivePane("));
         // Alt+Arrow where no pane lies that way, also in a tab of one pane, and the tab strip's keys, but for an Enter that is held while the pane loads.
         Assert.Contains("MovePaneFocus(direction) || _activePane is { Handover.Waits: true }", Source("MainWindow.Focus.cs"));
         InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (enters && !pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");

@@ -292,6 +292,7 @@ internal sealed partial class MainWindow
             if (!byUser) SettlePaneMove();
             SetActivePane(selected, moved: byUser);
         };
+        pane.KeyboardReturned += back => SetActivePane(back, moved: false, own: true);
         pane.PinRequested += async source => await TogglePinPaneAsync(source);
         pane.PinAndCloseRequested += async source => { if (HostOf(source) is { } owner) await PinAndClosePaneAsync(owner, source); };
         pane.TurnOnAgentRequested += id => SetAgentEnabled(id, true);
