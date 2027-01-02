@@ -195,7 +195,7 @@ internal sealed partial class MainWindow
         menu.Opening += (_, _) => resumeHere.IsEnabled = !ResumingAll && WorkspaceOf(host) is { } own && HasResumable(own);
         var consolidate = new MenuFlyoutItem { Text = "Consolidate tabs by folder", KeyboardAcceleratorTextOverride = "F6", Icon = new FontIcon { Glyph = ConsolidateGlyph, FontFamily = Theme.Icons } };
         // The tab's own workspace's tabs, shown first when the menu opened on a parked tab's row in the Workspaces panel.
-        consolidate.Click += (_, _) => { ShowHost(host); ConsolidateTabsFromUser(); };
+        consolidate.Click += (_, _) => { using var moving = MovingTabs(); ShowHost(host); ConsolidateTabsFromUser(); };
         menu.Opening += (_, _) => consolidate.IsEnabled = ConsolidationGroups(workspace: WorkspaceOf(host)).Count > 0;
         // The other tabs of this tab's workspace; another workspace's tabs are out of view and out of reach here.
         var closeOthers = new MenuFlyoutItem { Text = "Close other tabs" };
@@ -290,8 +290,10 @@ internal sealed partial class MainWindow
             ForgetSelectedFolder();
             // A move of the user's still under way ends where they were, not where the start takes the keyboard.
             if (!byUser) SettlePaneMove();
-            SetActivePane(selected, moved: byUser);
+            // It tells of a press on the header too; one in the terminal has ended a wait already (SessionPane.TakePress).
+            SetActivePane(selected, moved: byUser, by: PaneTurn.Pressed);
         };
+        pane.KeyboardReturned += back => SetActivePane(back, moved: false, own: true);
         pane.PinRequested += async source => await TogglePinPaneAsync(source);
         pane.PinAndCloseRequested += async source => { if (HostOf(source) is { } owner) await PinAndClosePaneAsync(owner, source); };
         pane.TurnOnAgentRequested += id => SetAgentEnabled(id, true);
@@ -320,6 +322,8 @@ internal sealed partial class MainWindow
         pane.KeyboardMoves = () => _keyboardMoves.Count;
         pane.KeyboardInPopup = KeyboardInPopup;
         pane.IsInAnotherPane = UserIsInAnotherPane;
+        pane.KeyboardInAnotherPane = KeyboardIsInAnotherPane;
+        pane.KeyboardGoesOn = KeyboardGoesOnFrom;
         pane.KeyboardFor = KeyboardFor;
         pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);
         pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);

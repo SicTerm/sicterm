@@ -39,8 +39,8 @@ public sealed class PaneCloseTests
     public void TheSourceLooksAtTheTabAgainAfterEachWait()
     {
         InOrder(Close(), "await ExitPanesAsync([pane]);", "!host.Panes.Contains(pane)) return;",
-            "if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }", "_leavingPanes.Add(pane);",
-            "await pane.DisposeAsync();", "if (host.Closing || !_open.ContainsKey(host.Item)) return;", "if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }", "host.Panes.Remove(pane);",
+            "if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided, startFailed); return; }", "_leavingPanes.Add(pane);",
+            "await pane.DisposeAsync();", "if (host.Closing || !_open.ContainsKey(host.Item)) return;", "if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, decided: true, byLead: decided, startFailed); return; }", "host.Panes.Remove(pane);",
             "finally {", "_leavingPanes.Remove(pane);");
     }
 }

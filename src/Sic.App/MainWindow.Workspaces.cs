@@ -408,6 +408,8 @@ internal sealed partial class MainWindow
         SavePreferences();
         var hosts = HostsOf(workspace).ToArray();
         var showing = ReferenceEquals(workspace, _workspace);
+        // The tabs as they go, and the one shown in the workspace the strip follows them to.
+        using var moving = MovingTabs();
         foreach (var host in hosts) MoveTabToWorkspace(host, WorkspaceFor(Workspaces.FolderOf(host.Saved)));
         if (showing)
         {
@@ -492,6 +494,8 @@ internal sealed partial class MainWindow
         if (ReferenceEquals(from, target)) { if (follow) ShowHost(host); return; }
         if (host.Editor is not null) _ = EndRenameAsync(host, commit: false, refocus: false);
         var now = DateTimeOffset.UtcNow;
+        // Of the tabs selected from here on the user chose none.
+        using var moving = MovingTabs(settles: true);
         _movingTab = true;
         try
         {
@@ -1649,7 +1653,7 @@ internal sealed partial class MainWindow
             var consolidate = new MenuFlyoutItem { Text = "Consolidate tabs", KeyboardAcceleratorTextOverride = "F6", Icon = new FontIcon { Glyph = ConsolidateGlyph, FontFamily = Theme.Icons } };
             ToolTipService.SetToolTip(consolidate, "Every tab of this workspace that shares a folder with another joins the first of them, as panes.");
             consolidate.IsEnabled = TabConsolidation.Groups(hosts, host => host.Panes.Count > 0 ? host.Panes[0].Descriptor.FolderKey : null).Count > 0;
-            consolidate.Click += (_, _) => { SwitchWorkspace(workspace); ConsolidateTabsFromUser(); };
+            consolidate.Click += (_, _) => { using var moving = MovingTabs(); SwitchWorkspace(workspace); ConsolidateTabsFromUser(); };
             menu.Items.Add(consolidate);
             var closeAll = new MenuFlyoutItem { Text = "Close all tabs", IsEnabled = hosts.Count > 0, Icon = new FontIcon { Glyph = "", FontFamily = Theme.Icons } };
             ToolTipService.SetToolTip(closeAll, "Closes this workspace's tabs, asking about live agents as a tab close does.");

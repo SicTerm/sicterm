@@ -263,7 +263,7 @@ internal sealed partial class MainWindow
         StopHover(null);
         if (_draggedTab is null || shown is null || !_open.TryGetValue(shown, out var host) || ReferenceEquals(shown, _tabs.SelectedItem)) return;
         _sprung = true;
-        _tabs.SelectedItem = shown;
+        using (MovingTabs()) _tabs.SelectedItem = shown;
         Diagnostics.Log("tab drag: showed “" + DisplayTitle(host.Saved) + "” after a hover; now " + (ReferenceEquals(_tabs.SelectedItem, shown) ? "showing" : "not showing"));
     }
 
@@ -311,7 +311,8 @@ internal sealed partial class MainWindow
             catch (Exception exception) { ShowError(exception.Message); }
         }
         // Back to the tab that was dragged.
-        if (!moved && _sprung && dragged is not null && _open.ContainsKey(dragged.Item)) ShowHost(dragged);
+        if (!moved && _sprung && dragged is not null && _open.ContainsKey(dragged.Item))
+            using (MovingTabs()) ShowHost(dragged);
         _sprung = false;
         SettlePaneMove();
     }

@@ -103,7 +103,7 @@ internal sealed partial class MainWindow
     {
         try
         {
-            if (HostOfGroup(group) is { } open) { ShowHost(open); SetActivePane(FocusedPane(open)); return open; }
+            if (HostOfGroup(group) is { } open) { ShowHost(open); SetActivePane(FocusedPane(open), by: PaneTurn.Chosen); return open; }
             // The group as the preferences hold it now, not as a Sessions row took it, with every pane whose conversation the catalog
             // records as removed from SicTerm recorded so (no longer unsaved), before any pane is made; the preferences keep that.
             var current = TabGroups.Find(_preferences.TabGroups, group.Id);

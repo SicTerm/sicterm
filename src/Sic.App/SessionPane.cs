@@ -828,10 +828,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // is selected only while it still holds the focus.
         GotFocus += (_, _) =>
         {
+            var returned = _keyboardReturns;
+            _keyboardReturns = false;
             if (!HoldsFocus()) return;
             // In the terminal or the placeholder the user has entered the pane. The find bar, the header's name box and a notice only give the keyboard back.
             if (HoldsKeys()) Handover.End();
-            Selected?.Invoke(this, !FocusedByStart);
+            if (returned) KeyboardReturned?.Invoke(this);
+            else Selected?.Invoke(this, !FocusedByStart);
         };
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };
         // A press anywhere in the pane chooses it, one that its terminal or a button takes for itself included. The terminal's own claim
@@ -1789,12 +1792,14 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>
     /// The terminal's browser has the keyboard and is taken out for a moment: the pane keeps it until the browser is back (<see cref="FocusWhenLoaded"/>), unless it goes
-    /// elsewhere meanwhile. A pane that is closing, or that another has just taken the place of, as where the zoom goes on with the keyboard, is given nothing back.
+    /// elsewhere meanwhile. A pane that is closing, or that the keyboard goes on from, as with the zoom, is given nothing back. Where another is the active one only
+    /// since a press on its header, it goes back to this one.
     /// </summary>
     private void KeepForBrowser()
     {
-        if (CloseDecided?.Invoke(this) == true || IsInAnotherPane?.Invoke(this, false) == true) return;
-        _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);
+        if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;
+        if (IsInAnotherPane?.Invoke(this, false) == true) { Choice.Return(); _keyboardReturns = true; }
+        _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0, returns: true);
         HoldKeyboard();
     }
 
@@ -1908,6 +1913,18 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the user is in another pane or tab than this pane's (MainWindow.UserIsInAnotherPane).</summary>
     internal Func<SessionPane, bool, bool>? IsInAnotherPane { get; set; }
 
+    /// <summary>Whether the keyboard is in another pane than this one (MainWindow.KeyboardIsInAnotherPane).</summary>
+    internal Func<SessionPane, bool>? KeyboardInAnotherPane { get; set; }
+
+    // Set while this pane, not the active one, takes back the keyboard its browser had: the focus is told of later (GotFocus), and that once is no choice of the user's.
+    private bool _keyboardReturns;
+
+    /// <summary>SicTerm gave the pane back the keyboard it had, which makes it the active one though the user did not go there.</summary>
+    internal event Action<SessionPane>? KeyboardReturned;
+
+    /// <summary>Whether the keyboard goes on from this pane as its browser is taken out (MainWindow.KeyboardGoesOnFrom).</summary>
+    internal Func<SessionPane, bool>? KeyboardGoesOn { get; set; }
+
     /// <summary>
     /// Whether the user went elsewhere since <paramref name="since"/> (<see cref="KeyboardTakes"/>), when something they asked of this pane began: to a search box, a name box or
     /// another pane. What gives the keyboard at its end then leaves it there.
@@ -1972,8 +1989,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!FocusWanted) return;
-            // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it.
-            if (_keyboardWait.GivesWay(KeyboardTakes?.Invoke() ?? 0, KeyboardHeldElsewhere?.Invoke() == true)) { CancelFocus(); return; }
+            // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it. So does another pane, where this one only gets it back.
+            if (_keyboardWait.GivesWay(KeyboardTakes?.Invoke() ?? 0, KeyboardHeldElsewhere?.Invoke() == true, KeyboardInAnotherPane?.Invoke(this) == true)) { CancelFocus(); return; }
             FocusInput();
         });
     }
