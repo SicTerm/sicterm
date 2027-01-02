@@ -179,7 +179,12 @@ public sealed class KeyboardWaitTests
     {
         InOrder(Method("TerminalView.cs", "private void SetBackgroundOpacity("), "_browserAway = true;", "_browserAway = false; BrowserBack?.Invoke(", "if (HasFocus) BrowserLeaving?.Invoke();", "Children.RemoveAt(index);", "Children.Insert(index, _webView);");
         Assert.Contains("PaneLayer.Terminal => Terminal!.InputLoaded,", Source(Path.Combine("Sessions", "PaneViewHost.cs")));
-        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.BrowserBack += FocusWhenLoaded;", "view.BrowserLeaving += () => { if (!Its()) return; FocusInput(named: true); if (FocusWanted) HoldKeyboard(); };");
+        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.BrowserBack += FocusWhenLoaded;", "view.BrowserLeaving += () => { if (Its()) KeepForBrowser(); };");
+        // It names no pane and asks for none: a hold made just before stands, and a pane that is left or closes waits for nothing.
+        var keep = Method("SessionPane.cs", "private void KeepForBrowser()");
+        InOrder(keep, "if (CloseDecided?.Invoke(this) == true || IsInAnotherPane?.Invoke(this, false) == true) return;", "_keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);", "HoldKeyboard();");
+        Assert.DoesNotContain("FocusInput(", keep);
+        Assert.DoesNotContain("Handover", keep);
         Assert.Contains("_keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named,", Method("SessionPane.cs", "internal void FocusInput(bool named = false)"));
         Assert.Contains("_activePane?.CancelFocus();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
     }

@@ -1787,6 +1787,17 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     }
 
     /// <summary>
+    /// The terminal's browser has the keyboard and is taken out for a moment: the pane keeps it until the browser is back (<see cref="FocusWhenLoaded"/>), unless it goes
+    /// elsewhere meanwhile. A pane that is closing, or that another has just taken the place of, as where the zoom goes on with the keyboard, is given nothing back.
+    /// </summary>
+    private void KeepForBrowser()
+    {
+        if (CloseDecided?.Invoke(this) == true || IsInAnotherPane?.Invoke(this, false) == true) return;
+        _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);
+        HoldKeyboard();
+    }
+
+    /// <summary>
     /// Gives <paramref name="terminal"/> back the keyboard that a menu, the find bar or a name box had, or a paste may have moved; another
     /// pane has it, or this one holds it, when the pane is a sub-agent the user did not choose (<see cref="FocusInput"/>).
     /// </summary>
@@ -2270,7 +2281,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.Loaded += FocusWhenLoaded;
             view.BrowserBack += FocusWhenLoaded;
             // It goes back to the browser once that has loaded, unless the user has gone elsewhere by then. Meanwhile it is here, where nothing lets it fall to another control.
-            view.BrowserLeaving += () => { if (!Its()) return; FocusInput(named: true); if (FocusWanted) HoldKeyboard(); };
+            view.BrowserLeaving += () => { if (Its()) KeepForBrowser(); };
             ExitedOnRequest = EndedByHost = false;
             // A new process starts a new record; whether its tab is selected carries over.
             Presence = new PresenceTracker(tool, Presence.IsSelected);
