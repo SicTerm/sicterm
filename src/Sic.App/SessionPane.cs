@@ -827,7 +827,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         GotFocus += (_, _) =>
         {
             if (!HoldsFocus()) return;
-            if (!KeyboardWaits) Handover.End();
+            // In the terminal or the placeholder the user has entered the pane. The find bar, the header's name box and a notice only give the keyboard back.
+            if (HoldsKeys()) Handover.End();
             Selected?.Invoke(this, !FocusedByStart);
         };
         LostFocus += (_, _) => { if (IsTabStop && XamlRoot is { } root && !ReferenceEquals(FocusManager.GetFocusedElement(root), this)) IsTabStop = false; };

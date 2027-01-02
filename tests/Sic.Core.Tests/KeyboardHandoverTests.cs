@@ -150,12 +150,30 @@ public sealed class KeyboardHandoverTests
         Assert.Contains("if (held && !handled && KeyboardWaits) FocusInput();", Method("SessionPane.cs", "internal void TakePress("));
         InOrder(Method("SessionPane.cs", "internal void FocusInput(bool named = false)"), "if (named) Handover.End();", "KeyboardFor?.Invoke(this)");
         // The keyboard moved into it by Tab or a screen reader.
-        Assert.Contains("if (!KeyboardWaits) Handover.End();", Source("SessionPane.cs"));
+        Assert.Contains("if (HoldsKeys()) Handover.End();", Source("SessionPane.cs"));
         // Another pane or tab chosen.
         Assert.Contains("left.Handover.End();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
         // Alt+Arrow where no pane lies that way, also in a tab of one pane, and the tab strip's keys, but for an Enter that is held while the pane loads.
         Assert.Contains("MovePaneFocus(direction) || _activePane is { Handover.Waits: true }", Source("MainWindow.Focus.cs"));
-        InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (!pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");
+        InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (enters && !pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");
         InOrder(Method("MainWindow.Workspaces.cs", "private void OpenRow("), "pane?.Handover.End();", "pane?.FocusInput();");
+    }
+
+    /// <summary>By the source alone, as above: a menu, a bar or a name box that closes gives the keyboard back to the pane as it was, held or not.</summary>
+    [Fact]
+    public void TheSourceLeavesTheWaitAsItWasWhereAMenuOrABarCloses()
+    {
+        // The tab's menu, opened with Ctrl+Shift+M. Only what the user does to go into the tab enters its pane.
+        Assert.Contains("EnterTab(host.Item, enters: false);", Method("MainWindow.Focus.cs", "private void TabMenuClosed("));
+        Assert.Contains("private bool EnterTab(TabViewItem tab, bool enters = true)", Source("MainWindow.Focus.cs"));
+        Assert.Equal(1, Source("MainWindow.Focus.cs").Split("enters: false").Length - 1);
+        // The find bar and the header's name box are in the pane, but no key typed there reaches its program.
+        Assert.DoesNotContain("if (!KeyboardWaits) Handover.End();", Source("SessionPane.cs"));
+        Assert.Contains("await terminal.ClearFindAsync(); await ReturnKeyboardAsync(terminal);", Source("SessionPane.cs"));
+        Assert.Contains("_ = ReturnKeyboardAsync(terminal);", Method("SessionPane.cs", "internal async Task EndRenameAsync("));
+        // What gives it back asks whether the pane holds it, and names no pane.
+        InOrder(Method("SessionPane.cs", "internal Task ReturnKeyboardAsync("), "(KeyboardFor?.Invoke(this) ?? (this, false)) == (this, false)", "FocusInput();");
+        Assert.Contains("NoticeScroll.Around(_notices, () => FocusInput());", Source("SessionPane.cs"));
+        Assert.Contains("NoticeScroll.Around(_notice, () => _activePane?.FocusInput());", Source("MainWindow.Notices.cs"));
     }
 }

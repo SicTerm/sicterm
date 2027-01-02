@@ -443,14 +443,15 @@ internal sealed partial class MainWindow
     };
 
     /// <summary>Shows the tab and gives the keyboard to the pane focused last in it: Down, Enter or any Alt+Arrow on the tab strip (Up with the tabs at the bottom), and Esc for the tab showing.</summary>
-    private bool EnterTab(TabViewItem tab)
+    /// <param name="enters">False where the keyboard only goes back after a menu: a pane that held it since a close holds it on (<see cref="BringKeyboard"/>).</param>
+    private bool EnterTab(TabViewItem tab, bool enters = true)
     {
         if (!_open.TryGetValue(tab, out var host)) return false;
         _tabs.SelectedItem = tab;
         var pane = KeyboardPaneOf(host);
         SetActivePane(pane);
         // Not while the pane still loads: the tab has the keyboard only until then, and an Enter held since before the tab was shown comes here.
-        if (!pane.FocusWanted) pane.Handover.End();
+        if (enters && !pane.FocusWanted) pane.Handover.End();
         pane.FocusInput();
         return true;
     }
@@ -489,7 +490,7 @@ internal sealed partial class MainWindow
         {
             if (_closing || !_open.ContainsKey(host.Item) || SelectedHost != host || host.Editor is not null) return;
             if (_root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is var focused && (focused is null || ReferenceEquals(focused, host.Item)))
-                EnterTab(host.Item);
+                EnterTab(host.Item, enters: false);
         });
     }
 
