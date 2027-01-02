@@ -8,7 +8,7 @@ using Sic.Core.Teams;
 namespace Sic.App;
 
 /// <summary>
-/// Settings → SicTeams → Manage worktrees: the git worktrees SicTerm has made on this PC (<see cref="WorktreeInventory"/>), each with where it is, its
+/// Settings → SicTeams → Manage copies: the git worktrees SicTerm has made on this PC (<see cref="WorktreeInventory"/>), each with where it is, its
 /// changed files, its commits since it was made and whether a pane is open in it. A worktree can be opened in File Explorer or a terminal, and
 /// one that is known to be SicTerm's own, in every way <see cref="WorktreeCleanup"/> asks for, can be removed; any other says why it cannot.
 /// Worktrees in WSL distributions are not listed.
@@ -17,6 +17,9 @@ internal sealed partial class MainWindow
 {
     /// <summary>How many worktrees git is asked about at once.</summary>
     private const int WorktreesAtOnce = 3;
+
+    /// <summary>The folders this PC's worktrees may be in, by the settings as they are now. Asked for on the window's thread.</summary>
+    private WorktreeFolders CopiesFolders => CopiesFolder.All(_preferences, LocalHostRuntime.Instance.TempFolder);
 
     /// <summary>The dialog while it is up.</summary>
     private ContentDialog? _worktreesDialog;
@@ -50,8 +53,8 @@ internal sealed partial class MainWindow
     {
         using var claim = _worktreeClaims.Remove(asked.Entry.Path);
         if (claim is null) return TeamWorktrees.KeptPrefix + WorktreeTaken;
-        var (data, temp, stop) = (_options.DataDirectory, LocalHostRuntime.Instance.TempFolder, _lifetime.Token);
-        var result = await Task.Run(() => WorktreeCleanup.Remove(asked, data, temp, () => IsWorktreeOpenAsked(asked.Entry), stop));
+        var (data, folders, stop) = (_options.DataDirectory, CopiesFolders, _lifetime.Token);
+        var result = await Task.Run(() => WorktreeCleanup.Remove(asked, data, folders, () => IsWorktreeOpenAsked(asked.Entry), stop));
         Diagnostics.Log($"worktrees: {asked.Action} of {asked.Entry.Record?.Branch}: {TeamWorktrees.LogWords(result.Reason)}");
         return result.Reason;
     }
@@ -98,7 +101,7 @@ internal sealed partial class MainWindow
         said.Visibility = Visibility.Collapsed;
         AutomationProperties.SetLiveSetting(said, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         void Say(string? words) { said.Text = words ?? ""; said.Visibility = words is null ? Visibility.Collapsed : Visibility.Visible; }
-        var refresh = CompactButton("Refresh", "List the worktrees and ask git about each again");
+        var refresh = CompactButton("Refresh", "List the copies and ask git about each again");
 
         // As in the keyboard reference: the last row takes what height is left, and the list scrolls in it.
         var content = new Grid { RowSpacing = 10, MinWidth = 400 };
@@ -111,7 +114,7 @@ internal sealed partial class MainWindow
         var scroll = new ScrollViewer { Content = rows, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         Grid.SetRow(scroll, 2); Grid.SetColumnSpan(scroll, 2); content.Children.Add(scroll);
 
-        var dialog = Dialog("Worktrees", content, "");
+        var dialog = Dialog(CopiesFolder.Manage, content, "");
         dialog.CloseButtonText = "Close";
         dialog.DefaultButton = ContentDialogButton.Close;
         dialog.Resources["ContentDialogMaxWidth"] = 760.0;
@@ -129,12 +132,12 @@ internal sealed partial class MainWindow
             var mine = asking = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             // An answer to an earlier Refresh, or after the dialog closed, is not shown.
             bool Current() => ReferenceEquals(asking, mine);
-            var (data, temp, stop) = (_options.DataDirectory, LocalHostRuntime.Instance.TempFolder, mine.Token);
+            var (data, folders, stop) = (_options.DataDirectory, CopiesFolders, mine.Token);
             try
             {
                 Say(done);
-                summary.Text = "Reading the worktrees…";
-                var listing = await Task.Run(() => WorktreeInventory.List(data, temp, stop), stop);
+                summary.Text = "Reading the copies…";
+                var listing = await Task.Run(() => WorktreeInventory.List(data, folders, stop), stop);
                 if (!Current()) return;
                 rows.Children.Clear();
                 var waiting = new List<(WorktreeEntry Entry, Action<WorktreeLook> Show)>();
@@ -144,7 +147,7 @@ internal sealed partial class MainWindow
                     rows.Children.Add(row);
                     if (entry.IsVerified) waiting.Add((entry, show));
                 }
-                var counted = listing.Entries.Count switch { 0 => "No worktrees on this PC.", 1 => "1 worktree on this PC.", var count => count + " worktrees on this PC." };
+                var counted = listing.Entries.Count switch { 0 => "No copies on this PC.", 1 => "1 copy on this PC.", var count => count + " copies on this PC." };
                 summary.Text = string.Join(" ", listing.Notes.Prepend(waiting.Count > 0 ? counted + " Checking…" : counted));
                 using var places = new SemaphoreSlim(WorktreesAtOnce);
                 await Task.WhenAll(waiting.Select(async item =>
@@ -152,7 +155,7 @@ internal sealed partial class MainWindow
                     await places.WaitAsync(stop);
                     try
                     {
-                        var look = await Task.Run(() => WorktreeInventory.Look(item.Entry, data, temp, stop), stop);
+                        var look = await Task.Run(() => WorktreeInventory.Look(item.Entry, data, folders, stop), stop);
                         if (Current()) item.Show(look);
                     }
                     finally { places.Release(); }
@@ -163,7 +166,7 @@ internal sealed partial class MainWindow
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 Diagnostics.Log("worktrees: the list failed: " + exception.Message);
-                if (Current()) { summary.Text = ""; Say("The worktrees could not be listed: " + exception.Message); }
+                if (Current()) { summary.Text = ""; Say("The copies could not be listed: " + exception.Message); }
             }
             // One that was stopped is left to its cancelling, which may still be going on.
             if (Current()) { asking = null; mine.Dispose(); }
@@ -172,8 +175,8 @@ internal sealed partial class MainWindow
         // The folder is looked at anew at each click: it may have been replaced since it was listed.
         async Task<bool> MayOpenAsync(string path, bool forShell)
         {
-            var (data, temp) = (_options.DataDirectory, LocalHostRuntime.Instance.TempFolder);
-            var problem = await Task.Run(() => WorktreeInventory.OpenProblem(path, data, temp, forShell));
+            var (data, folders) = (_options.DataDirectory, CopiesFolders);
+            var problem = await Task.Run(() => WorktreeInventory.OpenProblem(path, data, folders, forShell));
             Say(problem is null ? null : "Not opened: " + problem);
             return problem is null;
         }
@@ -195,7 +198,7 @@ internal sealed partial class MainWindow
             }
             if (_closing) return;
             // The list was closed before git had ended.
-            if (!ReferenceEquals(_worktreesDialog, dialog)) { Notify(InfoBarSeverity.Informational, "Worktrees", done); return; }
+            if (!ReferenceEquals(_worktreesDialog, dialog)) { Notify(InfoBarSeverity.Informational, CopiesFolder.Manage, done); return; }
             (scroll.IsEnabled, refresh.IsEnabled) = (true, true);
             await LoadAsync(done);
         }
@@ -208,8 +211,8 @@ internal sealed partial class MainWindow
         }
         Task ForgetAsync(WorktreeEntry entry)
         {
-            var (data, temp) = (_options.DataDirectory, LocalHostRuntime.Instance.TempFolder);
-            return ActAsync("Forgetting the record of " + entry.Path + "…", () => Task.Run(() => WorktreeCleanup.Forget(entry, data, temp).Words));
+            var (data, folders) = (_options.DataDirectory, CopiesFolders);
+            return ActAsync("Forgetting the record of " + entry.Path + "…", () => Task.Run(() => WorktreeCleanup.Forget(entry, data, folders).Words));
         }
 
         refresh.Click += async (_, _) => await LoadAsync();
@@ -228,7 +231,7 @@ internal sealed partial class MainWindow
             try { answer = await ConfirmForceRemoveAsync(question); }
             catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("worktrees: the question did not open: " + exception.Message); return; }
             if (await DialogsGoneAsync()) await ShowWorktreesAsync(answer);
-            else if (answer is not null) Notify(InfoBarSeverity.Warning, "Worktrees", "The worktree was not removed, since another dialog is open: " + question.Entry.Path);
+            else if (answer is not null) Notify(InfoBarSeverity.Warning, CopiesFolder.Manage, "The worktree was not removed, since another dialog is open: " + question.Entry.Path);
             return;
         }
         if (terminal is not { } folder) return;
@@ -238,9 +241,9 @@ internal sealed partial class MainWindow
         {
             var offer = await OfferFolderAsync(folder);
             if (offer == FolderOffer.Cancel) return;
-            var (data, temp) = (_options.DataDirectory, LocalHostRuntime.Instance.TempFolder);
+            var (data, folders) = (_options.DataDirectory, CopiesFolders);
             // The question may have been up for long.
-            if (await Task.Run(() => WorktreeInventory.OpenProblem(folder, data, temp, forShell: true)) is { } since) { ShowError("The terminal was not opened: " + since); return; }
+            if (await Task.Run(() => WorktreeInventory.OpenProblem(folder, data, folders, forShell: true)) is { } since) { ShowError("The terminal was not opened: " + since); return; }
             await StartNewAsync("shell", folder, scratch: offer == FolderOffer.Scratch);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError(exception.Message); }

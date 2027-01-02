@@ -230,6 +230,9 @@ internal sealed partial class MainWindow : Window
         SystemBackdrop = _backdrop = new WindowBackdrop(WinRT.Interop.WindowNative.GetWindowHandle(this), _preferences.Chrome, _theme.Base.Color);
         // Before any folder is shown: what is in it is a separate copy of a repository.
         Sic.Core.Teams.SeparateCopies.UseRoot(Sic.Core.Teams.TeamWorktrees.DurableRoot(options.DataDirectory));
+        // In a folder the user chose only the copies themselves are, and one written into the settings by hand is remembered from here on too.
+        if (Sic.Core.Teams.CopiesFolder.KeepUsed(_preferences)) SavePreferences();
+        Sic.Core.Teams.SeparateCopies.UseChosen(CopiesFolders, options.DataDirectory);
         _catalog = new ConversationCatalog(Path.Combine(options.DataDirectory, "catalog.db"));
         // A complete scan keeps a pinned conversation gone from its agent, marked, and drops any other (MainWindow.RemovedSessions.cs).
         NoteRemovalState();

@@ -1163,7 +1163,8 @@ internal sealed partial class MainWindow
             {
                 // A linked worktree is made of its main checkout's repository, which has to be a folder the sub-agent may work in as well.
                 var roots = AllowedFolders();
-                worktree = await Task.Run(() => MakeWorktree(folder, role, summary, paneId, childId, main => TeamPolicy.CheckFolder(main, roots).Allowed,
+                var copies = CopiesFolder.PlaceOf(_preferences, _options.DataDirectory);
+                worktree = await Task.Run(() => MakeWorktree(copies, folder, role, summary, paneId, childId, main => TeamPolicy.CheckFolder(main, roots).Allowed,
                     (tree, reason) => DispatcherQueue.TryEnqueue(() => NoteWorktreeKept(paneId, childId, role, target, tree, reason)), claim => starting = claim));
             }
             if (worktree is not null) { targetFolder = worktree.WorkingDirectory; SeparateCopies.Remember(worktree, target); }
@@ -2908,17 +2909,27 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Makes a worktree on this PC, where they are kept (<see cref="TeamWorktrees.Place.Durable"/>), and saves its record before anything is started in it.
-    /// Not on the window's thread.
+    /// Makes a worktree on this PC, where they are kept (<see cref="CopiesFolder.PlaceOf"/>), and saves its record before anything is started in it.
+    /// A folder the user chose that cannot be used is said in a notice too, since only the user can do something about it. Not on the window's thread.
     /// </summary>
     /// <param name="claimed">Given the claim on it, before its record is saved: until then nothing can remove it, and from then on the user could, being clean and with no pane in it.</param>
-    private TeamWorktree MakeWorktree(string folder, string role, string? summary, string leadId, string childId, Func<string, bool> allowed, Action<TeamWorktree, string>? kept = null, Action<IDisposable>? claimed = null) =>
-        TeamWorktrees.Create(folder, role, TeamWorktrees.Place.Durable(_options.DataDirectory) with { Allowed = allowed }, summary: summary, kept: kept,
-            record: made =>
-            {
-                claimed?.Invoke(_worktreeClaims.Start(made.Worktree.WorktreePath) ?? throw new IOException("The new worktree is claimed already."));
-                return new WorktreeRecords(_options.DataDirectory).Keep(made, role, DateTimeOffset.UtcNow, leadId, childId);
-            });
+    private TeamWorktree MakeWorktree(TeamWorktrees.Place place, string folder, string role, string? summary, string leadId, string childId, Func<string, bool> allowed, Action<TeamWorktree, string>? kept = null, Action<IDisposable>? claimed = null)
+    {
+        try
+        {
+            return TeamWorktrees.Create(folder, role, place with { Allowed = allowed }, summary: summary, kept: kept,
+                record: made =>
+                {
+                    claimed?.Invoke(_worktreeClaims.Start(made.Worktree.WorktreePath) ?? throw new IOException("The new worktree is claimed already."));
+                    return new WorktreeRecords(_options.DataDirectory).Keep(made, role, DateTimeOffset.UtcNow, leadId, childId);
+                });
+        }
+        catch (TeamRefusal refusal) when (CopiesFolder.IsRefusal(refusal))
+        {
+            DispatcherQueue.TryEnqueue(() => { if (!_closing && !_exitDecided) Notify(InfoBarSeverity.Warning, "No copy made for an agent", refusal.Message); });
+            throw;
+        }
+    }
 
     /// <summary>A start that failed before its sub-agent ran: its worktree goes, and Team Comms says so when it does not.</summary>
     private async Task DropUnusedWorktreeAsync(string leadId, string childId, string role, HostTarget host, TeamWorktree worktree)

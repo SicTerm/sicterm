@@ -128,12 +128,8 @@ internal sealed partial class MainWindow
         RegisterSetting(SettingsTabs.Teams, "Open setup guide", guide, "The two-step Get set up guide: agents, then lead agents and SicTeams", "setup guide wizard onboarding get set up");
         page.Children.Add(guide);
 
-        // The worktrees SicTerm has made, there to be looked at and removed with SicTeams off too (MainWindow.Worktrees.cs).
-        var worktrees = Theme.TextButton("Manage worktrees", "The git worktrees made for sub-agents: where they are, their changes and commits, and removing them");
-        worktrees.HorizontalAlignment = HorizontalAlignment.Left;
-        worktrees.Click += async (_, _) => await ShowWorktreesAsync();
-        RegisterSetting(SettingsTabs.Teams, "Manage worktrees", worktrees, "The git worktrees made for sub-agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp remove delete clean up forget record");
-        page.Children.Add(worktrees);
+        var (copies, refreshCopies) = CopiesFolderView();
+        page.Children.Add(copies);
 
         // 2. Sub-agent profiles, folded: under each agent's icon and name, one line a profile with its switch.
         var profiles = new StackPanel();
@@ -328,8 +324,79 @@ internal sealed partial class MainWindow
             SyncYoloSwitches();
             FillProfiles();
             refreshLeads();
+            refreshCopies();
             VoiceSummary(); ProfilesSummary(); LimitsSummary(); ShowMode(); RefreshSettingsSummaries();
         };
+    }
+
+    /// <summary>
+    /// Folder for agents' copies (<see cref="CopiesFolder"/>): the folder in use, Change… and Reset, and beside them Manage copies, the worktrees SicTerm has made, there to
+    /// be looked at and removed with SicTeams off too (MainWindow.Worktrees.cs). A folder is looked at off the window's thread before it is taken; one that is not says why
+    /// on the page, as does one in use that can no longer be used.
+    /// </summary>
+    /// <returns>The setting, and what shows it anew.</returns>
+    private (FrameworkElement View, Action Refresh) CopiesFolderView()
+    {
+        var view = new StackPanel { Spacing = 4 };
+        view.Children.Add(InfoLine(_theme.BodyText(CopiesFolder.Heading, 14), CopiesFolder.Heading, () => CopiesFolder.Details));
+        view.Children.Add(Wrapped(_theme.Caption(CopiesFolder.Caption)));
+        var path = Wrapped(_theme.MonoText(""));
+        path.IsTextSelectionEnabled = true;
+        view.Children.Add(path);
+        var said = Wrapped(_theme.Caption(""));
+        said.Foreground = _theme.WarningInk;
+        said.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetLiveSetting(said, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
+        view.Children.Add(said);
+        var change = CompactButton("Change…", "Choose the folder for new copies");
+        var reset = CompactButton("Reset", "Back to the default folder");
+        var manage = CompactButton(CopiesFolder.Manage, "The copies made for agents: where they are, their changes and commits, and removing them");
+        AutomationProperties.SetName(change, "Change the folder for agents' copies");
+        AutomationProperties.SetName(reset, "Reset the folder for agents' copies");
+        var buttons = new TileWrapPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
+        foreach (var button in new[] { change, reset, manage }) buttons.Children.Add(button);
+        view.Children.Add(buttons);
+        RegisterSetting(SettingsTabs.Teams, CopiesFolder.Heading, view, CopiesFolder.Caption, CopiesFolder.Keywords);
+        RegisterSetting(SettingsTabs.Teams, CopiesFolder.Manage, manage, "The copies made for agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp remove delete clean up forget record");
+
+        // An answer about a folder that is no longer the one shown is not.
+        var asked = 0;
+        var picking = false;
+        void Say(string? words) { said.Text = words ?? ""; said.Visibility = words is null ? Visibility.Collapsed : Visibility.Visible; }
+        async void Show(string? refused = null)
+        {
+            var mine = ++asked;
+            var place = CopiesFolder.PlaceOf(_preferences, _options.DataDirectory);
+            path.Text = place.Root;
+            reset.IsEnabled = place.IsChosen;
+            Say(refused);
+            if (refused is not null || !place.IsChosen) return;
+            var problem = await Task.Run(() => CopiesFolder.Problem(place.Root, place.DataDirectory));
+            if (mine == asked && problem is not null) Say("No new copies can be made. " + problem);
+        }
+        void Take(string? folder)
+        {
+            CopiesFolder.Use(_preferences, folder, _options.DataDirectory);
+            SavePreferences();
+            Show();
+        }
+        change.Click += async (_, _) =>
+        {
+            if (picking) return;
+            picking = true;
+            try
+            {
+                if (await PickFolderAsync(CopiesFolder.PlaceOf(_preferences, _options.DataDirectory).Root) is not { } picked) return;
+                var (folder, problem) = await Task.Run(() => CopiesFolder.Look(picked, _options.DataDirectory));
+                if (problem is null) Take(folder); else Show("Not changed to " + folder + ". " + problem);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("The folder was not changed: " + exception.Message); }
+            finally { picking = false; }
+        };
+        reset.Click += (_, _) => Take(null);
+        manage.Click += async (_, _) => await ShowWorktreesAsync();
+        Show();
+        return (view, () => Show());
     }
 
     /// <summary>A control with one line under it, close enough to read as the control's own.</summary>

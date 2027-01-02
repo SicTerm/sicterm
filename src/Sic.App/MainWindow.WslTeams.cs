@@ -87,10 +87,11 @@ internal sealed partial class MainWindow
         if (host.IsLocal && claim is null) return new(false, TeamWorktrees.KeptPrefix + WorktreeTaken);
         if (TeamWorktrees.IsOpenIn(worktree, host, AllPanes.Select(pane => pane.Descriptor).Where(pane => pane.Id != childId), there => WslHostOf(there)?.Installation.User))
             return new(false, "Kept worktree: another pane is open in it.");
+        var folders = CopiesFolders;
         var cleanup = host.IsLocal ? await Task.Run(() =>
         {
             // In the root it was made in: one of an earlier version is still under %TEMP%.
-            var local = TeamWorktrees.TryRemoveIfClean(worktree, LocalHostRuntime.Instance.TempFolder, _options.DataDirectory);
+            var local = TeamWorktrees.TryRemoveIfClean(worktree, folders, _options.DataDirectory);
             if (local.Removed) new WorktreeRecords(_options.DataDirectory).Forget(worktree);
             return local;
         }) : await TeamHostOf(host).DropWorktreeAsync(worktree);
