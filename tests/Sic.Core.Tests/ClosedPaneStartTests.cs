@@ -90,4 +90,18 @@ public sealed class ClosedPaneStartTests
         }
         Assert.Contains("try { await pane.ApplyAppearanceAsync(); }\n            // Closed meanwhile: there is no terminal left to take them.\n            catch (OperationCanceledException) { }\n", Source("MainWindow.Settings.cs"));
     }
+
+    /// <summary>A terminal whose page is lost is ready still and has no browser, which a null reference told by closing the app. By the source alone: only a window loses a page.</summary>
+    [Theory]
+    [InlineData("internal void HoldFit(bool held)")]
+    [InlineData("private void SendNeighbors()")]
+    public void TheSourceTellsALostPageNothing(string signature)
+    {
+        var terminal = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "TerminalView.cs")).ReplaceLineEndings("\n");
+        var at = terminal.IndexOf(signature, StringComparison.Ordinal);
+        Assert.True(at >= 0, signature);
+        var method = terminal[at..terminal.IndexOf("\n    }\n", at, StringComparison.Ordinal)];
+        Assert.Contains("_webView.CoreWebView2?.PostWebMessageAsJson(", method);
+        Assert.DoesNotContain("_webView.CoreWebView2.", method);
+    }
 }

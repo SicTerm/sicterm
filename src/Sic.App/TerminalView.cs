@@ -564,7 +564,8 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     internal void HoldFit(bool held)
     {
         if (!Ready.IsCompletedSuccessfully || _disposal is not null) return;
-        try { _webView.CoreWebView2.PostWebMessageAsJson(held ? """{"type":"zooming","on":true}""" : """{"type":"zooming","on":false}"""); }
+        // None once the page is lost (TakeOutput): there is nothing to tell.
+        try { _webView.CoreWebView2?.PostWebMessageAsJson(held ? """{"type":"zooming","on":true}""" : """{"type":"zooming","on":false}"""); }
         catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or ObjectDisposedException) { }
     }
 
@@ -576,7 +577,8 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     {
         if (!Ready.IsCompletedSuccessfully || _disposal is not null) return;
         var message = JsonSerializer.Serialize(new { type = "neighbors", left = _neighbors.Left, right = _neighbors.Right, up = _neighbors.Up, down = _neighbors.Down });
-        try { _webView.CoreWebView2.PostWebMessageAsJson(message); }
+        // None once the page is lost (TakeOutput): there is nothing to tell.
+        try { _webView.CoreWebView2?.PostWebMessageAsJson(message); }
         catch (Exception exception) when (exception is System.Runtime.InteropServices.COMException or ObjectDisposedException) { }
     }
 
