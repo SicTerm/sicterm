@@ -2405,7 +2405,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentSinceAsked(startedAlone: !origin.Together))
                 {
                     if (KeyboardInPopup?.Invoke() == true) _ = TakeKeyboardAfterPopupAsync(view, _startAsked ?? 0, startedAlone: !origin.Together);
-                    else await _views.FocusInputAsync();
+                    else await ReturnKeyboardAsync(view);
                 }
                 // Started before its page (a tab not showing): the settings reach the page when it loads.
                 if (!view.Ready.IsCompleted) _ = AppearanceWhenReadyAsync(view);

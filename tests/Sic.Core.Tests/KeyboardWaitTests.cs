@@ -89,7 +89,9 @@ public sealed class KeyboardWaitTests
     {
         InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "if (unasked) AskStart(KeyboardMoves?.Invoke() ?? 0);", "if (!_keepsForStart && takeKeyboard && HoldsKeys()) HoldKeyboard();", "await view.StartAsync(", "if (KeyboardWaits) FocusInput();",
             "else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentSinceAsked(startedAlone: !origin.Together))",
-            "if (KeyboardInPopup?.Invoke() == true) _ = TakeKeyboardAfterPopupAsync(view,", "else await _views.FocusInputAsync();");
+            "if (KeyboardInPopup?.Invoke() == true) _ = TakeKeyboardAfterPopupAsync(view,", "else await ReturnKeyboardAsync(view);");
+        // One that holds the keyboard since a close, and is started with others, holds it on.
+        Assert.DoesNotContain("_views.FocusInputAsync()", Method("SessionPane.cs", "internal async Task StartAsync("));
         Assert.Contains("!HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, false) == true);", Source("SessionPane.cs"));
         Assert.Contains("pane.IsInAnotherPane = UserIsInAnotherPane;", Source("MainWindow.Sessions.cs"));
         // The row that is given back what it had as its list is built anew is nowhere the user went.
