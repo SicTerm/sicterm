@@ -215,10 +215,27 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
         _backgroundOpacity = percent;
         PaintBacking();
         if (wasSeeThrough == TerminalOpacity.SeeThrough(percent) || _webView.CoreWebView2 is null || !_webView.IsLoaded) return;
+        // Until it has loaded again it takes no keyboard: one asked for meanwhile waits, as for any pane that loads, and so does the one it has now.
+        _browserAway = true;
+        void Back(object sender, RoutedEventArgs args) { _webView.Loaded -= Back; _browserAway = false; BrowserBack?.Invoke(this, args); }
+        _webView.Loaded += Back;
+        if (HasFocus) BrowserLeaving?.Invoke();
         var index = Children.IndexOf(_webView);
         Children.RemoveAt(index);
         Children.Insert(index, _webView);
     }
+
+    // The browser was taken out and put back, and has yet to load (SetBackgroundOpacity).
+    private bool _browserAway;
+
+    /// <summary>Whether the view can be given the keyboard: it has loaded, and its browser with it.</summary>
+    internal bool InputLoaded => IsLoaded && !_browserAway;
+
+    /// <summary>The browser has the keyboard and is about to be taken out.</summary>
+    internal event Action? BrowserLeaving;
+
+    /// <summary>The browser that was taken out has loaded again.</summary>
+    internal event RoutedEventHandler? BrowserBack;
 
     /// <summary>
     /// Whether the view is on the zoom's card (MainWindow.Zoom.cs). A card is solid whatever Terminal opacity says: the browser's

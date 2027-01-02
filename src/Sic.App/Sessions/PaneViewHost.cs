@@ -95,7 +95,7 @@ internal sealed class PaneViewHost : IPaneViewHost
     public bool InputLoaded => _layers.Top switch
     {
         PaneLayer.App => _app!.Element.IsLoaded,
-        PaneLayer.Terminal => Terminal!.IsLoaded,
+        PaneLayer.Terminal => Terminal!.InputLoaded,
         _ => true
     };
 

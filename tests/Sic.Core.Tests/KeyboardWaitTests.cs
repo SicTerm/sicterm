@@ -110,6 +110,20 @@ public sealed class KeyboardWaitTests
         InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.Dropped += async dropped =>", "Selected?.Invoke(this, true);", "await PasteTextAsync(dropped, dropped: true);");
     }
 
+    /// <summary>
+    /// By the source alone, as above: a browser that has the keyboard as it is taken out has it back once it has loaded, as a pane the user named has (KeyboardWait), unless something
+    /// was given it or another pane is the active one since.
+    /// </summary>
+    [Fact]
+    public void TheSourceGivesTheBrowserBackTheKeyboardItHadAsItWasTakenOut()
+    {
+        InOrder(Method("TerminalView.cs", "private void SetBackgroundOpacity("), "_browserAway = true;", "_browserAway = false; BrowserBack?.Invoke(", "if (HasFocus) BrowserLeaving?.Invoke();", "Children.RemoveAt(index);", "Children.Insert(index, _webView);");
+        Assert.Contains("PaneLayer.Terminal => Terminal!.InputLoaded,", Source(Path.Combine("Sessions", "PaneViewHost.cs")));
+        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.BrowserBack += FocusWhenLoaded;", "view.BrowserLeaving += () => { if (!Its()) return; FocusInput(named: true); if (FocusWanted) HoldKeyboard(); };");
+        Assert.Contains("_keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named,", Method("SessionPane.cs", "internal void FocusInput(bool named = false)"));
+        Assert.Contains("_activePane?.CancelFocus();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

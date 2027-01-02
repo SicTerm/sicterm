@@ -2231,6 +2231,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             view.InputCount = UserInput;
             view.Pressed += () => { if (!Its()) return; Chosen = true; TakeKeyboardAfterPress(); };
             view.Loaded += FocusWhenLoaded;
+            view.BrowserBack += FocusWhenLoaded;
+            // It goes back to the browser once that has loaded, unless the user has gone elsewhere by then. Meanwhile it is here, where nothing lets it fall to another control.
+            view.BrowserLeaving += () => { if (!Its()) return; FocusInput(named: true); if (FocusWanted) HoldKeyboard(); };
             ExitedOnRequest = EndedByHost = false;
             // A new process starts a new record; whether its tab is selected carries over.
             Presence = new PresenceTracker(tool, Presence.IsSelected);
