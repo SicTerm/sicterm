@@ -31,6 +31,8 @@ internal sealed partial class MainWindow
     // close button, Ctrl+Shift+W pressed again) returns at once instead of asking again or tearing the terminal down twice.
     private readonly HashSet<TabViewItem> _closingTabs = [];
     private readonly HashSet<SessionPane> _closingPanes = [];
+    // Panes whose agent has had its time to exit and that leave their tab now: the only ones another close counts as gone. Every other may stay, or needs its tab until it has exited.
+    private readonly HashSet<SessionPane> _leavingPanes = [];
     // A Quit waiting on its question or on its agents; a second Quit returns at once. A forced close still goes ahead.
     private bool _quitting;
 
@@ -59,14 +61,9 @@ internal sealed partial class MainWindow
     private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false)
     {
         if (!host.Panes.Contains(pane) || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane)) return;
-        // A pane whose close is under way counts as gone: two overlapping pane closes would otherwise each remove one and
-        // leave the tab with none. Closing what is left closes the tab, which joins any exit already under way.
-        if (!host.Panes.Any(other => other != pane && !_closingPanes.Contains(other)))
-        {
-            if (decided && pane.IsRunning) { pane.Closing = true; RetireWake(pane); await ExitPanesAsync([pane]); }
-            await CloseTabAsync(host.Item, decided, byLead: decided);
-            return;
-        }
+        // A pane whose close is decided counts as gone, and one whose question is open does not: it may be cancelled. Closing
+        // what is left asks of the tab and closes it, which joins any exit already under way.
+        if (!decided && !host.Panes.Any(other => other != pane && !other.Closing)) { await CloseTabAsync(host.Item); return; }
         _closingPanes.Add(pane);
         try
         {
@@ -81,9 +78,16 @@ internal sealed partial class MainWindow
             }
             // The tab, or the whole app, may have closed while the agent was exiting; it took this pane with it.
             if (_closing || !_open.ContainsKey(host.Item) || !host.Panes.Contains(pane)) return;
-            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, byLead: decided); return; }
+            pane.Closing = true;
+            // What is in the tab is looked at now, as others may have come or gone meanwhile: with none that stays, or is still exiting, the tab closes. Two
+            // overlapping closes would otherwise each remove one and leave it with none.
+            if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }
+            _leavingPanes.Add(pane);
             PassKeyboardOn(host, pane, decided);
             await pane.DisposeAsync();
+            // The tab closed and took it with it, or the others were moved out.
+            if (host.Closing || !_open.ContainsKey(host.Item)) return;
+            if (host.Panes.Count == 1) { await CloseTabAsync(host.Item, decided: true, byLead: decided); return; }
             host.Panes.Remove(pane);
             _paneHistory.Remove(pane.LiveId);
             // The pane's room goes to the other side of its split; a drag under way on another divider is kept.
@@ -102,7 +106,7 @@ internal sealed partial class MainWindow
             RefreshTabStatus(host); SaveLayout(); UpdateStatus(); RefreshConversationRows();
             RefreshHistoryAfterClose([pane]);
         }
-        finally { pane.Closing = false; _closingPanes.Remove(pane); }
+        finally { pane.Closing = false; _closingPanes.Remove(pane); _leavingPanes.Remove(pane); }
     }
 
     /// <summary>
