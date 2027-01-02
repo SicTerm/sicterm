@@ -2844,7 +2844,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// it is, when the run ended, the pane was started again or its close was decided during the read, which can take seconds: the paste was meant
     /// for what was there before (<see cref="PasteTarget"/>). Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
     /// WinRT view: in a Remote Desktop session that view answered text copied on the local PC with nothing, until another program
-    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds, or another part of SicTerm for a moment.
+    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds, or another part of SicTerm for a moment, or it changed meanwhile.
     /// </summary>
     private async Task<bool> PasteFromClipboardAsync(bool asPath)
     {
@@ -2882,10 +2882,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (Terminal is not { } terminal) return;
         var since = asked ?? KeyboardTakes?.Invoke() ?? 0;
         var paste = ClipboardText.ForPaste(text);
+        // First: the size that counts is that of the text as it is sent.
+        if (Descriptor.AgentId == "shell") paste = ClipboardText.TrimSingleLine(paste);
         if (ClipboardText.TooLargeToPaste(paste)) { TextTooLarge?.Invoke(this, false); paste = ""; }
         if (Descriptor.AgentId == "shell")
         {
-            paste = ClipboardText.TrimSingleLine(paste);
             if (_preferences.ConfirmMultiLinePaste && ClipboardText.IsMultiLine(paste))
             {
                 var went = UserWentElsewhere(since);

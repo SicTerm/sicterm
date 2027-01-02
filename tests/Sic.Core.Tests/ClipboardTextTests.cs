@@ -196,6 +196,11 @@ public sealed class ClipboardTextTests
         var at = pane.IndexOf("internal async Task PasteTextAsync(", StringComparison.Ordinal);
         var refused = pane.IndexOf("if (ClipboardText.TooLargeToPaste(paste)) { TextTooLarge?.Invoke(this, false); paste = \"\"; }", at, StringComparison.Ordinal);
         Assert.InRange(refused, at, pane.IndexOf("_confirmPaste(", at, StringComparison.Ordinal));
+        // A shell's is measured as it is sent: a line without the blanks after it.
+        Assert.InRange(pane.IndexOf("if (Descriptor.AgentId == \"shell\") paste = ClipboardText.TrimSingleLine(paste);", at, StringComparison.Ordinal), at, refused);
+        var line = "dir" + new string(' ', ClipboardText.MessageLimit);
+        Assert.True(ClipboardText.TooLargeToPaste(line));
+        Assert.False(ClipboardText.TooLargeToPaste(ClipboardText.TrimSingleLine(line)));
         var window = Source("Sic.App", "MainWindow.Sessions.cs");
         var told = window.IndexOf("pane.TextTooLarge += (_, copying) =>", StringComparison.Ordinal);
         Assert.InRange(window.IndexOf("ClipboardText.TooLarge(copying);\n            Notify(InfoBarSeverity.Warning, title, message);", StringComparison.Ordinal), told, told + 200);
