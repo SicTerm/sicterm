@@ -342,12 +342,13 @@ public sealed class AppPreferences : IJsonStateMigration
     public string AppIcon { get; set; } = Appearance.AppIcon.Default;
     /// <summary>
     /// When true, a soft chime sounds when an agent comes to rest after a turn the user started (<see cref="PresenceTracker.TurnsEnded"/>).
+    /// Off is None in Settings → Alerts → Sound when an agent is ready, and turns off no other sound. <see cref="Sound"/> is which one it is.
     /// On by default, and turned on once in a file from before that (<see cref="OnDefaultsTaken"/>).
     /// </summary>
     public bool ReadyChime { get; set; } = true;
     /// <summary>
-    /// When true, an agent that needs the user (a prompt, a stop at its usage limit, a failure) sounds a chime of its own, also while SicTerm is the active
-    /// window (<see cref="Alerts.AttentionWatch"/>; Settings → Alerts). On by default; with <see cref="ReadyChime"/> off every sound is.
+    /// When true, an agent that needs the user (a prompt, a stop at its usage limit, a failure) sounds <see cref="AttentionSound"/>, also while SicTerm is the
+    /// active window (<see cref="Alerts.AttentionWatch"/>). On by default; off is None in Settings → Alerts → Sound when an agent needs input, and turns off no other sound.
     /// </summary>
     public bool AttentionChime { get; set; } = true;
     /// <summary>The window's last restored bounds and maximized state; null until the first launch has placed it. Fitted to the display on load.</summary>
@@ -612,11 +613,13 @@ public sealed class AppPreferences : IJsonStateMigration
     /// </summary>
     public Dictionary<string, string> FolderEmoji { get; set; } = new(FolderKeyComparer.Instance);
     /// <summary>
-    /// The completion sound (Settings → Alerts): a <see cref="Alerts.SoundCatalog"/> id, a built-in recipe's word or a file name from
+    /// The sound of an agent that is ready (Settings → Alerts): a <see cref="Alerts.SoundCatalog"/> id, a built-in recipe's word or a file name from
     /// the sounds folder; the chime by default, normalized on load. A listed folder's own sound (<see cref="FolderSound"/>) wins for panes in it or under it.
     /// </summary>
     public string Sound { get; set; } = "chime";
-    /// <summary>A sound per folder, keyed as <see cref="FolderEmoji"/> is and read for the listed folders; cleaned by <see cref="FolderSounds.Clean"/> on load.</summary>
+    /// <summary>The sound of an agent that needs the user, chosen from the same ones: the Two-note by default, a file without it included, normalized on load. No folder has its own.</summary>
+    public string AttentionSound { get; set; } = Alerts.SoundCatalog.DefaultAttentionId;
+    /// <summary>A sound per folder for an agent that is ready there, keyed as <see cref="FolderEmoji"/> is and read for the listed folders; cleaned by <see cref="FolderSounds.Clean"/> on load.</summary>
     public Dictionary<string, string> FolderSound { get; set; } = new(FolderKeyComparer.Instance);
     /// <summary>
     /// A color per folder, keyed as <see cref="FolderEmoji"/> is and read for the listed folders: the line under its workspace's indicator

@@ -21,16 +21,15 @@ public sealed class AttentionTests
         public AlertGate Gate { get; }
         public List<string> Rang { get; } = [];
         public List<Pane> Panes { get; } = [];
-        public bool Muted { get; set { field = value; Settings(); } }
-        public bool Wanted { get; set { field = value; Settings(); } } = true;
+        /// <summary>Each list in Settings on a sound, not on None.</summary>
+        public bool ReadyWanted { get; set; } = true;
+        public bool Wanted { get; set { field = value; Watch.On = value; } } = true;
         public bool InView { get; set; } = true;
         public Pane? Active { get; set; }
         /// <summary>The PC's clock, which presence goes by, and which may be set back.</summary>
         public DateTimeOffset Clock => Time.GetUtcNow();
 
         public Window() => (Watch, Gate) = (new(Time), new(Time));
-
-        private void Settings() => Watch.On = !Muted && Wanted;
 
         public Pane Add(string id, bool subAgent = false, string tool = "claude", bool selected = true)
         {
@@ -50,8 +49,8 @@ public sealed class AttentionTests
             }
         }
 
-        public void Call() { if (Gate.Attention(Muted, Wanted)) Rang.Add(Attention); }
-        public void Chime() { if (Gate.Ready(Muted)) Rang.Add(Ready); }
+        public void Call() { if (Gate.Attention(Wanted)) Rang.Add(Attention); }
+        public void Chime() { if (Gate.Ready(ReadyWanted)) Rang.Add(Ready); }
     }
 
     private sealed class Pane(Window window, string id, bool subAgent, string tool, bool selected)
@@ -596,15 +595,15 @@ public sealed class AttentionTests
     }
 
     [Fact]
-    public void MutedNothingRingsAndNothingIsMadeUpForLater()
+    public void WithBothOffNothingRingsAndNothingIsMadeUpForLater()
     {
-        _window.Muted = true;
+        (_window.ReadyWanted, _window.Wanted) = (false, false);
         var lead = ActiveLead();
         var child = _window.Add("child", subAgent: true).Says("blocked:kind=permission");
         child.Team(CommsKind.Quota);
         lead.Says("blocked:kind=permission");
         _window.Wait(20);
-        _window.Muted = false;
+        (_window.ReadyWanted, _window.Wanted) = (true, true);
         _window.Wait(20);
         Assert.Empty(_window.Rang);
         // Nor did the silence count as a sound just rung.
@@ -612,17 +611,15 @@ public sealed class AttentionTests
         Assert.Equal([Attention], _window.Rang);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void APromptThatCameWhileSilentStaysSilentWhenTheSoundIsTurnedOnBeforeItsTenSecondsAreOver(bool byMute)
+    [Fact]
+    public void APromptThatCameWhileSilentStaysSilentWhenTheSoundIsTurnedOnBeforeItsTenSecondsAreOver()
     {
-        Silence(byMute, on: true);
+        _window.Wanted = false;
         var lead = ActiveLead();
         lead.Says("blocked:kind=permission");
         Assert.False(_window.Watch.Waiting);
         _window.Wait(5);
-        Silence(byMute, on: false);
+        _window.Wanted = true;
         _window.Wait(30);
         Assert.Empty(_window.Rang);
         // The next one waits and rings as ever.
@@ -631,22 +628,18 @@ public sealed class AttentionTests
         Assert.Equal([Attention], _window.Rang);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void TurningTheSoundOffEndsWhatWaitedEvenForAMoment(bool byMute)
+    [Fact]
+    public void TurningTheSoundOffEndsWhatWaitedEvenForAMoment()
     {
         ActiveLead().Says("blocked:kind=permission");
         _window.Wait(5);
         // With no look in between.
-        Silence(byMute, on: true);
-        Silence(byMute, on: false);
+        _window.Wanted = false;
+        _window.Wanted = true;
         Assert.False(_window.Watch.Waiting);
         _window.Wait(30);
         Assert.Empty(_window.Rang);
     }
-
-    private void Silence(bool byMute, bool on) { if (byMute) _window.Muted = on; else _window.Wanted = !on; }
 
     [Theory]
     [InlineData(-3600)]
@@ -954,6 +947,28 @@ public sealed class AttentionTests
         Assert.Equal([Ready], _window.Rang);
     }
 
+    /// <summary>Ready at None: what needs the user still calls, at once and after the ten seconds, and a turn that is done rings nothing.</summary>
+    [Fact]
+    public void WithReadyOffWhatNeedsTheUserStillRings_AndACompletionDoesNot()
+    {
+        _window.ReadyWanted = false;
+        var lead = ActiveLead();
+        var hidden = _window.Add("hidden", selected: false).Says("working");
+        hidden.Types();
+        hidden.Says("done");
+        _window.Wait(5);
+        Assert.Empty(_window.Rang);
+        _window.Add("other", selected: false).Says("blocked:kind=permission");
+        Assert.Equal([Attention], _window.Rang);
+        lead.Says("blocked:kind=question");
+        // Turned off and on while the prompt waits, the ready sound leaves it waiting.
+        (_window.ReadyWanted, _window.ReadyWanted) = (true, false);
+        _window.Wait(9);
+        Assert.Equal([Attention], _window.Rang);
+        _window.Wait(1);
+        Assert.Equal([Attention, Attention], _window.Rang);
+    }
+
     [Fact]
     public void WithThePreferenceOnAPromptOutOfViewRingsAttentionInPlaceOfTheReadyChime()
     {
@@ -980,15 +995,15 @@ public sealed class AttentionTests
     {
         var time = new ManualTime();
         var gate = new AlertGate(time);
-        Assert.True(gate.Ready(muted: false));
+        Assert.True(gate.Ready(wanted: true));
         time.Advance(TimeSpan.FromMilliseconds(100));
-        Assert.True(gate.Attention(muted: false, wanted: true));
+        Assert.True(gate.Attention(wanted: true));
         time.Advance(TimeSpan.FromMilliseconds(100));
-        Assert.False(gate.Ready(muted: false));
-        Assert.False(gate.Attention(muted: false, wanted: true));
+        Assert.False(gate.Ready(wanted: true));
+        Assert.False(gate.Attention(wanted: true));
         time.Advance(ReadyChime.Gap - TimeSpan.FromMilliseconds(100));
-        Assert.True(gate.Ready(muted: false));
-        Assert.True(gate.Attention(muted: false, wanted: true));
+        Assert.True(gate.Ready(wanted: true));
+        Assert.True(gate.Attention(wanted: true));
     }
 
     [Fact]
@@ -1031,11 +1046,11 @@ public sealed class AttentionTests
     {
         var time = new ManualTime();
         var gate = new AlertGate(time);
-        Assert.True(gate.Attention(muted: false, wanted: true));
+        Assert.True(gate.Attention(wanted: true));
         time.SetWall(TimeSpan.FromHours(-1));
-        Assert.False(gate.Attention(muted: false, wanted: true));
+        Assert.False(gate.Attention(wanted: true));
         time.Advance(ReadyChime.Gap);
-        Assert.True(gate.Attention(muted: false, wanted: true));
+        Assert.True(gate.Attention(wanted: true));
     }
 
     [Fact]
@@ -1045,18 +1060,5 @@ public sealed class AttentionTests
         Assert.True(_window.Watch.Waiting);
         _window.Watch.Forget("lead");
         Assert.False(_window.Watch.Waiting);
-    }
-
-    [Fact]
-    public void TheAttentionSoundIsBuiltInAndNeverTheOneThatSaysReady()
-    {
-        Assert.Equal("ding", SoundCatalog.Attention(null).Id);
-        Assert.Equal("ding", SoundCatalog.Attention("chime").Id);
-        foreach (var ready in SoundCatalog.BuiltIn)
-        {
-            Assert.True(SoundCatalog.Attention(ready.Id).BuiltIn);
-            Assert.NotEqual(ready.Id, SoundCatalog.Attention(ready.Id).Id);
-        }
-        Assert.NotEqual("ding", SoundCatalog.Attention("DING").Id);
     }
 }

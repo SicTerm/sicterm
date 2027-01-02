@@ -246,13 +246,13 @@ internal sealed partial class MainWindow
     internal string? LastSoundRung { get; private set; }
 
     /// <summary>
-    /// Rings the ready chime for a turn that ended out of view (Settings → Chime when an agent is ready): in another tab, or with
+    /// Rings the ready chime for a turn that ended out of view (Settings → Alerts → Sound when an agent is ready): in another tab, or with
     /// the window behind another, minimized or in the tray; once for turns that end together, and not over an agent that needs the user
-    /// (<see cref="AlertGate"/>). The sound is the one for the folder the turn ended in (<see cref="SoundFor"/>): a pinned folder's own, or the one chosen in Settings.
+    /// (<see cref="AlertGate"/>). The sound is the one for the folder the turn ended in (<see cref="SoundFor"/>): a listed folder's own, or the one chosen in Settings.
     /// </summary>
     private void RingReadyChime(string? workingDirectory = null)
     {
-        if (_alerts.Ready(muted: !_preferences.ReadyChime)) Ring(SoundFor(workingDirectory));
+        if (_alerts.Ready(_preferences.ReadyChime)) Ring(SoundFor(workingDirectory));
     }
 
     /// <summary>
@@ -264,7 +264,7 @@ internal sealed partial class MainWindow
         // A pane on its way out asks for nothing, however its process ends. What was seen of it is kept: a Quit can still be called off.
         if (CloseDecided(pane)) return;
         HearAlertSettings();
-        if (_attention.Look(AttentionOf(pane), pane.Heard, pane.IsRunning, pane.Breaks)) RingAttention(pane);
+        if (_attention.Look(AttentionOf(pane), pane.Heard, pane.IsRunning, pane.Breaks)) RingAttention();
         if (_attention.Waiting) WatchPresence();
     }
 
@@ -272,11 +272,11 @@ internal sealed partial class MainWindow
     private void HearAttention(string childId, CommsEntry entry)
     {
         HearAlertSettings();
-        if (PaneById(childId) is { } pane && !CloseDecided(pane) && _attention.Team(AttentionOf(pane), entry)) RingAttention(pane);
+        if (PaneById(childId) is { } pane && !CloseDecided(pane) && _attention.Team(AttentionOf(pane), entry)) RingAttention();
     }
 
-    /// <summary>With the sounds muted, or this one off, nothing that needs the user now is kept for later: called as either setting changes too, so that a moment of it is enough.</summary>
-    private void HearAlertSettings() => _attention.On = _preferences.ReadyChime && _preferences.AttentionChime;
+    /// <summary>With the sound for it at None, nothing that needs the user now is kept for later: called as that setting changes too, so that a moment of it is enough.</summary>
+    private void HearAlertSettings() => _attention.On = _preferences.AttentionChime;
 
     /// <summary>With the zoom on, the pane in use is the one on the card: the others are behind it.</summary>
     private AttentionPane AttentionOf(SessionPane pane)
@@ -287,10 +287,9 @@ internal sealed partial class MainWindow
             turn?.Id, turn is { Status: TurnStatus.Blocked, BlockedKind: WaitAnswer.QuotaUpgrade } ? turn.Upgrade : null, pane.RunInput.EnteredAt);
     }
 
-    private void RingAttention(SessionPane pane)
+    private void RingAttention()
     {
-        if (_alerts.Attention(muted: !_preferences.ReadyChime, _preferences.AttentionChime))
-            Ring(SoundCatalog.Attention(SoundFor(ShownFolder(pane.Descriptor.FolderKey)).Id));
+        if (_alerts.Attention(_preferences.AttentionChime)) Ring(AlertSounds.ForAttention(_preferences));
     }
 
     private void Ring(Sound sound)

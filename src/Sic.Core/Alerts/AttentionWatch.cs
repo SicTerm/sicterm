@@ -93,7 +93,7 @@ public sealed class AttentionWatch(TimeProvider? time = null)
     private bool _on = true;
 
     /// <summary>
-    /// Whether the user wants to be called at all: off while the sounds are muted, or this one is not wanted. What happens then is taken note of and is over: nothing is kept for
+    /// Whether the user wants to be called at all: off while the sound for it is None. What happens then is taken note of and is over: nothing is kept for
     /// later, and what waited as it was turned off waits no more.
     /// </summary>
     public bool On

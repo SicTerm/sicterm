@@ -156,7 +156,7 @@ internal sealed partial class MainWindow
             var resumeAllOnLaunchRestored = _preferences.ResumeAllOnLaunch && !ResumingAll;
             if (!resumeAllOnLaunchRestored) throw new InvalidOperationException("Resume all sessions on launch was not restored after restarting.");
             // The rail on the right from the first layout, the mark at the head of the tab strip (atop the rail still with the bars at
-            // the bottom, where Windows draws no close button over it), and the chime still off, which it is not by default.
+            // the bottom, where Windows draws no close button over it), and the ready sound still None, which it is not by default.
             var sidebarRestored = _preferences.Sidebar == SidebarSide.Right && Grid.GetColumn(_rail) == 2 && Grid.GetColumn(_work) == 0 && _panelEdge.Reversed
                 && (TabsBottom ? _railMark : _stripMark).Visibility == Visibility.Visible && (TabsBottom ? _stripMark : _railMark).Visibility == Visibility.Collapsed
                 && _rail.TransformToVisual(_root).TransformPoint(default).X > _root.ActualWidth - RailWidth - 1.5;
@@ -177,10 +177,11 @@ internal sealed partial class MainWindow
             if (!paneBorderRestored) throw new InvalidOperationException($"The pane border did not come back {PaneBorder.Max} px wide and green after restarting: {_preferences.PaneBorderWidth} px, slider {_paneBorderSlider?.Value}, color {_preferences.PaneBorderColor}.");
             var readyChimeRestored = !_preferences.ReadyChime;
             if (!readyChimeRestored) throw new InvalidOperationException("The ready chime, turned off, was on again after restarting.");
-            // The sound chosen and the folder's own came back, with the sounds folder's file listed and its broken file named.
+            // The sound chosen, the one of an agent that needs the user with each list on its own, and the folder's own came back, with the sounds folder's file listed and its broken file named.
             var soundRestored = Sound.SameId(_preferences.Sound, "long-tone.wav") && _preferences.FolderSound.GetValueOrDefault(PinnedFolders.Normalize(_options.DataDirectory)) == "ding"
-                && !SoundCatalog.Find("long-tone.wav").BuiltIn && SoundCatalog.Problems.Count == 1 && SoundFor(_options.DataDirectory).Id == "ding";
-            if (!soundRestored) throw new InvalidOperationException($"The sounds did not come back after restarting: sound={_preferences.Sound} folder sounds={_preferences.FolderSound.Count} listed={SoundCatalog.All.Count} problems={SoundCatalog.Problems.Count}.");
+                && !SoundCatalog.Find("long-tone.wav").BuiltIn && SoundCatalog.Problems.Count == 1 && SoundFor(_options.DataDirectory).Id == "ding"
+                && _preferences is { AttentionChime: true, AttentionSound: "glass" } && _readySounds.SelectedId == AlertSounds.None && _attentionSounds.SelectedId == "glass";
+            if (!soundRestored) throw new InvalidOperationException($"The sounds did not come back after restarting: sound={_preferences.Sound} needs input={_preferences.AttentionSound} on={_preferences.AttentionChime} lists={_readySounds.SelectedId}/{_attentionSounds.SelectedId} folder sounds={_preferences.FolderSound.Count} listed={SoundCatalog.All.Count} problems={SoundCatalog.Problems.Count}.");
             // Stage 1 opened the welcome on request, which marked it seen; a restart shows no film of its own.
             var welcomeSeenRestored = _preferences.WelcomeSeen == WelcomeVersion && _welcomeFilm is null && !WelcomeCardShown;
             if (!welcomeSeenRestored) throw new InvalidOperationException("The welcome was not marked seen after restarting, or showed itself: " + _preferences.WelcomeSeen);
@@ -283,9 +284,11 @@ internal sealed partial class MainWindow
             // Waking leads is on in a new install too. The checks' stand-in leads are not to be woken, so it is off until its own checks turn it on.
             if (!_preferences.TeamAutoWake) throw new InvalidOperationException("A new install did not begin with Wake leads when teammates finish on.");
             SetTeamAutoWake(false);
-            // So is the sound, which is off until the ready chime's own check turns it on.
-            if (!_preferences.ReadyChime) throw new InvalidOperationException("A new install did not begin with the sound on.");
-            SetReadyChime(false);
+            // So are both sounds, each with its own default, which are off until the ready chime's own check turns them on.
+            if (_preferences is not { ReadyChime: true, Sound: "chime", AttentionChime: true, AttentionSound: "two-note" } || _readySounds.SelectedId != "chime" || _attentionSounds.SelectedId != "two-note")
+                throw new InvalidOperationException($"A new install did not begin with the Chime for ready and the Two-note for needs input: {_preferences.ReadyChime} {_preferences.Sound}, {_preferences.AttentionChime} {_preferences.AttentionSound}, lists={_readySounds.SelectedId}/{_attentionSounds.SelectedId}.");
+            ChooseReadySound(AlertSounds.None);
+            ChooseAttentionSound(AlertSounds.None);
             // Six rail buttons since November 8, 2026: Folders, Workspaces, Sessions, New session, Resume all and Settings (Consolidate tabs left
             // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Four panels, Settings among them. The seeded folder list
             // became the Folders list (Workspaces.AdoptFolders), its one folder the one workspace, and the list is gone from the settings in
@@ -3007,7 +3010,8 @@ internal sealed partial class MainWindow
             // being watched: no chime, no attention. One that ends while the window is in the tray rings, which is what it is for.
             // The smoke counts chimes instead of sounding them; that the audio device takes the chime's format is checked by
             // playing its length of silence. Left on for the checks of the sounds below.
-            SetReadyChime(true);
+            ChooseReadySound("chime");
+            ChooseAttentionSound("two-note");
             var chimesBefore = ChimesRung;
             async Task TurnAsync(int milliseconds)
             {
@@ -3050,10 +3054,10 @@ internal sealed partial class MainWindow
             var trayChimed = ChimesRung == chimesBefore + 2 && !AppWindow.IsVisible;
             ShowFromTray();
             await WaitForAsync(() => Task.FromResult(AppWindow.IsVisible));
-            SetReadyChime(false);
+            ChooseReadySound(AlertSounds.None);
             RingReadyChime();
             var offQuiet = ChimesRung == chimesBefore + 2;
-            SetReadyChime(true);
+            ChooseReadySound("chime");
             var chimePlayable = await Task.Run(ChimeSound.PlaySilence);
             var readyChime = quickTurnQuiet && turnChimed && trayChimed && offQuiet && chimePlayable && SavedPreferences(() => new AppPreferences()).ReadyChime;
             if (!readyChime) throw new InvalidOperationException($"The ready chime did not ring for a turn the user started, and only then: quick turn quiet={quickTurnQuiet} full turn={turnChimed} from the tray={trayChimed} off quiet={offQuiet} playable={chimePlayable} rung={ChimesRung - chimesBefore}.");
@@ -3494,9 +3498,9 @@ internal sealed partial class MainWindow
             var longTone = SoundCatalog.Find("long-tone.wav");
             var soundListed = SoundCatalog.BuiltIn.Count == 21 && SoundCatalog.All.Count == 22 && !longTone.BuiltIn && longTone.Cut && Math.Abs(longTone.Seconds - SoundCatalog.MaxSeconds) < 0.001
                 && WavImage.Samples(longTone.Image).Max(sample => Math.Abs((int)sample)) / 32767.0 is > 0.29 and < 0.31
-                && _soundPicker.Items.OfType<ComboBoxItem>().Any(item => item.Tag as string == "long-tone.wav" && item.Content is string label && label.Contains("cut to", StringComparison.Ordinal))
+                && new[] { _readySounds, _attentionSounds }.All(list => list.Items.Count == SoundCatalog.All.Count + 1 && list.Items["long-tone.wav"].Content is string label && label.Contains("cut to", StringComparison.Ordinal))
                 && soundProblems.Count == 1 && soundProblems[0].File == "broken.wav" && _soundProblems.Visibility == Visibility.Visible;
-            SetSound("long-tone.wav");
+            ChooseReadySound("long-tone.wav");
             SetFolderSound(data, "ding");
             ShowFolderSoundFlyout(HomeView().Row, data);
             var folderSoundButton = await EventuallyAsync(() => _folderSoundPicker.SelectedItem is ComboBoxItem { Tag: "ding" } && _folderSoundTitle.Text == "Sound for " + Paths.Leaf(data));
@@ -3507,10 +3511,24 @@ internal sealed partial class MainWindow
             _alerts.Reset();
             RingReadyChime(Path.GetTempPath());
             var chosenSoundRang = LastSoundRung == "long-tone.wav";
+            // The two lists as the user picks in them: each None turns off its own sound alone, and the one for needs input is not the folder's. Ready goes back to the file, and needs
+            // input stays on another than its default for the restore stage.
+            async Task<bool> PicksAsync(CatalogPicker list, string id)
+            {
+                list.Box.SelectedItem = list.Items[id];
+                return await EventuallyAsync(() => (list == _readySounds ? AlertSounds.Ready(_preferences) : AlertSounds.Attention(_preferences)) == id && list.SelectedId == id
+                    && (list == _readySounds ? _playReady : _playAttention).IsEnabled == (id != AlertSounds.None));
+            }
+            string? Rings(Action ring) { _alerts.Reset(); var before = ChimesRung; ring(); return ChimesRung == before ? null : LastSoundRung; }
+            var bothLists = await PicksAsync(_attentionSounds, "glass") && Rings(RingAttention) == "glass"
+                && await PicksAsync(_readySounds, AlertSounds.None) && Rings(() => RingReadyChime(data)) is null && Rings(RingAttention) == "glass"
+                && await PicksAsync(_attentionSounds, AlertSounds.None) && Rings(RingAttention) is null
+                && await PicksAsync(_readySounds, "long-tone.wav") && Rings(() => RingReadyChime(data)) == "ding" && Rings(RingAttention) is null
+                && await PicksAsync(_attentionSounds, "glass") && Rings(RingAttention) == "glass";
             var savedSounds = SavedPreferences(() => new AppPreferences());
-            var soundSaved = Sound.SameId(savedSounds.Sound, "long-tone.wav") && savedSounds.FolderSound.GetValueOrDefault(pinnedFolder) == "ding";
-            var sounds = soundListed && folderSoundButton && folderSoundRang && chosenSoundRang && soundSaved;
-            if (!sounds) throw new InvalidOperationException($"The sounds were not listed, cut, refused, chosen or rung as expected: listed={soundListed} button={folderSoundButton} folder rang={folderSoundRang} chosen rang={chosenSoundRang} saved={soundSaved} problems={soundProblems.Count}.");
+            var soundSaved = Sound.SameId(savedSounds.Sound, "long-tone.wav") && savedSounds.FolderSound.GetValueOrDefault(pinnedFolder) == "ding" && savedSounds is { AttentionChime: true, AttentionSound: "glass" };
+            var sounds = soundListed && folderSoundButton && folderSoundRang && chosenSoundRang && bothLists && soundSaved;
+            if (!sounds) throw new InvalidOperationException($"The sounds were not listed, cut, refused, chosen or rung as expected: listed={soundListed} button={folderSoundButton} folder rang={folderSoundRang} chosen rang={chosenSoundRang} both lists={bothLists} ({_readySounds.SelectedId}/{_attentionSounds.SelectedId}, last rung {LastSoundRung}) saved={soundSaved} problems={soundProblems.Count}.");
             // A folder row carries its name and its badge (hidden while the folder has no open session) and no button: Open in File
             // Explorer sat at the row's edge until November 12, 2026. Ctrl+Shift+E opens the folder last clicked in a panel, a folder
             // of the Folders panel or a workspace's row, and the focused pane's again once that choice is let go. The folder menu's
@@ -5699,8 +5717,8 @@ internal sealed partial class MainWindow
             finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratchMenuKey, throwOnMissingSubKey: false); }
 
             // Left for the restore stage, after everything measured with the rail on the left and the bars at the top: it expects the
-            // rail on the right, the bars at the bottom, the widest pane border and the sound off.
-            SetReadyChime(false);
+            // rail on the right, the bars at the bottom, the widest pane border and the ready sound off.
+            ChooseReadySound(AlertSounds.None);
             SetSidebarSide(SidebarSide.Right);
             SetTabBarSide(TabBarSide.Bottom);
             SetPaneBorder(PaneBorder.Max);
@@ -6027,8 +6045,8 @@ internal sealed partial class MainWindow
             },
             [SettingsTabs.Alerts] = new()
             {
-                ["Sound"] = "Drop custom WAV files",
-                ["Sound when an agent needs input, even while SicTerm is active"] = "waits 10 seconds for your answer",
+                [ReadySoundSetting] = "Drop custom WAV files",
+                [AttentionSoundSetting] = "waits 10 seconds for your answer",
                 ["Steady dots"] = "from blinking",
                 ["Notify when a sub-agent waits"] = "Click to jump to that pane"
             },

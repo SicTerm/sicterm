@@ -411,7 +411,7 @@ internal sealed partial class MainWindow
         SettingsTabs.Layout => "Panel " + SidebarSide.Label(_preferences.Sidebar).ToLowerInvariant() + " · tabs " + TabBarSide.Label(_preferences.TabBar).ToLowerInvariant()
             + (_preferences.SidebarAutoHide ? " · " + SidebarAutoHideMode.Summary(_preferences.SidebarAutoHideMode) : ""),
         SettingsTabs.Terminal => _preferences.FontFamily + " " + _preferences.FontSize + " · " + TerminalOptions.CursorLabel(_preferences.CursorStyle).ToLowerInvariant() + " cursor",
-        SettingsTabs.Alerts => (_preferences.ReadyChime ? SoundCatalog.Find(_preferences.Sound).Name : "No sound") + " · sub-agent notifications " + (_preferences.TeamNotifications ? "on" : "off"),
+        SettingsTabs.Alerts => "Ready: " + (_preferences.ReadyChime ? SoundCatalog.Find(_preferences.Sound).Name : "None") + " · needs input: " + (_preferences.AttentionChime ? AlertSounds.ForAttention(_preferences).Name : "None") + " · sub-agent notifications " + (_preferences.TeamNotifications ? "on" : "off"),
         SettingsTabs.Agents => WindowsAgents.Count(agent => agent.IsOn) + " of " + WindowsAgents.Count + " agents on" + (_preferences.ShowUsageLimits ? " · usage limits shown" : ""),
         SettingsTabs.Teams => _preferences.AllowAgentTeams ? "On · " + TeamTiers.ShortLabel(TeamModeNow) : "Off",
         SettingsTabs.About => "Version " + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "0.0") + " · updates, data, shortcuts",
@@ -899,18 +899,10 @@ internal sealed partial class MainWindow
         page.Children.Add(clipboardCard);
     }
 
-    /// <summary>Alerts: the sound a turn that ends rings, the one of an agent that needs the user, and the notification a sub-agent waiting on the user sends.</summary>
+    /// <summary>Alerts: the sound of an agent that is ready, the one of an agent that needs the user, and the notification a sub-agent waiting on the user sends.</summary>
     private void BuildAlertSettings(StackPanel page)
     {
-        var count = page.Children.Count;
         BuildSoundSettings(page);
-        RegisterSetting(SettingsTabs.Alerts, "Sound", (FrameworkElement)page.Children[count], "Plays when an agent is ready; None turns it off", "chime ready ding wav audio ring");
-        const string needs = "Sound when an agent needs input, even while SicTerm is active";
-        var attention = new ToggleSwitch { Header = needs, IsOn = _preferences.AttentionChime };
-        attention.Toggled += (_, _) => SetAttentionChime(attention.IsOn);
-        var attentionRow = WithInfo(attention, needs, "A sound of its own for a prompt, a usage limit or a failure.\n\nThe pane you are using waits 10 seconds for your answer first. Silent while Sound is None.");
-        RegisterSetting(SettingsTabs.Alerts, needs, attentionRow, "A prompt, a usage limit or a failure sounds at once; the pane in use waits for your answer first", "chime ding blocked permission question waits attention sub-agent audio");
-        page.Children.Add(attentionRow);
         page.Children.Add(Section("Dots"));
         BuildSteadyDotsSetting(page);
         page.Children.Add(Section("Sub-agents"));
@@ -1414,23 +1406,6 @@ internal sealed partial class MainWindow
     internal void SetCloseAndMinimize(string choice)
     {
         _preferences.CloseAndMinimize = CloseAndMinimize.Normalize(choice);
-        SavePreferences();
-    }
-
-    /// <summary>Settings → Sound, None or a sound: whether a turn that ends rings. Saved at once; the next turn that ends reads it.</summary>
-    internal void SetReadyChime(bool on)
-    {
-        _preferences.ReadyChime = on;
-        HearAlertSettings();
-        SavePreferences();
-        RefreshSoundPicker();
-    }
-
-    /// <summary>Settings → Sound when an agent needs input. Saved at once; the next agent that needs the user reads it.</summary>
-    internal void SetAttentionChime(bool on)
-    {
-        _preferences.AttentionChime = on;
-        HearAlertSettings();
         SavePreferences();
     }
 

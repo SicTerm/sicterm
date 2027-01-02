@@ -184,6 +184,7 @@ internal sealed partial class MainWindow : Window
         _preferences.FolderSound = FolderSounds.Clean(_preferences.FolderSound);
         _preferences.FolderColor = FolderColors.Clean(_preferences.FolderColor);
         _preferences.Sound = SoundCatalog.Normalize(_preferences.Sound);
+        _preferences.AttentionSound = SoundCatalog.NormalizeAttention(_preferences.AttentionSound);
         _preferences.Sidebar = SidebarSide.Normalize(_preferences.Sidebar);
         _preferences.SidebarAutoHideMode = SidebarAutoHideMode.Normalize(_preferences.SidebarAutoHideMode);
         _preferences.TabBar = TabBarSide.Normalize(_preferences.TabBar);

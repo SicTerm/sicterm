@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Sic.Core.Alerts;
 using Sic.Core.Appearance;
 using Sic.Core.Sessions;
 using Sic.Core.Shell;
@@ -37,7 +38,8 @@ internal sealed partial class MainWindow
         _preferences.AlwaysExitCleanly = false;
         SetAllowAgentTeams(false);
         SetTeamAutoWake(false);
-        SetReadyChime(false);
+        ChooseReadySound(AlertSounds.None);
+        ChooseAttentionSound(AlertSounds.None);
         await SetGroupingAsync(ConversationListing.ByDate);
         OpenPanel("workspaces", animate: false);
         var shell = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), "PowerShell · integration check", [SmokeFixture("shell", "PowerShell · integration check", data)]));

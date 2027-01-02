@@ -3,22 +3,23 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Sic.Core.Alerts;
+using Sic.Core.Appearance;
 using Sic.Core.State;
 
 namespace Sic.App;
 
 /// <summary>
-/// Completion sounds (docs/decisions/completion-sounds.md): the built-in recipes and the user's own WAV files from the sounds
-/// folder, chosen under Settings → Alerts, and one per workspace home folder from Sound… on the workspace's menu (on the folder
+/// The sounds (docs/decisions/completion-sounds.md): the built-in recipes and the user's own WAV files from the sounds folder, chosen
+/// under Settings → Alerts for an agent that is ready and for one that needs the user (<see cref="AlertSounds"/>), and one per workspace home folder from Sound… on the workspace's menu (on the folder
 /// card until November 8, 2026), which rings for a turn that ends in a pane working in that folder.
 /// </summary>
 internal sealed partial class MainWindow
 {
     private const string PlayGlyph = "", SpeakerGlyph = "";
-    /// <summary>The Sound drop list with its items by id and, under the Sound buttons, the sound files that could not be used.</summary>
-    private CatalogPicker _sounds = null!;
-    private ComboBox _soundPicker => _sounds.Box;
-    private TextBlock _soundProblems => _sounds.Problems;
+    /// <summary>The two drop lists with their items by id, and each one's Play. The sound files that could not be used are under the buttons for both, in the first one's line.</summary>
+    private CatalogPicker _readySounds = null!, _attentionSounds = null!;
+    private Button _playReady = null!, _playAttention = null!;
+    private TextBlock _soundProblems => _readySounds.Problems;
     /// <summary>The folder sound flyout, built once, and the folder it is open for.</summary>
     private Flyout? _folderSoundFlyout;
     private ComboBox _folderSoundPicker = null!;
@@ -31,43 +32,52 @@ internal sealed partial class MainWindow
 
     /// <summary>The sound for a turn that ended in a working folder: the nearest workspace home's own, or the one chosen in Settings → Alerts.</summary>
     internal Sound SoundFor(string? workingDirectory) =>
-        SoundCatalog.Find(FolderSounds.For(Folders, _preferences.FolderSound, workingDirectory) ?? _preferences.Sound);
+        AlertSounds.ForReady(_preferences, Folders, workingDirectory);
 
     /// <summary>A folder's own sound, or the one chosen in Settings → Alerts: what the flyout's Play plays.</summary>
     private Sound SoundOf(string folder) => SoundCatalog.Find(_preferences.FolderSound.GetValueOrDefault(PinnedFolders.Normalize(folder)) ?? _preferences.Sound);
 
-    /// <summary>The Sound list's first entry, which turns the ready chime off (AppPreferences.ReadyChime); no sound has an empty id.</summary>
-    private const string NoSound = "";
-    private Button _playSound = null!;
+    private const string ReadySoundSetting = "Sound when an agent is ready", AttentionSoundSetting = "Sound when an agent needs input";
 
     /// <summary>
-    /// Settings → Alerts → Sound: the drop list, None first, which is the chime off; Play, the Sounds folder and Reload buttons;
-    /// and the problems line.
+    /// Settings → Alerts, its sounds: the drop list for an agent that is ready and the one for an agent that needs the user, each with None
+    /// first and a Play of its own; then, for both, the Sounds folder and Reload buttons and the problems line.
     /// </summary>
     private void BuildSoundSettings(StackPanel stack)
     {
-        _sounds = new CatalogPicker(_theme, "Sound", StringComparer.OrdinalIgnoreCase);
-        FillSoundPicker();
-        _sounds.Box.SelectionChanged += (_, _) =>
-        {
-            if (_sounds.Syncing || _sounds.SelectedId is not { } id) return;
-            if (id == NoSound) { if (_preferences.ReadyChime) SetReadyChime(false); return; }
-            if (!_preferences.ReadyChime) SetReadyChime(true);
-            if (!Sound.SameId(_preferences.Sound, id)) SetSound(id);
-        };
-        stack.Children.Add(WithInfo(_sounds.Box, "Sound", "Plays when an agent finishes its turn (None mutes it).\n\nDrop custom WAV files in Sounds, then Reload."));
+        (_readySounds, _playReady) = SoundList(ReadySoundSetting, "Plays when an agent finishes its turn. None turns off this sound only.\n\nDrop custom WAV files in Sounds, then Reload. Both lists show them.",
+            "Plays when an agent finishes its turn", "chime ready done finished ding wav audio ring play none mute", ChooseReadySound, () => SoundCatalog.Find(_preferences.Sound));
+        (_attentionSounds, _playAttention) = SoundList(AttentionSoundSetting, "Plays for a prompt, a usage limit or a failure, even while SicTerm is active.\n\nThe pane you are using waits 10 seconds for your answer first.\n\nNone turns off this sound only: a turn that stops for one of these out of view then plays the ready sound.",
+            "Plays for a prompt, a usage limit or a failure; the pane in use waits for your answer first", "chime ding two-note blocked permission question waits attention needs you sub-agent wav audio ring play none mute",
+            ChooseAttentionSound, () => AlertSounds.ForAttention(_preferences));
+        FillSoundPickers();
         var tools = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        var play = _playSound = Theme.IconTextButton(PlayGlyph, "Play");
-        play.Click += (_, _) => PlaySound(SoundCatalog.Find(_preferences.Sound));
         var folder = Theme.IconTextButton("", "Sounds");
         folder.Click += (_, _) => OpenSoundsFolder();
         var reload = Theme.IconTextButton("", "Reload");
         reload.Click += (_, _) => ReloadSounds(notify: true);
-        tools.Children.Add(play); tools.Children.Add(folder); tools.Children.Add(reload);
+        tools.Children.Add(folder); tools.Children.Add(reload);
         stack.Children.Add(tools);
-        RefreshSoundPicker();
-        stack.Children.Add(_sounds.Problems);
+        stack.Children.Add(_soundProblems);
         RefreshSoundProblems();
+
+        (CatalogPicker, Button) SoundList(string name, string details, string says, string words, Action<string> choose, Func<Sound> chosen)
+        {
+            var list = new CatalogPicker(_theme, name, StringComparer.OrdinalIgnoreCase);
+            list.Box.SelectionChanged += (_, _) => { if (!list.Syncing && list.SelectedId is { } id) choose(id); };
+            var row = WithInfo(list.Box, name, details);
+            // Play goes with its list: under it, in the same row of the page.
+            var play = Theme.IconTextButton(PlayGlyph, "Play");
+            AutomationProperties.SetName(play, "Play: " + name);
+            play.Margin = new Thickness(0, 8, 0, 0);
+            play.Click += (_, _) => PlaySound(chosen());
+            row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            Grid.SetRow(play, row.RowDefinitions.Count - 1); Grid.SetColumnSpan(play, 2);
+            row.Children.Add(play);
+            RegisterSetting(SettingsTabs.Alerts, name, row, says, words);
+            stack.Children.Add(row);
+            return (list, play);
+        }
     }
 
     private void PlaySound(Sound sound)
@@ -78,43 +88,56 @@ internal sealed partial class MainWindow
     /// <summary>What the lists call a sound: its name, and for a file cut to the longest length, that it is.</summary>
     private static string SoundLabel(Sound sound) => sound.Cut ? sound.Name + "  (cut to " + SoundCatalog.MaxSeconds + " s)" : sound.Name;
 
-    /// <summary>Fills the drop list from the catalog as it is now: None, the built-in sounds, then the user's files in file-name order.</summary>
-    private void FillSoundPicker() => _sounds.Fill(SoundCatalog.All.Select(sound => (sound.Id, SoundLabel(sound), sound.BuiltIn ? null : "From your Sounds folder"))
-        .Prepend((NoSound, "None", (string?)null)));
-
-    /// <summary>Puts the drop list on None while the chime is off, else on the saved sound, or the chime when that sound is gone; Play is off with None.</summary>
-    private void RefreshSoundPicker()
+    /// <summary>Fills both drop lists from the catalog as it is now: None, the built-in sounds, then the user's files in file-name order.</summary>
+    private void FillSoundPickers()
     {
-        if (_sounds is null) return;
-        _sounds.Select(_preferences.ReadyChime ? SoundCatalog.Find(_preferences.Sound).Id : NoSound);
-        _playSound.IsEnabled = _preferences.ReadyChime;
+        foreach (var list in new[] { _readySounds, _attentionSounds })
+            list.Fill(SoundCatalog.All.Select(sound => (sound.Id, SoundLabel(sound), sound.BuiltIn ? null : "From your Sounds folder")).Prepend((AlertSounds.None, "None", (string?)null)));
+        RefreshSoundPickers();
+    }
+
+    /// <summary>Puts each drop list on its own choice: None, the saved sound, or the list's default when that sound is gone; its Play is off with None.</summary>
+    private void RefreshSoundPickers()
+    {
+        if (_attentionSounds is null) return;
+        _readySounds.Select(AlertSounds.Ready(_preferences));
+        _attentionSounds.Select(AlertSounds.Attention(_preferences));
+        (_playReady.IsEnabled, _playAttention.IsEnabled) = (_preferences.ReadyChime, _preferences.AttentionChime);
     }
 
     /// <summary>The sound files that could not be used, each with its error, under the Sound buttons; nothing while every file reads.</summary>
-    private void RefreshSoundProblems() => _sounds?.ShowProblems(SoundCatalog.Problems.Select(problem => (problem.File, problem.Error)).ToList());
+    private void RefreshSoundProblems() => _readySounds?.ShowProblems(SoundCatalog.Problems.Select(problem => (problem.File, problem.Error)).ToList());
 
-    /// <summary>Settings → Sound: saved at once; the next turn that ends rings it.</summary>
-    internal void SetSound(string id)
+    /// <summary>Settings → Alerts → Sound when an agent is ready: a sound, or None. Saved at once; the next turn that ends reads it.</summary>
+    internal void ChooseReadySound(string id)
     {
-        _preferences.Sound = SoundCatalog.Normalize(id);
+        AlertSounds.ChooseReady(_preferences, id);
         SavePreferences();
-        RefreshSoundPicker();
+        RefreshSoundPickers();
     }
 
-    /// <summary>Settings → Reload: reads the sounds folder again and lists what it holds, in Settings and in the folder sound flyout.</summary>
+    /// <summary>Settings → Alerts → Sound when an agent needs input: a sound, or None. Saved at once; the next agent that needs the user reads it.</summary>
+    internal void ChooseAttentionSound(string id)
+    {
+        AlertSounds.ChooseAttention(_preferences, id);
+        HearAlertSettings();
+        SavePreferences();
+        RefreshSoundPickers();
+    }
+
+    /// <summary>Settings → Reload: reads the sounds folder again and lists what it holds, in both lists in Settings and in the folder sound flyout.</summary>
     internal IReadOnlyList<SoundProblem> ReloadSounds(bool notify)
     {
         var problems = SoundCatalog.Reload(SoundsFolder);
         foreach (var problem in problems) Diagnostics.Log("sound file " + problem.File + ": " + problem.Error);
-        FillSoundPicker();
-        RefreshSoundPicker();
+        FillSoundPickers();
         FillFolderSoundPicker();
         RefreshSoundProblems();
         if (!notify) return problems;
         var own = SoundCatalog.All.Count - SoundCatalog.BuiltIn.Count;
         var listed = own == 1 ? "1 custom sound loaded" : own + " custom sounds loaded";
         if (problems.Count == 0) NotifyBriefly("Sounds", listed + ".");
-        else Notify(InfoBarSeverity.Warning, "Sounds", listed + ". Not loaded: " + string.Join(", ", problems.Select(problem => problem.File)) + ". Details are under the Sound list in Settings.");
+        else Notify(InfoBarSeverity.Warning, "Sounds", listed + ". Not loaded: " + string.Join(", ", problems.Select(problem => problem.File)) + ". Details are in Settings → Alerts.");
         return problems;
     }
 
@@ -151,7 +174,7 @@ internal sealed partial class MainWindow
                 SetFolderSound(chosen, item.Tag as string);
             };
             panel.Children.Add(_folderSoundPicker);
-            var hint = _theme.Tertiary("Plays when an agent in this folder is ready. Default is the sound in Settings.");
+            var hint = _theme.Tertiary("Plays when an agent in this folder is ready. Default is the ready sound in Settings.");
             hint.TextWrapping = TextWrapping.Wrap; hint.TextTrimming = TextTrimming.None; hint.MaxWidth = 220;
             panel.Children.Add(hint);
             var play = Theme.TextButton("Play", "Hear this folder's sound");

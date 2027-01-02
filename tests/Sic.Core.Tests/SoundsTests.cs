@@ -196,6 +196,13 @@ public sealed class SoundsTests
             Assert.Same(SoundCatalog.All[SoundCatalog.BuiltIn.Count], SoundCatalog.Find("a-first.wav"));
             Assert.Same(SoundCatalog.Default, SoundCatalog.Find("gone.wav"));
             Assert.Same(SoundCatalog.Default, SoundCatalog.Find(null));
+            // A file is offered for both sounds, and one that is gone is each list's own default.
+            var settings = new Sic.Core.State.AppPreferences { Sound = "b-second.wav", AttentionSound = "A-FIRST.wav" };
+            Assert.Equal(("b-second.wav", "A-first.WAV"), (AlertSounds.Ready(settings), AlertSounds.Attention(settings)));
+            File.Delete(Path.Combine(folder, "b-second.wav")); File.Delete(Path.Combine(folder, "A-first.WAV"));
+            SoundCatalog.Reload(folder);
+            Assert.Equal(("chime", "two-note"), (AlertSounds.Ready(settings), AlertSounds.Attention(settings)));
+            Assert.Equal(("b-second.wav", "A-FIRST.wav"), (settings.Sound, settings.AttentionSound));
             Assert.True(SoundCatalog.IsBuiltIn("Chime")); Assert.False(SoundCatalog.IsBuiltIn("b-second.wav"));
             Assert.Equal(folder, SoundCatalog.Folder);
         }

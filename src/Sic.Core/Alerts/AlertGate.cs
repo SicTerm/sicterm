@@ -5,7 +5,7 @@ namespace Sic.Core.Alerts;
 /// <summary>
 /// Which alert may sound now, of the two there are: an agent needs the user (<see cref="AttentionWatch"/>), or one is ready (<see cref="ReadyChime"/>).
 /// Those that fall together sound once, and the need for the user goes first: it sounds over a ready chime, which never sounds over it.
-/// Settings → Alerts → Sound at None mutes both. The time is <paramref name="time"/>'s timestamps, which no change of the PC's clock moves.
+/// Each has its own list in Settings → Alerts, whose None turns off that one alone (<see cref="AlertSounds"/>). The time is <paramref name="time"/>'s timestamps, which no change of the PC's clock moves.
 /// </summary>
 public sealed class AlertGate(TimeProvider? time = null)
 {
@@ -13,18 +13,19 @@ public sealed class AlertGate(TimeProvider? time = null)
     private long? _attention, _last;
 
     /// <summary>Whether an agent's call may sound now; it then counts as having sounded.</summary>
-    /// <param name="wanted">Settings → Alerts → Sound when an agent needs input.</param>
-    public bool Attention(bool muted, bool wanted)
+    /// <param name="wanted">Settings → Alerts → Sound when an agent needs input is not None.</param>
+    public bool Attention(bool wanted)
     {
-        if (muted || !wanted || !ReadyChime.MayRing(Since(_attention))) return false;
+        if (!wanted || !ReadyChime.MayRing(Since(_attention))) return false;
         _attention = _last = _time.GetTimestamp();
         return true;
     }
 
     /// <summary>Whether the ready chime may sound now; it then counts as having sounded.</summary>
-    public bool Ready(bool muted)
+    /// <param name="wanted">Settings → Alerts → Sound when an agent is ready is not None.</param>
+    public bool Ready(bool wanted)
     {
-        if (muted || !ReadyChime.MayRing(Since(_last))) return false;
+        if (!wanted || !ReadyChime.MayRing(Since(_last))) return false;
         _last = _time.GetTimestamp();
         return true;
     }

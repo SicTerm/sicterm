@@ -231,7 +231,7 @@ public sealed class JsonStateStoreTests : IDisposable
     {
         const string mark = nameof(AppPreferences.OnDefaultsTaken);
         var store = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
-        store.Save(new AppPreferences { AttentionChime = false, AllowAgentTeams = false, TeamNotifications = false, Sound = "ding", TeamWakeLimit = 7, SteadyDots = true });
+        store.Save(new AppPreferences { AttentionChime = false, AllowAgentTeams = false, TeamNotifications = false, Sound = "ding", AttentionSound = "glass", TeamWakeLimit = 7, SteadyDots = true });
         var older = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(store.FilePath))!.AsObject();
         Assert.True(older.Remove(mark));
         (older["ReadyChime"], older["TeamAutoWake"]) = (false, false);
