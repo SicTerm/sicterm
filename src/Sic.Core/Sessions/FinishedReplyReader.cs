@@ -4,6 +4,7 @@ using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Sic.Core.Agents;
 using Sic.Core.Hosts;
+using Sic.Core.Sessions.Live;
 using Sic.Core.Teams;
 
 namespace Sic.Core.Sessions;
@@ -392,7 +393,7 @@ public static class FinishedReplyReader
     /// <summary>
     /// Codex says at a turn's end what the agent's last words were. Its commentary, and prompts, are written elsewhere and never taken for them. An end counts for
     /// the turn it names: not for one that was aborted, nor for another than the one under way. A turn its queue began on a wake of SicTerm's
-    /// (<see cref="CodexWake"/>) has a reply like any other, which is marked as such a turn's unless the user wrote in it too.
+    /// (<see cref="CodexWake"/>) has a reply like any other, which is marked as such a turn's unless the user wrote in it too. Turns the user undid have none.
     /// </summary>
     private sealed class CodexStory(string session) : Story(session)
     {
@@ -402,11 +403,37 @@ public static class FinishedReplyReader
         private bool _began;
         /// <summary>Of the turn under way: it was aborted; Codex's queue began it; a wake was said in it; anything else was.</summary>
         private bool _over, _queued, _woken, _asked;
+        /// <summary>The turns read and not undone, the oldest first: the name of its reply, and whether Codex counts it among those it takes back.</summary>
+        private readonly List<(string? Reply, bool Counts)> _turns = [];
+
+        /// <summary>The turn under way counts: something stood in the user's place in it, or it has a reply.</summary>
+        private void Counted(string? reply = null)
+        {
+            // One whose beginning was not read.
+            if (_turns.Count == 0) _turns.Add(default);
+            _turns[^1] = (reply ?? _turns[^1].Reply, true);
+        }
+
+        /// <summary>
+        /// The last turns were undone, and their replies with them. Codex counts those with a message in the user's place alone: one without, such as a compaction,
+        /// goes with the one before it. Of more than were read, all that were read go.
+        /// </summary>
+        private void Undo(long turns)
+        {
+            for (; turns > 0 && _turns.Count > 0; _turns.RemoveAt(_turns.Count - 1))
+            {
+                if (_turns[^1].Reply is { } reply) TakeBack(reply);
+                if (_turns[^1].Counts) turns--;
+            }
+            // None is under way until the next begins.
+            (_over, Newer) = (true, true);
+        }
 
         /// <summary>A message in the user's place. The words of a wake are SicTerm's only in a turn the queue began; typed by hand they are the user's.</summary>
         private void Said(string? text)
         {
             if (_queued && CodexWake.IdOf(text) is not null) _woken = true; else _asked = true;
+            Counted();
             Newer = true;
         }
 
@@ -424,6 +451,7 @@ public static class FinishedReplyReader
                     if (_turn is not null) _aborted.Remove(_turn);
                     _queued = Text(TranscriptReader.Property(payload, "turn_attribution"), "turn_trigger") == "queue";
                     (_commentary, _began, _over, _woken, _asked, Newer) = (null, true, false, false, false, true);
+                    _turns.Add(default);
                     break;
                 case "turn_aborted":
                     var cut = Text(payload, "turn_id") ?? _turn;
@@ -436,7 +464,8 @@ public static class FinishedReplyReader
                 case "item_completed" when TranscriptReader.Property(payload, "item") is var item && Text(item, "type") == "UserMessage":
                     Said(TranscriptReader.Property(item, "content") is { ValueKind: JsonValueKind.Array } parts && parts.GetArrayLength() == 1 ? Text(parts[0], "text") : null);
                     break;
-                case "thread_rolled_back": Newer = true; break;
+                // One turn where it does not say how many, as the session's view has it (CodexRolloutDecoder).
+                case "thread_rolled_back": Undo(LiveJson.Whole(payload, "num_turns") is > 1 and var turns ? turns : 1); break;
                 case "agent_message": _commentary = Text(payload, "phase") == "commentary" ? Text(payload, "message") : null; break;
                 case "task_complete":
                     var ended = Text(payload, "turn_id") ?? _turn;
@@ -450,6 +479,7 @@ public static class FinishedReplyReader
                     if (ended is not null) TakeBack(ended);
                     if (!_began) Unbegun = ended ?? Key(at);
                     Hold(ended ?? Key(at), last, Time(line, "timestamp"), _model, _woken && !_asked);
+                    Counted(ended ?? Key(at));
                     Settle();
                     break;
             }

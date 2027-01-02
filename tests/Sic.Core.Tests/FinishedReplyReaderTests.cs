@@ -458,6 +458,36 @@ public sealed class FinishedReplyReaderTests : IDisposable
         Is(Read("codex", 5), false, "Last words.");
     }
 
+    private static string Undone(object? turns) => Event(new { type = "thread_rolled_back", num_turns = turns });
+
+    /// <summary>Codex takes the last turns back that the user wrote in: a turn without a reply among them counts, and a compaction goes with the turn before it uncounted.</summary>
+    [Fact]
+    public void Codex_TurnsTheUserUndid_HaveNoReply()
+    {
+        string[] Turn(int number, string? last) => [Started("t" + number), Typed("Ask " + number), Ended("t" + number, last)];
+        string[] two = [.. Turn(1, "First."), .. Turn(2, "Second.")], cut = [Started("t3"), Typed("Ask 3"), Aborted("t3")], compacted = [Started("c"), Event(new { type = "context_compacted" }), Ended("c", null)];
+        FinishedReplyResult After(params string[] lines) { Write("codex", [.. two, .. lines]); return Read("codex", 5); }
+        Is(After(Undone(1)), true, "First.");
+        // It does not say how many, or says none: one, as the session's view has it.
+        Is(After(Undone(null)), true, "First.");
+        Is(After(Undone(0)), true, "First.");
+        Is(After(Undone(2)), true);
+        Is(After(Undone(9)), true);
+        // One after the other.
+        Is(After(Undone(1), Undone(1)), true);
+        // Cut off, failed, or ended without a word.
+        Is(After([.. cut, Undone(1)]), true, "Second.", "First.");
+        Is(After([.. cut, Undone(2)]), true, "First.");
+        Is(After([.. Turn(3, null), Undone(2)]), true, "First.");
+        Is(After([.. compacted, Undone(1)]), true, "First.");
+        // What comes after stands, and its end is its own alone.
+        Is(After([Undone(1), .. Turn(3, "Third.")]), false, "Third.", "First.");
+        Is(After(Undone(1), Ended("t2", "Second.")), true, "First.");
+        // The turns are further back than the first part that is read, and the one before the undone ones with them.
+        Is(After([.. Filler(), Undone(1)]), true, "First.");
+        Is(After([Started("t3"), Typed("Ask 3"), .. Filler(), Ended("t3", "Third."), Undone(2)]), true, "First.");
+    }
+
     [Fact]
     public void Codex_ATurnBegunByAWake_IsToldFromTheUsers()
     {
