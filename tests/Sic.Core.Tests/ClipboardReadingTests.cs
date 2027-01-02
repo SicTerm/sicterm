@@ -207,12 +207,12 @@ public sealed class ClipboardReadingTests
         var source = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "Win32Clipboard.cs")).ReplaceLineEndings("\n");
         InOrder(source, "internal static async Task<Content> ReadAsync()",
             "if (DispatcherQueue.GetForCurrentThread() is null || SynchronizationContext.Current is null)", "throw new InvalidOperationException(",
-            "var ask = new ClipboardAsk(ClipboardWrite.Sequence);",
+            "var ask = new ClipboardAsk(ClipboardWrite.Sequence, Owner, ((uint)Environment.ProcessId, GetCurrentThreadId()));",
             "await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, ask), ask: ask) is { } content) return content;",
             "throw new InvalidOperationException(ClipboardReading.Unread(ask.Last));");
         InOrder(source, "GetWindowThreadProcessId(owner, out var process) is not 0 and var thread ? (process, thread) : default;",
             "[ThreadStatic] private static bool _reading;", "private static Content? Read(bool ownedHere, ClipboardAsk ask)",
-            "if (_reading) return null;", "_reading = true;", "try", "if (!OpenClipboard(0)) return null;",
+            "if (_reading) return null;", "_reading = true;", "try", "if (!OpenClipboard(0)) { ask.NotOpened(ClipboardWrite.Sequence); return null; }",
             "if (ask.Decide(ownedHere, Owner, ((uint)Environment.ProcessId, GetCurrentThreadId()), ClipboardWrite.Sequence) != ClipboardTry.Read) return null;",
             "ReadFiles();", "ReadText()", "finally { CloseClipboard(); }", "finally { _reading = false; }");
         // The number is noted before anything is waited for.
@@ -260,7 +260,7 @@ public sealed class ClipboardReadingTests
         internal (uint Process, uint Thread) Owner = (7, 71);
         internal uint Sequence = 5;
         internal string Holds = Text;
-        /// <summary>Another program has it open.</summary>
+        /// <summary>Somebody else has it open, so a try cannot open it.</summary>
         internal bool Held;
 
         internal void Copy(string text, uint process, uint thread) => (Holds, Owner, Sequence) = (text, (process, thread), Sequence + 1);
@@ -268,9 +268,13 @@ public sealed class ClipboardReadingTests
         /// <summary>A paste asked for now; before each of its waits <paramref name="meanwhile"/> is told how many there were.</summary>
         internal async Task<(string? Read, ClipboardTry? Last, int Waits)> PasteAsync(Action<int> meanwhile)
         {
-            var (ask, waits) = (new ClipboardAsk(Sequence), 0);
+            var (ask, waits) = (new ClipboardAsk(Sequence, Owner, (7, 70)), 0);
             var read = await ClipboardReading.RunAsync(() => Owner.Process == 7,
-                ours => Held || ask.Decide(ours, Owner, (7, ours ? 70u : 90u), Sequence) != ClipboardTry.Read ? null : Holds,
+                ours =>
+                {
+                    if (Held) { ask.NotOpened(Sequence); return null; }
+                    return ask.Decide(ours, Owner, (7, ours ? 70u : 90u), Sequence) == ClipboardTry.Read ? Holds : null;
+                },
                 async _ => { meanwhile(++waits); await Task.Yield(); }, ask);
             return (read, ask.Last, waits);
         }
@@ -300,14 +304,58 @@ public sealed class ClipboardReadingTests
     }
 
     [Fact]
-    public void ACopyAfterARefusalThatAnotherProgramThenHoldsOpenIsNotPastedEither()
+    public void ACopyAfterARefusalThatAnotherProgramThenHoldsOpenIsNotPastedEither_NorWaitedFor()
     {
         var board = new Board();
-        Assert.Equal((null, ClipboardTry.Changed, 3), OnWindow(() => board.PasteAsync(waits =>
+        Assert.Equal((null, ClipboardTry.Changed, 1), OnWindow(() => board.PasteAsync(_ => { board.Copy("later", 8, 80); board.Held = true; })));
+    }
+
+    [Theory]
+    // By another program, by this window, by another thread of this process, and by one that is gone already; open to the next try, or still held.
+    [InlineData(1, 8u, 80u, false)]
+    [InlineData(4, 8u, 80u, false)]
+    [InlineData(1, 7u, 70u, false)]
+    [InlineData(1, 7u, 71u, false)]
+    [InlineData(1, 0u, 0u, false)]
+    [InlineData(1, 8u, 80u, true)]
+    [InlineData(1, 7u, 71u, true)]
+    public void WhatIsCopiedBeforeAClipboardOfAnotherThreadCouldBeOpenedAtAllIsNotPasted(int failures, uint process, uint thread, bool held)
+    {
+        var board = new Board { Held = true };
+        Assert.Equal((null, ClipboardTry.Changed, failures), OnWindow(() => board.PasteAsync(waits =>
         {
-            if (waits == 1) { board.Copy("later", 8, 80); board.Held = true; }
-            if (waits == 3) board.Held = false;
+            if (waits == failures) { board.Copy("later", process, thread); board.Held = held; }
         })));
+    }
+
+    [Theory]
+    // Open from the second try on, or never: as long as where it opens at once, and not said to be another program's.
+    [InlineData(1)]
+    [InlineData(int.MaxValue)]
+    public void AClipboardOfAnotherThreadThatCouldNotBeOpenedAndStaysItsOwnIsGivenUpAsARefusedOne(int failures)
+    {
+        var board = new Board { Held = true };
+        Assert.Equal((null, ClipboardTry.Refuse, 6), OnWindow(() => board.PasteAsync(waits => { if (waits == failures) board.Held = false; })));
+    }
+
+    [Fact]
+    public void AClipboardOfAnotherThreadThatCouldNotBeOpenedIsReadOnceItMayBe_IfItIsStillTheOneAskedFor()
+    {
+        var board = new Board { Held = true };
+        Assert.Equal((Text, ClipboardTry.Read, 2), OnWindow(() => board.PasteAsync(waits => { if (waits == 2) (board.Held, board.Owner) = (false, default); })));
+    }
+
+    [Theory]
+    // Another program's, nobody's and this window's own.
+    [InlineData(8u, 80u)]
+    [InlineData(0u, 0u)]
+    [InlineData(7u, 70u)]
+    public void AHeldClipboardOfAnyOtherOwnerIsReadAsItIsOnceItIsFree_AndWaitedForInFull(uint process, uint thread)
+    {
+        var board = new Board { Owner = (process, thread), Held = true };
+        Assert.Equal(("later", ClipboardTry.Read, 1), OnWindow(() => board.PasteAsync(_ => { board.Copy("later", process, thread); board.Held = false; })));
+        board.Held = true;
+        Assert.Equal((null, null, 9), OnWindow(() => board.PasteAsync(_ => { })));
     }
 
     [Fact]
@@ -344,7 +392,7 @@ public sealed class ClipboardReadingTests
     public void AClipboardThatStaysRefusedIsGivenUpAfterAboutHalfASecond_AndIsNotTakenForAnEmptyOne()
     {
         var waits = new List<TimeSpan>();
-        var ask = new ClipboardAsk(5);
+        var ask = new ClipboardAsk(5, (7, 71), (7, 70));
         var read = OnWindow(() => ClipboardReading.RunAsync(() => true, string? (ours) => { ask.Decide(ours, (7, 71), (7, 70), 5); return null; }, wait => { waits.Add(wait); return Task.CompletedTask; }, ask));
         Assert.Null(read);
         Assert.Equal(ClipboardTry.Refuse, ask.Last);

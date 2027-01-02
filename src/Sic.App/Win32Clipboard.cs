@@ -33,8 +33,8 @@ internal static class Win32Clipboard
             Diagnostics.Log("Paste: the clipboard was asked for off the UI thread, and was not read.");
             throw new InvalidOperationException("The clipboard is to be read from the UI thread.");
         }
-        // Before anything is waited for: the clipboard the paste was asked for.
-        var ask = new ClipboardAsk(ClipboardWrite.Sequence);
+        // Before anything is waited for: the clipboard the paste was asked for, and whose it was. Neither needs it open.
+        var ask = new ClipboardAsk(ClipboardWrite.Sequence, Owner, ((uint)Environment.ProcessId, GetCurrentThreadId()));
         if (await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, ask), ask: ask) is { } content) return content;
         Diagnostics.Log(ask.Last switch
         {
@@ -64,7 +64,7 @@ internal static class Win32Clipboard
         _reading = true;
         try
         {
-            if (!OpenClipboard(0)) return null;
+            if (!OpenClipboard(0)) { ask.NotOpened(ClipboardWrite.Sequence); return null; }
             try
             {
                 // Nobody can take it over from here on.

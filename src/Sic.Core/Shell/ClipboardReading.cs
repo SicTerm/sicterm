@@ -9,28 +9,40 @@ public enum ClipboardTry
     AskAgain,
     /// <summary>Another thread of this process owns it, and no thread this is read on may read it: it reads nothing, and it is tried again for a moment.</summary>
     Refuse,
-    /// <summary>A try of the paste was refused, and the clipboard is no longer the one the paste was asked for: it reads nothing, and the paste ends (<see cref="ClipboardAsk"/>).</summary>
+    /// <summary>The paste counts as refused, and the clipboard is no longer the one the paste was asked for: it reads nothing, and the paste ends (<see cref="ClipboardAsk"/>).</summary>
     Changed,
 }
 
 /// <summary>
 /// One paste's tries. Once one was refused (<see cref="ClipboardTry.Refuse"/>), a later one reads only the clipboard the paste was asked for, never what was copied
-/// since. A wait for another program's clipboard does not go by this: there the number changes for good reasons, as when rdpclip.exe hands a text over.
+/// since. A clipboard another thread of this process owned as the paste was asked for counts as refused from then on, even while no try can open it. A wait for another program's clipboard does not go by this: there the number changes for good reasons, as when rdpclip.exe hands a text over.
 /// </summary>
 /// <param name="sequence">
 /// Windows' clipboard sequence number as the paste was asked for. Documented to go up whenever the clipboard is emptied, as every copy does first, or its contents change,
 /// a promised text made good included. It goes up as well when the owner's window goes, though the text may stay (measured, not documented): nothing is pasted then either,
-/// since that cannot be told from a copy.
+/// since that cannot be told from a copy. To be noted before <paramref name="owner"/>: a copy between the two is then taken for a later one, and not read unnoticed.
 /// </param>
-public sealed class ClipboardAsk(uint sequence)
+/// <param name="owner">The process and the native thread of the window that owned it as the paste was asked for; zeros when none did.</param>
+/// <param name="window">The process and the native thread of the window the paste is for.</param>
+public sealed class ClipboardAsk(uint sequence, (uint Process, uint Thread) owner, (uint Process, uint Thread) window)
 {
-    private bool _refused;
+    private bool _refused = ClipboardReading.Decide(owner.Process == window.Process, owner, window) == ClipboardTry.Refuse;
 
-    /// <summary>What the last try did; null when it did not get as far as the clipboard, as while another program has it open.</summary>
+    /// <summary>What the last try did; null when it did not get as far as the clipboard, as while another program has it open, unless <see cref="NotOpened"/> could tell.</summary>
     public ClipboardTry? Last { get; private set; }
 
     /// <summary>A try begins.</summary>
     internal void Begin() => Last = null;
+
+    /// <summary>
+    /// This try could not open the clipboard. For a paste that counts as refused that is told from the number alone: as it was, the other thread of this process still
+    /// owns the clipboard; another, and the one asked for is gone for good, so there is nothing left to wait for. Any other paste waits for whoever has it open.
+    /// </summary>
+    /// <param name="now">The clipboard sequence number now.</param>
+    public void NotOpened(uint now)
+    {
+        if (_refused) Last = now == sequence ? ClipboardTry.Refuse : ClipboardTry.Changed;
+    }
 
     /// <summary>What this try does (<see cref="ClipboardReading.Decide"/>). To be asked with the clipboard open, so that it cannot change before it is read.</summary>
     /// <param name="now">The clipboard sequence number now.</param>
@@ -59,7 +71,7 @@ public static class ClipboardReading
 
     /// <summary>
     /// The last wait for a clipboard another thread of this process owns (<see cref="ClipboardTry.Refuse"/>): about 0.6 seconds in all. That one is held until something
-    /// else is copied or its window closes, so a longer wait would mostly make the paste late, after what was typed meanwhile.
+    /// else is copied or its window closes, so a longer wait would mostly make the paste late, after what was typed meanwhile. Whether or not it can be opened meanwhile.
     /// </summary>
     internal static readonly TimeSpan LastRefusedWait = TimeSpan.FromMilliseconds(320);
 
