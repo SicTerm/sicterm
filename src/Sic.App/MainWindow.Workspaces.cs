@@ -1630,7 +1630,7 @@ internal sealed partial class MainWindow
         {
             menu.Items.Clear();
             var start = new MenuFlyoutItem { Text = "New session here", Icon = new FontIcon { Glyph = "", FontFamily = Theme.Icons } };
-            start.Click += async (_, _) => { SwitchWorkspace(workspace); await ShowNewSessionAsync(WindowsFolders.CanOpen(workspace.Home) || HostPath.IsHostKey(workspace.Home) ? workspace.Home : NewSessionFolder); };
+            start.Click += async (_, _) => { SwitchWorkspace(workspace); await ShowNewSessionAsync(WindowsFolders.CanOpen(workspace.Home) || HostPath.IsHostKey(workspace.Home) ? workspace.Home : null, besidePane: true); };
             menu.Items.Add(start);
             if (workspace.Home is { } home)
             {
@@ -1668,12 +1668,19 @@ internal sealed partial class MainWindow
         return menu;
     }
 
+    /// <summary>How long a new session waits for the look at the separate copy the focused pane is in before it is offered the pane's own folder.</summary>
+    private static readonly TimeSpan CopyPatience = TimeSpan.FromSeconds(2);
+
+    /// <summary>The folder a new session is offered by the focused pane, as the pane's own host writes it (<see cref="Workspaces.NewSessionFolder"/>). The look at a copy is not on the window's thread.</summary>
+    private Task<string?> FolderBesideAsync() => Workspaces.NewSessionFolderAsync(_activePane?.Descriptor, [.. Folders], _options.DataDirectory, CopiesFolders, CopyPatience);
+
     /// <summary>
-    /// The folder a new session starts in by default: the focused pane's, or the repository's for one in a sub-agent's separate copy (<see cref="Workspaces.NewSessionFolder"/>), else the
+    /// The folder a new session starts in by default: the focused pane's, or the repository's for one in a sub-agent's separate copy (<see cref="FolderBesideAsync"/>), else the
     /// current workspace's folder, else the first listed folder, else the user's profile. Only this PC's own, where new sessions start.
     /// </summary>
-    private string NewSessionFolder => Workspaces.NewSessionFolder(_activePane?.Descriptor, null, Folders) is { } active ? active
-        : _workspace?.Home is { } home && WindowsFolders.CanOpen(home) ? home : Folders.FirstOrDefault(WindowsFolders.CanOpen) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    /// <param name="beside">What the focused pane gives; null when it gives none on this PC.</param>
+    private string NewSessionFolder(string? beside) => beside
+        ?? (_workspace?.Home is { } home && WindowsFolders.CanOpen(home) ? home : Folders.FirstOrDefault(WindowsFolders.CanOpen) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
 
     /// <summary>
     /// A new session asked for in a folder outside every listed one, by the New session dialog: the folder may join Folders, so

@@ -259,11 +259,12 @@ internal sealed partial class MainWindow
     /// below that pane. The panel stays as it is: with tabs spread over workspaces it is how the rest are found, so a New session
     /// here no longer closes it (Chris, November 9, 2026).
     /// </summary>
-    private async Task ShowNewSessionAsync(string? folder = null, SplitTarget? target = null, string? agent = null)
+    /// <param name="besidePane">Without a folder, whether the focused pane's is offered even while one is chosen in a folder tree.</param>
+    private async Task ShowNewSessionAsync(string? folder = null, SplitTarget? target = null, string? agent = null, bool besidePane = false)
     {
         try
         {
-            await ShowNewSessionDialogAsync(folder, target, agent);
+            await ShowNewSessionDialogAsync(folder, target, agent, besidePane);
         }
         catch (Exception exception) { ShowError(exception.Message); }
     }
@@ -271,8 +272,21 @@ internal sealed partial class MainWindow
     /// <summary>The distribution a tile of the New session dialog is for; null for an agent's and PowerShell's.</summary>
     private static HostTarget? HostChoice(string id) => HostTarget.TryParse(id, out var host) ? HostTarget.OrNull(host) : null;
 
-    private async Task ShowNewSessionDialogAsync(string? folder, SplitTarget? target, string? agent)
+    /// <summary>How often a new session was asked for, so that one waiting for a look at a copy gives way to the next.</summary>
+    private int _newSessionAsks;
+
+    private async Task ShowNewSessionDialogAsync(string? folder, SplitTarget? target, string? agent, bool besidePane)
     {
+        // What the focused pane gives is found out first, once: a pane in a separate copy has the copy looked at, off the window's thread, and any other is no wait.
+        var (ask, paneHost, deciding) = (++_newSessionAsks, _activePane?.Descriptor.Host, FolderBesideAsync());
+        if (!deciding.IsCompleted)
+        {
+            await deciding;
+            if (ask != _newSessionAsks || _dialogsOpen > 0 || _closing) return;
+        }
+        var given = await deciding;
+        string? Beside(HostTarget? host) => host == paneHost ? given : null;
+        if (besidePane) folder ??= NewSessionFolder(Beside(null));
         var content = new StackPanel { Spacing = 14, MinWidth = 460 };
         // Windows and the distributions turned on in Settings → Agents → WSL2 (MainWindow.Wsl.cs), stopped or not: which, is not asked
         // here, and nothing in this dialog starts one. With none turned on there is no choice, and no row.
@@ -414,12 +428,12 @@ internal sealed partial class MainWindow
         // The folder a distribution's box begins with, as it writes it: the one the dialog was opened for when that is its own, else the
         // focused pane's when that runs there (Workspaces.NewSessionFolder), else the one opened for where it has the Windows drives, else its home.
         string FolderThere(SavedWslHost there) => (HostPicker.HostOfFolder(opened, hosts) == there.Host ? HostPicker.FolderOn(there, opened) : null)
-            ?? Workspaces.NewSessionFolder(_activePane?.Descriptor, there.Host, Folders)
+            ?? Beside(there.Host)
             ?? HostPicker.FolderOn(there, opened) ?? there.Home;
         var directory = new TextBox
         {
             // The folder named, else the one chosen in a folder tree, else the focused pane's, the current workspace's folder, the first listed folder, the profile (NewSessionFolder); one that is no Windows path is passed over.
-            Text = WslHostOf(runsOn) is { } first ? FolderThere(first) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder,
+            Text = WslHostOf(runsOn) is { } first ? FolderThere(first) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder(Beside(null)),
             FontFamily = Theme.Mono, MinWidth = 300
         };
         folderRow.Children.Add(directory);
@@ -482,7 +496,7 @@ internal sealed partial class MainWindow
             folders[runsOn] = directory.Text;
             runsOn = next;
             ShowTiles(before, sameTool: true);
-            directory.Text = folders.GetValueOrDefault(next) ?? (ChosenWsl() is { } there ? FolderThere(there) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder);
+            directory.Text = folders.GetValueOrDefault(next) ?? (ChosenWsl() is { } there ? FolderThere(there) : new[] { folder, _selectedFolder }.FirstOrDefault(WindowsFolders.CanOpen) ?? NewSessionFolder(Beside(null)));
             if (noAgents is not null) noAgents.Visibility = next.IsLocal ? Visibility.Visible : Visibility.Collapsed;
             ShowHint();
             Changed();

@@ -33,6 +33,9 @@ public sealed class ShownFolderTests
         };
     }
 
+    /// <summary>The folder a new session is offered. No copy here is on the disk, so each goes by what is remembered; those that are there are in <see cref="CopiesFolderTests"/>.</summary>
+    private static string? Offered(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders) => Workspaces.NewSessionFolder(focused, host, folders, Home + @"\data", Path.GetTempPath());
+
     [Fact]
     public void ACopyIsShownAsItsRepository_WithTheFolderInIt()
     {
@@ -129,10 +132,10 @@ public sealed class ShownFolderTests
         SeparateCopies.Remember(Saved(copy, Repo));
         SeparateCopies.Remember(Saved(there, "/home/me/Site"), Ubuntu);
         string[] folders = [Home, Repo];
-        Assert.Equal(Repo, Workspaces.NewSessionFolder(Pane("a", copy), null, folders));
-        Assert.Equal(Repo + @"\src", Workspaces.NewSessionFolder(Pane("a", copy + @"\src"), null, folders));
+        Assert.Equal(Repo, Offered(Pane("a", copy), null, folders));
+        Assert.Equal(Repo + @"\src", Offered(Pane("a", copy + @"\src"), null, folders));
         // In a distribution, as the distribution writes it.
-        Assert.Equal("/home/me/Site/src", Workspaces.NewSessionFolder(Pane("a", there + "/src", host: Ubuntu), Ubuntu, folders));
+        Assert.Equal("/home/me/Site/src", Offered(Pane("a", there + "/src", host: Ubuntu), Ubuntu, folders));
     }
 
     [Fact]
@@ -141,13 +144,37 @@ public sealed class ShownFolderTests
         string listed = Copy("new-session-2"), unknown = Copy("new-session-3");
         SeparateCopies.Remember(Saved(listed, Repo));
         // Exactly as the pane has it. A copy the user listed is a project of its own, and one whose repository is not known has no other folder to give.
-        foreach (var folder in new[] { Repo, Repo + @"\src\", "c:/Batch/other", @"C:\", listed, listed + @"\src", unknown }) Assert.Equal(folder, Workspaces.NewSessionFolder(Pane("a", folder), null, [Repo, listed]));
-        Assert.Equal("/home/me/site/", Workspaces.NewSessionFolder(Pane("a", "/home/me/site/", host: Ubuntu), Ubuntu, [Repo]));
+        foreach (var folder in new[] { Repo, Repo + @"\src\", "c:/Batch/other", @"C:\", listed, listed + @"\src", unknown }) Assert.Equal(folder, Offered(Pane("a", folder), null, [Repo, listed]));
+        Assert.Equal("/home/me/site/", Offered(Pane("a", "/home/me/site/", host: Ubuntu), Ubuntu, [Repo]));
         // None to give: no pane, one on another host, one with no folder, and one that is no Windows path.
-        Assert.Null(Workspaces.NewSessionFolder(null, null, [Repo]));
-        Assert.Null(Workspaces.NewSessionFolder(Pane("a", "/home/me/site", host: Ubuntu), null, [Repo]));
-        Assert.Null(Workspaces.NewSessionFolder(Pane("a", Repo), Ubuntu, [Repo]));
-        foreach (var folder in new[] { "", " ", "wsl:Ubuntu:/home/me/site" }) Assert.Null(Workspaces.NewSessionFolder(Pane("a", folder), null, [Repo]));
+        Assert.Null(Offered(null, null, [Repo]));
+        Assert.Null(Offered(Pane("a", "/home/me/site", host: Ubuntu), null, [Repo]));
+        Assert.Null(Offered(Pane("a", Repo), Ubuntu, [Repo]));
+        foreach (var folder in new[] { "", " ", "wsl:Ubuntu:/home/me/site" }) Assert.Null(Offered(Pane("a", folder), null, [Repo]));
+    }
+
+    [Fact]
+    public async Task TheLookAtACopy_IsNotOnTheCallersThread_NorWaitedForWithoutEnd()
+    {
+        var copy = Copy("new-session-4");
+        SeparateCopies.Remember(Saved(copy, Repo));
+        var caller = Environment.CurrentManagedThreadId;
+        var looker = caller;
+        Assert.Equal(Repo, await Workspaces.NewSessionFolderAsync(Pane("a", copy), [Repo], () => { looker = Environment.CurrentManagedThreadId; return Repo; }, TimeSpan.FromSeconds(30)));
+        Assert.NotEqual(caller, looker);
+
+        // A drive that does not answer: the pane's own folder.
+        using var answers = new ManualResetEventSlim();
+        try { Assert.Equal(copy, await Workspaces.NewSessionFolderAsync(Pane("a", copy), [Repo], () => { answers.Wait(TimeSpan.FromSeconds(30)); return Repo; }, TimeSpan.FromMilliseconds(50))); }
+        finally { answers.Set(); }
+
+        // Beside any other pane, and a copy the user listed, nothing is looked at and the answer is there at once.
+        foreach (var (pane, folders, own) in new (SavedPane?, string[], string?)[] { (Pane("a", Repo + @"\src\"), [Repo], Repo + @"\src\"), (Pane("a", copy), [Repo, copy], copy), (Pane("a", "/home/me/site", host: Ubuntu), [Repo], "/home/me/site"), (Pane("a", ""), [Repo], null), (null, [Repo], null) })
+        {
+            var offered = Workspaces.NewSessionFolderAsync(pane, folders, () => throw new InvalidOperationException("Looked."), TimeSpan.Zero);
+            Assert.True(offered.IsCompletedSuccessfully);
+            Assert.Equal(own, await offered);
+        }
     }
 
     [Fact]

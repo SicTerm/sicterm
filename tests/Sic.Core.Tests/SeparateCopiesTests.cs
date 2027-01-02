@@ -139,6 +139,26 @@ public sealed class SeparateCopiesTests
         finally { SeparateCopies.UseDrives([]); }
     }
 
+    [Fact]
+    public void ANewSessionInADistribution_BesideACopyOfThisPCs_LooksAtTheCopyToo()
+    {
+        var temp = Directory.CreateTempSubdirectory("sic-mount-").FullName;
+        var host = HostTarget.Wsl("MountNew");
+        string There(string folder) => "/mnt/" + char.ToLowerInvariant(folder[0]) + folder[2..].Replace('\\', '/');
+        try
+        {
+            var (repo, copy) = (Path.Combine(temp, "garden"), Path.Combine(TeamWorktrees.Root(temp), "garden-tester-kl12"));
+            SeparateCopies.Remember(new TeamWorktree(repo, copy, copy, "sicterm/tester", "0"));
+            SeparateCopies.UseDrives([(host, new(1000, "/home/me", Drives: "/mnt"))]);
+            string? Offered() => Sic.Core.State.Workspaces.NewSessionFolder(new("a", "claude", "Pane", There(copy), "/home/me/.claude", Host: host), host, [], Path.Combine(temp, "data"), temp);
+            Assert.Equal(There(repo), Offered());
+            // Another folder is at its path now.
+            Directory.CreateDirectory(copy);
+            Assert.Equal(There(copy), Offered());
+        }
+        finally { SeparateCopies.UseDrives([]); Directory.Delete(temp, recursive: true); }
+    }
+
     [Theory]
     [InlineData("gitdir: C:/Repos/sicterm/.git/worktrees/x", "sicterm")]
     [InlineData("gitdir: /home/me/site/.git/worktrees/x\n", "site")]

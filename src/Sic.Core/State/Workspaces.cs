@@ -78,17 +78,38 @@ public static class Workspaces
 
     /// <summary>
     /// The folder a new session on <paramref name="host"/> starts in by default while <paramref name="focused"/> is the focused pane, as that host writes it: the pane's own, but for
-    /// one in a separate copy made for a sub-agent the same folder of the repository it was made of (<see cref="SeparateCopies.ShownFolder"/>). Null when the pane gives none there.
+    /// one in a separate copy made for a sub-agent the same folder of the repository it was made of, while the copy is still what stands there (<see cref="SeparateCopies.ProjectFolder"/>).
+    /// Null when the pane gives none there. It looks at the copy: see <see cref="NewSessionFolderAsync(SavedPane?, IReadOnlyCollection{string}, string, WorktreeFolders, TimeSpan)"/> for the window.
     /// </summary>
     /// <param name="host">Null for this PC's Windows.</param>
     /// <param name="folders">The listed folders: a copy the user listed is a project of its own.</param>
-    public static string? NewSessionFolder(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders)
+    /// <param name="copies">The folders this PC's copies may be in besides the default one.</param>
+    public static string? NewSessionFolder(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders, string dataDirectory, WorktreeFolders copies)
     {
-        if (focused is null || focused.Host != host || focused.WorkingDirectory.Length == 0 || host is null && !WindowsFolders.CanOpen(focused.WorkingDirectory)) return null;
+        if (focused is null || focused.Host != host || !GivesFolder(focused)) return null;
         var own = focused.FolderKey;
-        var shown = SeparateCopies.ShownFolder(own, folders);
+        var project = SeparateCopies.ProjectFolder(own, folders, dataDirectory, copies);
         // Any other folder exactly as the pane has it, which its key may not be.
-        return shown != own && HostPath.TrySplit(shown, out _, out var repository) && repository.Length > 0 ? repository : focused.WorkingDirectory;
+        return project != own && HostPath.TrySplit(project, out _, out var repository) && repository.Length > 0 ? repository : focused.WorkingDirectory;
+    }
+
+    private static bool GivesFolder(SavedPane pane) => pane.WorkingDirectory.Length > 0 && (pane.Host is not null || WindowsFolders.CanOpen(pane.WorkingDirectory));
+
+    /// <summary>
+    /// <see cref="NewSessionFolder"/> on the pane's own host, found out without holding the caller's thread: at once for a pane in no copy, and the pane's own folder when the look at a
+    /// copy has not ended within <paramref name="limit"/>, as on a drive that sleeps.
+    /// </summary>
+    public static Task<string?> NewSessionFolderAsync(SavedPane? focused, IReadOnlyCollection<string> folders, string dataDirectory, WorktreeFolders copies, TimeSpan limit) =>
+        NewSessionFolderAsync(focused, folders, () => NewSessionFolder(focused, focused?.Host, folders, dataDirectory, copies), limit);
+
+    /// <param name="look">Looks at the copy, however long that takes.</param>
+    internal static async Task<string?> NewSessionFolderAsync(SavedPane? focused, IReadOnlyCollection<string> folders, Func<string?> look, TimeSpan limit)
+    {
+        if (focused is null || !GivesFolder(focused)) return null;
+        if (SeparateCopies.ShownFolder(focused.FolderKey, folders) == focused.FolderKey) return focused.WorkingDirectory;
+        // On a thread of its own: one of the pool's, kept for long, would be missed by everything else that runs there.
+        try { return await Task.Factory.StartNew(look, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(limit).ConfigureAwait(false); }
+        catch (TimeoutException) { return focused.WorkingDirectory; }
     }
 
     /// <summary>

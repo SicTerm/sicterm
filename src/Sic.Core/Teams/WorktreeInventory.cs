@@ -392,6 +392,18 @@ public static class WorktreeInventory
     {
         var unfit = FolderProblem(path, place);
         if (unfit is not null || place is null) return (null, unfit);
+        return LinkedTo(path) is var (folders, problem) && folders is var (gitDir, commonDir)
+            ? (new(place, gitDir, commonDir, SeparateCopies.RepositoryIn("gitdir: " + gitDir), WorktreeRecords.MarkIn(gitDir)), null) : (null, problem);
+    }
+
+    /// <summary>Whether a folder is, by its files, a checkout of the repository whose checkouts share <paramref name="commonDir"/>, a folder that was verified: its main one, or a linked worktree.</summary>
+    internal static bool IsCheckoutOf(string folder, string commonDir) => TeamWorktrees.SamePath(Path.Combine(folder, ".git"), commonDir)
+        || SeparateCopies.LocalRoot(folder) is { } root && LinkedTo(root).Folders is { } its && TeamWorktrees.SamePath(its.CommonDir, commonDir);
+
+    /// <summary>The folder git keeps for a linked worktree alone and the one its repository's checkouts share, where they name each other; else why it is not shown to be one.</summary>
+    /// <param name="path">A plain folder of this PC's, behind no link.</param>
+    private static ((string GitDir, string CommonDir)? Folders, string? Problem) LinkedTo(string path)
+    {
         const string gitDirPrefix = "gitdir:", notOne = "The folder is not a git worktree.", elsewhere = "Its repository is on a network, behind a link, or gone.", unproven = "Its repository does not name this folder as its worktree.";
         try
         {
@@ -408,7 +420,7 @@ public static class WorktreeInventory
             if (!common.Exists || TeamWorktrees.IsLink(common) || common.Length > SeparateCopies.MostGitFileBytes) return (null, unproven);
             var shared = File.ReadAllText(common.FullName).Split('\n')[0].Trim();
             if (shared.Length == 0 || !TeamWorktrees.SamePath(Path.IsPathRooted(shared) ? shared : Path.Combine(gitDir, shared), commonDir)) return (null, unproven);
-            return (new(place, gitDir, commonDir, SeparateCopies.RepositoryIn(gitDirPrefix + " " + gitDir), WorktreeRecords.MarkIn(gitDir)), null);
+            return ((gitDir, commonDir), null);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return (null, notOne); }
     }
