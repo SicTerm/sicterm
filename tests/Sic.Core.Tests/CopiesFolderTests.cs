@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Sic.Core.Appearance;
 using Sic.Core.Hosts;
 using Sic.Core.Sessions;
@@ -29,6 +30,7 @@ public sealed class CopiesFolderTests : IDisposable
     {
         WindowsFolders.Drives = null;
         FolderIdentity.KeepsRules = null;
+        FolderIdentity.LastingIds = null;
         WorktreeInventory.LookedIn = null;
         try
         {
@@ -415,10 +417,163 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.NotNull(Records.Find(tree.RecordId));
     }
 
+    private const string Another = "another folder is in the place of the one it was made in.";
+
+    [Fact]
+    public void AnotherFolderInThePlaceOfTheFirst_LeavesTheWorktreeKept_UntilTheFirstIsBack()
+    {
+        var folder = Folder("drive");
+        var preferences = Chosen(folder);
+        var folders = All(preferences);
+        var tree = Make(Repo(), preferences);
+        // As another drive with the letter of the first, and an empty folder of the same name.
+        Directory.Move(folder, folder + "-away");
+        Folder("drive");
+        Assert.Equal(new(false, "Kept worktree: " + Another), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.NotNull(Records.Find(tree.RecordId));
+        Directory.Delete(folder);
+        Directory.Move(folder + "-away", folder);
+        Assert.Equal(tree.RecordId, WorktreeInventory.List(Data, folders).Entries.Single().Record?.Id);
+        Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.True(Records.Forget(tree));
+    }
+
+    [Fact]
+    public void TheUserForgetsAWorktree_WhoseFolderWasReplacedForGood()
+    {
+        var folder = Folder("drive");
+        var preferences = Chosen(folder);
+        var tree = Make(Repo(), preferences);
+        Directory.Move(folder, folder + "-away");
+        Folder("drive");
+        var entry = WorktreeInventory.List(Data, All(preferences)).Entries.Single();
+        Assert.Equal(WorktreeAction.Forget, WorktreeCleanup.Offer(entry, null, open: false).Action);
+        Assert.True(WorktreeCleanup.Forget(entry, Data, All(preferences)).Forgotten);
+        Assert.Null(Records.Find(tree.RecordId));
+    }
+
+    [Theory]
+    [InlineData("an older record")]
+    [InlineData("no lasting ids when it was made")]
+    [InlineData("no lasting ids now")]
+    public void WhereTheFolderCannotBeToldFromAnother_ItsPathCountsAlone(string why)
+    {
+        var folder = Folder("drive");
+        var preferences = Chosen(folder);
+        if (why == "no lasting ids when it was made") FolderIdentity.LastingIds = () => false;
+        var tree = Make(Repo(), preferences);
+        FolderIdentity.LastingIds = why == "no lasting ids now" ? () => false : null;
+        var file = Path.Combine(Records.Folder, tree.RecordId + ".json");
+        var saved = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+        Assert.Equal(why == "no lasting ids when it was made", saved[nameof(WorktreeRecord.MadeIn)] is null);
+        if (why == "an older record")
+        {
+            Assert.True(saved.Remove(nameof(WorktreeRecord.MadeIn)));
+            // What a version does not know is no hindrance to it.
+            saved["OfALaterVersion"] = "x";
+            File.WriteAllText(file, saved.ToJsonString());
+        }
+        Assert.NotNull(Records.Find(tree.RecordId));
+        Directory.Move(folder, folder + "-away");
+        Folder("drive");
+        Assert.Equal(new(true, "Worktree directory was already gone."), TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data));
+        Assert.True(Records.Forget(tree));
+    }
+
+    // ---- a start that fails halfway ----
+
+    /// <summary>A git whose <c>worktree add</c> fails, once it has made the worktree or before.</summary>
+    private string FailingGit(bool makes)
+    {
+        var git = Path.Combine(_temp, "failing-git.cmd");
+        File.WriteAllText(git, "@echo off\r\nset \"asked=%*\"\r\nsetlocal enabledelayedexpansion\r\nif \"!asked: worktree add =!\"==\"!asked!\" (endlocal & goto run)\r\nendlocal\r\n" + (makes ? "git %* >nul 2>nul\r\n" : "") + "echo no luck 1>&2\r\nexit /b 1\r\n:run\r\ngit %*\r\n");
+        return git;
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void AWorktreeGitDidNotFinish_IsSaidWhereItIs_AndListedToBeLookedAt(bool makes, bool chosen)
+    {
+        var preferences = chosen ? Chosen(Folder("mine")) : new();
+        var (repo, place) = (Repo(), CopiesFolder.PlaceOf(preferences, Data) with { Git = FailingGit(makes), Reader = null });
+        var refusal = Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(repo, "Builder", place, record: made => Records.Keep(made, "Builder", Now)));
+        var left = Directory.GetDirectories(place.Root);
+        Assert.Equal(makes ? "SicTerm could not create a git worktree, and something is left at " + Assert.Single(left) + ": no luck" : "SicTerm could not create a git worktree: no luck", refusal.Message);
+        var entries = WorktreeInventory.List(Data, All(preferences)).Entries;
+        Assert.Equal(left, entries.Select(entry => entry.Path));
+        if (makes) IsToBeLookedAtOnly(entries.Single(), chosen, All(preferences));
+    }
+
+    private void IsToBeLookedAtOnly(WorktreeEntry entry, bool chosen, WorktreeFolders folders)
+    {
+        Assert.Equal((chosen ? WorktreeLocation.Unverified : WorktreeLocation.Durable, "site", null), (entry.Location, entry.Repository, entry.Record));
+        var look = WorktreeInventory.Look(entry, Data, folders);
+        Assert.Equal(new(WorktreeAction.None, "SicTerm has no record of making it."), WorktreeCleanup.Offer(entry, look, open: false));
+        foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove }) Assert.False(WorktreeCleanup.Remove(new(entry, look, action), Data, folders, () => false).Removed);
+        Assert.True(Directory.Exists(entry.Path));
+    }
+
+    [Fact]
+    public void AWorktreeThatCouldNotBeMarked_IsListedToBeLookedAt()
+    {
+        var preferences = Chosen(Folder("mine"));
+        var place = CopiesFolder.PlaceOf(preferences, Data) with { Reader = null };
+        string? path = null;
+        Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(Repo(), "Builder", place, record: made =>
+        {
+            path = made.Worktree.WorktreePath;
+            // Something is where the mark is to be.
+            Directory.CreateDirectory(Path.Combine(made.GitDir!, WorktreeRecords.MarkName));
+            return Records.Keep(made, "Builder", Now);
+        }));
+        var entry = Assert.Single(WorktreeInventory.List(Data, All(preferences)).Entries);
+        Assert.Equal(path, entry.Path);
+        IsToBeLookedAtOnly(entry, chosen: true, All(preferences));
+    }
+
+    [Fact]
+    public void AnotherWorktreeAtThePathOfTheOneJustMade_IsNotMarked()
+    {
+        var (repo, preferences) = (Repo(), Chosen(Folder("mine")));
+        var place = CopiesFolder.PlaceOf(preferences, Data) with { Reader = null };
+        var kept = new List<string>();
+        MadeWorktree? first = null;
+        var refusal = Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(repo, "Builder", place, kept: (_, why) => kept.Add(why), record: made =>
+        {
+            first = made;
+            Git(repo, "worktree", "remove", made.Worktree.WorktreePath);
+            Git(repo, "worktree", "add", "-q", "-b", "feature", made.Worktree.WorktreePath);
+            return Records.Keep(made, "Builder", Now);
+        }));
+        var path = first!.Worktree.WorktreePath;
+        Assert.Equal("The record of the new worktree could not be saved, so no sub-agent started. The worktree is at " + path + ".", refusal.Message);
+        Assert.Equal(["Kept worktree: its record could not be saved."], kept);
+        // Git keeps the other one's files in a folder of the same name.
+        Assert.Equal("feature", TeamWorktrees.BranchIn(first.GitDir!));
+        Assert.False(Path.Exists(Path.Combine(first.GitDir!, WorktreeRecords.MarkName)));
+        Assert.Empty(Records.Read().Records);
+        Assert.Empty(WorktreeInventory.List(Data, All(preferences)).Entries);
+    }
+
+    [Fact]
+    public void ARepositoryWithItsBranchesInTables_HasWorktreesAsBefore()
+    {
+        var repo = Folder("tables");
+        // Not every git knows them.
+        if (Run("git", repo, "init", "-q", "--ref-format=reftable").Exit != 0) return;
+        Git(repo, "commit", "-q", "--allow-empty", "-m", "first");
+        var preferences = Chosen(Folder("mine"));
+        var tree = Make(repo, preferences);
+        Assert.Equal(tree.RecordId, Assert.Single(WorktreeInventory.List(Data, All(preferences)).Entries).Record?.Id);
+        Assert.True(TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data).Removed);
+    }
+
     // ---- nothing else is ever removed ----
 
     [Fact]
-    public void WhatIsTheUsersOwnInTheFolder_IsNeitherListedNorRemoved_WhateverTheSettingsSay()
+    public void WhatIsTheUsersOwnInTheFolder_IsNeverRemoved_NorListedUnlessItsBranchIsNamedAsSicTermsAre_WhateverTheSettingsSay()
     {
         var mine = Folder("mine");
         File.WriteAllText(Path.Combine(mine, "notes.txt"), "mine");
@@ -427,13 +582,18 @@ public sealed class CopiesFolderTests : IDisposable
         // A worktree of the user's own, and one with a branch named as SicTerm names them.
         Git(project, "worktree", "add", "-q", "-b", "feature", Path.Combine(mine, "feature"));
         Git(project, "worktree", "add", "-q", "-b", "sicterm/mine-ab12cd", Path.Combine(mine, "project-mine-ab12cd"));
+        Git(project, "worktree", "add", "-q", "--detach", Path.Combine(mine, "detached"));
+        // A clone on such a branch is no worktree.
+        Git(mine, "clone", "-q", "-b", "sicterm/mine-ab12cd", project, Path.Combine(mine, "clone"));
         var before = Everything(mine);
 
         // As if written into the settings by hand.
         var preferences = Chosen(mine);
         preferences.WorktreeFoldersUsed = [_temp, mine];
         var folders = All(preferences);
-        Assert.Empty(WorktreeInventory.List(Data, folders).Entries);
+        var named = Assert.Single(WorktreeInventory.List(Data, folders).Entries);
+        Assert.Equal((Path.Combine(mine, "project-mine-ab12cd"), WorktreeLocation.Unverified, null), (named.Path, named.Location, named.Record));
+        Assert.Equal(new(WorktreeAction.None, "SicTerm has no record of making it."), WorktreeCleanup.Offer(named, WorktreeInventory.Look(named, Data, folders), open: false));
 
         var head = Git(project, "rev-parse", "HEAD");
         foreach (var (name, branch) in new[] { ("notes.txt", "sicterm/x-ab12cd"), ("pictures", "sicterm/x-ab12cd"), ("project", "main"), ("project", "sicterm/x-ab12cd"), ("feature", "feature"), ("project-mine-ab12cd", "sicterm/mine-ab12cd") })
@@ -456,7 +616,7 @@ public sealed class CopiesFolderTests : IDisposable
             Assert.All(WorktreeInventory.List(Data, folders).Entries, one => Assert.Equal(Directory.Exists(one.Path) ? WorktreeAction.None : WorktreeAction.Forget, WorktreeCleanup.Offer(one, null, open: false).Action));
         }
         Assert.Equal(before, Everything(mine));
-        Assert.Equal(3, Git(project, "worktree", "list").Split('\n').Length);
+        Assert.Equal(4, Git(project, "worktree", "list").Split('\n').Length);
     }
 
     [Fact]

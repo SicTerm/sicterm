@@ -413,7 +413,9 @@ public static class TeamWorktrees
         if (add.ExitCode != 0)
         {
             var detail = string.IsNullOrWhiteSpace(add.Stderr) ? add.Stdout.Trim() : add.Stderr.Trim();
-            throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm could not create a git worktree: " + (detail.Length > 240 ? detail[..240] + "…" : detail));
+            // A git that was stopped leaves what it made so far.
+            var remains = Directory.Exists(worktreePath) || File.Exists(worktreePath) ? ", and something is left at " + worktreePath : "";
+            throw new TeamRefusal(TeamRefusal.Unavailable, "SicTerm could not create a git worktree" + remains + ": " + (detail.Length > 240 ? detail[..240] + "…" : detail));
         }
         var found = relative.Length > 0 && Directory.Exists(Path.Combine(worktreePath, relative));
         var made = new TeamWorktree(repoRoot, worktreePath, found ? Path.Combine(worktreePath, relative) : worktreePath, branch, baseCommit);
@@ -533,12 +535,17 @@ public static class TeamWorktrees
     /// Why a worktree of this PC's is not taken for gone; null when it surely is: nothing is at its path, and the folder it was made in is there and lists nothing by its
     /// name. With that folder or its drive away the worktree may come back with them, so its record is not to be dropped.
     /// </summary>
-    internal static string? NotGone(string worktreePath)
+    /// <param name="madeIn">The folder it was made in (<see cref="WorktreeRecord.MadeIn"/>), where another in its place is to say nothing; null to go by the path alone.</param>
+    internal static string? NotGone(string worktreePath, string? madeIn = null)
     {
         if (IsThere(worktreePath)) return "something is at its path, or it could not be looked for.";
         try
         {
-            if (Path.GetDirectoryName(WorktreeRecord.Full(worktreePath)) is { } parent && !Directory.EnumerateFileSystemEntries(parent).Any(item => SamePath(item, worktreePath))) return null;
+            if (Path.GetDirectoryName(WorktreeRecord.Full(worktreePath)) is { } parent)
+            {
+                if (madeIn is not null && FolderIdentity.IdOf(parent) is { } now && now != madeIn) return "another folder is in the place of the one it was made in.";
+                if (!Directory.EnumerateFileSystemEntries(parent).Any(item => SamePath(item, worktreePath))) return null;
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
         return "the folder it was made in is not there, or could not be read.";
@@ -555,7 +562,7 @@ public static class TeamWorktrees
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
     }
 
-    /// <summary>The most of a linked worktree's <c>gitdir</c> file that is read: a path, and nothing else.</summary>
+    /// <summary>The most of a linked worktree's <c>gitdir</c> or <c>HEAD</c> file that is read: a path or a branch, and nothing else.</summary>
     private const int MostGitdirBytes = 4096;
 
     /// <summary>
@@ -597,6 +604,21 @@ public static class TeamWorktrees
             return text.Length == 0 ? null : Path.GetFullPath(Path.IsPathRooted(text) ? text : Path.Combine(gitDir, text));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
+    }
+
+    /// <summary>What <see cref="BranchIn"/> says in a repository that keeps its branches in tables (reftable): git writes this in place of the branch, whichever it is.</summary>
+    internal const string BranchInTables = ".invalid";
+
+    /// <summary>The branch a worktree is on, by the <c>HEAD</c> file in its folder of git's; null when it is on none, or the file cannot be read.</summary>
+    internal static string? BranchIn(string gitDir)
+    {
+        const string prefix = "ref: refs/heads/";
+        try
+        {
+            var file = new FileInfo(Path.Combine(gitDir, "HEAD"));
+            return file.Exists && !IsLink(file) && file.Length <= MostGitdirBytes && File.ReadAllText(file.FullName).TrimEnd('\r', '\n') is var text && text.StartsWith(prefix, StringComparison.Ordinal) ? text[prefix.Length..] : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return null; }
     }
 
     /// <summary>
@@ -704,7 +726,7 @@ public static class TeamWorktrees
         const string linked = "Kept worktree: a folder on the way to it is a link, or it is one itself.";
         if (place.Linked(worktree.WorktreePath)) return new(false, linked);
         // On another host one that is not found is gone: its bridge there looks for it first, in the user's own state folder.
-        WorktreeCleanupResult Absent() => !place.OnAnotherHost && NotGone(worktree.WorktreePath) is { } why ? new(false, KeptPrefix + why) : new(true, "Worktree directory was already gone.");
+        WorktreeCleanupResult Absent() => !place.OnAnotherHost && NotGone(worktree.WorktreePath, new WorktreeRecords(place.DataDirectory).Find(worktree.RecordId)?.MadeIn) is { } why ? new(false, KeptPrefix + why) : new(true, "Worktree directory was already gone.");
         if (!Directory.Exists(worktree.WorktreePath)) return Absent();
         if (!IsSafeExistingDirectoryUnderRoot(worktree.WorktreePath, root))
             return new(false, "Kept worktree: directory is a link or resolves outside SicTerm's worktree root.");

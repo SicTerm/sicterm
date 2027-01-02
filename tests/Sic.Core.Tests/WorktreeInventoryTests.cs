@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Sic.Core.Hosts;
+using Sic.Core.Sessions;
 using Sic.Core.State;
 using Sic.Core.Teams;
 using Xunit;
@@ -93,7 +94,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         var repo = Repo();
         var tree = Make(Path.Combine(repo, "src"));
         var record = Assert.Single(Records.Read().Records);
-        Assert.Equal(new(1, tree.RecordId!, "local", tree.WorktreePath, "src", repo, Path.Combine(repo, ".git"), GitDirOf(tree), Git(repo, "rev-parse", "HEAD").Out, tree.Branch, "main", "Builder", Now, "lead", "child"), record);
+        Assert.Equal(new(1, tree.RecordId!, "local", tree.WorktreePath, "src", repo, Path.Combine(repo, ".git"), GitDirOf(tree), Git(repo, "rev-parse", "HEAD").Out, tree.Branch, "main", "Builder", Now, "lead", "child", FolderIdentity.IdOf(TeamWorktrees.DurableRoot(Data))), record);
         Assert.Equal(40, record.BaseCommit.Length);
         // Outside the checkout, which stays clean.
         Assert.False(TeamWorktrees.IsUnderRoot(FileOf(tree), tree.WorktreePath));

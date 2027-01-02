@@ -21,8 +21,9 @@ namespace Sic.Core.Teams;
 /// <param name="BaseCommit">The full hash of the commit it was made from.</param>
 /// <param name="Branch">The branch made for it.</param>
 /// <param name="SourceBranch">The branch the source checkout was on; null when it was on none, or git did not say.</param>
+/// <param name="MadeIn">The folder the worktree was made in, as its drive knows it (<see cref="FolderIdentity.IdOf"/>); null where the drive did not say, and in a record of an earlier version.</param>
 public sealed record WorktreeRecord(int Version, string Id, string Host, string Path, string Subfolder, string Source, string CommonDir, string GitDir, string BaseCommit, string Branch, string? SourceBranch,
-    string Role, DateTimeOffset CreatedAt, string? LeadId = null, string? ChildId = null)
+    string Role, DateTimeOffset CreatedAt, string? LeadId = null, string? ChildId = null, string? MadeIn = null)
 {
     public const int CurrentVersion = 1;
 
@@ -32,7 +33,8 @@ public sealed record WorktreeRecord(int Version, string Id, string Host, string 
     {
         var tree = made.Worktree;
         return new(CurrentVersion, Guid.NewGuid().ToString("N"), HostTarget.Local.ToString(), Full(tree.WorktreePath), TeamWorktrees.RelativeSubfolder(tree.WorktreePath, tree.WorkingDirectory),
-            Full(tree.RepoRoot), Full(made.CommonDir), Full(made.GitDir ?? throw new IOException("The new worktree's own git folder could not be told.")), tree.BaseCommit, tree.Branch, made.SourceBranch, role, now.ToUniversalTime(), leadId, childId);
+            Full(tree.RepoRoot), Full(made.CommonDir), Full(made.GitDir ?? throw new IOException("The new worktree's own git folder could not be told.")), tree.BaseCommit, tree.Branch, made.SourceBranch, role, now.ToUniversalTime(), leadId, childId,
+            System.IO.Path.GetDirectoryName(Full(tree.WorktreePath)) is { } folder ? FolderIdentity.IdOf(folder) : null);
     }
 
     /// <summary>Whether everything it has to say is there and could be so. A file may have been written by anyone, or by a later version.</summary>
@@ -73,13 +75,15 @@ public sealed class WorktreeRecords(string dataDirectory)
     private bool IsElsewhere => WindowsFolders.IsNetwork(_data) || FolderLinks.OnTheWayTo(Folder);
     private const string Elsewhere = "The folder with the records of the copies is on a network or behind a link.";
 
-    /// <summary>Marks a worktree git has just made as this record's, and saves the record.</summary>
+    /// <summary>Marks a worktree git has just made as this record's, and saves the record. Another that came to its path since, which is on another branch, is not marked.</summary>
     /// <returns>Its id.</returns>
     /// <inheritdoc cref="Save" path="/exception"/>
     public string Keep(MadeWorktree made, string role, DateTimeOffset now, string? leadId = null, string? childId = null)
     {
         if (IsElsewhere) throw new IOException(Elsewhere);
         var record = WorktreeRecord.Of(made, role, now, leadId, childId);
+        // Where git keeps its branches in tables this file does not say which it is, and the worktree is taken as git told it.
+        if (TeamWorktrees.BranchIn(record.GitDir) is not { } on || on != record.Branch && on != TeamWorktrees.BranchInTables) throw new IOException("The worktree at the path is not on the branch just made.");
         using (var mark = new FileStream(Path.Combine(record.GitDir, MarkName), FileMode.CreateNew, FileAccess.Write, FileShare.None)) mark.Write(System.Text.Encoding.ASCII.GetBytes(record.Id));
         return Save(record);
     }
@@ -148,7 +152,8 @@ public sealed class WorktreeRecords(string dataDirectory)
 
     /// <summary>
     /// Drops the record of a worktree SicTerm has just removed, by its id: one of another worktree that was or is at the same path stays. So does
-    /// this one while the folder is still there or is not surely gone (<see cref="TeamWorktrees.NotGone"/>), or when it cannot be dropped.
+    /// this one while the folder is still there or is not surely gone (<see cref="TeamWorktrees.NotGone"/>), or when it cannot be dropped. Whether another folder is in the
+    /// place of the one it was made in is for <see cref="TeamWorktrees.TryRemoveIfClean(TeamWorktree, TeamWorktrees.Place)"/> to have asked: the user may drop it all the same.
     /// </summary>
     /// <returns>Whether it was dropped.</returns>
     public bool Forget(TeamWorktree worktree)
@@ -258,11 +263,12 @@ public static class WorktreeInventory
             (TeamWorktrees.Place.Local(folders.TempDirectory, dataDirectory), WorktreeLocation.LegacyTemp)];
 
     /// <summary>
-    /// Whether a folder in one the user chose is to be listed: a record names it, or it is a worktree with SicTerm's mark. Any other there is the user's own,
-    /// a worktree of theirs included. In SicTerm's own folders everything is listed. A link is not gone through: it may lead to a share that does not answer, or start a distribution.
+    /// Whether a folder in one the user chose is to be listed: a record names it, or it is a worktree with SicTerm's mark or on a branch named as SicTerm names them, which a start that
+    /// failed halfway leaves. Any other there is the user's own, a worktree of theirs included. In SicTerm's own folders everything is listed. A link is not gone through: it may lead to a share that does not answer, or start a distribution.
     /// </summary>
     private static bool IsListed(string path, TeamWorktrees.Place place, ILookup<string, WorktreeRecord> saved) =>
-        !place.IsChosen || saved.Contains(path) || !TeamWorktrees.IsLink(new DirectoryInfo(path)) && HasGitFile(path) && Verify(path, place).Found?.Mark is not null;
+        !place.IsChosen || saved.Contains(path) || !TeamWorktrees.IsLink(new DirectoryInfo(path)) && HasGitFile(path) && Verify(path, place).Found is { } found
+            && (found.Mark is not null || TeamWorktrees.IsSafeBranchName(TeamWorktrees.BranchIn(found.GitDir)));
 
     private static bool HasGitFile(string folder)
     {
@@ -336,6 +342,8 @@ public static class WorktreeInventory
         try { made = Directory.GetCreationTimeUtc(path); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         if (found is null) return new(path, WorktreeLocation.Unverified, null, null, problem, made);
+        // In a folder the user chose its branch's name alone does not show whose it is.
+        if (found.Place.IsChosen && found.Mark is null && saved.Count == 0) return new(path, WorktreeLocation.Unverified, found.Repository, null, WorktreeCleanup.NoRecord, made);
         // One of an earlier worktree at the same path is not this one's, whatever else is the same.
         var record = saved.FirstOrDefault(found.IsOf);
         return new(path, location, found.Repository, record, saved.Count > 0 && record is null ? Mismatch : null, made);

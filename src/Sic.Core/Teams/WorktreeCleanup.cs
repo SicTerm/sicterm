@@ -29,7 +29,8 @@ public sealed record WorktreeRemoval(WorktreeEntry Entry, WorktreeLook Look, Wor
 /// </summary>
 public static class WorktreeCleanup
 {
-    private const string Open = "A pane is open in it.", NoRecord = "SicTerm has no record of making it.", Locked = "It is locked (git worktree lock).",
+    internal const string NoRecord = "SicTerm has no record of making it.";
+    private const string Open = "A pane is open in it.", Locked = "It is locked (git worktree lock).",
         Another = "It is not the one SicTerm made there, or its mark is gone.", Changed = "It changed since it was shown. Nothing was removed; look at it again.",
         RecordChanged = "SicTerm's record of it is gone or changed.";
 
