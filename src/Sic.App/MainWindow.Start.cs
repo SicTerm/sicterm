@@ -484,6 +484,8 @@ internal sealed partial class MainWindow
     {
         // The folder, the plugin's turn and a distribution can each take a while: where the user goes meanwhile counts.
         var asked = _keyboardMoves.Count;
+        var from = _activePane;
+        var went = false;
         var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId);
         if (yolo && !_preferences.AllowYoloMode) throw new InvalidOperationException(YoloLaunch.OffText);
         if (yolo && (definition is null || YoloLaunch.Flags(definition.ToolId) is null)) throw new InvalidOperationException(AgentName(agentId) + " has no YOLO mode.");
@@ -516,6 +518,7 @@ internal sealed partial class MainWindow
         // A tab that began closing, or closed, while the new-session dialog was up, or whose pane to split has gone, gets a tab of its own instead.
         if (target is { Host: { Closing: false } into } && _open.ContainsKey(into.Item) && !_closingTabs.Contains(into.Item) && into.Panes.Count < PaneLayout.MaxPanes && into.Panes.Contains(target.Pane))
         {
+            went = WentToAnotherPane(into, from, target.Pane);
             pane = AddPane(into, saved, target.Pane, target.Direction);
             _tabs.SelectedItem = into.Item;
         }
@@ -528,7 +531,7 @@ internal sealed partial class MainWindow
             PlaceTab(made, scratch: scratch);
         }
         pane.AskStart(asked);
-        SetActivePane(pane);
+        if (!went) SetActivePane(pane);
         SaveLayout();
         var launchedAt = DateTimeOffset.UtcNow;
         // Begun when it is, not when its distribution was asked for, which may have had to start and is asked about its theme: its session is found by the time.
@@ -556,6 +559,11 @@ internal sealed partial class MainWindow
         if (agentId != "shell") { BindCreated(pane, definition!, launchedAt); pane.Proof.BeganEmpty(); }
         return pane;
     }
+
+    /// <summary>Whether the user went from <paramref name="from"/>, the active pane as they asked for a split, to another of the tab shown while the split was made ready. Not where that pane closed, or a start moved the keyboard.</summary>
+    /// <param name="split">The pane to split, which they were in or named.</param>
+    private bool WentToAnotherPane(TabHost into, SessionPane? from, SessionPane split) =>
+        SelectedHost == into && from is not null && into.Panes.Contains(from) && _activePane is { } now && now != from && now != split && now is not { FocusedByStart: true, Chosen: false };
 
     /// <summary>What a new session's pane and tab are called until the conversation has a title: the agent and the folder's name.</summary>
     private string NewTitle(string agentId, string directory) => AgentName(agentId) + " · " + Paths.Leaf(directory);

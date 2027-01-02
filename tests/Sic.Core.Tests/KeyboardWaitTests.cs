@@ -121,6 +121,9 @@ public sealed class KeyboardWaitTests
         Assert.Equal(2, Method("MainWindow.Focus.cs", "private void WatchKeyboardUse(").Split("_keyboardMoves.Pressed();").Length - 1);
         // A new session's pane is made only once its folder answered and the plugin's turn came.
         InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "var asked = _keyboardMoves.Count;", "await FolderFinder.FindAsync(", "await AgyStartTurnAsync(", "pane.AskStart(asked);", "SetActivePane(pane);", "pane.StartAsync(");
+        // A split asked for in the tab shown leaves the user in the pane of it they went to meanwhile, and not in the one the keyboard went on to by itself.
+        InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "var from = _activePane;", "await FolderFinder.FindAsync(", "await AgyStartTurnAsync(", "went = WentToAnotherPane(into, from, target.Pane);", "pane = AddPane(", "if (!went) SetActivePane(pane);");
+        Assert.Contains("SelectedHost == into && from is not null && into.Panes.Contains(from) && _activePane is { } now && now != from && now != split && now is not { FocusedByStart: true, Chosen: false };", Source("MainWindow.Start.cs"));
         // Of several, each has the count of when all were asked for.
         InOrder(Method("MainWindow.ResumeAll.cs", "private async Task<bool> ResumeAllOnceAsync("), "var asked = _keyboardMoves.Count;", "await ", "ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)), asked: asked)");
         // A pane another start was quicker to run is given the keyboard only where the user still is, as is one of several that the user started before its turn came.
