@@ -227,7 +227,7 @@ public sealed class TeamPolicyTests
         // A resume, of an agent or a shell, on this PC or on another host, starts its terminal in one place.
         var start = Source("MainWindow.Start.cs");
         Assert.Contains("takeKeyboard: StartTakesKeyboard(pane, request));", start);
-        Assert.Contains("if (StartTakesKeyboard(pane, request) && (ran || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(pane, request.Together);", start);
+        Assert.Contains("if (StartTakesKeyboard(pane, request) && (ran && !request.Together || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(pane, request.Together);", start);
         // It is given by the pane, which asks whose it is, and by nothing else.
         var focus = Source("MainWindow.Focus.cs");
         var give = focus[focus.IndexOf("private Task ReturnKeyboardToAsync(", StringComparison.Ordinal)..].ReplaceLineEndings("\n");

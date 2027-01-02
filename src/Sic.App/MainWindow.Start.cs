@@ -118,8 +118,8 @@ internal sealed partial class MainWindow
             if (_closing) return false;
             if (pane.IsRunning)
             {
-                // Another start was first while this one waited, and the user may have gone elsewhere in that time.
-                if (StartTakesKeyboard(pane, request) && (ran || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(pane, request.Together);
+                // Another start was first while this one waited, here or for its turn among several, and the user may have gone elsewhere in that time.
+                if (StartTakesKeyboard(pane, request) && (ran && !request.Together || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(pane, request.Together);
                 return true;
             }
             // A pane or tab on its way out takes no new agent: its teardown would stop the agent without asking it to exit.
