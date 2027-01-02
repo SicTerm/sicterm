@@ -78,7 +78,7 @@ public static partial class SecretScanner
 
     /// <summary>The looks a text is given, in their order: each says where every value it finds stands, one after another.</summary>
     private static readonly Func<string, IEnumerable<(int Start, int End)>>[] Looks =
-        [text => Values(text, Known()), text => Values(text, Cloud()), ConnectionValues, PasswordValues, text => Values(text, BarePasswords()), NamedValues];
+        [text => Values(text, Known()), text => Values(text, Cloud()), ConnectionValues, PasswordValues, text => Values(text, BarePasswords()), NamedValues, BasicValues];
 
     /// <summary>What a pattern matches, without the name before it.</summary>
     private static IEnumerable<(int Start, int End)> Values(string text, Regex pattern)
@@ -224,6 +224,39 @@ public static partial class SecretScanner
                 : match.Groups["address"].Success ? EndInAddress(text, start) : match.Index + match.Length;
             if (next > start) yield return (start, BeforeQuoteInXml(text, start, next));
         }
+    }
+
+    /// <summary>What an <c>Authorization: Basic</c> header gives: a name and a password in Base64, or a service's own key in their place.</summary>
+    private static IEnumerable<(int Start, int End)> BasicValues(string text)
+    {
+        for (var match = BasicStarts().Match(text); match.Success; match = match.NextMatch())
+        {
+            var start = match.Index + match.Groups["name"].Length;
+            // Those at its end are a sentence's, or say that it goes on.
+            var end = start + text.AsSpan(start, match.Index + match.Length - start).TrimEnd('.').Length;
+            var value = text.AsSpan(start, end - start);
+            // A key is told as any value by a name is, by a digit, unless it is a call or an index in code, or stands for one.
+            if (IsNameAndPassword(value) || value.Length >= 8 && value.ContainsAnyInRange('0', '9') && !(end < text.Length && text[end] is '(' or '[') && !StandsForBasic().IsMatch(value))
+                yield return (start, end);
+        }
+    }
+
+    /// <summary>
+    /// Whether a value is the Base64 of a name, a colon and a password, which hardly any word is by chance. One that is cut off is read as far as it goes: before the colon there is no password in it.
+    /// </summary>
+    private static bool IsNameAndPassword(ReadOnlySpan<char> value)
+    {
+        if (value.IndexOfAny('.', '~') is >= 0 and var other) value = value[..other];
+        value = value.TrimEnd('=');
+        // A single character past the last four is not yet a byte.
+        if (value.Length % 4 == 1) value = value[..^1];
+        var whole = new char[(value.Length + 3) / 4 * 4];
+        whole.AsSpan(value.Length).Fill('=');
+        // The two an address has in the place of + and /.
+        for (var i = 0; i < value.Length; i++) whole[i] = value[i] switch { '-' => '+', '_' => '/', var same => same };
+        var read = new byte[whole.Length / 4 * 3];
+        return Convert.TryFromBase64Chars(whole, read, out var length) && read.AsSpan(0, length).Contains((byte)':')
+            && !read.AsSpan(0, length).ContainsAnyInRange((byte)0, (byte)0x1F) && !read.AsSpan(0, length).Contains((byte)0x7F);
     }
 
     /// <summary>
@@ -472,9 +505,9 @@ public static partial class SecretScanner
     [GeneratedRegex($$"""\A[\ \t]*;[\ \t]*{{ConnectionPart}}""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PartAfter();
 
-    /// <summary>The forms the well-known services give their keys, and a private key's block.</summary>
+    /// <summary>The forms the well-known services give their keys, and a private key's block, PGP's too, to the text's end where its own is missing.</summary>
     private const string KnownForms = """
-        -----BEGIN[ A-Z]*PRIVATE\ KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY-----|\z)
+        -----BEGIN[ A-Z]*PRIVATE\ KEY(?:\ BLOCK)?-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY(?:\ BLOCK)?-----|\z)
         | \b(?:sk|pk|rk)[-_](?:ant-|proj-|live[-_]|test[-_])?[A-Za-z0-9_-]{20,}
         | \b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,})
         | \bxox[abeoprs]-[A-Za-z0-9-]{10,}
@@ -618,4 +651,13 @@ public static partial class SecretScanner
             (?:(?<address>(?<={{InAddress}}))[^\s"'<>&\#]{8,}|(?<!{{InAddress}})[^\s"',;(){}<>]{8,})
         """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Named();
+
+    // The header's name, what sets it in a header, in JSON or in code (":", "=", "=>", ","), and the characters such a value may have. Which are one is BasicValues' to tell.
+    [GeneratedRegex($$"""
+        (?<name>(?i:authorization)(?:{{Quote}})?\]?[\ \t]*(?:=>|[=:,])[\ \t]*(?:{{Quote}})?(?i:basic)[\ \t]+)[A-Za-z0-9+/._~-]+={0,2}
+        """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex BasicStarts();
+
+    [GeneratedRegex($$"""\A(?:(?i:base-?64)|{{ToBeGiven}})""", RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex StandsForBasic();
 }

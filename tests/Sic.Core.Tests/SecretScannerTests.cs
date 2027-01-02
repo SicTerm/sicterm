@@ -737,6 +737,14 @@ public sealed class SecretScannerTests
     [InlineData("Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData("aws_secret_access_key ")]
     [InlineData("hvs.")]
+    [InlineData("authorization")]
+    [InlineData("Authorization: Basic ")]
+    [InlineData("Authorization: Basic aaaaaaaaaaaa")]
+    [InlineData("Authorization: Basic aaaaaaaaaaaa ")]
+    [InlineData("Authorization\\\\\\\\\" ")]
+    [InlineData("-----BEGIN PGP PRIVATE ")]
+    [InlineData("-----BEGIN PGP PUBLIC KEY BLOCK-----\n")]
+    [InlineData("-----END PGP PRIVATE KEY BLOCK")]
     [InlineData("A")]
     [InlineData(" ")]
     public void ALongText_IsLookedThroughAtOnce(string part)
@@ -798,6 +806,112 @@ public sealed class SecretScannerTests
         Assert.Equal((SecretVerdict.Found, 1), (verdict, clean.Count));
         Assert.DoesNotContain(secret.Length > 0 ? secret : "MIIEpAIBAAKCAQEA", clean.Text, StringComparison.Ordinal);
         Assert.Contains(Mark, clean.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>A name and a password as a header has them. Made here, so that none stands in this file.</summary>
+    private static string Basic(string credentials) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(credentials));
+
+    [Theory]
+    [InlineData("Authorization: Basic {0}")]
+    [InlineData("> authorization: basic {0}\r\n> Accept: */*")]
+    [InlineData("Proxy-Authorization:  Basic\t{0}")]
+    [InlineData("curl -H \"Authorization: Basic {0}\" https://example.com")]
+    [InlineData("curl -H 'Authorization: Basic {0}' https://example.com")]
+    [InlineData("{\"Authorization\":\"Basic {0}\"}")]
+    [InlineData("{\\\"Authorization\\\": \\\"Basic {0}\\\"}")]
+    [InlineData("$headers = @{ Authorization = \"Basic {0}\" }")]
+    [InlineData("headers[\"Authorization\"] = \"Basic {0}\"")]
+    [InlineData("client.headers.add('Authorization', 'Basic {0}')")]
+    [InlineData("'Authorization' => 'Basic {0}'")]
+    [InlineData("It sends Authorization: Basic {0}.")]
+    [InlineData("Authorization: Basic {0}... and so on")]
+    public void BasicCredentials(string around)
+    {
+        // Of letters alone, with and without padding, with a digit, with marks, short, and long.
+        foreach (var credentials in new[] { "demo:some words", "demo:madeup", "demo:madeup77", "démo:mädé-up?>~", "a:b", ":madeup", "demo:" + new string('x', 5000) }) Hides(around, Basic(credentials));
+        // Written for an address, and without its padding.
+        Hides(around, Basic("démo:mädé-up?>~").Replace('+', '-').Replace('/', '_').TrimEnd('='));
+        // No name and password, but a service's own key.
+        Hides(around, "0a1b2c3d-" + "made-up-4e5f");
+        Hides(around, "madeup." + "a1b2c3d4." + "e5f6");
+    }
+
+    /// <summary>Cut off anywhere, no part of the password is left.</summary>
+    [Fact]
+    public void BasicCredentials_CutOff_AreHiddenOnceAnyOfThePasswordIsThere()
+    {
+        var whole = Basic("demo:madeup-password");
+        // Six characters hold the name and four bits of the colon, seven the colon as well, and the password begins after it.
+        for (var length = 7; length <= whole.Length; length++) Hides("Authorization: Basic {0}", whole[..length]);
+    }
+
+    [Theory]
+    [InlineData("Authorization: Basic")]
+    [InlineData("Authorization: Basic authentication is off for this tenant.")]
+    [InlineData("Authorization: Basic Authentication, RFC 7617")]
+    [InlineData("Authorization: Basic or Bearer")]
+    [InlineData("Authorization: Basic <credentials>")]
+    [InlineData("Authorization: Basic YOUR_BASE64_CREDENTIALS_1")]
+    [InlineData("Authorization: Basic base64-encoded-credentials")]
+    [InlineData("Authorization: Basic base64(user:password)")]
+    [InlineData("Authorization: Basic toBase64(user)")]
+    [InlineData("curl -H \"Authorization: Basic $CREDENTIALS_1\" https://example.com")]
+    [InlineData("curl -H \"Authorization: Basic $(printf %s \"$USER1:$PASS1\" | base64)\" https://example.com")]
+    [InlineData("headers[\"Authorization\"] = \"Basic \" + encoded1;")]
+    [InlineData("WWW-Authenticate: Basic realm=\"site1\"")]
+    [InlineData("Basic tier, Basic 12345678, and a Basic B1 plan for 2026")]
+    [InlineData("Visual Basic 6.0 and BASIC-80 programs; the authorization: basic rules")]
+    public void TheWordBasic_Stays(string text)
+    {
+        Stays(text);
+        Assert.Equal((SecretVerdict.Clear, new Redacted(text, 0)), RedactedCopy.LookAtMarkdown(text));
+    }
+
+    // Of parts and with no key in it, so that no scan of this repository takes it for one.
+    private const string PgpBegin = "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----", PgpEnd = "-----END PGP PRIVATE " + "KEY BLOCK-----";
+    private const string PgpBody = "Version: Made Up 1\n\nbWFkZXVwbWFkZXVw\nbm90YWtleQ==\n=aB3d\n";
+
+    [Fact]
+    public void PgpPrivateKeyBlocks()
+    {
+        foreach (var line in new[] { "\n", "\r\n", "\\n", " " })
+        {
+            var block = (PgpBegin + "\n" + PgpBody + PgpEnd).Replace("\n", line, StringComparison.Ordinal);
+            Hides("gpg --armor --export-secret-keys\n{0}\nand more", block);
+        }
+        // Each ends with its own end, and what is between two stays.
+        var whole = PgpBegin + "\n" + PgpBody + PgpEnd;
+        Assert.Equal((Mark + "\nbetween\n" + Mark, 2), SecretScanner.Redact(whole + "\nbetween\n" + whole));
+    }
+
+    /// <summary>One that is cut off goes to the text's end, wherever the cut is.</summary>
+    [Fact]
+    public void APgpPrivateKeyBlock_CutOff_GoesToTheEnd()
+    {
+        var whole = PgpBegin + "\n" + PgpBody + PgpEnd;
+        for (var length = PgpBegin.Length; length <= whole.Length; length++) Assert.Equal(("key:\n" + Mark, 1), SecretScanner.Redact("key:\n" + whole[..length]));
+    }
+
+    [Theory]
+    [InlineData("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nbWFkZXVw\n=aB3d\n-----END PGP PUBLIC KEY BLOCK-----")]
+    [InlineData("-----BEGIN PGP MESSAGE-----\n\nbWFkZXVw\n=aB3d\n-----END PGP MESSAGE-----")]
+    [InlineData("-----BEGIN PGP SIGNATURE-----\n\nbWFkZXVw\n=aB3d\n-----END PGP SIGNATURE-----")]
+    [InlineData("The armor says PGP PRIVATE KEY BLOCK in its first line.")]
+    public void OtherPgpBlocks_Stay(string text) => Stays(text);
+
+    /// <summary>Both are gone from what is kept of a message and of a copied reply, and from a second opinion's packet.</summary>
+    [Fact]
+    public void BasicCredentialsAndPgpBlocks_AreNotInWhatIsKept()
+    {
+        var secret = Basic("demo:madeup-password");
+        foreach (var (text, gone) in new[] { ("Run:\n\n```\ncurl -H \"Authorization: Basic " + secret + "\" https://example.com\n```\n", secret), ("**Authorization:** Basic " + secret, secret), ("The key:\n\n" + PgpBegin + "\n" + PgpBody + PgpEnd + "\n\nDone.", "bWFkZXVw") })
+        {
+            Assert.Equal(SecretVerdict.Found, CleanCopy.Look(text));
+            var (verdict, clean) = RedactedCopy.LookAtMarkdown(text);
+            Assert.Equal((SecretVerdict.Found, 1), (verdict, clean.Count));
+            Assert.DoesNotContain(gone, clean.Text, StringComparison.Ordinal);
+            Assert.Contains(Mark, clean.Text, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>What an Azure administrator's sessions are full of, and nobody's secret.</summary>
