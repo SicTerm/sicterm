@@ -1806,7 +1806,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (on is not null && OnNotice(on) && IsSubAgent?.Invoke(this) == true) return;
         var held = Handover.Waits;
-        Chosen = true;
+        Choice.Chosen = true;
+        Handover.Pressed(taken: handled, enters: on is null || SendsKeysFrom(on));
         if (on is not null && SendsKeysFrom(on)) TakeKeyboardAfterPress();
         // A control that took the press takes the keyboard itself.
         if (held && !handled && KeyboardWaits) FocusInput();

@@ -81,6 +81,27 @@ public sealed class KeyboardHandoverTests
         Assert.False(handover.Waits);
     }
 
+    /// <param name="taken">A control took the press for itself.</param>
+    /// <param name="enters">It was in the terminal or the placeholder.</param>
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    public void APressEndsTheWait_ButForOneOnAButtonOutsideTheTerminal(bool taken, bool enters, bool waits)
+    {
+        foreach (var shell in new[] { true, false })
+        {
+            var handover = new KeyboardHandover();
+            handover.Brought(byUser: false, shell, asks: !shell);
+            handover.Pressed(taken, enters);
+            Assert.Equal(waits, handover.Waits);
+            handover.End();
+            handover.Pressed(taken, enters);
+            Assert.False(handover.Waits);
+        }
+    }
+
     [Fact]
     public void ThatItWaitsIsToldOnceForEachWait()
     {
@@ -145,7 +166,9 @@ public sealed class KeyboardHandoverTests
     [Fact]
     public void TheSourceEndsTheWaitWhereTheUserEntersThePane()
     {
-        // A press, and a key or a command that names the pane.
+        // A press, but for one that a button of the find bar or the header took, and a key or a command that names the pane.
+        InOrder(Method("SessionPane.cs", "internal void TakePress("), "Choice.Chosen = true;", "Handover.Pressed(taken: handled, enters: on is null || SendsKeysFrom(on));");
+        Assert.DoesNotContain("\n        Chosen = true;", Method("SessionPane.cs", "internal void TakePress("));
         Assert.Contains("set { Choice.Chosen = value; if (value) Handover.End(); }", Source("SessionPane.cs"));
         Assert.Contains("if (held && !handled && KeyboardWaits) FocusInput();", Method("SessionPane.cs", "internal void TakePress("));
         InOrder(Method("SessionPane.cs", "internal void FocusInput(bool named = false)"), "if (named) Handover.End();", "KeyboardFor?.Invoke(this)");
