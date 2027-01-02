@@ -61,6 +61,12 @@ public sealed class KeyboardHandover
         return _told = true;
     }
 
-    /// <summary>The user entered the pane, or another is the active one: the keyboard given to it next goes to its program.</summary>
+    /// <summary>Another pane is the active one. That ends the wait where the user went to that pane, and not where SicTerm showed its tab as it moved tabs.</summary>
+    public void Left(bool byUser)
+    {
+        if (byUser) End();
+    }
+
+    /// <summary>The user entered the pane, or went to another: the keyboard given to it next goes to its program.</summary>
     public void End() => Waits = ForQuestion = false;
 }

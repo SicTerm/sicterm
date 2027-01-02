@@ -80,6 +80,33 @@ public sealed class KeyboardHandoverTests
         Assert.False(handover.Waits);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ItLastsWhereSicTermShowsAnotherTabAndEndsWhereTheUserGoesToOne(bool byUser)
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true);
+        Assert.True(handover.Tell());
+        handover.Left(byUser);
+        Assert.Equal(!byUser, handover.Waits);
+        // It is the same wait, told of already.
+        Assert.False(handover.Tell());
+    }
+
+    /// <summary>By the source alone: every tab that SicTerm selects as it moves tabs, or for a drag and back, is selected within the move; what the user selects is not.</summary>
+    [Fact]
+    public void TheSourceEndsNoWaitAsItMovesTabs()
+    {
+        InOrder(Method("MainWindow.PaneMoves.cs", "internal void MoveTabInto("), "using var moving = MovingTabs();", "_tabs.SelectedItem = target.Item;", "SetActivePane(focus);", "focus.FocusInput();");
+        InOrder(Method("MainWindow.Consolidate.cs", "internal ConsolidationResult ConsolidateTabs("), "using var moving = MovingTabs();", "MoveTabInto(", "_tabs.SelectedItem = showing.Item;", "_tabs.SelectedItem = joined.Item;");
+        Assert.Contains("using (MovingTabs()) _tabs.SelectedItem = shown;", Method("MainWindow.TabDrops.cs", "private void ShowHovered("));
+        Assert.Contains("using (MovingTabs()) ShowHost(dragged);", Method("MainWindow.TabDrops.cs", "private void FinishTabDrag("));
+        Assert.DoesNotContain("MovingTabs", Method("MainWindow.Focus.cs", "private void OnTabSelected()") + Method("MainWindow.Workspaces.cs", "internal void ShowHost(") + Method("MainWindow.Focus.cs", "private void ChoosePane("));
+        // No other move ends a wait but what goes into the pane.
+        Assert.DoesNotContain("Handover.End", Source("MainWindow.PaneMoves.cs") + Source("MainWindow.Consolidate.cs") + Source("MainWindow.TabDrops.cs"));
+    }
+
     [Fact]
     public void ThatItWaitsIsToldOnceForEachWait()
     {
@@ -209,7 +236,7 @@ public sealed class KeyboardHandoverTests
         // The keyboard moved into it by Tab or a screen reader.
         Assert.Contains("if (HoldsKeys()) Handover.End();", Source("SessionPane.cs"));
         // Another pane or tab chosen.
-        Assert.Contains("left.Handover.End();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+        Assert.Contains("left.Handover.Left(byUser: _tabMoves == 0);", Method("MainWindow.Focus.cs", "private void SetActivePane("));
         // Alt+Arrow where no pane lies that way, also in a tab of one pane, and the tab strip's keys, but for an Enter that is held while the pane loads.
         Assert.Contains("MovePaneFocus(direction) || _activePane is { Handover.Waits: true }", Source("MainWindow.Focus.cs"));
         InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (enters && !pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");

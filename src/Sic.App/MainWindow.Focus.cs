@@ -56,6 +56,19 @@ internal sealed partial class MainWindow
         if (_started && !_closing) SaveLayout();
     }
 
+    // Above 0 while SicTerm moves tabs, or shows one for a drag and goes back: it selects tabs then, and with them panes, that the user did not go to.
+    private int _tabMoves;
+
+    /// <summary>Until it is disposed of, a pane that another takes the place of as the active one waits on for the user, where it held the keyboard since a close (<see cref="BringKeyboard"/>).</summary>
+    private TabMove MovingTabs() => new(this);
+
+    private sealed class TabMove : IDisposable
+    {
+        private readonly MainWindow _window;
+        internal TabMove(MainWindow window) { _window = window; _window._tabMoves++; }
+        public void Dispose() => _window._tabMoves--;
+    }
+
     // Counts activations, so each pane's LastActive says which of two panes was focused later.
     private long _activations;
 
@@ -64,7 +77,7 @@ internal sealed partial class MainWindow
     private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true)
     {
         // As the user leaves it, before another pane of its tab takes the choice from it.
-        if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.End(); }
+        if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.Left(byUser: _tabMoves == 0); }
         // The user's choice of a sub-agent stands until another pane of its tab is the active one.
         if (pane is not null && HostOf(pane) is { } home) foreach (var other in home.Panes) if (other != pane) other.Chosen = false;
         if (_activePane == pane) return;
@@ -110,7 +123,7 @@ internal sealed partial class MainWindow
     /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. The same for an agent that has a permission question
     /// open, while it has (<see cref="PassKeyboardOnceAnswered"/>): the Enter would allow what it asks. What ends that is the user's: a press in its
     /// terminal or placeholder, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
-    /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
+    /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do. A tab that SicTerm shows as it moves tabs is none chosen (<see cref="MovingTabs"/>).
     /// </summary>
     /// <param name="startFailed">What closes is a pane whose session did not start, which the notice then says (<see cref="TellKeyboardWaits"/>).</param>
     /// <param name="keptIt">The pane had the keyboard all along (<see cref="KeyboardHandover.KeptByShell"/>).</param>

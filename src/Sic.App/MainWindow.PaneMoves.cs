@@ -30,6 +30,7 @@ internal sealed partial class MainWindow
         if (source.Closing || target.Closing || _closingTabs.Contains(source.Item) || _closingTabs.Contains(target.Item) || source.Panes.Any(pane => pane.Closing || _closingPanes.Contains(pane)))
             throw new InvalidOperationException("That tab is closing.");
         var tree = PaneLayout.Insert(target.Content.Tree, paneId, side, source.Content.Tree);
+        using var moving = MovingTabs();
         var title = DisplayTitle(target.Saved);
         var color = OwnColor(target.Saved);
         var firstBefore = target.Saved.Panes[0].Id;

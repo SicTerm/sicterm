@@ -55,6 +55,7 @@ internal sealed partial class MainWindow
     /// </summary>
     internal ConsolidationResult ConsolidateTabs(IReadOnlyCollection<TabHost>? among = null)
     {
+        using var moving = MovingTabs();
         var showing = SelectedHost;
         var (width, height) = TabContentArea();
         var merged = 0;
