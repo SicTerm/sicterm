@@ -658,6 +658,33 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.Equal((WorktreeLocation.Unverified, "The folder is a link, or a folder on the way to it is."), (entry.Location, entry.Note));
     }
 
+    [Fact]
+    public void ACopyRemovedWhileTheListIsMade_HasNoRow_AndKeepsItsRecord()
+    {
+        var mine = Folder("mine");
+        var preferences = Chosen(mine);
+        var repo = Repo();
+        var (there, recorded, marked) = (Make(repo, preferences), Make(repo, preferences), Make(repo, preferences));
+        // One of no record, by its mark alone.
+        File.Delete(Path.Combine(Records.Folder, marked.RecordId + ".json"));
+        // The last folder of all: the copies are found by then, and none is verified yet.
+        var last = Folder("mine\\zz-last");
+        var removed = false;
+        WorktreeInventory.LookedIn = path =>
+        {
+            if (path != last) return;
+            foreach (var tree in new[] { recorded, marked }) Git(repo, "worktree", "remove", "--", tree.WorktreePath);
+            removed = true;
+        };
+        var listing = WorktreeInventory.List(Data, All(preferences));
+        Assert.True(removed);
+        Assert.False(Directory.Exists(recorded.WorktreePath) || Directory.Exists(marked.WorktreePath));
+        Assert.Equal(there.WorktreePath, Assert.Single(listing.Entries).Path);
+        Assert.Equal("1 copy on this PC.", WorktreeInventory.CountWords(listing.Entries));
+        Assert.Empty(listing.Notes);
+        Assert.NotNull(Records.Find(recorded.RecordId));
+    }
+
     // ---- Codex's sandbox ----
 
     [Fact]

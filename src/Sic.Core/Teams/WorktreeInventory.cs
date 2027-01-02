@@ -191,7 +191,7 @@ public sealed record WorktreeListing(IReadOnlyList<WorktreeEntry> Entries, IRead
 
 /// <summary>
 /// The clicks on Open in Explorer and Open terminal in the list of copies, each of which has its folder looked at first: the last click counts, and an answer about an earlier one
-/// does not. None counts once the list is closed or a terminal was chosen. For one thread, the window's.
+/// does not. None counts once the list begins to close or a terminal was chosen. For one thread, the window's.
 /// </summary>
 /// <param name="look">Why a folder may not be opened, for a shell or not; null when it may (<see cref="WorktreeInventory.OpenProblem"/>). Called on that thread, and looks off it.</param>
 public sealed class CopyClicks(Func<string, bool, Task<string?>> look)
@@ -199,7 +199,7 @@ public sealed class CopyClicks(Func<string, bool, Task<string?>> look)
     private int _clicks;
     private bool _over;
 
-    /// <summary>The list is closed.</summary>
+    /// <summary>The list begins to close.</summary>
     public void End() => _over = true;
 
     /// <summary>Whether the click still counts once its folder was looked at, and why the folder may not be opened; null when it may.</summary>
@@ -356,7 +356,9 @@ public static class WorktreeInventory
                     stop.ThrowIfCancellationRequested();
                     var path = WorktreeRecord.Full(folder);
                     listed.Add(path);
-                    entries.Add(Entry(path, location, [.. saved[path]], dataDirectory, folders));
+                    var entry = Entry(path, location, [.. saved[path]], dataDirectory, folders);
+                    // Removed since the root was gone through, whatever it was taken for meanwhile: it has no row, by its record neither.
+                    if (Directory.Exists(path)) entries.Add(entry);
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { notes.Add("Not read: " + place.Root); }

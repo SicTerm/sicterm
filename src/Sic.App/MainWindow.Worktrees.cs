@@ -143,11 +143,13 @@ internal sealed partial class MainWindow
 
         refresh.Click += async (_, _) => await LoadAsync();
         _worktreesDialog = dialog;
-        dialog.Closed += (_, _) => { _worktreesDialog = null; clicks.End(); StopAsking(); };
+        // As it begins to close, by Close, Escape or Hide: an answer that comes while it goes out of sight opens nothing.
+        dialog.Closing += (_, _) => clicks.End();
+        dialog.Closed += (_, _) => { _worktreesDialog = null; StopAsking(); };
         var loading = LoadAsync();
         // Refused when another dialog was asked for in the same moment and has not opened yet.
         try { await dialog.ShowAsync(); }
-        catch (Exception) { _worktreesDialog = null; StopAsking(); return; }
+        catch (Exception) { _worktreesDialog = null; clicks.End(); StopAsking(); return; }
         await loading;
         if (terminal is not { } folder) return;
         // This dialog's own close is counted before the next one opens.
