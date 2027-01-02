@@ -15,6 +15,9 @@ public sealed class KeyboardChoice
     /// <summary>The user goes on to another pane, before that one takes the choice.</summary>
     public void Leave() => WhenLeft = Chosen;
 
+    /// <summary>The keyboard, which never left the pane though another was the active one, goes back to it: it is the user's choice again where it was as they left it.</summary>
+    public void Return() => Chosen |= WhenLeft;
+
     /// <summary>
     /// The pane is started, or started again. What the user had chosen in it before is over, so it is not gone back to as theirs; the choice
     /// itself stands only when the start is the one they asked for in this pane.

@@ -17,6 +17,21 @@ public sealed class KeyboardChoiceTests
         Assert.False(choice.WhenLeft);
     }
 
+    /// <summary>A sub-agent the user typed in, left by a press on another pane's header: the gate gives it back the keyboard it had. One they had not chosen stays their lead's.</summary>
+    [Theory]
+    [InlineData(true, "child")]
+    [InlineData(false, "lead")]
+    public void TheKeyboardGoesBackToASubAgentThatWasTheUsersAsTheyLeftIt(bool chosen, string to)
+    {
+        var choice = new KeyboardChoice { Chosen = chosen };
+        choice.Leave();
+        choice.Chosen = false;
+        choice.Return();
+        Assert.Equal(chosen, choice.Chosen);
+        KeyboardPane[] tab = [new("lead", null, 1, false), new("child", "lead", 2, choice.Chosen)];
+        Assert.Equal((to, false), KeyboardGate.For(tab, "child"));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

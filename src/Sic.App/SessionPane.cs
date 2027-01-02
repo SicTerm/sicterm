@@ -1787,11 +1787,13 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>
     /// The terminal's browser has the keyboard and is taken out for a moment: the pane keeps it until the browser is back (<see cref="FocusWhenLoaded"/>), unless it goes
-    /// elsewhere meanwhile. A pane that is closing, or that another has just taken the place of, as where the zoom goes on with the keyboard, is given nothing back.
+    /// elsewhere meanwhile. A pane that is closing, or that the keyboard goes on from, as with the zoom, is given nothing back. Where another is the active one only
+    /// since a press on its header, it goes back to this one.
     /// </summary>
     private void KeepForBrowser()
     {
-        if (CloseDecided?.Invoke(this) == true || IsInAnotherPane?.Invoke(this, false) == true) return;
+        if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;
+        if (IsInAnotherPane?.Invoke(this, false) == true) Choice.Return();
         _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);
         HoldKeyboard();
     }
@@ -1905,6 +1907,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
 
     /// <summary>Whether the user is in another pane or tab than this pane's (MainWindow.UserIsInAnotherPane).</summary>
     internal Func<SessionPane, bool, bool>? IsInAnotherPane { get; set; }
+
+    /// <summary>Whether the keyboard goes on from this pane as its browser is taken out (MainWindow.KeyboardGoesOnFrom).</summary>
+    internal Func<SessionPane, bool>? KeyboardGoesOn { get; set; }
 
     /// <summary>
     /// Whether the user went elsewhere since <paramref name="since"/> (<see cref="KeyboardTakes"/>), when something they asked of this pane began: to a search box, a name box or

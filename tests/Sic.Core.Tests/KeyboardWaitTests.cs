@@ -187,11 +187,31 @@ public sealed class KeyboardWaitTests
         InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.BrowserBack += FocusWhenLoaded;", "view.BrowserLeaving += () => { if (Its()) KeepForBrowser(); };");
         // It names no pane and asks for none: a hold made just before stands, and a pane that is left or closes waits for nothing.
         var keep = Method("SessionPane.cs", "private void KeepForBrowser()");
-        InOrder(keep, "if (CloseDecided?.Invoke(this) == true || IsInAnotherPane?.Invoke(this, false) == true) return;", "_keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);", "HoldKeyboard();");
+        InOrder(keep, "if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;", "if (IsInAnotherPane?.Invoke(this, false) == true) Choice.Return();", "_keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);", "HoldKeyboard();");
         Assert.DoesNotContain("FocusInput(", keep);
         Assert.DoesNotContain("Handover", keep);
         Assert.Contains("_keyboardWait.Ask(waits: !IsLoaded || !_views.InputLoaded, named,", Method("SessionPane.cs", "internal void FocusInput(bool named = false)"));
         Assert.Contains("_activePane?.CancelFocus();", Method("MainWindow.Focus.cs", "private void SetActivePane("));
+    }
+
+    /// <summary>After a press on another pane's header that pane is the active one, and the keyboard stays where it was: so it does over a change of opacity. The zoom, or a pane that waits for it, takes it along.</summary>
+    [Theory]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    public void ABrowserTakenOutLosesTheKeyboardOnlyToAPaneThatIsGivenIt(bool anotherIsActive, bool onItsWay, bool goesOn) =>
+        Assert.Equal(goesOn, KeyboardWait.GoesOn(anotherIsActive, onItsWay));
+
+    /// <summary>By the source alone, as above: what tells the zoom, and a pane that waits for the keyboard, from a pane that is only the active one.</summary>
+    [Fact]
+    public void TheSourceTellsWhereTheKeyboardGoesOnFromABrowserTakenOut()
+    {
+        Assert.Contains("pane.KeyboardGoesOn = KeyboardGoesOnFrom;", Source("MainWindow.Sessions.cs"));
+        InOrder(Source("MainWindow.Focus.cs"), "private bool KeyboardGoesOnFrom(SessionPane pane) => HostOf(pane) is not { } host || host != SelectedHost", "|| KeyboardWait.GoesOn(anotherIsActive: _activePane != pane, onItsWay: _placingZoom || _activePane is { FocusWanted: true });");
+        InOrder(Method("MainWindow.Zoom.cs", "private void ApplyZoom("), "_placingZoom = true;", "ApplyTerminalOpacity();", "finally { _placingZoom = false; }");
+        // The wheel and the slider place no zoom.
+        Assert.DoesNotContain("_placingZoom", Source("MainWindow.Opacity.cs"));
     }
 
     [Theory]

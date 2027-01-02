@@ -32,6 +32,14 @@ public sealed class KeyboardWait
     /// <param name="inAnotherPane">Another pane, or another tab, is the active one. The keyboard of a terminal is no such take.</param>
     public static bool WentElsewhere(long since, long takes, bool inAnotherPane) => takes != since || inAnotherPane;
 
+    /// <summary>
+    /// Whether the keyboard goes on to another pane as the browser that has it is taken out for a moment; else it goes back to that browser. A pane can be
+    /// the active one without it, after a press on its header, and that alone takes it from nowhere.
+    /// </summary>
+    /// <param name="anotherIsActive">Another pane is the active one.</param>
+    /// <param name="onItsWay">That pane is being given the keyboard: the zoom goes on to it, or the keyboard waits for it to load.</param>
+    public static bool GoesOn(bool anotherIsActive, bool onItsWay) => anotherIsActive && onItsWay;
+
     public void Cancel()
     {
         Wanted = false;

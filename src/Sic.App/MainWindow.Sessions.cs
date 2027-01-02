@@ -320,6 +320,7 @@ internal sealed partial class MainWindow
         pane.KeyboardMoves = () => _keyboardMoves.Count;
         pane.KeyboardInPopup = KeyboardInPopup;
         pane.IsInAnotherPane = UserIsInAnotherPane;
+        pane.KeyboardGoesOn = KeyboardGoesOnFrom;
         pane.KeyboardFor = KeyboardFor;
         pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);
         pane.KeyboardPassed += to => SetActivePane(to, focusZoomed: false, moved: false);

@@ -18,6 +18,9 @@ internal sealed partial class MainWindow
     /// <summary>Whether the zoom is on: the tab shown has its focused pane as a card. Restored as on when the layout has a zoomed tab.</summary>
     private bool _zoomOn;
 
+    // Set while panes go onto the card and come off it, which takes their browsers out for a moment: the keyboard goes where the zoom does (KeyboardGoesOnFrom).
+    private bool _placingZoom;
+
     /// <summary>Ctrl+Shift+Z: zooms the selected tab's focused pane, or puts every zoomed pane back.</summary>
     private void ToggleZoom()
     {
@@ -76,7 +79,12 @@ internal sealed partial class MainWindow
             pane.OnCard = on;
             carded = true;
         }
-        if (carded) ApplyTerminalOpacity();
+        if (carded)
+        {
+            _placingZoom = true;
+            try { ApplyTerminalOpacity(); }
+            finally { _placingZoom = false; }
+        }
         host.Content.Zoom(card, _preferences.PaneZoomPercent, animate && ReferenceEquals(host, SelectedHost));
         RefreshActiveRing();
     }
