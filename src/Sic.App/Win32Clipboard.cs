@@ -17,17 +17,13 @@ namespace Sic.App;
 internal static class Win32Clipboard
 {
     /// <summary>What a paste takes from the clipboard: the files copied in Explorer, as their paths, or else the text.</summary>
-    internal sealed record Content(string? Text, IReadOnlyList<string> Files)
-    {
-        /// <summary>Nothing to paste.</summary>
-        internal static Content Empty { get; } = new(null, []);
-    }
+    internal sealed record Content(string? Text, IReadOnlyList<string> Files);
 
     private const uint UnicodeText = 13, FileDrop = 15, FileCount = 0xFFFFFFFF;
 
     /// <summary>
     /// The clipboard's files or text. To be called on the UI thread; read there or on a worker thread, as <see cref="ClipboardReading"/>
-    /// says. Throws when another program held the clipboard for about five seconds, and at once on any thread but the UI thread: the wait for a busy clipboard
+    /// says. Throws when another program held the clipboard for about five seconds or another thread of SicTerm for about 0.6, and at once on any thread but the UI thread: the wait for a busy clipboard
     /// would not come back to it, and what SicTerm copied would be read on a worker thread.
     /// </summary>
     internal static async Task<Content> ReadAsync()
@@ -37,9 +33,10 @@ internal static class Win32Clipboard
             Diagnostics.Log("Paste: the clipboard was asked for off the UI thread, and was not read.");
             throw new InvalidOperationException("The clipboard is to be read from the UI thread.");
         }
-        if (await ClipboardReading.RunAsync(static () => OwnedHere, Read) is { } content) return content;
-        Diagnostics.Log("Paste: the clipboard stayed open in another program for five seconds.");
-        throw new InvalidOperationException("The clipboard is in use by another program.");
+        var refused = false;
+        if (await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, out refused), refused: () => refused) is { } content) return content;
+        Diagnostics.Log(refused ? "Paste: not read, since another thread of SicTerm owns the clipboard." : "Paste: the clipboard stayed open in another program for five seconds.");
+        throw new InvalidOperationException(ClipboardReading.Unread(refused));
     }
 
     /// <summary>The process and the native thread of the window that put up what is on the clipboard; zeros when there is none.</summary>
@@ -52,9 +49,10 @@ internal static class Win32Clipboard
     /// <summary>This thread is within <see cref="Read"/>.</summary>
     [ThreadStatic] private static bool _reading;
 
-    /// <summary>One try; null when another program has the clipboard open, the owner has changed, or this thread is reading it already.</summary>
-    private static Content? Read(bool ownedHere)
+    /// <summary>One try; null when another program has the clipboard open, the owner has changed, this thread is reading it already, or the try was refused.</summary>
+    private static Content? Read(bool ownedHere, out bool refused)
     {
+        refused = false;
         // A text made good on this thread may run a message loop, and another paste in it. Windows opens the clipboard once more for the thread that has it open,
         // and does not count: the inner read's close would take it from the outer one.
         if (_reading) return null;
@@ -69,9 +67,7 @@ internal static class Win32Clipboard
                 switch (ClipboardReading.Decide(ownedHere, owner, ((uint)Environment.ProcessId, GetCurrentThreadId())))
                 {
                     case ClipboardTry.AskAgain: return null;
-                    case ClipboardTry.Refuse:
-                        Diagnostics.Log("Paste: not read, since another thread of SicTerm owns the clipboard: " + owner.Thread);
-                        return Content.Empty;
+                    case ClipboardTry.Refuse: refused = true; return null;
                 }
                 // Both are copied out before the clipboard is closed: a handle from GetClipboardData is the clipboard's own.
                 var files = ReadFiles();

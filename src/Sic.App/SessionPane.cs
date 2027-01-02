@@ -2841,7 +2841,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// it is, when the run ended, the pane was started again or its close was decided during the read, which can take seconds: the paste was meant
     /// for what was there before (<see cref="PasteTarget"/>). Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
     /// WinRT view: in a Remote Desktop session that view answered text copied on the local PC with nothing, until another program
-    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds.
+    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds, or another part of SicTerm for a moment.
     /// </summary>
     private async Task<bool> PasteFromClipboardAsync(bool asPath)
     {

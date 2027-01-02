@@ -207,12 +207,13 @@ public sealed class ClipboardReadingTests
         var source = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "Win32Clipboard.cs")).ReplaceLineEndings("\n");
         InOrder(source, "internal static async Task<Content> ReadAsync()",
             "if (DispatcherQueue.GetForCurrentThread() is null || SynchronizationContext.Current is null)", "throw new InvalidOperationException(",
-            "await ClipboardReading.RunAsync(static () => OwnedHere, Read)");
+            "await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, out refused), refused: () => refused) is { } content) return content;",
+            "throw new InvalidOperationException(ClipboardReading.Unread(refused));");
         InOrder(source, "GetWindowThreadProcessId(owner, out var process) is not 0 and var thread ? (process, thread) : default;",
-            "[ThreadStatic] private static bool _reading;", "private static Content? Read(bool ownedHere)",
+            "[ThreadStatic] private static bool _reading;", "private static Content? Read(bool ownedHere, out bool refused)", "refused = false;",
             "if (_reading) return null;", "_reading = true;", "try", "if (!OpenClipboard(0)) return null;", "var owner = Owner;",
             "ClipboardReading.Decide(ownedHere, owner, ((uint)Environment.ProcessId, GetCurrentThreadId()))",
-            "case ClipboardTry.AskAgain: return null;", "case ClipboardTry.Refuse:", "return Content.Empty;",
+            "case ClipboardTry.AskAgain: return null;", "case ClipboardTry.Refuse: refused = true; return null;",
             "ReadFiles();", "ReadText()", "finally { CloseClipboard(); }", "finally { _reading = false; }");
         // Nothing else opens it, or takes a block from it: the one call and its declaration, and the two that are read.
         Assert.Equal(2, source.Split("OpenClipboard(").Length - 1);
@@ -249,6 +250,30 @@ public sealed class ClipboardReadingTests
         });
         Assert.Equal(Text, read);
         Assert.True(tries > 1);
+    }
+
+    [Fact]
+    public void AClipboardAnotherThreadOfThisProcessOwnsForAMomentIsTriedAgain()
+    {
+        // The owner goes while the third try is waited for.
+        var (refused, tries) = (false, 0);
+        var read = OnWindow(() => ClipboardReading.RunAsync(() => true, _ =>
+        {
+            refused = ++tries < 3;
+            return refused ? null : Text;
+        }, _ => Task.CompletedTask, () => refused));
+        Assert.Equal((Text, 3), (read, tries));
+    }
+
+    [Fact]
+    public void AClipboardThatStaysRefusedIsGivenUpAfterAboutHalfASecond_AndIsNotTakenForAnEmptyOne()
+    {
+        var waits = new List<TimeSpan>();
+        var read = OnWindow(() => ClipboardReading.RunAsync(() => true, string? (_) => null, wait => { waits.Add(wait); return Task.CompletedTask; }, () => true));
+        Assert.Null(read);
+        Assert.Equal([10, 20, 40, 80, 160, 320], waits.Select(wait => wait.TotalMilliseconds));
+        Assert.Equal("The clipboard is in use by another part of SicTerm.", ClipboardReading.Unread(refused: true));
+        Assert.Equal("The clipboard is in use by another program.", ClipboardReading.Unread(refused: false));
     }
 
     [Fact]

@@ -7,7 +7,7 @@ public enum ClipboardTry
     Read,
     /// <summary>The owner is not the one the thread was chosen for: it reads nothing, and the owner is asked for again.</summary>
     AskAgain,
-    /// <summary>No thread this is read on may read it: it reads nothing, and trying again would not help.</summary>
+    /// <summary>Another thread of this process owns it, and no thread this is read on may read it: it reads nothing, and it is tried again for a moment.</summary>
     Refuse,
 }
 
@@ -25,6 +25,16 @@ public static class ClipboardReading
     internal static readonly TimeSpan FirstWait = TimeSpan.FromMilliseconds(10), LastWait = TimeSpan.FromMilliseconds(2560);
 
     /// <summary>
+    /// The last wait for a clipboard another thread of this process owns (<see cref="ClipboardTry.Refuse"/>): about 0.6 seconds in all. That one is held until something
+    /// else is copied or its window closes, so a longer wait would mostly make the paste late, after what was typed meanwhile, or paste a later copy.
+    /// </summary>
+    internal static readonly TimeSpan LastRefusedWait = TimeSpan.FromMilliseconds(320);
+
+    /// <summary>What is said of a clipboard that could not be read.</summary>
+    /// <param name="refused">Whether the last try was refused (<see cref="ClipboardTry.Refuse"/>).</param>
+    public static string Unread(bool refused) => refused ? "The clipboard is in use by another part of SicTerm." : "The clipboard is in use by another program.";
+
+    /// <summary>
     /// What a try does with the clipboard it has open. What this process owns is read only on the very thread whose window owns it, since that is the one
     /// that makes its promises good: read on any other, the block could be freed while it is read.
     /// </summary>
@@ -37,7 +47,7 @@ public static class ClipboardReading
         : ClipboardTry.Read;
 
     /// <summary>
-    /// Reads the clipboard; null when it could not be for about five seconds. To be called on the window's thread, which is never held up by the waits:
+    /// Reads the clipboard; null when it could not be for about five seconds, or is still refused after about 0.6. To be called on the window's thread, which is never held up by the waits:
     /// the program that has the clipboard open may be waiting for that very thread to give it a text. Throws on a thread with no synchronization context,
     /// which could not be come back to: what this process owns would then be read on a worker thread.
     /// </summary>
@@ -47,7 +57,8 @@ public static class ClipboardReading
     /// can no longer change hands, the owner is not the one it was told of. Null as well while a read on the same thread is not done.
     /// </param>
     /// <param name="wait">Task.Delay by default.</param>
-    public static async Task<T?> RunAsync<T>(Func<bool> ownedHere, Func<bool, T?> read, Func<TimeSpan, Task>? wait = null) where T : class
+    /// <param name="refused">Asked after a try that read nothing: whether that was refused (<see cref="ClipboardTry.Refuse"/>). Never by default.</param>
+    public static async Task<T?> RunAsync<T>(Func<bool> ownedHere, Func<bool, T?> read, Func<TimeSpan, Task>? wait = null, Func<bool>? refused = null) where T : class
     {
         ArgumentNullException.ThrowIfNull(ownedHere);
         ArgumentNullException.ThrowIfNull(read);
@@ -57,7 +68,7 @@ public static class ClipboardReading
         for (var next = FirstWait; ; next *= 2)
         {
             var content = ownedHere() ? read(true) : await Task.Run(() => read(false));
-            if (content is not null || next > LastWait) return content;
+            if (content is not null || next > (refused?.Invoke() == true ? LastRefusedWait : LastWait)) return content;
             await (wait ?? Task.Delay)(next);
         }
     }
