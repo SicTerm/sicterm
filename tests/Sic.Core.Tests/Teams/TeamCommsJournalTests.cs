@@ -149,6 +149,21 @@ public sealed class TeamCommsJournalTests : IDisposable
         foreach (var words in new[] { line.Role, line.Text, line.Profile!, line.Via!, line.Model!, line.Detail!, line.Summary!, line.Brief!.Text }) Assert.Contains(SecretScanner.HiddenMark, words);
     }
 
+    /// <summary>A link's address parts a key in the message, and its summary leaves the address out.</summary>
+    [Theory]
+    [InlineData(CommsKind.Message, "Use ")]
+    [InlineData(CommsKind.Reply, "Use ")]
+    [InlineData(CommsKind.Reply, "Approved: ")]
+    public void AKeyThatOnlyTheSummaryJoins_IsHidden(CommsKind kind, string before)
+    {
+        Say(before + "[" + Key[..8] + "](https://example.org/)" + Key[8..] + " for it.", kind: kind);
+        Assert.True(_journal.Flush());
+        Assert.DoesNotContain(Key, File.ReadAllText(PathOf()));
+        var brief = Assert.Single(_store.Load(Lead).Saved!.ToEntries()).Brief!;
+        Assert.Equal(before + SecretScanner.HiddenMark + " for it.", brief.Text);
+        Assert.Equal(before == "Use " ? CommsVerdict.None : CommsVerdict.Approved, brief.Verdict);
+    }
+
     [Fact]
     public void ADigest_IsKeptOnlyOfACutReplyInWhichNothingWasFound()
     {

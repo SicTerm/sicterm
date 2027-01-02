@@ -169,6 +169,9 @@ public sealed record SavedCommsEntry(DateTimeOffset At, string Kind, string Chil
         var (verdict, text) = Clean(whole);
         var summary = Words(entry.Summary);
         var brief = CommsSummary.Of(entry.Kind, text, summary);
+        // Looked through by itself: it leaves out a link's address and the marks, and what it joins may be a key that the message has in two parts.
+        if (brief is not null && Clean(brief.Text).Text is var said && said != brief.Text)
+            brief = brief with { Text = said, VerdictWords = said.StartsWith(brief.VerdictWords, StringComparison.Ordinal) ? brief.VerdictWords : "" };
         var cut = TeamCommsLog.Bounded(text);
         return new(entry.At, entry.Kind.ToString(), entry.ChildId, Words(entry.Role) ?? "", cut, Words(entry.Profile), entry.Turn, Words(entry.Via), Words(entry.Model), Words(entry.Detail), summary, entry.Upgrade,
             verdict == SecretVerdict.Clear && IsCut(cut) ? entry.Origin?.Digest : null, entry.Origin?.Conversation ?? conversation,
