@@ -28,6 +28,8 @@ public sealed class CopiesFolderTests : IDisposable
     public void Dispose()
     {
         WindowsFolders.Drives = null;
+        FolderIdentity.KeepsRules = null;
+        WorktreeInventory.LookedIn = null;
         try
         {
             foreach (var file in Directory.EnumerateFiles(_temp, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })) File.SetAttributes(file, FileAttributes.Normal);
@@ -137,6 +139,25 @@ public sealed class CopiesFolderTests : IDisposable
         preferences = JsonSerializer.Deserialize<AppPreferences>("""{"WorktreeFolder":" ","WorktreeFoldersUsed":[null,"","copies","C:\\","C:copies","\\\\server\\share\\copies","\\\\?\\C:\\copies","C:\\copies\u0000","C:\\Copies\\"]}""")!;
         Assert.Equal([@"C:\Copies"], All(preferences).Chosen);
         Assert.False(CopiesFolder.PlaceOf(preferences, Data).IsChosen);
+    }
+
+    [Fact]
+    public async Task TheLastChoiceCounts_WhicheverFolderIsLookedAtLongest()
+    {
+        using var first = new ManualResetEventSlim();
+        var choice = new CopiesFolderChoice(folder => { if (folder == "first") first.Wait(TimeSpan.FromSeconds(30)); return (folder, folder == "bad" ? "why" : null); });
+        // The default, chosen while a folder is still looked at.
+        var slow = choice.PickAsync("first");
+        choice.Reset();
+        first.Set();
+        Assert.Null(await slow);
+        // Another folder, which is done first.
+        first.Reset();
+        slow = choice.PickAsync("first");
+        Assert.Equal(("bad", "why"), await choice.PickAsync("bad"));
+        first.Set();
+        Assert.Null(await slow);
+        Assert.Equal(("first", null), await choice.PickAsync("first"));
     }
 
     // ---- what is refused ----
@@ -476,6 +497,29 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.Empty(listing.Notes);
     }
 
+    [Fact]
+    public void ALinkInTheFolder_IsNotGoneThrough_AndOneWhereARecordedWorktreeWasIsNotVerified()
+    {
+        var mine = Folder("mine");
+        var preferences = Chosen(mine);
+        var repo = Repo();
+        var (tree, replaced) = (Make(repo, preferences), Make(repo, preferences));
+        var (plain, elsewhere, link) = (Folder("mine\\plain"), Path.Combine(_temp, "elsewhere"), Path.Combine(mine, "link"));
+        Directory.Move(replaced.WorktreePath, elsewhere);
+        Junction(replaced.WorktreePath, elsewhere);
+        Junction(link, elsewhere);
+        // One of no record, by its mark alone.
+        File.Delete(Path.Combine(Records.Folder, tree.RecordId + ".json"));
+        var lookedIn = new List<string>();
+        WorktreeInventory.LookedIn = lookedIn.Add;
+        var listing = WorktreeInventory.List(Data, All(preferences));
+        Assert.Equal([plain, tree.WorktreePath], lookedIn.Order(StringComparer.Ordinal));
+        Assert.Empty(listing.Notes);
+        Assert.Equal(new[] { tree.WorktreePath, replaced.WorktreePath }.Order(StringComparer.Ordinal), listing.Entries.Select(entry => entry.Path).Order(StringComparer.Ordinal));
+        var entry = listing.Entries.Single(one => one.Path == replaced.WorktreePath);
+        Assert.Equal((WorktreeLocation.Unverified, "The folder is a link, or a folder on the way to it is."), (entry.Location, entry.Note));
+    }
+
     // ---- Codex's sandbox ----
 
     [Fact]
@@ -596,6 +640,34 @@ public sealed class CopiesFolderTests : IDisposable
         var changed = tree.GetAccessControl();
         changed.AddAccessRule(new(new SecurityIdentifier(Account), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
         Assert.Throws<UnauthorizedAccessException>(() => tree.SetAccessControl(changed));
+    }
+
+    [Fact]
+    public void OnADriveThatKeepsNoRules_NothingIsToBeOpened_AndOnOneThatDoesAFailedGrantRefuses()
+    {
+        var mine = new DirectoryInfo(Folder("mine"));
+        var rules = new DirectorySecurity();
+        rules.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        // Closed to the account, and the owner may not change that.
+        foreach (var who in new[] { WindowsIdentity.GetCurrent().User!, new SecurityIdentifier("S-1-3-4") })
+            rules.AddAccessRule(new(who, FileSystemRights.Modify, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        mine.SetAccessControl(rules);
+        var (repo, preferences) = (Repo(), Chosen(mine.FullName));
+        var refusal = Assert.Throws<TeamRefusal>(() => Make(repo, preferences, reader: () => Account));
+        Assert.Equal(CopiesFolder.Refusal(mine.FullName, "Codex's sandbox account could not be given read access to the copy."), refusal.Message);
+        Assert.Empty(mine.EnumerateFileSystemInfos());
+
+        FolderIdentity.KeepsRules = () => false;
+        var tree = Make(repo, preferences, reader: () => Account);
+        Assert.NotNull(Records.Find(tree.RecordId));
+        Assert.False(CodexSandboxReads.Reads(new DirectoryInfo(tree.WorktreePath).GetAccessControl(), Account));
+        // It has to be the worktree just made there too.
+        Assert.False(CodexSandboxReads.Allow(tree.WorktreePath, Account, () => false));
+
+        // What Windows says of the drive this is on, whose rules were just kept.
+        FolderIdentity.KeepsRules = null;
+        using var held = FolderIdentity.HoldForAccess(tree.WorktreePath);
+        Assert.True(FolderIdentity.KeepsAccessRules(held!));
     }
 
     [Fact]

@@ -259,10 +259,20 @@ public static class WorktreeInventory
 
     /// <summary>
     /// Whether a folder in one the user chose is to be listed: a record names it, or it is a worktree with SicTerm's mark. Any other there is the user's own,
-    /// a worktree of theirs included. In SicTerm's own folders everything is listed.
+    /// a worktree of theirs included. In SicTerm's own folders everything is listed. A link is not gone through: it may lead to a share that does not answer, or start a distribution.
     /// </summary>
     private static bool IsListed(string path, TeamWorktrees.Place place, ILookup<string, WorktreeRecord> saved) =>
-        !place.IsChosen || saved.Contains(path) || File.Exists(Path.Combine(path, ".git")) && Verify(path, place).Found?.Mark is not null;
+        !place.IsChosen || saved.Contains(path) || !TeamWorktrees.IsLink(new DirectoryInfo(path)) && HasGitFile(path) && Verify(path, place).Found?.Mark is not null;
+
+    private static bool HasGitFile(string folder)
+    {
+        LookedIn?.Invoke(folder);
+        return File.Exists(Path.Combine(folder, ".git"));
+    }
+
+    /// <summary>A test's own ear for each folder in one the user chose that is looked in to tell whether it is listed.</summary>
+    internal static Action<string>? LookedIn { get => s_lookedIn.Value; set => s_lookedIn.Value = value; }
+    private static readonly AsyncLocal<Action<string>?> s_lookedIn = new();
 
     /// <summary>Every folder in the roots, and every record whose worktree is gone, the newest first. No git is run.</summary>
     public static WorktreeListing List(string dataDirectory, WorktreeFolders folders, CancellationToken stop = default) => List(dataDirectory, folders, WorktreeRecords.MostRecords, stop);

@@ -362,17 +362,25 @@ internal sealed partial class MainWindow
         // An answer about a folder that is no longer the one shown is not.
         var asked = 0;
         var picking = false;
+        var choice = new CopiesFolderChoice(folder => CopiesFolder.Look(folder, _options.DataDirectory));
+        bool Ended() => _closing || _exitDecided;
         void Say(string? words) { said.Text = words ?? ""; said.Visibility = words is null ? Visibility.Collapsed : Visibility.Visible; }
         async void Show(string? refused = null)
         {
-            var mine = ++asked;
-            var place = CopiesFolder.PlaceOf(_preferences, _options.DataDirectory);
-            path.Text = place.Root;
-            reset.IsEnabled = place.IsChosen;
-            Say(refused);
-            if (refused is not null || !place.IsChosen) return;
-            var problem = await Task.Run(() => CopiesFolder.Problem(place.Root, place.DataDirectory));
-            if (mine == asked && problem is not null) Say("No new copies can be made. " + problem);
+            // An exception that left this async void would end SicTerm and every agent with it.
+            try
+            {
+                if (Ended()) return;
+                var mine = ++asked;
+                var place = CopiesFolder.PlaceOf(_preferences, _options.DataDirectory);
+                path.Text = place.Root;
+                reset.IsEnabled = place.IsChosen;
+                Say(refused);
+                if (refused is not null || !place.IsChosen) return;
+                var problem = await Task.Run(() => CopiesFolder.Problem(place.Root, place.DataDirectory));
+                if (!Ended() && mine == asked && problem is not null) Say("No new copies can be made. " + problem);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException) { Diagnostics.Log("the folder for agents' copies was not shown: " + exception.GetType().Name + ": " + exception.Message); }
         }
         void Take(string? folder)
         {
@@ -383,17 +391,23 @@ internal sealed partial class MainWindow
         change.Click += async (_, _) =>
         {
             if (picking) return;
-            picking = true;
             try
             {
-                if (await PickFolderAsync(CopiesFolder.PlaceOf(_preferences, _options.DataDirectory).Root) is not { } picked) return;
-                var (folder, problem) = await Task.Run(() => CopiesFolder.Look(picked, _options.DataDirectory));
+                string? picked;
+                picking = true;
+                try { picked = await PickFolderAsync(CopiesFolder.PlaceOf(_preferences, _options.DataDirectory).Root); }
+                finally { picking = false; }
+                // From here on another folder may be picked, or the default chosen: that counts then.
+                if (picked is null || Ended() || await choice.PickAsync(picked) is not var (folder, problem) || Ended()) return;
                 if (problem is null) Take(folder); else Show("Not changed to " + folder + ". " + problem);
             }
-            catch (Exception exception) when (exception is not OutOfMemoryException) { ShowError("The folder was not changed: " + exception.Message); }
-            finally { picking = false; }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+                Diagnostics.Log("the folder for agents' copies was not changed: " + exception.GetType().Name + ": " + exception.Message);
+                if (!Ended()) ShowError("The folder was not changed: " + exception.Message);
+            }
         };
-        reset.Click += (_, _) => Take(null);
+        reset.Click += (_, _) => { choice.Reset(); Take(null); };
         manage.Click += async (_, _) => await ShowWorktreesAsync();
         Show();
         return (view, () => Show());

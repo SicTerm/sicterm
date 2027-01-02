@@ -19,6 +19,24 @@ public sealed class WorktreeFolders(string tempDirectory, IEnumerable<string?>? 
     public static implicit operator WorktreeFolders(string tempDirectory) => new(tempDirectory);
 }
 
+/// <summary>The folders a user picks one after the other, each looked at before it is taken: the last choice counts, and an answer about an earlier one does not. For one thread, the window's.</summary>
+/// <param name="look">Looks at a folder (<see cref="CopiesFolder.Look"/>), off that thread.</param>
+public sealed class CopiesFolderChoice(Func<string, (string Folder, string? Problem)> look)
+{
+    private int _choices;
+
+    /// <summary>The user chose the default, which needs no look: no folder picked before is taken any more.</summary>
+    public void Reset() => _choices++;
+
+    /// <summary>What the look at a picked folder found; null when the user has chosen again meanwhile.</summary>
+    public async Task<(string Folder, string? Problem)?> PickAsync(string picked)
+    {
+        var mine = ++_choices;
+        var found = await Task.Run(() => look(picked));
+        return mine == _choices ? found : null;
+    }
+}
+
 /// <summary>
 /// Settings → SicTeams → Folder for agents' copies: where SicTerm makes the worktrees of this PC's agents, chosen by the user or the default. Only new ones
 /// go to a folder chosen; those made before stay where they are, so every folder that was ever chosen is remembered

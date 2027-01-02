@@ -97,6 +97,14 @@ public static class FolderIdentity
         return null;
     }
 
+    /// <summary>Whether the drive a folder that is open is on keeps access rules, as NTFS and ReFS do and FAT32 and exFAT do not. So too where Windows does not say.</summary>
+    internal static bool KeepsAccessRules(SafeFileHandle folder) => s_keepsRules.Value is { } told ? told()
+        : !OperatingSystem.IsWindows() || !GetVolumeInformationByHandleW(folder, IntPtr.Zero, 0, IntPtr.Zero, IntPtr.Zero, out var features, IntPtr.Zero, 0) || (features & PersistentAccessRules) != 0;
+
+    /// <summary>A test's own answer in place of the drive's (<see cref="KeepsAccessRules"/>).</summary>
+    internal static Func<bool>? KeepsRules { get => s_keepsRules.Value; set => s_keepsRules.Value = value; }
+    private static readonly AsyncLocal<Func<bool>?> s_keepsRules = new();
+
     /// <summary>A test's own ear for each path that is looked at on disk (<see cref="Resolved"/>).</summary>
     internal static Action<string>? Looked { get => s_looked.Value; set => s_looked.Value = value; }
     private static readonly AsyncLocal<Action<string>?> s_looked = new();
@@ -127,7 +135,7 @@ public static class FolderIdentity
     private const int MostLinks = 8;
 
     private const uint ReadAttributes = 0x80, ShareAll = 0x7, OpenExisting = 3, BackupSemantics = 0x02000000;
-    private const uint ListFolder = 0x1, ReadRules = 0x20000, WriteRules = 0x40000, ShareReadWrite = 0x3, OpenLinkItself = 0x00200000;
+    private const uint ListFolder = 0x1, ReadRules = 0x20000, WriteRules = 0x40000, ShareReadWrite = 0x3, OpenLinkItself = 0x00200000, PersistentAccessRules = 0x8;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
@@ -142,6 +150,10 @@ public static class FolderIdentity
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeInformationByHandleW(SafeFileHandle file, IntPtr name, uint nameLength, IntPtr serial, IntPtr longestPart, out uint features, IntPtr system, uint systemLength);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, [Out] char[] path, uint length, uint flags);

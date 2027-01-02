@@ -36,6 +36,8 @@ internal static class CodexSandboxReads
         {
             using var held = FolderIdentity.HoldForAccess(worktreePath);
             if (held is null || !isIt()) return false;
+            // A drive that keeps no rules is open to everyone, and none can be set there.
+            if (!FolderIdentity.KeepsAccessRules(held)) return true;
             var access = new HeldRules(held);
             if (Reads(access, account)) return true;
             access.Add(new FileSystemAccessRule(new SecurityIdentifier(account), FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
