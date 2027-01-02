@@ -102,7 +102,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.Empty(listing.Notes);
         Assert.Equal(new(tree.WorktreePath, WorktreeLocation.Durable, "site", record), Assert.Single(listing.Entries) with { FolderMade = null });
         var status = Ask(tree);
-        Assert.Equal(new(null, tree.Branch, false, new(0, 0, 0), 0), status);
+        Assert.Equal(new(null, tree.Branch, false, new(0, 0), 0), status);
         Assert.Equal(("No changes", "No new commits"), (WorktreeInventory.ChangesWords(status), WorktreeInventory.CommitsWords(EntryOf(tree), status)));
         // One made from no branch says so of its source.
         Ok(repo, "checkout", "-q", "--detach");
@@ -122,7 +122,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.NotNull(entry.FolderMade);
         File.WriteAllText(Path.Combine(legacy.WorktreePath, "new.txt"), "x");
         var status = Ask(legacy);
-        Assert.Equal(new(null, legacy.Branch, false, new(0, 1, 0), null), status);
+        Assert.Equal(new(null, legacy.Branch, false, new(0, 1), null), status);
         Assert.Equal("Commits unknown (no saved base)", WorktreeInventory.CommitsWords(entry, status));
         // Another data folder has its own, and sees none of this one's.
         Assert.Equal([legacy.WorktreePath], WorktreeInventory.List(Path.Combine(_temp, "other"), _temp).Entries.Select(one => one.Path));
@@ -228,7 +228,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.Equal(another || damage == "gone" ? 0 : 1, List().Notes.Count);
         // HEAD is at the very base, and that is not said.
         var status = Ask(tree);
-        Assert.Equal((null, new(0, 0, 0)), (status.Commits, status.Changes));
+        Assert.Equal((null, new(0, 0)), (status.Commits, status.Changes));
         Assert.True(Directory.Exists(tree.WorktreePath));
     }
 
@@ -256,7 +256,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         Assert.True(Directory.Exists(GitDirOf(first)));
         var entry = EntryOf(first);
         Assert.Equal((WorktreeLocation.Durable, null, "The saved record does not match the worktree."), (entry.Location, entry.Record, entry.Note));
-        Assert.Equal((null, new(0, 0, 0)), (Ask(first).Commits, Ask(first).Changes));
+        Assert.Equal((null, new(0, 0)), (Ask(first).Commits, Ask(first).Changes));
         // Asked about by the list of before.
         Assert.Equal(new("The worktree was replaced since it was listed."), WorktreeInventory.Probe(listed, Data, _temp));
 
@@ -357,17 +357,23 @@ public sealed class WorktreeInventoryTests : IDisposable
     }
 
     [Fact]
-    public void ARecordWhoseWorktreeIsGone_IsMissing_AndOneOfAnotherPlaceIsNotLookedAt()
+    public void AWorktreeThatIsGone_HasNoRow_AndOneOfAnotherPlaceIsNotLookedAt()
     {
         var repo = Repo();
-        var gone = Make(repo);
+        var (gone, there) = (Make(repo), Make(repo, "There"));
+        var (entry, record) = (EntryOf(gone), Records.Find(gone.RecordId)!);
         Ok(repo, "worktree", "remove", "--", gone.WorktreePath);
-        var entry = EntryOf(gone);
-        Assert.Equal((WorktreeLocation.Missing, "site", "Builder"), (entry.Location, entry.Repository, entry.Record!.Role));
-        Assert.NotNull(WorktreeInventory.Probe(entry, Data, _temp).Problem);
+        var listing = List();
+        Assert.Equal(there.WorktreePath, Assert.Single(listing.Entries).Path);
+        Assert.Empty(listing.Notes);
+        // Its record and its branch are not the list's to take, nor is the record of one that is there.
+        Assert.Equal(new[] { gone.RecordId, there.RecordId }.Order(StringComparer.Ordinal), Records.Read().Records.Select(one => one.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(0, Git(repo, "rev-parse", "--verify", "--quiet", "refs/heads/" + gone.Branch).Exit);
+        // Asked about by the list of before.
+        Assert.Equal(new("The folder is no longer there."), WorktreeInventory.Probe(entry, Data, _temp));
 
         var outside = Path.Combine(_temp, "site");
-        Records.Save(entry.Record with { Id = Guid.NewGuid().ToString("N"), Path = outside });
+        Records.Save(record with { Id = Guid.NewGuid().ToString("N"), Path = outside });
         var other = List().Entries.Single(one => one.Path == outside);
         Assert.Equal(WorktreeLocation.Unverified, other.Location);
         Assert.NotNull(WorktreeInventory.OpenProblem(outside, Data, _temp, forShell: false));
@@ -375,12 +381,29 @@ public sealed class WorktreeInventoryTests : IDisposable
         // The removed one's record goes when SicTerm removed it, and no other's.
         Records.Forget(gone with { RecordId = null });
         Records.Forget(gone with { RecordId = Path.Combine("..", "x") });
-        Assert.Equal(2, List().Entries.Count);
+        Assert.Equal(3, Records.Read().Records.Count);
         Records.Forget(gone);
-        Assert.Equal([outside], List().Entries.Select(one => one.Path));
-        var kept = Make(repo, "Kept");
-        Records.Forget(kept);
-        Assert.NotNull(EntryOf(kept).Record);
+        Assert.Null(Records.Find(gone.RecordId));
+        Records.Forget(there);
+        Assert.NotNull(EntryOf(there).Record);
+    }
+
+    /// <summary>Each git started is most of what a look takes, so a list of many copies is as quick as there are few of them.</summary>
+    [Fact]
+    public void ALook_AsksGitNoMoreThanIsShown()
+    {
+        var tree = Make(Repo());
+        var (trace, none) = (Path.Combine(_temp, "trace"), Path.Combine(_temp, "no-settings"));
+        File.WriteAllText(none, "");
+        var status = WorktreeInventory.Probe(EntryOf(tree), Data, _temp, place => place with { Variables = new Dictionary<string, string> { ["GIT_TRACE2_EVENT"] = trace, ["GIT_CONFIG_GLOBAL"] = none, ["GIT_CONFIG_NOSYSTEM"] = "1" } }, whole: TimeSpan.FromMinutes(5));
+        Assert.Null(status.Problem);
+        var asked = File.ReadLines(trace).Select(line => JsonNode.Parse(line)!).Where(line => (string?)line["event"] == "start").Select(line => string.Join(' ', line["argv"]!.AsArray().Select(word => (string?)word))).ToList();
+        string[] wanted = [" rev-parse ", " ls-files -v ", " config --local ", " config -z --name-only ", " status ", " config -z --name-only ", " rev-list "];
+        // The settings or the files may have been asked about again on a busy PC.
+        Assert.Equal(wanted.Distinct(), wanted.Distinct().Where(words => asked.Any(line => line.Contains(words, StringComparison.Ordinal))));
+        Assert.All(asked, line => Assert.Contains(wanted, words => line.Contains(words, StringComparison.Ordinal)));
+        Assert.Single(asked, line => line.Contains(" rev-parse ", StringComparison.Ordinal));
+        Assert.DoesNotContain(asked, line => line.Contains("--ignored", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -533,7 +556,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         // With no file that has it, the comparison is as good as any.
         File.WriteAllText(Path.Combine(tree.WorktreePath, ".gitattributes"), "*.none filter=mine\n");
         status = Ask(tree, Mine);
-        Assert.Equal((new(3, 0, 0), null), (status.Changes, status.NotCompared));
+        Assert.Equal((new(3, 0), null), (status.Changes, status.NotCompared));
         Assert.False(File.Exists(marker));
 
         // A name git could not be told to leave out.
@@ -663,7 +686,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             Assert.Equal("written", Git(repo, "config", "test.value").Out);
             return await probe;
         });
-        Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
+        Assert.Equal((null, new(0, 1), null), (status.Problem, status.Changes, status.NotCompared));
     }
 
     /// <summary>A driver comes into the user's own settings once they were gone through: while the files are compared and that is begun again, or as it ends.</summary>
@@ -730,7 +753,7 @@ public sealed class WorktreeInventoryTests : IDisposable
         var repo = Repo();
         var tree = Make(repo);
         File.WriteAllText(Path.Combine(repo, ".git", "config.lock"), "");
-        Assert.Equal((null, new(0, 0, 0)), (Ask(tree).NotCompared, Ask(tree).Changes));
+        Assert.Equal((null, new(0, 0)), (Ask(tree).NotCompared, Ask(tree).Changes));
     }
 
     /// <summary>A lock that is there already when the look begins is no reason to miss the next one.</summary>
@@ -754,14 +777,13 @@ public sealed class WorktreeInventoryTests : IDisposable
             Ok(repo, "config", "test.value", "written");
             return await probe;
         });
-        Assert.Equal((null, new(0, 0, 0), null), (status.Problem, status.Changes, status.NotCompared));
+        Assert.Equal((null, new(0, 0), null), (status.Problem, status.Changes, status.NotCompared));
     }
 
     /// <summary>A git that starts as another puts new settings in place may not open them: it is asked again, and the worktree is not said to be another's.</summary>
     [Theory]
-    [InlineData("--absolute-git-dir")]
     [InlineData("--git-common-dir")]
-    [InlineData("symbolic-ref")]
+    [InlineData("rev-list")]
     public async Task SettingsThatCannotBeOpenedForAMoment_AreAskedForAgain(string during)
     {
         if (!OperatingSystem.IsWindows()) return;
@@ -776,7 +798,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             var probe = look.Said;
             if (!await Reached(begun, probe)) return null;
             // Asked for after the files are compared, whether or not that was done in time. Where it was not, this git is still waiting, and nothing of what the test is about has been done.
-            if (during == "symbolic-ref" && !File.Exists(compared))
+            if (during == "rev-list" && !File.Exists(compared))
             {
                 foreach (var goOn in new[] { opened, begin }) File.WriteAllText(goOn, "");
                 Assert.Equal(HeldTooLong, (await probe).NotCompared);
@@ -794,7 +816,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             Assert.Equal((null, tree.Branch), (answer.Problem, answer.Branch));
             return null;
         });
-        Assert.Equal((null, tree.Branch, new(0, 0, 0), null), (status.Problem, status.Branch, status.Changes, status.NotCompared));
+        Assert.Equal((null, tree.Branch, new(0, 0), null, 0), (status.Problem, status.Branch, status.Changes, status.NotCompared, status.Commits));
     }
 
     /// <summary>The user's own settings, which git opens also for the repository's alone, cannot be opened for a moment as those are read: they are asked for again, and the files are compared.</summary>
@@ -823,7 +845,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             var answer = await probe;
             return answer.NotCompared == HeldTooLong ? null : answer;
         });
-        Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
+        Assert.Equal((null, new(0, 1), null), (status.Problem, status.Changes, status.NotCompared));
     }
 
     /// <summary>
@@ -998,7 +1020,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             });
         }
         finally { Release(enough, open); }
-        Assert.Equal((null, new(0, 1, 0), null), (status.Problem, status.Changes, status.NotCompared));
+        Assert.Equal((null, new(0, 1), null), (status.Problem, status.Changes, status.NotCompared));
         Assert.Single(File.ReadAllLines(asked));
     }
 
@@ -1083,7 +1105,7 @@ public sealed class WorktreeInventoryTests : IDisposable
             Sic.Core.Terminals.ProcessJob.Making = () => others.Add(Process.Start(new ProcessStartInfo("ping", "-n 40 127.0.0.1") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!);
             // Once only: that a git's answer is held up is what this is about, from the first one on.
             var status = WorktreeInventory.Probe(entry, Data, _temp, place => place, whole: TimeSpan.FromMinutes(5));
-            Assert.Equal((null, tree.Branch, new(0, 1, 0), null, 0), (status.Problem, status.Branch, status.Changes, status.NotCompared, status.Commits));
+            Assert.Equal((null, tree.Branch, new(0, 1), null, 0), (status.Problem, status.Branch, status.Changes, status.NotCompared, status.Commits));
             Assert.True(others.Count > 5);
             Assert.All(others, other => Assert.False(other.HasExited));
         }
@@ -1139,7 +1161,7 @@ public sealed class WorktreeInventoryTests : IDisposable
                 Ok(repo, "config", "test.value", "written");
                 return await probe;
             });
-            Assert.Equal((null, new(0, 0, 0), null), (status.Problem, status.Changes, status.NotCompared));
+            Assert.Equal((null, new(0, 0), null), (status.Problem, status.Changes, status.NotCompared));
         }
         Assert.True(File.Exists(began));
         File.WriteAllText(written, "");
@@ -1206,23 +1228,25 @@ public sealed class WorktreeInventoryTests : IDisposable
         var index = Path.Combine(repo, ".git", "worktrees", Path.GetFileName(top), "index");
         var before = File.ReadAllBytes(index);
         var status = Ask(tree);
-        Assert.Equal(new(3, 2, 2), status.Changes);
-        Assert.Equal("3 tracked files changed · 2 untracked files · 2 ignored entries", WorktreeInventory.ChangesWords(status));
+        // The ignored ones are in no count.
+        Assert.Equal(new(3, 2), status.Changes);
+        Assert.Equal("3 tracked files changed · 2 untracked files", WorktreeInventory.ChangesWords(status));
         Assert.Equal(before, File.ReadAllBytes(index));
     }
 
     [Theory]
-    [InlineData("", 0, 0, 0)]
-    [InlineData(" M a\0?? b\0!! c/\0", 1, 1, 1)]
+    [InlineData("", 0, 0)]
+    [InlineData(" M a\0?? b\0", 1, 1)]
     // The path a rename or copy had is no entry, whatever it looks like.
-    [InlineData("R  new\0?? old\0C  x\0y\0 R p\0q\0", 3, 0, 0)]
-    [InlineData("RM a\nb\0c d\0MM e\0UU f\0", 3, 0, 0)]
-    public void PorcelainIsReadByItsFields(string text, int tracked, int untracked, int ignored) => Assert.Equal(new(tracked, untracked, ignored), WorktreeChanges.Parse(text));
+    [InlineData("R  new\0?? old\0C  x\0y\0 R p\0q\0", 3, 0)]
+    [InlineData("RM a\nb\0c d\0MM e\0UU f\0", 3, 0)]
+    public void PorcelainIsReadByItsFields(string text, int tracked, int untracked) => Assert.Equal(new(tracked, untracked), WorktreeChanges.Parse(text));
 
     [Theory]
     [InlineData(" M a")]
     [InlineData("R  new\0")]
     [InlineData("nonsense\0")]
+    [InlineData("!! c/\0")]
     [InlineData("\0")]
     public void WhatIsNoPorcelain_IsNoCount(string text) => Assert.Null(WorktreeChanges.Parse(text));
 

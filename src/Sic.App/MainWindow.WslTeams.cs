@@ -82,7 +82,7 @@ internal sealed partial class MainWindow
     /// <summary>Removes a worktree, on whichever host it is, when nothing in it would be lost. No distribution is started for it.</summary>
     private async Task<WorktreeCleanupResult> DropWorktreeAsync(HostTarget host, TeamWorktree worktree, string childId)
     {
-        // This PC's is claimed first, so that no pane starts in it, and the user does not remove it, from the look at the panes until git has ended.
+        // This PC's is claimed first, so that no pane starts in it from the look at the panes until git has ended.
         using var claim = host.IsLocal ? _worktreeClaims.Remove(worktree.WorktreePath) : null;
         if (host.IsLocal && claim is null) return new(false, TeamWorktrees.KeptPrefix + WorktreeTaken);
         if (TeamWorktrees.IsOpenIn(worktree, host, AllPanes.Select(pane => pane.Descriptor).Where(pane => pane.Id != childId), there => WslHostOf(there)?.Installation.User))

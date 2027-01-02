@@ -94,7 +94,7 @@ public sealed class CopiesFolderTests : IDisposable
     public void TheSettingSaysNothingOfGit_ButItsInfoDoesOnce_AndTheSearchKnowsTheWords()
     {
         foreach (var word in new[] { "git", "worktree", "branch", "repositor" })
-            Assert.DoesNotContain(word, CopiesFolder.Heading + CopiesFolder.Caption + CopiesFolder.Manage, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(word, CopiesFolder.Heading + CopiesFolder.Caption + CopiesFolder.View, StringComparison.OrdinalIgnoreCase);
         Assert.Equal(2, CopiesFolder.Details.Split("worktree").Length);
         var entry = new SettingsEntry(SettingsTabs.Teams, CopiesFolder.Heading, CopiesFolder.Caption, CopiesFolder.Keywords);
         foreach (var word in new[] { "worktree", "worktrees", "git", "branch", "copies", "folder" }) Assert.Equal([entry], SettingsSearch.Match([entry], word));
@@ -273,9 +273,7 @@ public sealed class CopiesFolderTests : IDisposable
             var entry = listing.Entries.Single(one => one.Path == tree.WorktreePath);
             Assert.Equal((WorktreeLocation.Durable, tree.RecordId), (entry.Location, entry.Record?.Id));
             Assert.Null(WorktreeInventory.OpenProblem(tree.WorktreePath, Data, folders, forShell: true));
-            // By its lead's close, and by the user.
-            if (trees.IndexOf(tree) % 2 == 0) Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
-            else Assert.Equal(new(true, "Removed clean worktree and branch."), WorktreeCleanup.Remove(new(entry, WorktreeInventory.Look(entry, Data, folders), WorktreeAction.Remove), Data, folders, () => false));
+            Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
             Assert.False(Directory.Exists(tree.WorktreePath));
         }
         // The folders themselves stay.
@@ -314,7 +312,8 @@ public sealed class CopiesFolderTests : IDisposable
         Directory.Move(folder, folder + "-away");
         var listing = WorktreeInventory.List(Data, All(preferences));
         Assert.Equal(["The folder is not there: " + folder], listing.Notes);
-        Assert.Equal((tree.WorktreePath, WorktreeLocation.Missing), (listing.Entries.Single().Path, listing.Entries.Single().Location));
+        Assert.Empty(listing.Entries);
+        Assert.NotNull(Records.Find(tree.RecordId));
         Directory.Move(folder + "-away", folder);
         Assert.Equal(WorktreeLocation.Durable, WorktreeInventory.List(Data, All(preferences)).Entries.Single().Location);
     }
@@ -325,9 +324,8 @@ public sealed class CopiesFolderTests : IDisposable
     {
         Assert.Equal(new(false, "Kept worktree: " + why), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
         Assert.False(Records.Forget(tree));
-        var entry = WorktreeInventory.List(Data, folders).Entries.Single(one => one.Path == tree.WorktreePath);
-        Assert.Equal(WorktreeLocation.Missing, entry.Location);
-        Assert.Equal((false, "Kept record: " + why), WorktreeCleanup.Forget(entry, Data, folders));
+        Assert.DoesNotContain(WorktreeInventory.List(Data, folders).Entries, one => one.Path == tree.WorktreePath);
+        Assert.Equal((false, "Kept record: " + why), WorktreeCleanup.Forget(Records.Find(tree.RecordId)!, Data, folders));
         Assert.NotNull(Records.Find(tree.RecordId));
     }
 
@@ -371,12 +369,12 @@ public sealed class CopiesFolderTests : IDisposable
         var shut = new DirectoryInfo(folder);
         var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
         void Access(Action<DirectorySecurity> change) { var access = shut.GetAccessControl(); change(access); shut.SetAccessControl(access); }
-        var entry = WorktreeInventory.List(Data, All(preferences)).Entries.Single();
+        var record = Records.Find(tree.RecordId)!;
         Access(access => access.AddAccessRule(deny));
         try
         {
             Assert.Equal(new(false, "Kept worktree: " + Away), TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data));
-            Assert.Equal((false, "Kept record: " + Away), WorktreeCleanup.Forget(entry, Data, All(preferences)));
+            Assert.Equal((false, "Kept record: " + Away), WorktreeCleanup.Forget(record, Data, All(preferences)));
             Assert.False(Records.Forget(tree));
         }
         finally { Access(access => access.RemoveAccessRule(deny)); }
@@ -439,16 +437,16 @@ public sealed class CopiesFolderTests : IDisposable
     }
 
     [Fact]
-    public void TheUserForgetsAWorktree_WhoseFolderWasReplacedForGood()
+    public void AWorktreeWhoseFolderWasReplacedForGood_IsForgottenWhenAskedFor()
     {
         var folder = Folder("drive");
         var preferences = Chosen(folder);
         var tree = Make(Repo(), preferences);
         Directory.Move(folder, folder + "-away");
         Folder("drive");
-        var entry = WorktreeInventory.List(Data, All(preferences)).Entries.Single();
-        Assert.Equal(WorktreeAction.Forget, WorktreeCleanup.Offer(entry, null, open: false).Action);
-        Assert.True(WorktreeCleanup.Forget(entry, Data, All(preferences)).Forgotten);
+        Assert.Empty(WorktreeInventory.List(Data, All(preferences)).Entries);
+        // By the list alone it stays.
+        Assert.True(WorktreeCleanup.Forget(Records.Find(tree.RecordId)!, Data, All(preferences)).Forgotten);
         Assert.Null(Records.Find(tree.RecordId));
     }
 
@@ -509,9 +507,7 @@ public sealed class CopiesFolderTests : IDisposable
     private void IsToBeLookedAtOnly(WorktreeEntry entry, bool chosen, WorktreeFolders folders)
     {
         Assert.Equal((chosen ? WorktreeLocation.Unverified : WorktreeLocation.Durable, "site", null), (entry.Location, entry.Repository, entry.Record));
-        var look = WorktreeInventory.Look(entry, Data, folders);
-        Assert.Equal(new(WorktreeAction.None, "SicTerm has no record of making it."), WorktreeCleanup.Offer(entry, look, open: false));
-        foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove }) Assert.False(WorktreeCleanup.Remove(new(entry, look, action), Data, folders, () => false).Removed);
+        Assert.Equal(chosen ? "SicTerm has no record of making it." : null, entry.Note);
         Assert.True(Directory.Exists(entry.Path));
     }
 
@@ -566,7 +562,10 @@ public sealed class CopiesFolderTests : IDisposable
         Git(repo, "commit", "-q", "--allow-empty", "-m", "first");
         var preferences = Chosen(Folder("mine"));
         var tree = Make(repo, preferences);
-        Assert.Equal(tree.RecordId, Assert.Single(WorktreeInventory.List(Data, All(preferences)).Entries).Record?.Id);
+        var entry = Assert.Single(WorktreeInventory.List(Data, All(preferences)).Entries);
+        Assert.Equal(tree.RecordId, entry.Record?.Id);
+        // Git's own file does not name the branch there.
+        Assert.Equal((tree.Branch, 0), (WorktreeInventory.Probe(entry, Data, All(preferences)).Branch, WorktreeInventory.Probe(entry, Data, All(preferences)).Commits));
         Assert.True(TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data).Removed);
     }
 
@@ -593,7 +592,7 @@ public sealed class CopiesFolderTests : IDisposable
         var folders = All(preferences);
         var named = Assert.Single(WorktreeInventory.List(Data, folders).Entries);
         Assert.Equal((Path.Combine(mine, "project-mine-ab12cd"), WorktreeLocation.Unverified, null), (named.Path, named.Location, named.Record));
-        Assert.Equal(new(WorktreeAction.None, "SicTerm has no record of making it."), WorktreeCleanup.Offer(named, WorktreeInventory.Look(named, Data, folders), open: false));
+        Assert.Equal("SicTerm has no record of making it.", named.Note);
 
         var head = Git(project, "rev-parse", "HEAD");
         foreach (var (name, branch) in new[] { ("notes.txt", "sicterm/x-ab12cd"), ("pictures", "sicterm/x-ab12cd"), ("project", "main"), ("project", "sicterm/x-ab12cd"), ("feature", "feature"), ("project-mine-ab12cd", "sicterm/mine-ab12cd") })
@@ -608,12 +607,8 @@ public sealed class CopiesFolderTests : IDisposable
                 // A file is no folder that could be removed, and not nothing either.
                 Assert.False(TeamWorktrees.TryRemoveIfClean(new(project, path, path, record.Branch, head) { RecordId = id }, folders, Data).Removed);
             }
-            var entry = new WorktreeEntry(path, WorktreeLocation.Durable, "project", record);
-            var look = new WorktreeLook(new(null, record.Branch, false, new(0, 0, 0), 0), head, false) { Listed = "" };
-            Assert.Equal(WorktreeAction.Remove, WorktreeCleanup.Offer(entry, look, open: false).Action);
-            Assert.False(WorktreeCleanup.Remove(new(entry, look, WorktreeAction.Remove), Data, folders, () => false).Removed);
-            // At most the record of what is no folder is offered to be dropped, which touches nothing else, and is not done while anything is there.
-            Assert.All(WorktreeInventory.List(Data, folders).Entries, one => Assert.Equal(Directory.Exists(one.Path) ? WorktreeAction.None : WorktreeAction.Forget, WorktreeCleanup.Offer(one, null, open: false).Action));
+            Assert.Equal(Directory.Exists(path), WorktreeInventory.List(Data, folders).Entries.Any(one => one.Path == path));
+            Assert.NotNull(Records.Find(record.Id));
         }
         Assert.Equal(before, Everything(mine));
         Assert.Equal(4, Git(project, "worktree", "list").Split('\n').Length);
@@ -635,9 +630,8 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.Equal("Kept worktree: it is not the one SicTerm made there, or its mark is gone.", TeamWorktrees.TryRemoveIfClean(unmarked, folders, Data).Reason);
         File.Delete(Path.Combine(Records.Folder, unrecorded.RecordId + ".json"));
         Assert.Equal("Kept worktree: SicTerm's record of it is gone, or does not match it.", TeamWorktrees.TryRemoveIfClean(unrecorded, folders, Data).Reason);
-        // Listed still, by its mark alone, and not to be removed.
-        var entry = WorktreeInventory.List(Data, folders).Entries.Single(one => one.Path == unrecorded.WorktreePath);
-        Assert.Equal(WorktreeAction.None, WorktreeCleanup.Offer(entry, WorktreeInventory.Look(entry, Data, folders), open: false).Action);
+        // Listed still, by its mark alone.
+        Assert.Null(WorktreeInventory.List(Data, folders).Entries.Single(one => one.Path == unrecorded.WorktreePath).Record);
 
         // By a folder above the one it is right in, or none at all, it is nobody's here.
         foreach (var other in new WorktreeFolders[] { new(_temp, [_temp]), _temp }) Assert.False(TeamWorktrees.TryRemoveIfClean(deeper, other, Data).Removed);
@@ -878,6 +872,22 @@ public sealed class CopiesFolderTests : IDisposable
         var next = Make(repo, preferences);
         SeparateCopies.Remember(next);
         Assert.Equal("Separate copy of site", SeparateCopies.Label(next.WorktreePath));
+    }
+
+    /// <summary>At a start the records are all that says which project a copy in a folder the user chose was made of, whether it is still there or not: without its record the conversations of one that is gone are in no project.</summary>
+    [Fact]
+    public void TheConversationsOfACopyThatIsGone_AreShownWithTheirProject_ByItsRecordAlone()
+    {
+        var (repo, preferences) = (Repo(), Chosen(Folder("mine")));
+        var tree = Make(repo, preferences);
+        var conversation = Path.Combine(tree.WorktreePath, "src");
+        Git(repo, "worktree", "remove", tree.WorktreePath);
+        Assert.Empty(WorktreeInventory.List(Data, All(preferences)).Entries);
+        // As after a start that found no record of it.
+        Assert.Equal((null, conversation, null), (SeparateCopies.Label(conversation), SeparateCopies.ShownFolder(conversation), Workspaces.ShownRootFor([repo], conversation)));
+        // As after one that did: looking at the list took nothing away.
+        SeparateCopies.UseChosen(All(preferences), Data);
+        Assert.Equal(("Separate copy of site", Path.Combine(repo, "src"), repo), (SeparateCopies.Label(conversation), SeparateCopies.ShownFolder(conversation), Workspaces.ShownRootFor([repo], conversation)));
     }
 
     // ---- the folder a new session is offered beside a copy ----

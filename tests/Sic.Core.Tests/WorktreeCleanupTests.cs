@@ -70,23 +70,6 @@ public sealed class WorktreeCleanupTests : IDisposable
         File.WriteAllText(path, text);
     }
 
-    /// <summary>What the list would offer now, as the removal it would ask for; a forced one with its branch's name typed.</summary>
-    private WorktreeRemoval Ask(TeamWorktree tree)
-    {
-        var entry = EntryOf(tree);
-        var look = WorktreeInventory.Look(entry, Data, _temp);
-        var action = WorktreeCleanup.Offer(entry, look, open: false).Action;
-        return new(entry, look, action, action == WorktreeAction.ForceRemove ? tree.Branch : null);
-    }
-
-    private WorktreeOffer Offer(TeamWorktree tree)
-    {
-        var entry = EntryOf(tree);
-        return WorktreeCleanup.Offer(entry, WorktreeInventory.Look(entry, Data, _temp), open: false);
-    }
-
-    private WorktreeCleanupResult Remove(WorktreeRemoval asked, Func<bool>? isOpen = null) => WorktreeCleanup.Remove(asked, Data, _temp, isOpen ?? (() => false));
-
     private void IsKept(TeamWorktree tree, WorktreeCleanupResult result, string? reason = null)
     {
         Assert.False(result.Removed, result.Reason);
@@ -97,14 +80,6 @@ public sealed class WorktreeCleanupTests : IDisposable
         Assert.True(HasBranch(tree.RepoRoot, tree.Branch));
     }
 
-    private void IsGone(TeamWorktree tree, WorktreeCleanupResult result)
-    {
-        Assert.True(result.Removed, result.Reason);
-        Assert.False(Directory.Exists(tree.WorktreePath));
-        Assert.False(Directory.Exists(GitDirOf(tree)));
-        Assert.Null(Records.Find(tree.RecordId));
-    }
-
     /// <summary>A git that writes down what it is asked.</summary>
     private (Func<TeamWorktrees.Place, TeamWorktrees.Place> With, Func<string[]> Asked) Recording()
     {
@@ -113,204 +88,18 @@ public sealed class WorktreeCleanupTests : IDisposable
         return (place => place with { Git = git }, () => File.ReadAllLines(seen));
     }
 
-    // ---- what is offered ----
-
     private const string Branch = "sicterm/builder-ab12cd", Top = @"C:\data\worktrees\site-builder-ab12cd";
-    private static readonly string Base = new('a', 40), Other = new('b', 40);
-    private static readonly WorktreeRecord Record = new(1, new('1', 32), "local", Top, "", @"C:\site", @"C:\site\.git", @"C:\site\.git\worktrees\site-builder-ab12cd", Base, Branch, "main", "Builder", Now);
+    private static readonly WorktreeRecord Record = new(1, new('1', 32), "local", Top, "", @"C:\site", @"C:\site\.git", @"C:\site\.git\worktrees\site-builder-ab12cd", new('a', 40), Branch, "main", "Builder", Now);
     private static readonly WorktreeEntry Listed = new(Top, WorktreeLocation.Durable, "site", Record);
-    private static readonly WorktreeStatus Clean = new(null, Branch, false, new(0, 0, 0), 0);
 
     [Fact]
-    public void Remove_IsOfferedForACleanWorktreeAtItsVeryBase()
-    {
-        var look = new WorktreeLook(Clean, Base, false);
-        Assert.Equal(new(WorktreeAction.Remove), WorktreeCleanup.Offer(Listed, look, open: false));
-        Assert.Equal(new(WorktreeAction.Remove), WorktreeCleanup.Offer(Listed with { Location = WorktreeLocation.LegacyTemp }, look, open: false));
-    }
-
-    [Theory]
-    [InlineData(1, 0, 0, 0)]
-    [InlineData(0, 1, 0, 0)]
-    [InlineData(0, 0, 1, 0)]
-    [InlineData(0, 0, 0, 1)]
-    [InlineData(2, 3, 4, 5)]
-    public void ForceRemove_IsOfferedForChangesOfAnyKind_AndForCommits(int tracked, int untracked, int ignored, int commits)
-    {
-        var look = new WorktreeLook(Clean with { Changes = new(tracked, untracked, ignored), Commits = commits }, commits == 0 ? Base : Other, false);
-        Assert.Equal(new(WorktreeAction.ForceRemove), WorktreeCleanup.Offer(Listed, look, open: false));
-    }
-
-    public static TheoryData<string> Reasons =>
-        ["verified alone", "mismatched", "unverified", "open", "not asked", "problem", "locked", "lock unknown", "detached", "no branch", "another branch", "submodule", "submodule repository", "changes unknown", "diverged", "commits unknown", "no head", "none ahead elsewhere", "ahead at base"];
-
-    private static (WorktreeEntry Entry, WorktreeLook? Seen, bool Open, string Why) Of(WorktreeEntry entry, WorktreeLook? seen, bool open, string why) => (entry, seen, open, why);
-
-    /// <summary>Whether it is clean or not, neither removal is offered, and why is said.</summary>
-    [Theory]
-    [MemberData(nameof(Reasons))]
-    public void AWorktreeThatIsNotKnownThrough_IsForLookingAtOnly(string reason)
-    {
-        foreach (var changes in new WorktreeChanges[] { new(0, 0, 0), new(1, 1, 1) })
-        {
-            var status = Clean with { Changes = changes };
-            var look = new WorktreeLook(status, Base, false);
-            var (entry, seen, open, why) = reason switch
-            {
-                "verified alone" => Of(Listed with { Record = null }, look, false, "no record"),
-                "mismatched" => Of(Listed with { Record = null, Note = "The saved record does not match the worktree." }, look, false, "does not match"),
-                "unverified" => Of(Listed with { Location = WorktreeLocation.Unverified, Note = "The folder is not a git worktree." }, look, false, "not a git worktree"),
-                "open" => Of(Listed, look, true, "pane is open"),
-                "not asked" => Of(Listed, null, false, "not checked"),
-                "problem" => Of(Listed, new(new("Git did not answer in time.")), false, "in time"),
-                "locked" => Of(Listed, look with { Locked = true }, false, "locked"),
-                "lock unknown" => Of(Listed, look with { Locked = null }, false, "locked is unknown"),
-                "detached" => Of(Listed, look with { Status = status with { Branch = null, Detached = true } }, false, "detached"),
-                "no branch" => Of(Listed, look with { Status = status with { Branch = null } }, false, "branch it is on is unknown"),
-                "another branch" => Of(Listed, look with { Status = status with { Branch = "sicterm/other-ab12cd" } }, false, "another branch"),
-                "submodule" => Of(Listed, look with { Status = status with { SubmoduleFiles = true } }, false, "submodule"),
-                "submodule repository" => Of(Listed, look with { SubmoduleRepositories = true }, false, "submodule"),
-                "changes unknown" => Of(Listed, look with { Status = status with { Changes = null, NotCompared = "Not compared: a filter." } }, false, "a filter"),
-                "diverged" => Of(Listed, look with { Status = status with { Diverged = true, Commits = 1 }, Head = Other }, false, "parted"),
-                "commits unknown" => Of(Listed, look with { Status = status with { Commits = null } }, false, "commits are unknown"),
-                "no head" => Of(Listed, look with { Head = null }, false, "commits are unknown"),
-                // No commits ahead is not the same as being at the base.
-                "none ahead elsewhere" => Of(Listed, look with { Head = Other }, false, "commits are unknown"),
-                _ => Of(Listed, look with { Status = status with { Commits = 1 } }, false, "commits are unknown")
-            };
-            var offer = WorktreeCleanup.Offer(entry, seen, open);
-            Assert.Equal(WorktreeAction.None, offer.Action);
-            Assert.Contains(why, offer.Why);
-            if (seen is null) continue;
-            // Nor is it done when it is asked for all the same.
-            foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove })
-                Assert.False(Remove(new(entry, seen, action, Branch), () => open).Removed);
-        }
-    }
-
-    [Fact]
-    public void Forget_IsOfferedForARecordWhoseWorktreeIsGone_AndNothingElseIs()
-    {
-        var gone = Listed with { Location = WorktreeLocation.Missing };
-        Assert.Equal(new(WorktreeAction.Forget), WorktreeCleanup.Offer(gone, null, open: false));
-        Assert.Equal(WorktreeAction.None, WorktreeCleanup.Offer(gone with { Record = null }, null, open: false).Action);
-        foreach (var action in Enum.GetValues<WorktreeAction>()) Assert.False(Remove(new(gone, new(Clean, Base, false), action, Branch)).Removed);
-    }
-
-    [Fact]
-    public void TheQuestion_SaysWhatGoes_AndThatTheBranchStays()
-    {
-        var asked = new WorktreeRemoval(Listed, new(Clean with { Changes = new(1, 2, 3), Commits = 4 }, Other, false), WorktreeAction.ForceRemove);
-        Assert.Equal(["Deleted for good: 1 changed tracked file, 2 untracked files, 3 ignored entries.", "4 new commits.", "The branch " + Branch + " stays in the repository, with its 4 commits."], WorktreeCleanup.ForceWords(asked));
-        var words = WorktreeCleanup.ForceWords(asked with { Look = new(Clean with { Changes = new(0, 0, 1) }, Base, false) });
-        Assert.Equal(["Deleted for good: 0 changed tracked files, 0 untracked files, 1 ignored entry.", "No new commits."], words.Take(2));
-        Assert.Contains("git branch -d", words[2]);
-        Assert.True(WorktreeCleanup.IsConfirmed(Listed, Branch));
-        foreach (var typed in new[] { null, "", Branch.ToUpperInvariant(), Branch + " ", "builder-ab12cd" }) Assert.False(WorktreeCleanup.IsConfirmed(Listed, typed));
-    }
-
-    // ---- the removals ----
-
-    [Fact]
-    public void Remove_TakesTheWorktreeItsBranchAndItsRecord_AndIsNeverForced()
+    public void ABranchGitDoesNotDelete_IsSaidToStay()
     {
         var repo = Repo();
         var tree = Make(repo);
-        var asked = Ask(tree);
-        Assert.Equal(WorktreeAction.Remove, asked.Action);
-        if (!OperatingSystem.IsWindows()) { IsGone(tree, Remove(asked)); return; }
-        var (with, seen) = Recording();
-        var result = WorktreeCleanup.Remove(asked, Data, _temp, () => false, with);
-        IsGone(tree, result);
-        Assert.Equal((false, "Removed clean worktree and branch."), (result.BranchKept, result.Reason));
-        Assert.False(HasBranch(repo, tree.Branch));
-        Assert.Single(seen(), line => line.Contains("worktree remove -- ", StringComparison.Ordinal));
-        Assert.Single(seen(), line => line.Contains("branch -d -- " + tree.Branch, StringComparison.Ordinal));
-        Assert.DoesNotContain(seen(), line => line.Contains("--force", StringComparison.Ordinal) || line.Contains("unlock", StringComparison.Ordinal) || line.Contains(" -D ", StringComparison.Ordinal) || line.Contains(" -f ", StringComparison.Ordinal));
-    }
-
-    [Fact]
-    public void WorktreesOfBothRoots_AreRemovedByTheSameRules_AndOneWithoutARecordStays()
-    {
-        var repo = Repo();
-        var legacy = TeamWorktrees.Create(repo, "Builder", _temp, Data);
-        Assert.Equal(WorktreeLocation.LegacyTemp, EntryOf(legacy).Location);
-        IsGone(legacy, Remove(Ask(legacy)));
-
-        var unrecorded = TeamWorktrees.Create(repo, "Reviewer", _temp, Data, recorded: false);
-        var asked = Ask(unrecorded);
-        Assert.True(asked.Entry.IsVerified);
-        Assert.Equal(WorktreeAction.None, asked.Action);
-        Assert.Equal(new(0, 0, 0), asked.Look.Status.Changes);
-        foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove }) IsKept(unrecorded, Remove(asked with { Action = action, Typed = unrecorded.Branch }), "no record");
-    }
-
-    [Theory]
-    [InlineData("a.txt")]
-    [InlineData("new.txt")]
-    [InlineData("run.log")]
-    // A build's leftovers do not keep a closed sub-agent's worktree, and are changes all the same here.
-    [InlineData("bin/a.dll")]
-    public void AnyChange_NeedsAForcedRemoval_AndACleanOneIsNeverMadeOne(string file)
-    {
-        var tree = Make(Repo());
-        var clean = Ask(tree);
-        Assert.Equal(WorktreeAction.Remove, clean.Action);
-        Write(tree, file, "changed\n");
-        // Asked for by what was shown before, and by what is there now.
-        IsKept(tree, Remove(clean), "It changed since it was shown");
-        var asked = Ask(tree);
-        Assert.Equal(WorktreeAction.ForceRemove, asked.Action);
-        IsKept(tree, Remove(asked with { Action = WorktreeAction.Remove }), "not removed as a clean one");
-        Assert.Equal("changed\n", File.ReadAllText(Path.Combine(tree.WorktreePath, file)));
-        foreach (var typed in new[] { null, "", tree.Branch.ToUpperInvariant(), tree.Branch + " " }) IsKept(tree, Remove(asked with { Typed = typed }), "was not typed");
-        IsGone(tree, Remove(asked));
-        // With no commits of its own the branch goes too.
-        Assert.False(HasBranch(tree.RepoRoot, tree.Branch));
-    }
-
-    [Fact]
-    public void ForceRemove_IsForcedOnce_AndLeavesTheBranchWithItsCommits()
-    {
-        var repo = Repo();
-        var tree = Make(repo);
-        Write(tree, "work.txt");
-        Ok(tree.WorktreePath, "add", ".");
-        Ok(tree.WorktreePath, "commit", "-q", "-m", "work");
-        Write(tree, "loose.txt");
-        var tip = Git(tree.WorktreePath, "rev-parse", "HEAD").Out;
-        // Merged or not: -d would take a branch that is.
-        Ok(repo, "merge", "-q", "--ff-only", tree.Branch);
-        var asked = Ask(tree);
-        Assert.Equal(WorktreeAction.ForceRemove, asked.Action);
-        Assert.Equal(1, asked.Look.Status.Commits);
-        WorktreeCleanupResult result;
-        if (OperatingSystem.IsWindows())
-        {
-            var (with, seen) = Recording();
-            result = WorktreeCleanup.Remove(asked, Data, _temp, () => false, with);
-            var line = Assert.Single(seen(), one => one.Contains("worktree remove", StringComparison.Ordinal));
-            Assert.Equal(2, line.Split("--force").Length);
-            Assert.DoesNotContain(seen(), other => other.Contains("unlock", StringComparison.Ordinal) || other.Contains(" branch ", StringComparison.Ordinal));
-        }
-        else result = Remove(asked);
-        IsGone(tree, result);
-        Assert.True(result.BranchKept);
-        Assert.Equal("Removed worktree. Its branch " + tree.Branch + " stays.", result.Reason);
-        Assert.Equal(tip, Git(repo, "rev-parse", "refs/heads/" + tree.Branch).Out);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ABranchGitDoesNotDelete_IsSaidToStay(bool byItsLead)
-    {
-        var repo = Repo();
-        var tree = Make(repo);
-        var asked = Ask(tree);
         // The base is in no other branch any more.
         Ok(repo, "reset", "-q", "--hard", "HEAD~1");
-        var result = byItsLead ? TeamWorktrees.TryRemoveIfClean(tree, _temp, Data) : Remove(asked);
+        var result = TeamWorktrees.TryRemoveIfClean(tree, _temp, Data);
         Assert.True(result.Removed, result.Reason);
         Assert.False(Directory.Exists(tree.WorktreePath));
         Assert.True(result.BranchKept);
@@ -328,15 +117,9 @@ public sealed class WorktreeCleanupTests : IDisposable
             case "commit": Ok(tree.WorktreePath, "commit", "-q", "--allow-empty", "-m", "since"); break;
             case "branch": Ok(tree.WorktreePath, "checkout", "-q", "-b", tree.Branch + "-other"); break;
             case "detached": Ok(tree.WorktreePath, "checkout", "-q", "--detach"); break;
-            case "reset": Ok(tree.WorktreePath, "reset", "-q", "--hard", "HEAD~1"); break;
             case "lock": Ok(tree.RepoRoot, "worktree", "lock", "--", tree.WorktreePath); break;
             case "mark": File.Delete(Path.Combine(GitDirOf(tree), WorktreeRecords.MarkName)); break;
-            case "short mark": File.WriteAllText(Path.Combine(GitDirOf(tree), WorktreeRecords.MarkName), tree.RecordId![..31]); break;
             case "record": File.Delete(Path.Combine(Records.Folder, tree.RecordId + ".json")); break;
-            case "other record":
-                var file = Path.Combine(Records.Folder, tree.RecordId + ".json");
-                File.WriteAllText(file, File.ReadAllText(file).Replace("\"Builder\"", "\"Other\"", StringComparison.Ordinal));
-                break;
             case "gitdir": File.WriteAllText(Path.Combine(GitDirOf(tree), "gitdir"), Path.Combine(_temp, "elsewhere", ".git") + "\n"); break;
             case "commondir": File.WriteAllText(Path.Combine(GitDirOf(tree), "commondir"), Directory.CreateDirectory(Path.Combine(_temp, "elsewhere")).FullName + "\n"); break;
             case "settings lock": File.WriteAllText(Path.Combine(tree.RepoRoot, ".git", "config.lock"), ""); break;
@@ -344,90 +127,22 @@ public sealed class WorktreeCleanupTests : IDisposable
         }
     }
 
-    public static TheoryData<string, string> Drifts => new()
-    {
-        { "commit", "It changed since" }, { "branch", "It changed since" }, { "detached", "It changed since" }, { "reset", "It changed since" }, { "lock", "It" }, { "mark", "its mark is gone" }, { "short mark", "its mark is gone" },
-        { "record", "record of it is gone or changed" }, { "other record", "record of it is gone or changed" }, { "gitdir", "does not name this folder" }, { "commondir", "" }, { "settings lock", "config.lock" }
-    };
-
-    /// <summary>Between the list and the click, once the turn has come, and at the last moment before git is run: nothing is removed, clean or forced.</summary>
-    [Theory]
-    [MemberData(nameof(Drifts))]
-    public void WhateverChangedSinceItWasShown_KeepsTheWorktree(string what, string reason)
-    {
-        var repo = Repo();
-        foreach (var dirty in new[] { false, true })
-            foreach (var when in new[] { "before", "waiting", "last" })
-            {
-                var tree = Make(repo);
-                if (dirty) Write(tree, "work.txt");
-                var asked = Ask(tree);
-                Assert.Equal(dirty ? WorktreeAction.ForceRemove : WorktreeAction.Remove, asked.Action);
-                if (when == "before") Drift(tree, what);
-                TeamWorktrees.Checked = when == "waiting" ? () => Drift(tree, what) : null;
-                var looks = 0;
-                var result = Remove(asked, () => { if (++looks == 2 && when == "last") Drift(tree, what); return false; });
-                TeamWorktrees.Checked = null;
-                Assert.False(result.Removed, when + ": " + result.Reason);
-                Assert.Contains(reason, result.Reason);
-                Assert.True(File.Exists(Path.Combine(tree.WorktreePath, "a.txt")));
-                Assert.Equal(dirty, File.Exists(Path.Combine(tree.WorktreePath, "work.txt")));
-                Assert.True(HasBranch(repo, tree.Branch));
-                if (what == "lock") Assert.True(File.Exists(Path.Combine(GitDirOf(tree), "locked")));
-                if (what != "settings lock") continue;
-                // It is another program's, and stays.
-                var left = Path.Combine(repo, ".git", "config.lock");
-                Assert.True(File.Exists(left));
-                File.Delete(left);
-            }
-    }
-
-    /// <summary>The panes are asked on the window's thread, which may take long: what is written meanwhile, or while anything else is looked at, stays.</summary>
-    [Theory]
-    [InlineData("a.txt")]
-    [InlineData("late.txt")]
-    [InlineData("late.log")]
-    [InlineData("bin/late.dll")]
-    public void AFileWrittenWhileThePanesAreAsked_IsNotDeleted(string file)
-    {
-        var repo = Repo();
-        foreach (var forced in new[] { false, true })
-        {
-            var tree = Make(repo);
-            if (forced) Write(tree, "work.txt");
-            var asked = Ask(tree);
-            Assert.Equal(forced ? WorktreeAction.ForceRemove : WorktreeAction.Remove, asked.Action);
-            var looks = 0;
-            IsKept(tree, Remove(asked, () => { if (++looks == 2) Write(tree, file, "late\n"); return false; }), "It changed since");
-            Assert.Equal(2, looks);
-            Assert.Equal("late\n", File.ReadAllText(Path.Combine(tree.WorktreePath, file)));
-        }
-    }
-
-    /// <summary>No other git is run between the last list of the files and the removal, the user's or a closed sub-agent's.</summary>
-    [Theory]
-    [InlineData("clean")]
-    [InlineData("forced")]
-    [InlineData("closed")]
-    public void TheFilesAreListedRightBeforeTheRemoval(string how)
+    /// <summary>No other git is run between the last list of the files and the removal.</summary>
+    [Fact]
+    public void TheFilesAreListedRightBeforeTheRemoval()
     {
         if (!OperatingSystem.IsWindows()) return;
         var tree = Make(Repo());
-        if (how == "forced") Write(tree, "work.txt");
-        var asked = Ask(tree);
         var (with, seen) = Recording();
-        IsGone(tree, how == "closed" ? Closed(tree, with(TeamWorktrees.Place.Durable(Data))) : WorktreeCleanup.Remove(asked, Data, _temp, () => false, with));
+        var result = TeamWorktrees.TryRemoveIfClean(tree, with(TeamWorktrees.Place.Durable(Data)));
+        Assert.True(result.Removed, result.Reason);
+        Assert.False(Directory.Exists(tree.WorktreePath));
+        Assert.False(Directory.Exists(GitDirOf(tree)));
         var lines = seen();
         var removal = Array.FindIndex(lines, line => line.Contains(" worktree remove ", StringComparison.Ordinal));
         Assert.True(removal > 0);
         Assert.Contains(" status --porcelain ", lines[removal - 1]);
-
-        WorktreeCleanupResult Closed(TeamWorktree made, TeamWorktrees.Place place)
-        {
-            var result = TeamWorktrees.TryRemoveIfClean(made, place);
-            Records.Forget(made);
-            return result;
-        }
+        Assert.DoesNotContain(lines, line => line.Contains("--force", StringComparison.Ordinal) || line.Contains("unlock", StringComparison.Ordinal) || line.Contains(" -D ", StringComparison.Ordinal) || line.Contains(" -f ", StringComparison.Ordinal));
     }
 
     /// <summary>Git's status says nothing of a change to such a file, so nothing is known to be clean.</summary>
@@ -437,64 +152,29 @@ public sealed class WorktreeCleanupTests : IDisposable
     public void AFileGitIsToldToOverlook_KeepsTheWorktree(string flag)
     {
         var tree = Make(Repo());
-        var clean = Ask(tree);
-        Assert.Equal(WorktreeAction.Remove, clean.Action);
         void Hide()
         {
             Ok(tree.WorktreePath, "update-index", flag, "a.txt");
             Write(tree, "a.txt", "hidden\n");
             Assert.Equal("", Git(tree.WorktreePath, "status", "--porcelain").Out);
         }
-        void IsStillThere(WorktreeCleanupResult result, string reason)
+        void IsStillThere()
         {
-            IsKept(tree, result, reason);
+            IsKept(tree, TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "assume-unchanged or skip-worktree");
             Assert.Equal("hidden\n", File.ReadAllText(Path.Combine(tree.WorktreePath, "a.txt")));
         }
-        void Show()
-        {
-            Ok(tree.WorktreePath, "update-index", flag.Replace("--", "--no-", StringComparison.Ordinal), "a.txt");
-            Ok(tree.WorktreePath, "checkout", "-q", "--", "a.txt");
-        }
-
-        // Once everything else was looked at.
-        var looks = 0;
-        IsStillThere(Remove(clean, () => { if (++looks == 2) Hide(); return false; }), "It changed since");
-        Show();
+        // Once everything else was looked at, and from the start.
         TeamWorktrees.Checked = Hide;
-        IsStillThere(TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "assume-unchanged or skip-worktree");
+        IsStillThere();
         TeamWorktrees.Checked = null;
+        IsStillThere();
+        var status = WorktreeInventory.Probe(EntryOf(tree), Data, _temp);
+        Assert.Equal("Changes unknown", WorktreeInventory.ChangesWords(status));
+        Assert.Contains("assume-unchanged or skip-worktree", status.NotCompared);
 
-        // From the start.
-        IsStillThere(TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "assume-unchanged or skip-worktree");
-        var asked = Ask(tree);
-        Assert.Equal((WorktreeAction.None, "Changes unknown"), (asked.Action, WorktreeInventory.ChangesWords(asked.Look.Status)));
-        Assert.Contains("assume-unchanged or skip-worktree", Offer(tree).Why);
-        foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove }) IsStillThere(Remove(asked with { Action = action, Typed = tree.Branch }), "assume-unchanged or skip-worktree");
-        IsStillThere(Remove(clean), "It changed since");
-        Show();
-        IsGone(tree, Remove(Ask(tree)));
-    }
-
-    [Fact]
-    public void AnotherFileOfTheSameCount_IsNotWhatWasConfirmed()
-    {
-        var tree = Make(Repo());
-        Write(tree, "one.txt");
-        var asked = Ask(tree);
-        File.Move(Path.Combine(tree.WorktreePath, "one.txt"), Path.Combine(tree.WorktreePath, "two.txt"));
-        IsKept(tree, Remove(asked), "It changed since");
-        Assert.True(File.Exists(Path.Combine(tree.WorktreePath, "two.txt")));
-    }
-
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    public void APaneOpenedMeanwhile_KeepsTheWorktree(int look)
-    {
-        var tree = Make(Repo());
-        var looks = 0;
-        IsKept(tree, Remove(Ask(tree), () => ++looks == look), "A pane is open in it");
-        Assert.Equal(look, looks);
+        Ok(tree.WorktreePath, "update-index", flag.Replace("--", "--no-", StringComparison.Ordinal), "a.txt");
+        Ok(tree.WorktreePath, "checkout", "-q", "--", "a.txt");
+        Assert.True(TeamWorktrees.TryRemoveIfClean(tree, _temp, Data).Removed);
     }
 
     [Fact]
@@ -502,11 +182,6 @@ public sealed class WorktreeCleanupTests : IDisposable
     {
         var tree = Make(Repo());
         Drift(tree, "lock");
-        var asked = Ask(tree);
-        Assert.Equal(WorktreeAction.None, asked.Action);
-        Assert.True(asked.Look.Locked);
-        // As though it had not been seen.
-        foreach (var action in new[] { WorktreeAction.Remove, WorktreeAction.ForceRemove }) IsKept(tree, Remove(asked with { Look = asked.Look with { Locked = false }, Action = action, Typed = tree.Branch }));
         Assert.Equal(new(false, "Kept worktree: it is locked."), TeamWorktrees.TryRemoveIfClean(tree, _temp, Data));
         Assert.True(File.Exists(Path.Combine(GitDirOf(tree), "locked")));
     }
@@ -516,36 +191,19 @@ public sealed class WorktreeCleanupTests : IDisposable
     {
         var tree = Make(Repo());
         Directory.CreateDirectory(Path.Combine(GitDirOf(tree), "modules", "lib"));
-        Assert.Contains("submodule", Offer(tree).Why);
         IsKept(tree, TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "git keeps a submodule's repository for it");
-        Directory.Delete(Path.Combine(GitDirOf(tree), "modules", "lib"));
-        Assert.Equal(WorktreeAction.Remove, Offer(tree).Action);
+        Directory.Delete(Path.Combine(GitDirOf(tree), "modules"), recursive: true);
+        Assert.True(TeamWorktrees.TryRemoveIfClean(tree, _temp, Data).Removed);
     }
 
-    /// <summary>Git itself refuses such a worktree only where it is not forced, and says nothing of it in a status.</summary>
-    [Theory]
-    [InlineData("clean")]
-    [InlineData("forced")]
-    [InlineData("closed")]
-    public void ARepositoryOfASubmoduleMadeAtTheLast_KeepsTheWorktree(string how)
+    /// <summary>Git says nothing of it in a status.</summary>
+    [Fact]
+    public void ARepositoryOfASubmoduleMadeAtTheLast_KeepsTheWorktree()
     {
         var tree = Make(Repo());
-        if (how == "forced") Write(tree, "work.txt");
-        var asked = Ask(tree);
-        Assert.Equal(how == "forced" ? WorktreeAction.ForceRemove : WorktreeAction.Remove, asked.Action);
         var lib = Path.Combine(GitDirOf(tree), "modules", "lib");
-        void Add() => Ok(Directory.CreateDirectory(lib).FullName, "init", "-q", "--bare");
-        if (how == "closed")
-        {
-            TeamWorktrees.Checked = Add;
-            IsKept(tree, TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "git keeps a submodule's repository for it");
-        }
-        else
-        {
-            var looks = 0;
-            IsKept(tree, Remove(asked, () => { if (++looks == 2) Add(); return false; }), "It changed since");
-            Assert.Equal(2, looks);
-        }
+        TeamWorktrees.Checked = () => Ok(Directory.CreateDirectory(lib).FullName, "init", "-q", "--bare");
+        IsKept(tree, TeamWorktrees.TryRemoveIfClean(tree, _temp, Data), "git keeps a submodule's repository for it");
         Assert.True(File.Exists(Path.Combine(lib, "HEAD")));
     }
 
@@ -576,52 +234,6 @@ public sealed class WorktreeCleanupTests : IDisposable
             }
         }
         finally { FolderIdentity.Looked = null; Directory.Delete(alias); }
-    }
-
-    [Fact]
-    public void AWorktreeSetBackBehindItsBase_HasNoCommitsAhead_AndIsForLookingAtOnly()
-    {
-        var tree = Make(Repo());
-        Drift(tree, "reset");
-        var asked = Ask(tree);
-        Assert.Equal(0, asked.Look.Status.Commits);
-        Assert.Equal(WorktreeAction.None, asked.Action);
-        Assert.Contains("parted", Offer(tree).Why);
-    }
-
-    [Fact]
-    public void SettingsThatRunACommand_KeepTheWorktree()
-    {
-        var tree = Make(Repo());
-        var asked = Ask(tree);
-        Ok(tree.RepoRoot, "config", "filter.x.clean", "cat");
-        IsKept(tree, Remove(asked), "filter.*.clean");
-        Assert.Contains("filter.*.clean", Offer(tree).Why);
-    }
-
-    [Fact]
-    public void SettingsAnotherProgramHasOpen_KeepTheWorktree()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        var tree = Make(Repo());
-        var asked = Ask(tree);
-        using (new FileStream(Path.Combine(tree.RepoRoot, ".git", "config"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite))
-            IsKept(tree, Remove(asked), "git settings could not be read");
-        IsGone(tree, Remove(asked));
-    }
-
-    [Fact]
-    public void AWorktreeOfACheckoutThatIsGone_IsRemovedFromTheMainOne()
-    {
-        var repo = Repo();
-        var linked = Path.Combine(_temp, "linked");
-        Ok(repo, "worktree", "add", "-q", "-b", "linked", "--", linked);
-        var tree = TeamWorktrees.Create(linked, "Builder", TeamWorktrees.Place.Durable(Data) with { Allowed = _ => true }, record: made => Records.Keep(made, "Builder", Now));
-        Ok(repo, "worktree", "remove", "--", linked);
-        var result = Remove(Ask(tree));
-        Assert.True(result.Removed, result.Reason);
-        Assert.False(HasBranch(repo, tree.Branch));
-        Assert.Null(Records.Find(tree.RecordId));
     }
 
     // ---- a closed sub-agent's own ----
@@ -665,31 +277,27 @@ public sealed class WorktreeCleanupTests : IDisposable
     {
         var repo = Repo();
         var (tree, other) = (Make(repo), Make(repo, "Second"));
-        var there = EntryOf(tree);
-        Assert.False(WorktreeCleanup.Forget(there, Data, _temp).Forgotten);
-        // Not by a list that is wrong, either.
-        Assert.False(WorktreeCleanup.Forget(there with { Location = WorktreeLocation.Missing }, Data, _temp).Forgotten);
+        var record = Records.Find(tree.RecordId)!;
+        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
         Assert.NotNull(Records.Find(tree.RecordId));
 
         var moved = tree.WorktreePath + "-moved";
         Directory.Move(tree.WorktreePath, moved);
-        var entry = EntryOf(tree);
-        Assert.Equal((WorktreeLocation.Missing, WorktreeAction.Forget), (entry.Location, WorktreeCleanup.Offer(entry, null, open: false).Action));
         // Something is there again since: a file is not nothing.
         File.WriteAllText(tree.WorktreePath, "x");
-        Assert.False(WorktreeCleanup.Forget(entry, Data, _temp).Forgotten);
+        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
         File.Delete(tree.WorktreePath);
-        Assert.False(WorktreeCleanup.Forget(entry with { Record = entry.Record! with { Role = "Other" } }, Data, _temp).Forgotten);
+        Assert.False(WorktreeCleanup.Forget(record with { Role = "Other" }, Data, _temp).Forgotten);
         Assert.NotNull(Records.Find(tree.RecordId));
 
-        var (forgotten, words) = WorktreeCleanup.Forget(entry, Data, _temp);
+        var (forgotten, words) = WorktreeCleanup.Forget(record, Data, _temp);
         Assert.True(forgotten, words);
         Assert.Contains(tree.Branch, words);
         Assert.Equal(other.RecordId, Assert.Single(Records.Read().Records).Id);
         Assert.True(HasBranch(repo, tree.Branch));
         Assert.True(Directory.Exists(GitDirOf(tree)));
         Assert.True(File.Exists(Path.Combine(moved, "a.txt")));
-        Assert.False(WorktreeCleanup.Forget(entry, Data, _temp).Forgotten);
+        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
     }
 
     [Fact]
@@ -698,24 +306,21 @@ public sealed class WorktreeCleanupTests : IDisposable
         var tree = Make(Repo());
         var record = Records.Find(tree.RecordId)! with { Id = Guid.NewGuid().ToString("N"), Path = Path.Combine(_temp, "nowhere") };
         Records.Save(record);
-        var entry = WorktreeInventory.List(Data, _temp).Entries.Single(one => one.Path == record.Path);
-        Assert.Equal((WorktreeLocation.Unverified, WorktreeAction.None), (entry.Location, WorktreeCleanup.Offer(entry, null, open: false).Action));
-        Assert.False(WorktreeCleanup.Forget(entry with { Location = WorktreeLocation.Missing }, Data, _temp).Forgotten);
+        Assert.Equal(WorktreeLocation.Unverified, WorktreeInventory.List(Data, _temp).Entries.Single(one => one.Path == record.Path).Location);
+        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
         Assert.NotNull(Records.Find(record.Id));
     }
 
     // ---- one at a time ----
 
     [Fact]
-    public void WhileAnotherHasTheRepository_NothingIsRemoved()
+    public void WhileAnotherHasTheRepository_ItsTurnIsNotGiven()
     {
-        var repo = Repo();
-        var tree = Make(repo);
-        var asked = Ask(tree);
+        var shared = Path.Combine(_temp, "site", ".git");
         using ManualResetEventSlim taken = new(), over = new();
         var other = new Thread(() =>
         {
-            using var turn = TeamWorktrees.RepositoryTurn.Take(Path.Combine(repo, ".git"));
+            using var turn = TeamWorktrees.RepositoryTurn.Take(shared);
             taken.Set();
             over.Wait(TimeSpan.FromSeconds(30));
         });
@@ -723,13 +328,14 @@ public sealed class WorktreeCleanupTests : IDisposable
         try
         {
             Assert.True(taken.Wait(TimeSpan.FromSeconds(10)));
-            IsKept(tree, WorktreeCleanup.Remove(asked, Data, _temp, () => false, place => place, patience: TimeSpan.FromMilliseconds(50)), "still being made or removed");
+            Assert.Null(TeamWorktrees.RepositoryTurn.Take(shared, TimeSpan.FromMilliseconds(50)));
             // Another repository's turn is its own.
             using var free = TeamWorktrees.RepositoryTurn.Take(Path.Combine(_temp, "other", ".git"), TimeSpan.Zero);
             Assert.NotNull(free);
         }
         finally { over.Set(); other.Join(); }
-        IsGone(tree, Remove(asked));
+        using var mine = TeamWorktrees.RepositoryTurn.Take(shared, TimeSpan.Zero);
+        Assert.NotNull(mine);
     }
 
     [Fact]
@@ -737,14 +343,12 @@ public sealed class WorktreeCleanupTests : IDisposable
     {
         var repo = Repo();
         var trees = new[] { Make(repo), Make(repo, "Second"), Make(repo, "Third") };
-        var asked = trees.Select(Ask).ToList();
-        var removals = asked.Concat(asked).Select(one => Task.Run(() => (one.Entry.Path, Result: Remove(one)))).ToList();
+        var removals = trees.Concat(trees).Select(one => Task.Run(() => (Path: one.WorktreePath, Result: TeamWorktrees.TryRemoveIfClean(one, _temp, Data)))).ToList();
         var made = Task.Run(() => Make(repo, "Fourth"));
         var results = await Task.WhenAll(removals);
         foreach (var tree in trees)
         {
-            var done = Assert.Single(results, result => result.Path == tree.WorktreePath && result.Result.Removed);
-            Assert.Equal("Removed clean worktree and branch.", done.Result.Reason);
+            Assert.Single(results, result => result.Path == tree.WorktreePath && result.Result.Reason == "Removed clean worktree and branch.");
             Assert.False(HasBranch(repo, tree.Branch));
         }
         Assert.True(File.Exists(Path.Combine((await made).WorktreePath, "a.txt")));

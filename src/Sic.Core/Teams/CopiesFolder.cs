@@ -7,7 +7,7 @@ namespace Sic.Core.Teams;
 /// <summary>
 /// The folders this PC's worktrees may be in besides the default one (<see cref="TeamWorktrees.DurableRoot(string)"/>): every folder the user ever chose for
 /// them, and the one under %TEMP% of earlier versions, which is all that a folder's path alone stands for. That a folder is among them lets nothing in it
-/// be removed: that takes SicTerm's record of the worktree and its mark as well (<see cref="WorktreeCleanup"/>).
+/// be removed: that takes SicTerm's record of the worktree and its mark as well (<see cref="TeamWorktrees.TryRemoveIfClean(TeamWorktree, WorktreeFolders, string)"/>).
 /// </summary>
 /// <param name="tempDirectory">The user's folder for temporary files.</param>
 /// <param name="chosen">The folders as the settings have them, which anyone may have written: what is no full path of a folder on a drive of this PC's is left out.</param>
@@ -53,7 +53,7 @@ public static class CopiesFolder
         + "Codex runs commands under a Windows account of its own. Where the folder is closed to that account, each new copy is opened to it for reading.\n\n"
         + "Copies for agents in WSL stay in their distribution.";
     public const string Keywords = "worktree worktrees git branch branches location path drive directory disk move separate copy";
-    public const string Manage = "Manage copies";
+    public const string View = "View copies";
 
     internal const string NotFull = "It is not the full path of a folder.", Gone = "The folder is not there.", Network = "The folder is on a network drive.", Removable = "The folder is on a removable drive.",
         NotFixed = "The folder is not on a hard drive of this PC.", WholeDrive = "That is a whole drive, not a folder on it.", Link = "The folder is a link to another place, or is inside one.",

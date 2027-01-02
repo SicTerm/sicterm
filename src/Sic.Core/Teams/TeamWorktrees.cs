@@ -709,7 +709,7 @@ public static class TeamWorktrees
     /// path is not this one's to remove. One of this PC's has to have its record, and be shown to be that worktree by its files, as the list does it
     /// (<see cref="WorktreeInventory.Verify(string, Place)"/>); only another host's goes without (<see cref="Place.OnAnotherHost"/>). Never uses <c>--force</c> or <c>-D</c>.
     /// </summary>
-    /// <remarks>Ignored build leftovers do not keep it, as a sub-agent that built leaves them; the user's own Remove is stricter (<see cref="WorktreeCleanup"/>).</remarks>
+    /// <remarks>Ignored build leftovers do not keep it, as a sub-agent that built leaves them.</remarks>
     public static WorktreeCleanupResult TryRemoveIfClean(TeamWorktree worktree, WorktreeFolders folders, string dataDirectory) =>
         TryRemoveIfClean(worktree, Place.Of(worktree.WorktreePath, folders, dataDirectory));
 

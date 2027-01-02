@@ -330,8 +330,8 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// Folder for agents' copies (<see cref="CopiesFolder"/>): the folder in use, Change… and Reset, and beside them Manage copies, the worktrees SicTerm has made, there to
-    /// be looked at and removed with SicTeams off too (MainWindow.Worktrees.cs). A folder is looked at off the window's thread before it is taken; one that is not says why
+    /// Folder for agents' copies (<see cref="CopiesFolder"/>): the folder in use, Change… and Reset, and beside them View copies, the worktrees SicTerm has made, there to
+    /// be looked at with SicTeams off too (MainWindow.Worktrees.cs). A folder is looked at off the window's thread before it is taken; one that is not says why
     /// on the page, as does one in use that can no longer be used.
     /// </summary>
     /// <returns>The setting, and what shows it anew.</returns>
@@ -350,14 +350,14 @@ internal sealed partial class MainWindow
         view.Children.Add(said);
         var change = CompactButton("Change…", "Choose the folder for new copies");
         var reset = CompactButton("Reset", "Back to the default folder");
-        var manage = CompactButton(CopiesFolder.Manage, "The copies made for agents: where they are, their changes and commits, and removing them");
+        var copies = CompactButton(CopiesFolder.View, "The copies made for agents: where they are, their changes and commits");
         AutomationProperties.SetName(change, "Change the folder for agents' copies");
         AutomationProperties.SetName(reset, "Reset the folder for agents' copies");
         var buttons = new TileWrapPanel { Spacing = 6, Margin = new Thickness(0, 4, 0, 0) };
-        foreach (var button in new[] { change, reset, manage }) buttons.Children.Add(button);
+        foreach (var button in new[] { change, reset, copies }) buttons.Children.Add(button);
         view.Children.Add(buttons);
         RegisterSetting(SettingsTabs.Teams, CopiesFolder.Heading, view, CopiesFolder.Caption, CopiesFolder.Keywords);
-        RegisterSetting(SettingsTabs.Teams, CopiesFolder.Manage, manage, "The copies made for agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp remove delete clean up forget record");
+        RegisterSetting(SettingsTabs.Teams, CopiesFolder.View, copies, "The copies made for agents, with their changes, commits and folders", "worktree inventory branch separate copy git folder uncommitted durable temp manage");
 
         // An answer about a folder that is no longer the one shown is not.
         var asked = 0;
@@ -408,7 +408,7 @@ internal sealed partial class MainWindow
             }
         };
         reset.Click += (_, _) => { choice.Reset(); Take(null); };
-        manage.Click += async (_, _) => await ShowWorktreesAsync();
+        copies.Click += async (_, _) => await ShowWorktreesAsync();
         Show();
         return (view, () => Show());
     }
