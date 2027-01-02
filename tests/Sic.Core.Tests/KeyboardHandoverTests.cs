@@ -135,6 +135,18 @@ public sealed class KeyboardHandoverTests
         InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "SetActivePane(pane", "pane.FocusInput();");
     }
 
+    /// <summary>By the source alone: a tab that goes to another workspace, with its folder or as its pane gets a tab of its own, selects others on the way, the last of them perhaps in a pass after it.</summary>
+    [Fact]
+    public void TheSourceEndsNoWaitAsATabGoesToAnotherWorkspace()
+    {
+        InOrder(Method("MainWindow.Workspaces.cs", "private void MoveTabToWorkspace("), "using var moving = MovingTabs(settles: true);", "RemoveTabItem(host.Item);", "_tabs.SelectedItem = host.Item;", "SwitchWorkspace(target);");
+        InOrder(Method("MainWindow.Workspaces.cs", "internal void RemoveFolder("), "using var moving = MovingTabs();", "MoveTabToWorkspace(", "SwitchWorkspace(");
+        InOrder(Method("MainWindow.PaneMoves.cs", "internal TabHost? MovePaneToNewTab("), "using var moving = MovingTabs();", "TakePaneOut(host, pane);", "CreateTab(", "PlaceTab(moved);", "SetActivePane(pane);");
+        Assert.Contains("if (!_settles || !_window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _window._tabMoves--)) _window._tabMoves--;", Source("MainWindow.Focus.cs"));
+        // A workspace the user goes to is no such move.
+        Assert.DoesNotContain("MovingTabs", Method("MainWindow.Workspaces.cs", "internal void SwitchWorkspace("));
+    }
+
     /// <summary>By the source alone: every tab that SicTerm selects as it moves tabs, or for a drag and back, is selected within the move; what the user selects is not.</summary>
     [Fact]
     public void TheSourceEndsNoWaitAsItMovesTabs()

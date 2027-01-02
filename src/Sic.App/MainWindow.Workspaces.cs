@@ -408,6 +408,8 @@ internal sealed partial class MainWindow
         SavePreferences();
         var hosts = HostsOf(workspace).ToArray();
         var showing = ReferenceEquals(workspace, _workspace);
+        // The tabs as they go, and the one shown in the workspace the strip follows them to.
+        using var moving = MovingTabs();
         foreach (var host in hosts) MoveTabToWorkspace(host, WorkspaceFor(Workspaces.FolderOf(host.Saved)));
         if (showing)
         {
@@ -492,6 +494,8 @@ internal sealed partial class MainWindow
         if (ReferenceEquals(from, target)) { if (follow) ShowHost(host); return; }
         if (host.Editor is not null) _ = EndRenameAsync(host, commit: false, refocus: false);
         var now = DateTimeOffset.UtcNow;
+        // Of the tabs selected from here on the user chose none.
+        using var moving = MovingTabs(settles: true);
         _movingTab = true;
         try
         {

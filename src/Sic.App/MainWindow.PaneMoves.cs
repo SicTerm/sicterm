@@ -72,6 +72,7 @@ internal sealed partial class MainWindow
         if (host.Panes.Count < 2) return null;
         if (host.Closing || _closingTabs.Contains(host.Item) || pane.Closing || _closingPanes.Contains(pane)) throw new InvalidOperationException("That pane is closing.");
         if (_tabs.TabItems.Count >= Workspaces.MaxTabs) throw new InvalidOperationException($"A workspace holds up to {Workspaces.MaxTabs} tabs.");
+        using var moving = MovingTabs();
         TakePaneOut(host, pane);
         var index = _tabs.TabItems.IndexOf(host.Item);
         var moved = CreateTab(new SavedTab(Guid.NewGuid().ToString("N"), pane.Descriptor.Title, [pane.Descriptor]), select: true, at: at ?? (index < 0 ? null : index + 1),
