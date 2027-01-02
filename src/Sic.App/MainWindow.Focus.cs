@@ -327,9 +327,11 @@ internal sealed partial class MainWindow
     /// </summary>
     private void WatchKeyboardUse()
     {
-        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => KeyboardUsed(args.OriginalSource as DependencyObject)), handledEventsToo: true);
+        _root.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, args) => { _keyboardMoves.Pressed(); KeyboardUsed(args.OriginalSource as DependencyObject); }), handledEventsToo: true);
         _root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler((_, args) =>
         {
+            // One held down since before is no other key.
+            if (!args.KeyStatus.WasKeyDown) _keyboardMoves.Pressed();
             if (args.Key is not (Windows.System.VirtualKey.Enter or Windows.System.VirtualKey.Space) && args.OriginalSource is not TextBox) return;
             if (!KeyHeld(Windows.System.VirtualKey.Control) && !KeyHeld(Windows.System.VirtualKey.Menu)) KeyboardUsed(args.OriginalSource as DependencyObject);
         }), handledEventsToo: true);

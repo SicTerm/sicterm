@@ -407,7 +407,7 @@ internal sealed partial class MainWindow
         body.Children.Add(new Border { Margin = new Thickness(34, 0, 6, 0) });
         var row = new ListViewItem { Content = body, Tag = group, HorizontalContentAlignment = HorizontalAlignment.Stretch, Padding = new Thickness(10, 0, 4, 0), MinHeight = 52 };
         ToolTipService.SetToolTip(row, string.Join("\n", group.Panes.Select(pane => TabLabels.PaneTitle(pane, names) + (pane.WorkingDirectory.Length > 0 ? " · " + pane.WorkingDirectory : ""))));
-        row.DoubleTapped += async (_, _) => await ResumeGroupAsync(group, new("a double-click on the pinned tab in Sessions", DateTimeOffset.UtcNow));
+        row.DoubleTapped += async (_, _) => { using var ask = _keyboardMoves.AskedFrom(row); await ResumeGroupAsync(group, new("a double-click on the pinned tab in Sessions", DateTimeOffset.UtcNow)); };
         row.ContextRequested += (_, args) =>
         {
             args.Handled = true;
@@ -1160,7 +1160,7 @@ internal sealed partial class MainWindow
         ToolTipService.SetToolTip(row, conversation.WorkingDirectory ?? "No saved working folder");
         row.PointerEntered += (_, _) => ShowPin(true);
         row.PointerExited += (_, _) => ShowPin(false);
-        row.DoubleTapped += async (_, _) => await ResumeConversationAsync(conversation, new("a double-click on the conversation in Sessions", DateTimeOffset.UtcNow));
+        row.DoubleTapped += async (_, _) => { using var ask = _keyboardMoves.AskedFrom(row); await ResumeConversationAsync(conversation, new("a double-click on the conversation in Sessions", DateTimeOffset.UtcNow)); };
         row.ContextRequested += (_, args) =>
         {
             args.Handled = true;

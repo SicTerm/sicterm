@@ -1914,9 +1914,6 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>A start of this pane was asked for, when the user's moves (<see cref="KeyboardMoves"/>) were at <paramref name="moves"/>. Asked for again while it is under way, the later one counts.</summary>
     internal void AskStart(long moves) => _startAsked = Math.Max(_startAsked ?? moves, moves);
 
-    /// <summary>What the user asked with is over (MainWindow.SettleAskAsync): it counts from here, if the start is still under way.</summary>
-    internal void SettleAsk(long moves) { if (_startAsked is not null) AskStart(moves); }
-
     /// <summary>The start asked for is over, whatever came of it.</summary>
     internal void EndAsk() => _startAsked = null;
 

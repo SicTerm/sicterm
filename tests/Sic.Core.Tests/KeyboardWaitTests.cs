@@ -115,10 +115,10 @@ public sealed class KeyboardWaitTests
         }
         Assert.Contains("pane.AskStart(asked ?? _keyboardMoves.Count);", Method("MainWindow.Start.cs", "private async Task<bool> ResumePaneAsync("));
         Assert.Contains("pane." + now, Method("MainWindow.Start.cs", "private async Task StartNewHereAsync("));
-        // A double-click counts from its second release, after which the list it was on has taken the keyboard once more.
-        InOrder(Method("MainWindow.Start.cs", "private async Task<bool> ResumePaneAsync("), "if (!request.Together) _ = SettleAskAsync(pane);", "ResumeAskedAsync(");
-        InOrder(Method("MainWindow.Start.cs", "private async Task SettleAskAsync("), "MouseHeld", "pane.SettleAsk(_keyboardMoves.Count);");
-        Assert.Contains("internal void SettleAsk(long moves) { if (_startAsked is not null) AskStart(moves); }", Source("SessionPane.cs"));
+        // The count never changes later: only the row of a double-click may take the keyboard once more, as its press ends and for as long as its start is under way.
+        Assert.DoesNotContain("SettleAsk", Source("MainWindow.Start.cs") + Source("SessionPane.cs"));
+        Assert.Equal(2, Source("MainWindow.Catalog.cs").Split("row.DoubleTapped += async (_, _) => { using var ask = _keyboardMoves.AskedFrom(row); await Resume").Length - 1);
+        Assert.Equal(2, Method("MainWindow.Focus.cs", "private void WatchKeyboardUse(").Split("_keyboardMoves.Pressed();").Length - 1);
         // A new session's pane is made only once its folder answered and the plugin's turn came.
         InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "var asked = _keyboardMoves.Count;", "await FolderFinder.FindAsync(", "await AgyStartTurnAsync(", "pane.AskStart(asked);", "SetActivePane(pane);", "pane.StartAsync(");
         // Of several, each has the count of when all were asked for.

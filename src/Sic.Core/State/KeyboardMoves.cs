@@ -10,6 +10,7 @@ public sealed class KeyboardMoves
     // What had the keyboard last, in no menu and no dialog; whether one of those has had it since.
     private object? _at;
     private bool _away;
+    private Ask? _ask;
 
     public long Count { get; private set; }
 
@@ -25,9 +26,25 @@ public sealed class KeyboardMoves
         var (at, away) = (_at, _away);
         (_at, _away) = (to, false);
         if (!takes || ReferenceEquals(to, at)) return;
+        if (_ask is { } ask && ReferenceEquals(to, ask.Row)) { _ask = null; return; }
         // Passed on by WinUI: a menu or a dialog gives it back where it can, and to another control when the one it came from is gone.
         if (away ? at is null || !stands(at) : from is not null && !stands(from)) return;
         Count++;
+    }
+
+    /// <summary>
+    /// A start was asked for with a press on <paramref name="row"/> that may not be over, as a double-click is not before its second release: the row may take
+    /// the keyboard once more as it ends, which is part of asking. That holds for this one start, until it is disposed of, and no longer than the press.
+    /// </summary>
+    public IDisposable AskedFrom(object row) => _ask = new Ask(this, row);
+
+    /// <summary>Another press or key begins: what comes of it is the user's.</summary>
+    public void Pressed() => _ask = null;
+
+    private sealed class Ask(KeyboardMoves moves, object row) : IDisposable
+    {
+        public object Row => row;
+        public void Dispose() { if (ReferenceEquals(moves._ask, this)) moves._ask = null; }
     }
 
     /// <summary>The user used a control that the keyboard had only fallen on (<see cref="KeyboardFall.Used"/>).</summary>

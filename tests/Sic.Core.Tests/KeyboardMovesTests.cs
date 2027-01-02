@@ -89,6 +89,61 @@ public sealed class KeyboardMovesTests
         Assert.Equal(asked + 1, _moves.Count);
     }
 
+    /// <summary>A double-click in a list: the pane's tab takes the keyboard as it opens, and the row once more as the press ends.</summary>
+    [Fact]
+    public void TheRowAStartWasAskedFromMayTakeTheKeyboardOnceMore()
+    {
+        Move(null, _row);
+        var asked = _moves.Count;
+        using var ask = _moves.AskedFrom(_row);
+        Move(_row, _terminal, takes: false);
+        Move(_terminal, _row);
+        Assert.Equal(asked, _moves.Count);
+        // Once, and nothing else.
+        Move(_row, _terminal, takes: false);
+        Move(_terminal, _row);
+        Assert.Equal(asked + 1, _moves.Count);
+    }
+
+    [Fact]
+    public void WhereTheUserGoesRightAfterAskingCounts()
+    {
+        Move(null, _row);
+        var asked = _moves.Count;
+        using var ask = _moves.AskedFrom(_row);
+        // With the press that asked still down, too.
+        Move(_row, _search);
+        Assert.Equal(asked + 1, _moves.Count);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnotherPressOrTheEndOfTheStartEndsWhatTheRowMayDo(bool pressed)
+    {
+        Move(null, _row);
+        var asked = _moves.Count;
+        var ask = _moves.AskedFrom(_row);
+        Move(_row, _terminal, takes: false);
+        if (pressed) _moves.Pressed(); else ask.Dispose();
+        Move(_terminal, _row);
+        Assert.Equal(asked + 1, _moves.Count);
+    }
+
+    [Fact]
+    public void AStartThatIsOverLeavesTheNextOneAlone()
+    {
+        Move(null, _search);
+        var first = _moves.AskedFrom(_search);
+        Move(_search, _row);
+        var asked = _moves.Count;
+        using var next = _moves.AskedFrom(_row);
+        first.Dispose();
+        Move(_row, _terminal, takes: false);
+        Move(_terminal, _row);
+        Assert.Equal(asked, _moves.Count);
+    }
+
     [Fact]
     public void AControlUsedWhereTheKeyboardFellCounts()
     {

@@ -78,20 +78,8 @@ internal sealed partial class MainWindow
     private async Task<bool> ResumePaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false, long? asked = null)
     {
         pane.AskStart(asked ?? _keyboardMoves.Count);
-        if (!request.Together) _ = SettleAskAsync(pane);
         try { return await ResumeAskedAsync(pane, request, report, again); }
         finally { pane.EndAsk(); }
-    }
-
-    /// <summary>
-    /// The press or the key that asked for a start may not be over, as a double-click is not before its second release, and the list it was on may take the
-    /// keyboard once more then: that is part of asking, and no move from there. The user is nowhere else so soon after.
-    /// </summary>
-    private async Task SettleAskAsync(SessionPane pane)
-    {
-        while (!_closing && (MouseHeld || KeyHeld(Windows.System.VirtualKey.Enter) || KeyHeld(Windows.System.VirtualKey.Space))) await Task.Delay(15);
-        await Task.Delay(50);
-        pane.SettleAsk(_keyboardMoves.Count);
     }
 
     private async Task<bool> ResumeAskedAsync(SessionPane pane, StartRequest request, Action<string>? report, bool again)
