@@ -153,7 +153,7 @@ public sealed class WorktreeRecords(string dataDirectory)
     /// <summary>
     /// Drops the record of a worktree SicTerm has just removed, by its id: one of another worktree that was or is at the same path stays. So does
     /// this one while the folder is still there or is not surely gone (<see cref="TeamWorktrees.NotGone"/>), or when it cannot be dropped. Whether another folder is in the
-    /// place of the one it was made in is for <see cref="TeamWorktrees.TryRemoveIfClean(TeamWorktree, TeamWorktrees.Place)"/> to have asked: the user may drop it all the same.
+    /// place of the one it was made in is for <see cref="TeamWorktrees.TryRemoveIfClean(TeamWorktree, TeamWorktrees.Place)"/> to have asked.
     /// </summary>
     /// <returns>Whether it was dropped.</returns>
     public bool Forget(TeamWorktree worktree)
@@ -244,7 +244,7 @@ public static class WorktreeInventory
     /// <summary>The age at which a lock on the settings is taken for one a git that ended early left behind; git holds one for a moment.</summary>
     private static readonly TimeSpan LockAge = TimeSpan.FromSeconds(2);
 
-    private const string IsLinked = "The folder is a link, or a folder on the way to it is.", Mismatch = "The saved record does not match the worktree.",
+    private const string IsLinked = "The folder is a link, or a folder on the way to it is.", Mismatch = "The saved record does not match the worktree.", NoRecord = "SicTerm has no record of making it.",
         Late = "Git did not answer in time.", Replaced = "The worktree was replaced since it was listed.", SettingsUnread = "The repository's git settings could not be read.";
 
     private static (TeamWorktrees.Place Place, WorktreeLocation Location)[] Places(string dataDirectory, WorktreeFolders folders) =>
@@ -335,7 +335,7 @@ public static class WorktreeInventory
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
         if (found is null) return new(path, WorktreeLocation.Unverified, null, null, problem, made);
         // In a folder the user chose its branch's name alone does not show whose it is.
-        if (found.Place.IsChosen && found.Mark is null && saved.Count == 0) return new(path, WorktreeLocation.Unverified, found.Repository, null, WorktreeCleanup.NoRecord, made);
+        if (found.Place.IsChosen && found.Mark is null && saved.Count == 0) return new(path, WorktreeLocation.Unverified, found.Repository, null, NoRecord, made);
         // One of an earlier worktree at the same path is not this one's, whatever else is the same.
         var record = saved.FirstOrDefault(found.IsOf);
         return new(path, location, found.Repository, record, saved.Count > 0 && record is null ? Mismatch : null, made);

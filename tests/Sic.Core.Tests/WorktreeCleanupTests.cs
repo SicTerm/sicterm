@@ -270,47 +270,6 @@ public sealed class WorktreeCleanupTests : IDisposable
         Assert.True(TeamWorktrees.TryRemoveIfClean(tree, _temp, Data).Removed);
     }
 
-    // ---- records of what is gone ----
-
-    [Fact]
-    public void Forget_DropsTheRecordOfAMissingWorktree_AndNothingElse()
-    {
-        var repo = Repo();
-        var (tree, other) = (Make(repo), Make(repo, "Second"));
-        var record = Records.Find(tree.RecordId)!;
-        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
-        Assert.NotNull(Records.Find(tree.RecordId));
-
-        var moved = tree.WorktreePath + "-moved";
-        Directory.Move(tree.WorktreePath, moved);
-        // Something is there again since: a file is not nothing.
-        File.WriteAllText(tree.WorktreePath, "x");
-        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
-        File.Delete(tree.WorktreePath);
-        Assert.False(WorktreeCleanup.Forget(record with { Role = "Other" }, Data, _temp).Forgotten);
-        Assert.NotNull(Records.Find(tree.RecordId));
-
-        var (forgotten, words) = WorktreeCleanup.Forget(record, Data, _temp);
-        Assert.True(forgotten, words);
-        Assert.Contains(tree.Branch, words);
-        Assert.Equal(other.RecordId, Assert.Single(Records.Read().Records).Id);
-        Assert.True(HasBranch(repo, tree.Branch));
-        Assert.True(Directory.Exists(GitDirOf(tree)));
-        Assert.True(File.Exists(Path.Combine(moved, "a.txt")));
-        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
-    }
-
-    [Fact]
-    public void Forget_KeepsARecordOfAFolderOutsideTheRoots()
-    {
-        var tree = Make(Repo());
-        var record = Records.Find(tree.RecordId)! with { Id = Guid.NewGuid().ToString("N"), Path = Path.Combine(_temp, "nowhere") };
-        Records.Save(record);
-        Assert.Equal(WorktreeLocation.Unverified, WorktreeInventory.List(Data, _temp).Entries.Single(one => one.Path == record.Path).Location);
-        Assert.False(WorktreeCleanup.Forget(record, Data, _temp).Forgotten);
-        Assert.NotNull(Records.Find(record.Id));
-    }
-
     // ---- one at a time ----
 
     [Fact]

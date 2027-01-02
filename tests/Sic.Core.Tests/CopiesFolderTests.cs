@@ -325,7 +325,6 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.Equal(new(false, "Kept worktree: " + why), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
         Assert.False(Records.Forget(tree));
         Assert.DoesNotContain(WorktreeInventory.List(Data, folders).Entries, one => one.Path == tree.WorktreePath);
-        Assert.Equal((false, "Kept record: " + why), WorktreeCleanup.Forget(Records.Find(tree.RecordId)!, Data, folders));
         Assert.NotNull(Records.Find(tree.RecordId));
     }
 
@@ -369,12 +368,10 @@ public sealed class CopiesFolderTests : IDisposable
         var shut = new DirectoryInfo(folder);
         var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
         void Access(Action<DirectorySecurity> change) { var access = shut.GetAccessControl(); change(access); shut.SetAccessControl(access); }
-        var record = Records.Find(tree.RecordId)!;
         Access(access => access.AddAccessRule(deny));
         try
         {
             Assert.Equal(new(false, "Kept worktree: " + Away), TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data));
-            Assert.Equal((false, "Kept record: " + Away), WorktreeCleanup.Forget(record, Data, All(preferences)));
             Assert.False(Records.Forget(tree));
         }
         finally { Access(access => access.RemoveAccessRule(deny)); }
@@ -428,26 +425,13 @@ public sealed class CopiesFolderTests : IDisposable
         Directory.Move(folder, folder + "-away");
         Folder("drive");
         Assert.Equal(new(false, "Kept worktree: " + Another), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.Empty(WorktreeInventory.List(Data, folders).Entries);
         Assert.NotNull(Records.Find(tree.RecordId));
         Directory.Delete(folder);
         Directory.Move(folder + "-away", folder);
         Assert.Equal(tree.RecordId, WorktreeInventory.List(Data, folders).Entries.Single().Record?.Id);
         Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
         Assert.True(Records.Forget(tree));
-    }
-
-    [Fact]
-    public void AWorktreeWhoseFolderWasReplacedForGood_IsForgottenWhenAskedFor()
-    {
-        var folder = Folder("drive");
-        var preferences = Chosen(folder);
-        var tree = Make(Repo(), preferences);
-        Directory.Move(folder, folder + "-away");
-        Folder("drive");
-        Assert.Empty(WorktreeInventory.List(Data, All(preferences)).Entries);
-        // By the list alone it stays.
-        Assert.True(WorktreeCleanup.Forget(Records.Find(tree.RecordId)!, Data, All(preferences)).Forgotten);
-        Assert.Null(Records.Find(tree.RecordId));
     }
 
     [Theory]
