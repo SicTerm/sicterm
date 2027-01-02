@@ -97,6 +97,19 @@ public sealed class KeyboardWaitTests
         Assert.Contains("host != SelectedHost || _activePane != pane && !(startedAlone && _activePane is { FocusedByStart: true, Chosen: false });", Source("MainWindow.Focus.cs"));
     }
 
+    /// <summary>By the source alone, as above: the text goes to the pane it was asked for, and the keyboard back to it only where the user has not gone elsewhere while the clipboard was read.</summary>
+    [Fact]
+    public void TheSourceLeavesTheKeyboardWhereTheUserWentDuringAPaste()
+    {
+        InOrder(Method("SessionPane.cs", "private async Task<bool> PasteFromClipboardAsync("), "var since = KeyboardTakes?.Invoke() ?? 0;", "await PasteTarget.ReadAsync(", "if (!UserWentElsewhere(since)) await ReturnKeyboardAsync(terminal);", "await PasteTextAsync(text, asked: since);");
+        var paste = Method("SessionPane.cs", "internal async Task PasteTextAsync(");
+        InOrder(paste, "var since = asked ?? KeyboardTakes?.Invoke() ?? 0;", "var went = UserWentElsewhere(since);", "await _confirmPaste(", "if (!went) since = KeyboardTakes?.Invoke() ?? 0;", "await terminal.PasteAsync(paste, dropped);",
+            "if (ReferenceEquals(Terminal, terminal) && !UserWentElsewhere(since)) await ReturnKeyboardAsync(terminal);");
+        Assert.Equal(1, paste.Split("ReturnKeyboardAsync(").Length - 1);
+        // One dropped on a pane that is not the active one makes it so first.
+        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.Dropped += async dropped =>", "Selected?.Invoke(this, true);", "await PasteTextAsync(dropped, dropped: true);");
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

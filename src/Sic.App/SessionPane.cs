@@ -2324,6 +2324,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
             {
                 if (!Its()) return;
                 Chosen = true;
+                // The user is in the pane they dropped it on.
+                Selected?.Invoke(this, true);
                 try { await PasteTextAsync(dropped, dropped: true); }
                 catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); }
             };
@@ -2784,6 +2786,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (Terminal is not { } terminal) return false;
         if (PasteTargetNow is null) { await ReturnKeyboardAsync(terminal); return false; }
+        var since = KeyboardTakes?.Invoke() ?? 0;
         if (await PasteTarget.ReadAsync(() => PasteTargetNow, Win32Clipboard.ReadAsync) is not { } content)
         {
             Diagnostics.Log("Paste: dropped, since the pane's run ended, was closing or was started again before the clipboard was read.");
@@ -2792,31 +2795,43 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         string? text = null;
         if (content.Files.Count > 0) text = PathPaste.Join(content.Files);
         else if (content.Text is { } copied) text = asPath ? PathPaste.Quote(copied.Trim()) : copied;
-        if (string.IsNullOrEmpty(text)) { await ReturnKeyboardAsync(terminal); return false; }
-        await PasteTextAsync(text);
+        if (string.IsNullOrEmpty(text))
+        {
+            if (!UserWentElsewhere(since)) await ReturnKeyboardAsync(terminal);
+            return false;
+        }
+        await PasteTextAsync(text, asked: since);
         return true;
     }
 
     /// <summary>
-    /// Pastes text into the terminal, from the clipboard or a drop, and gives the terminal the keyboard. Control characters go
+    /// Pastes text into the terminal, from the clipboard or a drop, and gives the terminal the keyboard, unless the user went elsewhere meanwhile. Control characters go
     /// (<see cref="ClipboardText.ForPaste"/>). A PowerShell pane runs each pasted line as it arrives, so there, as in Windows
     /// Terminal, one line loses its trailing whitespace and with it a line break that would run it, and text of several lines is
     /// shown first and sent only on Paste while Settings → Terminal → Confirm multi-line pastes into PowerShell is on. That is asked
     /// whatever the terminal's bracketed paste mode says, since anything a pane prints can switch the mode on in a shell that does
     /// not take it (Windows Terminal's GH#13014). An agent takes a paste into its prompt, and its pane is not asked.
     /// </summary>
-    internal async Task PasteTextAsync(string text, bool dropped = false)
+    /// <param name="asked">The count of <see cref="KeyboardTakes"/> as the paste was asked for, when that was before this.</param>
+    internal async Task PasteTextAsync(string text, bool dropped = false, long? asked = null)
     {
         if (Terminal is not { } terminal) return;
+        var since = asked ?? KeyboardTakes?.Invoke() ?? 0;
         var paste = ClipboardText.ForPaste(text);
         if (Descriptor.AgentId == "shell")
         {
             paste = ClipboardText.TrimSingleLine(paste);
-            if (_preferences.ConfirmMultiLinePaste && ClipboardText.IsMultiLine(paste) && !await _confirmPaste(paste, Descriptor.Host?.Name ?? AgentName)) paste = "";
+            if (_preferences.ConfirmMultiLinePaste && ClipboardText.IsMultiLine(paste))
+            {
+                var went = UserWentElsewhere(since);
+                if (!await _confirmPaste(paste, Descriptor.Host?.Name ?? AgentName)) paste = "";
+                // The question was given the keyboard itself.
+                if (!went) since = KeyboardTakes?.Invoke() ?? 0;
+            }
         }
         // The dialog may have been open while the pane's terminal was replaced; a paste is for the terminal it was asked of.
         if (paste.Length > 0 && ReferenceEquals(Terminal, terminal)) await terminal.PasteAsync(paste, dropped);
-        if (ReferenceEquals(Terminal, terminal)) await ReturnKeyboardAsync(terminal);
+        if (ReferenceEquals(Terminal, terminal) && !UserWentElsewhere(since)) await ReturnKeyboardAsync(terminal);
     }
 
     /// <summary>
