@@ -9,6 +9,39 @@ public enum ClipboardTry
     AskAgain,
     /// <summary>Another thread of this process owns it, and no thread this is read on may read it: it reads nothing, and it is tried again for a moment.</summary>
     Refuse,
+    /// <summary>A try of the paste was refused, and the clipboard is no longer the one the paste was asked for: it reads nothing, and the paste ends (<see cref="ClipboardAsk"/>).</summary>
+    Changed,
+}
+
+/// <summary>
+/// One paste's tries. Once one was refused (<see cref="ClipboardTry.Refuse"/>), a later one reads only the clipboard the paste was asked for, never what was copied
+/// since. A wait for another program's clipboard does not go by this: there the number changes for good reasons, as when rdpclip.exe hands a text over.
+/// </summary>
+/// <param name="sequence">
+/// Windows' clipboard sequence number as the paste was asked for. Documented to go up whenever the clipboard is emptied, as every copy does first, or its contents change,
+/// a promised text made good included. It goes up as well when the owner's window goes, though the text may stay (measured, not documented): nothing is pasted then either,
+/// since that cannot be told from a copy.
+/// </param>
+public sealed class ClipboardAsk(uint sequence)
+{
+    private bool _refused;
+
+    /// <summary>What the last try did; null when it did not get as far as the clipboard, as while another program has it open.</summary>
+    public ClipboardTry? Last { get; private set; }
+
+    /// <summary>A try begins.</summary>
+    internal void Begin() => Last = null;
+
+    /// <summary>What this try does (<see cref="ClipboardReading.Decide"/>). To be asked with the clipboard open, so that it cannot change before it is read.</summary>
+    /// <param name="now">The clipboard sequence number now.</param>
+    public ClipboardTry Decide(bool ownedHere, (uint Process, uint Thread) owner, (uint Process, uint Thread) reader, uint now)
+    {
+        var decided = ClipboardReading.Decide(ownedHere, owner, reader);
+        _refused |= decided == ClipboardTry.Refuse;
+        if (_refused && now != sequence) decided = ClipboardTry.Changed;
+        Last = decided;
+        return decided;
+    }
 }
 
 /// <summary>
@@ -26,13 +59,18 @@ public static class ClipboardReading
 
     /// <summary>
     /// The last wait for a clipboard another thread of this process owns (<see cref="ClipboardTry.Refuse"/>): about 0.6 seconds in all. That one is held until something
-    /// else is copied or its window closes, so a longer wait would mostly make the paste late, after what was typed meanwhile, or paste a later copy.
+    /// else is copied or its window closes, so a longer wait would mostly make the paste late, after what was typed meanwhile.
     /// </summary>
     internal static readonly TimeSpan LastRefusedWait = TimeSpan.FromMilliseconds(320);
 
     /// <summary>What is said of a clipboard that could not be read.</summary>
-    /// <param name="refused">Whether the last try was refused (<see cref="ClipboardTry.Refuse"/>).</param>
-    public static string Unread(bool refused) => refused ? "The clipboard is in use by another part of SicTerm." : "The clipboard is in use by another program.";
+    /// <param name="last">What the last try did (<see cref="ClipboardAsk.Last"/>).</param>
+    public static string Unread(ClipboardTry? last) => last switch
+    {
+        ClipboardTry.Changed => "The clipboard changed before it could be read. Nothing was pasted.",
+        ClipboardTry.Refuse => "The clipboard is in use by another part of SicTerm.",
+        _ => "The clipboard is in use by another program."
+    };
 
     /// <summary>
     /// What a try does with the clipboard it has open. What this process owns is read only on the very thread whose window owns it, since that is the one
@@ -47,7 +85,7 @@ public static class ClipboardReading
         : ClipboardTry.Read;
 
     /// <summary>
-    /// Reads the clipboard; null when it could not be for about five seconds, or is still refused after about 0.6. To be called on the window's thread, which is never held up by the waits:
+    /// Reads the clipboard; null when it could not be for about five seconds, is still refused after about 0.6, or changed after it was refused. To be called on the window's thread, which is never held up by the waits:
     /// the program that has the clipboard open may be waiting for that very thread to give it a text. Throws on a thread with no synchronization context,
     /// which could not be come back to: what this process owns would then be read on a worker thread.
     /// </summary>
@@ -57,8 +95,8 @@ public static class ClipboardReading
     /// can no longer change hands, the owner is not the one it was told of. Null as well while a read on the same thread is not done.
     /// </param>
     /// <param name="wait">Task.Delay by default.</param>
-    /// <param name="refused">Asked after a try that read nothing: whether that was refused (<see cref="ClipboardTry.Refuse"/>). Never by default.</param>
-    public static async Task<T?> RunAsync<T>(Func<bool> ownedHere, Func<bool, T?> read, Func<TimeSpan, Task>? wait = null, Func<bool>? refused = null) where T : class
+    /// <param name="ask">The paste's own, which <paramref name="read"/> has decide. Without one no try counts as refused.</param>
+    public static async Task<T?> RunAsync<T>(Func<bool> ownedHere, Func<bool, T?> read, Func<TimeSpan, Task>? wait = null, ClipboardAsk? ask = null) where T : class
     {
         ArgumentNullException.ThrowIfNull(ownedHere);
         ArgumentNullException.ThrowIfNull(read);
@@ -67,8 +105,9 @@ public static class ClipboardReading
         await Task.Yield();
         for (var next = FirstWait; ; next *= 2)
         {
+            ask?.Begin();
             var content = ownedHere() ? read(true) : await Task.Run(() => read(false));
-            if (content is not null || next > (refused?.Invoke() == true ? LastRefusedWait : LastWait)) return content;
+            if (content is not null || ask?.Last == ClipboardTry.Changed || next > (ask?.Last == ClipboardTry.Refuse ? LastRefusedWait : LastWait)) return content;
             await (wait ?? Task.Delay)(next);
         }
     }

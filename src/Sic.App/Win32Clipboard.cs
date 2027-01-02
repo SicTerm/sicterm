@@ -23,7 +23,7 @@ internal static class Win32Clipboard
 
     /// <summary>
     /// The clipboard's files or text. To be called on the UI thread; read there or on a worker thread, as <see cref="ClipboardReading"/>
-    /// says. Throws when another program held the clipboard for about five seconds or another thread of SicTerm for about 0.6, and at once on any thread but the UI thread: the wait for a busy clipboard
+    /// says. Throws when another program held the clipboard for about five seconds or another thread of SicTerm for about 0.6, when the clipboard changed after that thread was found to own it, and at once on any thread but the UI thread: the wait for a busy clipboard
     /// would not come back to it, and what SicTerm copied would be read on a worker thread.
     /// </summary>
     internal static async Task<Content> ReadAsync()
@@ -33,10 +33,16 @@ internal static class Win32Clipboard
             Diagnostics.Log("Paste: the clipboard was asked for off the UI thread, and was not read.");
             throw new InvalidOperationException("The clipboard is to be read from the UI thread.");
         }
-        var refused = false;
-        if (await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, out refused), refused: () => refused) is { } content) return content;
-        Diagnostics.Log(refused ? "Paste: not read, since another thread of SicTerm owns the clipboard." : "Paste: the clipboard stayed open in another program for five seconds.");
-        throw new InvalidOperationException(ClipboardReading.Unread(refused));
+        // Before anything is waited for: the clipboard the paste was asked for.
+        var ask = new ClipboardAsk(ClipboardWrite.Sequence);
+        if (await ClipboardReading.RunAsync(static () => OwnedHere, ours => Read(ours, ask), ask: ask) is { } content) return content;
+        Diagnostics.Log(ask.Last switch
+        {
+            ClipboardTry.Changed => "Paste: not read, since the clipboard changed after another thread of SicTerm owned it.",
+            ClipboardTry.Refuse => "Paste: not read, since another thread of SicTerm owns the clipboard.",
+            _ => "Paste: the clipboard stayed open in another program for five seconds."
+        });
+        throw new InvalidOperationException(ClipboardReading.Unread(ask.Last));
     }
 
     /// <summary>The process and the native thread of the window that put up what is on the clipboard; zeros when there is none.</summary>
@@ -49,10 +55,9 @@ internal static class Win32Clipboard
     /// <summary>This thread is within <see cref="Read"/>.</summary>
     [ThreadStatic] private static bool _reading;
 
-    /// <summary>One try; null when another program has the clipboard open, the owner has changed, this thread is reading it already, or the try was refused.</summary>
-    private static Content? Read(bool ownedHere, out bool refused)
+    /// <summary>One try; null when another program has the clipboard open, the owner has changed, this thread is reading it already, or the try was refused or came too late (<see cref="ClipboardAsk"/>).</summary>
+    private static Content? Read(bool ownedHere, ClipboardAsk ask)
     {
-        refused = false;
         // A text made good on this thread may run a message loop, and another paste in it. Windows opens the clipboard once more for the thread that has it open,
         // and does not count: the inner read's close would take it from the outer one.
         if (_reading) return null;
@@ -63,12 +68,7 @@ internal static class Win32Clipboard
             try
             {
                 // Nobody can take it over from here on.
-                var owner = Owner;
-                switch (ClipboardReading.Decide(ownedHere, owner, ((uint)Environment.ProcessId, GetCurrentThreadId())))
-                {
-                    case ClipboardTry.AskAgain: return null;
-                    case ClipboardTry.Refuse: refused = true; return null;
-                }
+                if (ask.Decide(ownedHere, Owner, ((uint)Environment.ProcessId, GetCurrentThreadId()), ClipboardWrite.Sequence) != ClipboardTry.Read) return null;
                 // Both are copied out before the clipboard is closed: a handle from GetClipboardData is the clipboard's own.
                 var files = ReadFiles();
                 return files.Count > 0 ? new Content(null, files) : new Content(ReadText(), []);
