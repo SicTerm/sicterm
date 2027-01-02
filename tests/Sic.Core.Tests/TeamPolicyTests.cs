@@ -252,7 +252,7 @@ public sealed class TeamPolicyTests
         Assert.Contains("if (remember) target.SelectedTabId = host.Saved.Id;", Source("MainWindow.Workspaces.cs"));
         // Closed, its keyboard goes on before its terminal does.
         var close = Source("MainWindow.Close.cs");
-        var passed = close.IndexOf("PassKeyboardOn(host, pane, decided, startFailed);", StringComparison.Ordinal);
+        var passed = close.IndexOf("PassKeyboardOn(host, pane, decided, startFailed, splitOf);", StringComparison.Ordinal);
         Assert.InRange(passed, 0, close.IndexOf("await pane.DisposeAsync();", StringComparison.Ordinal));
         // Whatever moves it, a sub-agent the user did not choose is asked about in one place, and WinUI's own moves are too.
         Assert.Contains("KeyboardGate.For(", Source("MainWindow.Focus.cs"));

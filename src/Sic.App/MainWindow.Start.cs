@@ -552,8 +552,8 @@ internal sealed partial class MainWindow
         // looks for a session that was never saved. The pane goes, and the error is reported by the caller.
         catch (Exception exception) when (!pane.IsRunning && HostOf(pane) is { } failed)
         {
-            // No close of the user's: what they type on is meant for this pane, and a shell beside it holds the keyboard it is given.
-            await ClosePaneAsync(failed, pane, decided: true, startFailed: true);
+            // No close of the user's: what they type on is meant for this pane, and a shell beside it holds the keyboard it is given. Only the one they split, and type in still, keeps it.
+            await ClosePaneAsync(failed, pane, decided: true, startFailed: true, splitOf: target?.Pane);
             throw new InvalidOperationException("The new " + Theme.PaneAgentName(saved, _preferences.Agents) + " session did not start: " + exception.Message, exception);
         }
         finally { pane.EndAsk(); }

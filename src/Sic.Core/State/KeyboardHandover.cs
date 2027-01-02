@@ -27,14 +27,24 @@ public sealed class KeyboardHandover
     /// <param name="shell">The pane is a shell with no agent of a team in it.</param>
     /// <param name="asks">The pane's agent has a permission question open.</param>
     /// <param name="startFailed">The pane goes because its session did not start.</param>
-    public void Brought(bool byUser, bool shell, bool asks = false, bool startFailed = false)
+    /// <param name="keptIt">The pane is a shell that had the keyboard all along (<see cref="KeptByShell"/>): it keeps it.</param>
+    public void Brought(bool byUser, bool shell, bool asks = false, bool startFailed = false, bool keptIt = false)
     {
         // One close says so more than once, and another may come while the pane holds the keyboard: that is the same wait.
         if (!Waits) _told = false;
-        Waits = (shell || asks) && !byUser;
+        Waits = (shell ? !keptIt : asks) && !byUser;
         ForQuestion = Waits && !shell;
         StartFailed = startFailed;
     }
+
+    /// <summary>
+    /// Whether a pane beside one that goes kept the keyboard: the user asked for that one as a split of this pane, it did not start and never had the
+    /// keyboard, and they type here still. What they type is meant for this pane then. In any other case it may be meant for the one that goes.
+    /// </summary>
+    /// <param name="splitFromIt">The pane that goes was to be a split of this one, asked for by the user, and did not start.</param>
+    /// <param name="had">The pane that goes had the keyboard, or waited for it.</param>
+    /// <param name="hasKeys">The keyboard is in this pane's terminal.</param>
+    public static bool KeptByShell(bool splitFromIt, bool had, bool hasKeys) => splitFromIt && !had && hasKeys;
 
     /// <summary>The pane's agent has no permission question open. True when the pane held the keyboard for one: it goes to the agent now.</summary>
     public bool Answered()

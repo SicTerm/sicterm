@@ -59,7 +59,8 @@ internal sealed partial class MainWindow
 
     /// <param name="decided">Closed by its lead (sic close) or after a failed start: no question; a running agent is asked to exit cleanly.</param>
     /// <param name="startFailed">Of the two, after a failed start.</param>
-    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false, bool startFailed = false)
+    /// <param name="splitOf">The pane the user split for the one that did not start.</param>
+    private async Task ClosePaneAsync(TabHost host, SessionPane pane, bool decided = false, bool startFailed = false, SessionPane? splitOf = null)
     {
         if (!host.Panes.Contains(pane) || _closingTabs.Contains(host.Item) || _closingPanes.Contains(pane)) return;
         // A pane whose close is decided counts as gone, and one whose question is open does not: it may be cancelled. Closing
@@ -84,7 +85,7 @@ internal sealed partial class MainWindow
             // overlapping closes would otherwise each remove one and leave it with none.
             if (!host.Panes.Any(other => other != pane && !_leavingPanes.Contains(other))) { await CloseTabAsync(host.Item, decided: true, byLead: decided, startFailed); return; }
             _leavingPanes.Add(pane);
-            PassKeyboardOn(host, pane, decided, startFailed);
+            PassKeyboardOn(host, pane, decided, startFailed, splitOf);
             await pane.DisposeAsync();
             // The tab closed and took it with it, or the others were moved out.
             if (host.Closing || !_open.ContainsKey(host.Item)) return;

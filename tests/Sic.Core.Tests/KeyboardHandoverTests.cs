@@ -62,7 +62,7 @@ public sealed class KeyboardHandoverTests
     public void TheSourceHoldsTheKeyboardForAnAgentsQuestionAndPassesItOnAfterIt()
     {
         var focus = Source("MainWindow.Focus.cs");
-        Assert.Contains("asks: AsksPermission(pane), startFailed);", focus);
+        Assert.Contains("asks: AsksPermission(pane), startFailed, keptIt);", focus);
         Assert.Contains("pane.IsRunning && pane.Terminal?.Watch?.Prompt is { AsksPermission: true };", focus);
         Assert.Contains("if (pane.Handover.ForQuestion && !AsksPermission(pane) && pane.Handover.Answered() && pane.KeyboardWaits) pane.FocusInput();", focus);
         Assert.Contains("pane.PresenceChanged += PassKeyboardOnceAnswered;", Source("MainWindow.Sessions.cs"));
@@ -107,6 +107,28 @@ public sealed class KeyboardHandoverTests
         InOrder(Method("MainWindow.Focus.cs", "private void TellKeyboardWaits("), "if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;", "var (title, words) = pane.Handover.Notice;", "NotifyBriefly(title, words);", "RaiseNotificationEvent(");
     }
 
+    /// <summary>A split that did not start and never had the keyboard leaves it in the shell it was asked from, where the user types still. Any part of that missing, the shell waits.</summary>
+    [Theory]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, false, true, true)]
+    [InlineData(true, true, true, true)]
+    [InlineData(true, false, false, true)]
+    public void AShellKeepsTheKeyboardItHadAllAlongAsItsSplitDoesNotStart(bool splitFromIt, bool had, bool hasKeys, bool waits)
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true, startFailed: true, keptIt: KeyboardHandover.KeptByShell(splitFromIt, had, hasKeys));
+        Assert.Equal(waits, handover.Waits);
+        Assert.Equal(waits, handover.Tell());
+    }
+
+    [Fact]
+    public void AnAgentThatAsksForAPermissionWaitsAlsoWhereItKeptTheKeyboard()
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: false, asks: true, startFailed: true, keptIt: true);
+        Assert.True(handover.Waits && handover.ForQuestion);
+    }
+
     /// <summary>First what to do, then why, and why as it is: a lead's close, or a session that did not start, in a shell or an agent's pane.</summary>
     [Theory]
     [InlineData(true, false, "Your lead closed the pane you were in, so SicTerm paused typing to keep it out of this shell.")]
@@ -128,12 +150,13 @@ public sealed class KeyboardHandoverTests
     public void TheSourceSaysWhichCloseIsOfASessionThatDidNotStart()
     {
         const string failed = "decided: true, startFailed: true);";
-        Assert.Contains("await ClosePaneAsync(failed, pane, " + failed, Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("));
+        // The user's own split names the pane it was asked for, which may keep the keyboard; no other failed start does.
+        Assert.Contains("await ClosePaneAsync(failed, pane, decided: true, startFailed: true, splitOf: target?.Pane);", Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("));
         Assert.Contains("await ClosePaneAsync(its, pane, " + failed, Source("MainWindow.Consult.cs"));
         Assert.Contains("await ClosePaneAsync(host, pane, " + failed, Method("MainWindow.Teams.cs", "private async Task TakeStartBackAsync("));
         Assert.Contains("await ClosePaneAsync(host, pane, decided: true);", Method("MainWindow.Teams.cs", "private async Task<JsonNode?> CloseChildAsync("));
         InOrder(Method("MainWindow.Close.cs", "private async Task CloseTabAsync("), "_tabClosedByLead = true;", "_closedTabUnstarted = startFailed;", "RemoveTabItem(tab);");
-        Assert.Contains("asks: AsksPermission(pane), startFailed);", Source("MainWindow.Focus.cs"));
+        Assert.Contains("asks: AsksPermission(pane), startFailed, keptIt);", Source("MainWindow.Focus.cs"));
     }
 
     private static string Source(string file) => File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", file)).ReplaceLineEndings("\n");
@@ -161,11 +184,11 @@ public sealed class KeyboardHandoverTests
     [Fact]
     public void TheSourceMarksThePaneBeforeACloseGivesItTheKeyboard()
     {
-        InOrder(Method("MainWindow.Focus.cs", "private void PassKeyboardOn("), "BringKeyboard(next, byUser: !decided, startFailed);", "SetActivePane(next", "next.FocusInput();");
-        InOrder(Method("MainWindow.Close.cs", "private async Task ClosePaneAsync("), "PassKeyboardOn(host, pane, decided, startFailed);", "await pane.DisposeAsync();", "BringKeyboard(next, byUser: !decided, startFailed);", "SetActivePane(next", "next.FocusInput();");
+        InOrder(Method("MainWindow.Focus.cs", "private void PassKeyboardOn("), "var had = !decided || pane.HoldsFocus() || pane.FocusWanted;", "BringKeyboard(next, byUser: !decided, startFailed, KeyboardHandover.KeptByShell(next == splitOf, had, next.HoldsKeys()));", "SetActivePane(next", "next.FocusInput();");
+        InOrder(Method("MainWindow.Close.cs", "private async Task ClosePaneAsync("), "PassKeyboardOn(host, pane, decided, startFailed, splitOf);", "await pane.DisposeAsync();", "BringKeyboard(next, byUser: !decided, startFailed);", "SetActivePane(next", "next.FocusInput();");
         InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false, _closedTabUnstarted);", "ShowZoom(host, pane);", "SetActivePane(pane", "pane.FocusInput();");
         // Also where a menu, a dialog or a search box has it then, which gives it back later: only the giving asks where it is.
-        Assert.Contains("        if (SelectedHost == host) BringKeyboard(next, byUser: !decided, startFailed);", Method("MainWindow.Focus.cs", "private void PassKeyboardOn("));
+        Assert.Contains("        if (SelectedHost == host) BringKeyboard(next, byUser: !decided, startFailed, ", Method("MainWindow.Focus.cs", "private void PassKeyboardOn("));
         Assert.Contains("        if (had && SelectedHost == host) next.FocusInput();", Method("MainWindow.Focus.cs", "private void PassKeyboardOn("));
         // Whoever gives the keyboard asks there.
         Assert.Contains("return (pane, pane.Handover.Waits);", Method("MainWindow.Focus.cs", "KeyboardFor(SessionPane pane)"));
