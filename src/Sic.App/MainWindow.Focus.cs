@@ -162,10 +162,13 @@ internal sealed partial class MainWindow
     /// It is turned away as the focus is about to be lost (FocusManager.LosingFocus), before the terminal is told that it is getting it: a
     /// WebView2 told so notes a focus still to be passed on to its page, which nothing takes back when the move is turned away, and passes it
     /// on as its tab is hidden and shown again within 200 ms. The page then has the keys while the pane seems to hold them.
+    /// The same for any pane that holds the keyboard since a close (<see cref="BringKeyboard"/>), but only for what WinUI passes on: a screen reader moves it in from a control that stays.
     /// </summary>
     private void KeepFromSubAgents(LosingFocusEventArgs args)
     {
-        if (args.NewFocusedElement is not { } next || PaneHolding(next) is not { } pane || pane.Chosen || LeadIdOf(pane) is null || !pane.SendsKeysFrom(next)) return;
+        if (args.NewFocusedElement is not { } next || PaneHolding(next) is not { } pane || !pane.SendsKeysFrom(next)) return;
+        var passed = pane.Handover.Waits && PassedOn(args.OldFocusedElement) && !PressedOn(pane);
+        if (!passed && (pane.Chosen || LeadIdOf(pane) is null)) return;
         if (args.FocusState == FocusState.Pointer && PressedOn(pane) || Tabbed(args.Direction)) { pane.Chosen = true; return; }
         var (to, hold) = KeyboardFor(pane);
         if (to.KeyboardStop(hold) is { } stop && args.TrySetNewFocusedElement(stop)) return;
@@ -173,6 +176,9 @@ internal sealed partial class MainWindow
         args.TryCancel();
         DispatcherQueue.TryEnqueue(() => { if (!_closing && HostOf(to) == SelectedHost && !KeyboardHeldOutsidePanes()) to.FocusInput(); });
     }
+
+    /// <summary>Whether WinUI passes the keyboard on by itself: from nothing, or from what is disabled, hidden, taken out, or in a menu or a dialog that closes.</summary>
+    private bool PassedOn(DependencyObject? from) => from is null or Control { IsEnabled: false } || !InWindow(from);
 
     private static bool Tabbed(FocusNavigationDirection direction) => direction != FocusNavigationDirection.None && KeyHeld(Windows.System.VirtualKey.Tab);
 

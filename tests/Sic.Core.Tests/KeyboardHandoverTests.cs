@@ -186,6 +186,14 @@ public sealed class KeyboardHandoverTests
         Assert.Contains("        pane.Chosen = true;\n", Method("MainWindow.Zoom.cs", "private void ZoomPressed("));
     }
 
+    /// <summary>By the source alone, as above: a button that goes as it is pressed, as the find bar's X, has WinUI pass the keyboard on to the next control, which may be the terminal. What the user moves there, from a control that stays, goes in.</summary>
+    [Fact]
+    public void TheSourceKeepsWhatWinUiPassesOnFromAPaneThatHoldsTheKeyboard()
+    {
+        InOrder(Method("MainWindow.Focus.cs", "private void KeepFromSubAgents("), "var passed = pane.Handover.Waits && PassedOn(args.OldFocusedElement) && !PressedOn(pane);", "if (!passed && (pane.Chosen || LeadIdOf(pane) is null)) return;", "Tabbed(args.Direction)", "KeyboardFor(pane)", "args.TrySetNewFocusedElement(stop)");
+        Assert.Contains("private bool PassedOn(DependencyObject? from) => from is null or Control { IsEnabled: false } || !InWindow(from);", Source("MainWindow.Focus.cs"));
+    }
+
     /// <summary>By the source alone, as above: a menu, a bar or a name box that closes gives the keyboard back to the pane as it was, held or not.</summary>
     [Fact]
     public void TheSourceLeavesTheWaitAsItWasWhereAMenuOrABarCloses()
