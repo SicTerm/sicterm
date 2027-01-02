@@ -74,7 +74,27 @@ internal sealed partial class MainWindow
     /// went wrong is shown as a notice, or handed to <paramref name="report"/> when the caller gathers several into one.
     /// </summary>
     /// <param name="again">Start the pane's session again under the identity it has (<see cref="StartAgainAsync"/>) rather than resume it.</param>
-    private async Task<bool> ResumePaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false)
+    /// <param name="asked">The count of the user's moves (<see cref="KeyboardMoves"/>) as the start was asked for, when that was before this.</param>
+    private async Task<bool> ResumePaneAsync(SessionPane pane, StartRequest request, Action<string>? report = null, bool again = false, long? asked = null)
+    {
+        pane.AskStart(asked ?? _keyboardMoves.Count);
+        if (!request.Together) _ = SettleAskAsync(pane);
+        try { return await ResumeAskedAsync(pane, request, report, again); }
+        finally { pane.EndAsk(); }
+    }
+
+    /// <summary>
+    /// The press or the key that asked for a start may not be over, as a double-click is not before its second release, and the list it was on may take the
+    /// keyboard once more then: that is part of asking, and no move from there. The user is nowhere else so soon after.
+    /// </summary>
+    private async Task SettleAskAsync(SessionPane pane)
+    {
+        while (!_closing && (MouseHeld || KeyHeld(Windows.System.VirtualKey.Enter) || KeyHeld(Windows.System.VirtualKey.Space))) await Task.Delay(15);
+        await Task.Delay(50);
+        pane.SettleAsk(_keyboardMoves.Count);
+    }
+
+    private async Task<bool> ResumeAskedAsync(SessionPane pane, StartRequest request, Action<string>? report, bool again)
     {
         Task<bool> StartAsync() => pane.ResumeOnceAsync(() => StartPaneAsync(pane, request, report, again));
         if (request.Together) return await StartAsync();
@@ -103,11 +123,17 @@ internal sealed partial class MainWindow
         var connected = false;
         // Held until the session runs: whether it may lead is read from the plugin below, and it loads the plugin as it starts.
         IDisposable? plugin = null;
+        var ran = pane.IsRunning;
         try
         {
             if (!pane.IsRunning && !Leaving(pane)) plugin = await AgyStartTurnAsync(pane.Descriptor.AgentId, pane.Descriptor.Host, quiet: request.Together);
             if (_closing) return false;
-            if (pane.IsRunning) { if (StartTakesKeyboard(pane, request)) await ReturnKeyboardToAsync(pane, request.Together); return true; }
+            if (pane.IsRunning)
+            {
+                // Another start was first while this one waited, and the user may have gone elsewhere in that time.
+                if (StartTakesKeyboard(pane, request) && (ran || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(pane, request.Together);
+                return true;
+            }
             // A pane or tab on its way out takes no new agent: its teardown would stop the agent without asking it to exit.
             if (Leaving(pane)) { UpdateStatus("That pane is closing"); return false; }
             if (LiveOrStarting(except: pane) >= ResumeAll.LiveLimit) throw new InvalidOperationException($"Stop a terminal before starting another. The limit is {ResumeAll.LiveLimit} panes running at once across a workspace's tabs.");
@@ -468,6 +494,8 @@ internal sealed partial class MainWindow
     /// <param name="yolo">The user ticked YOLO for this session (<see cref="YoloLaunch"/>).</param>
     private async Task<SessionPane?> StartNewAsync(string agentId, string directory, SplitTarget? target = null, string? title = null, HostTarget? elsewhere = null, bool scratch = false, bool yolo = false)
     {
+        // The folder, the plugin's turn and a distribution can each take a while: where the user goes meanwhile counts.
+        var asked = _keyboardMoves.Count;
         var definition = _preferences.Agents.FirstOrDefault(agent => agent.Id == agentId);
         if (yolo && !_preferences.AllowYoloMode) throw new InvalidOperationException(YoloLaunch.OffText);
         if (yolo && (definition is null || YoloLaunch.Flags(definition.ToolId) is null)) throw new InvalidOperationException(AgentName(agentId) + " has no YOLO mode.");
@@ -511,6 +539,7 @@ internal sealed partial class MainWindow
             // The tab goes to its folder's workspace, the strip following (the folder decides; docs/decisions/workspaces.md), or to Scratch when the user said so.
             PlaceTab(made, scratch: scratch);
         }
+        pane.AskStart(asked);
         SetActivePane(pane);
         SaveLayout();
         var launchedAt = DateTimeOffset.UtcNow;
@@ -535,6 +564,7 @@ internal sealed partial class MainWindow
             await ClosePaneAsync(failed, pane);
             throw new InvalidOperationException("The new " + Theme.PaneAgentName(saved, _preferences.Agents) + " session did not start: " + exception.Message, exception);
         }
+        finally { pane.EndAsk(); }
         if (agentId != "shell") { BindCreated(pane, definition!, launchedAt); pane.Proof.BeganEmpty(); }
         return pane;
     }
@@ -673,6 +703,7 @@ internal sealed partial class MainWindow
     {
         // The new identity is given inside the pane's single start: a second click while it runs joins that start, rather than
         // giving the pane another ID while the launch built for the first runs under it.
+        pane.AskStart(_keyboardMoves.Count);
         try
         {
             await pane.ResumeOnceAsync(async () =>
@@ -718,6 +749,7 @@ internal sealed partial class MainWindow
             });
         }
         catch (Exception exception) { ShowError(exception.Message); pane.RefreshPreview(); }
+        finally { pane.EndAsk(); }
     }
 
     /// <summary>

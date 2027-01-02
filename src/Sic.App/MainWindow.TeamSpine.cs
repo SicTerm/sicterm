@@ -513,7 +513,7 @@ internal sealed partial class MainWindow
         if (FindParent<SessionPane>(CommsFocus()) is not null || VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Count > 0) return;
         var chip = _commsRosterChips.FirstOrDefault(item => item.Id == wanted.Id && item.Chip.Visibility == Visibility.Visible).Chip as Button
             ?? _commsRosterMore ?? _commsRosterChips.Select(item => item.Chip).OfType<Button>().FirstOrDefault(item => item.Visibility == Visibility.Visible);
-        chip?.Focus(wanted.State);
+        GiveBack(chip, wanted.State);
     }
 
     /// <summary>The pinned prompts, under the status bar and outside the scrolled lines.</summary>

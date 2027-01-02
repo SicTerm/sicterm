@@ -110,6 +110,8 @@ internal sealed partial class MainWindow
     private async Task<bool> ResumeAllOnceAsync(StartRequest request, Workspace? only, IReadOnlySet<SessionPane>? among)
     {
         if (_closing || _quitting) return false;
+        // Where the user goes from here on counts for the last pane too, which may start long after.
+        var asked = _keyboardMoves.Count;
         var taken = only is null ? _workspaces.ToList() : _workspaces.Where(workspace => ReferenceEquals(workspace, only)).ToList();
         if (taken.All(workspace => !HostsOf(workspace).Any()))
         {
@@ -156,7 +158,7 @@ internal sealed partial class MainWindow
                 // A pane or tab closed during the run is passed over when its turn comes.
                 if (!host.Panes.Contains(pane) || !_open.ContainsKey(host.Item) || host.Closing || _closingTabs.Contains(host.Item)) return;
                 UpdateStatus($"Resuming {++done} of {requested} · {DisplayTitle(host.Saved)}");
-                if (await ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)))) started++;
+                if (await ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)), asked: asked)) started++;
             }
             finally { slots.Release(); }
         }

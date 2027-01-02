@@ -306,7 +306,10 @@ internal sealed partial class MainWindow
     {
         MarkStartFocus(args);
         if (!args.Cancel) _keyboardFall.Moved(args.OldFocusedElement, args.NewFocusedElement, args.FocusState == FocusState.Programmatic, IsEndStop, LeavesWithTab(args.OldFocusedElement));
-        if (!args.Cancel && TakesKeyboard(args.OldFocusedElement, args.NewFocusedElement)) _keyboardTakes++;
+        var takes = !_givingBack && TakesKeyboard(args.OldFocusedElement, args.NewFocusedElement);
+        if (!args.Cancel && takes) _keyboardTakes++;
+        // The window's own scroller has it where nothing has.
+        if (!args.Cancel) _keyboardMoves.Moved(args.OldFocusedElement, args.NewFocusedElement is ScrollViewer && !takes ? null : args.NewFocusedElement, InPopup(args.NewFocusedElement), takes, InWindow);
         if (!args.Cancel && args.NewFocusedElement is { } given) _keyboardFall.Given(given, PaneHolding(given));
         var toOtherTab = args.NewFocusedElement is TabViewItem tab && !ReferenceEquals(tab, _tabs.SelectedItem);
         if (args.Cancel || !_stripMoves.Moved(args.OldFocusedElement, OnStrip(args.OldFocusedElement), args.NewFocusedElement, toOtherTab)) return;
@@ -335,7 +338,7 @@ internal sealed partial class MainWindow
     private void KeyboardUsed(DependencyObject? at)
     {
         if (at is null || _root.XamlRoot is not { } root || FocusManager.GetFocusedElement(root) is not DependencyObject focused || !_keyboardFall.IsOn(focused)) return;
-        if (Within(at, focused) && _keyboardFall.Used(focused)) _keyboardTakes++;
+        if (Within(at, focused) && _keyboardFall.Used(focused)) { _keyboardTakes++; _keyboardMoves.Used(); }
     }
 
     /// <summary>
@@ -351,6 +354,34 @@ internal sealed partial class MainWindow
     // How many moves of the focus gave the keyboard to something that keeps it from a pane named before (SessionPane.FocusInput), counted
     // as each is made: FocusManager.GotFocus comes later, and would count a move made before the pane was named.
     private long _keyboardTakes;
+
+    // How often the user went to such a control, counted for a start from when it is asked for (SessionPane.AskStart): what SicTerm's own menus and
+    // dialogs do with the keyboard as they open and close is none of it.
+    private readonly KeyboardMoves _keyboardMoves = new();
+
+    // Set while the keyboard is put back on a control drawn anew in place of the one that had it.
+    private bool _givingBack;
+
+    /// <summary>Gives the keyboard to the control that stands for the one that had it before a list was drawn anew: no move of the user's, which a pane that starts would leave it to.</summary>
+    private void GiveBack(UIElement? control, FocusState how)
+    {
+        _givingBack = true;
+        try { control?.Focus(how); }
+        finally { _givingBack = false; }
+    }
+
+    /// <summary>Whether a control is still shown in the window: WinUI passes the keyboard on by itself from one that was taken out or is hidden.</summary>
+    private bool InWindow(object control)
+    {
+        for (var at = control as DependencyObject; at is not (null or UIElement { Visibility: Visibility.Collapsed }); at = Microsoft.UI.Xaml.Media.VisualTreeHelper.GetParent(at))
+            if (ReferenceEquals(at, _root)) return true;
+        return false;
+    }
+
+    /// <summary>Whether <paramref name="part"/> is in a menu, a dialog or a flyout: each is a popup of its own, not under the window's root.</summary>
+    private bool InPopup(DependencyObject? part) => part is not (null or ScrollViewer) && !Within(part, _root);
+
+    private bool KeyboardInPopup() => !_closing && _root.XamlRoot is { } root && InPopup(FocusManager.GetFocusedElement(root) as DependencyObject);
 
     /// <summary>
     /// Whether a move of the focus gives the keyboard to something on purpose: a control outside the panes, a name box on the tab strip, or a

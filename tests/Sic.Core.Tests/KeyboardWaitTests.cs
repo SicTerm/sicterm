@@ -87,14 +87,58 @@ public sealed class KeyboardWaitTests
     [Fact]
     public void TheSourceLeavesTheKeyboardWhereTheUserWentWhileAPaneStarted()
     {
-        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "var since = KeyboardTakes?.Invoke() ?? 0;", "if (!_keepsForStart && takeKeyboard && HoldsKeys()) HoldKeyboard();", "await view.StartAsync(", "if (KeyboardWaits) FocusInput();",
-            "else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentElsewhere(since, startedAlone: !origin.Together)) await _views.FocusInputAsync();");
-        Assert.Contains("!HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, startedAlone) == true);", Source("SessionPane.cs"));
+        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "if (unasked) AskStart(KeyboardMoves?.Invoke() ?? 0);", "if (!_keepsForStart && takeKeyboard && HoldsKeys()) HoldKeyboard();", "await view.StartAsync(", "if (KeyboardWaits) FocusInput();",
+            "else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentSinceAsked(startedAlone: !origin.Together))",
+            "if (KeyboardInPopup?.Invoke() == true) _ = TakeKeyboardAfterPopupAsync(view,", "else await _views.FocusInputAsync();");
+        Assert.Contains("!HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, false) == true);", Source("SessionPane.cs"));
         Assert.Contains("pane.IsInAnotherPane = UserIsInAnotherPane;", Source("MainWindow.Sessions.cs"));
         // The row that is given back what it had as its list is built anew is nowhere the user went.
-        Assert.Contains("var takes = _keyboardTakes;\n        stop.Row?.Focus(FocusState.Keyboard);\n        _keyboardTakes = takes;", Source("MainWindow.Workspaces.cs"));
+        Assert.Contains("GiveBack(stop.Row, FocusState.Keyboard);", Source("MainWindow.Workspaces.cs"));
+        Assert.Contains("GiveBack(chip, wanted.State);", Source("MainWindow.TeamSpine.cs"));
         // Only the active pane of the tab shown; one started alone has it also where the button's going moved it on.
         Assert.Contains("host != SelectedHost || _activePane != pane && !(startedAlone && _activePane is { FocusedByStart: true, Chosen: false });", Source("MainWindow.Focus.cs"));
+    }
+
+    /// <summary>
+    /// By the source alone, as above: what comes before the terminal starts, as the connection of a distribution, can take seconds, and where the user went in that time counts too.
+    /// </summary>
+    [Fact]
+    public void TheSourceCountsFromWhenAStartWasAskedFor()
+    {
+        const string now = "AskStart(_keyboardMoves.Count)";
+        // Every way to start one pane again comes through one of these, and each notes the count before it waits for anything.
+        foreach (var signature in new[] { "private async Task<bool> ResumePaneAsync(", "private async Task StartNewHereAsync(" })
+        {
+            var body = Method("MainWindow.Start.cs", signature);
+            Assert.InRange(body.IndexOf("pane.AskStart(", StringComparison.Ordinal), 0, body.IndexOf("await ", StringComparison.Ordinal));
+            Assert.Contains("finally { pane.EndAsk(); }", body);
+        }
+        Assert.Contains("pane.AskStart(asked ?? _keyboardMoves.Count);", Method("MainWindow.Start.cs", "private async Task<bool> ResumePaneAsync("));
+        Assert.Contains("pane." + now, Method("MainWindow.Start.cs", "private async Task StartNewHereAsync("));
+        // A double-click counts from its second release, after which the list it was on has taken the keyboard once more.
+        InOrder(Method("MainWindow.Start.cs", "private async Task<bool> ResumePaneAsync("), "if (!request.Together) _ = SettleAskAsync(pane);", "ResumeAskedAsync(");
+        InOrder(Method("MainWindow.Start.cs", "private async Task SettleAskAsync("), "MouseHeld", "pane.SettleAsk(_keyboardMoves.Count);");
+        Assert.Contains("internal void SettleAsk(long moves) { if (_startAsked is not null) AskStart(moves); }", Source("SessionPane.cs"));
+        // A new session's pane is made only once its folder answered and the plugin's turn came.
+        InOrder(Method("MainWindow.Start.cs", "private async Task<SessionPane?> StartNewAsync("), "var asked = _keyboardMoves.Count;", "await FolderFinder.FindAsync(", "await AgyStartTurnAsync(", "pane.AskStart(asked);", "SetActivePane(pane);", "pane.StartAsync(");
+        // Of several, each has the count of when all were asked for.
+        InOrder(Method("MainWindow.ResumeAll.cs", "private async Task<bool> ResumeAllOnceAsync("), "var asked = _keyboardMoves.Count;", "await ", "ResumePaneAsync(pane, request, failure => failures.Add(Where(host, pane, failure)), asked: asked)");
+        // A pane another start was quicker to run is given the keyboard only where the user still is.
+        InOrder(Method("MainWindow.Start.cs", "private async Task<bool> StartPaneAsync("), "var ran = pane.IsRunning;", "await AgyStartTurnAsync(", "if (StartTakesKeyboard(pane, request) && (ran || !pane.UserWentSinceAsked(startedAlone: !request.Together))) await ReturnKeyboardToAsync(");
+    }
+
+    /// <summary>By the source alone, as above: what SicTerm does with the keyboard meanwhile is no move of the user's (KeyboardMoves), and a menu or a dialog still open at the end keeps it.</summary>
+    [Fact]
+    public void TheSourceTellsTheUsersMovesFromSicTermsOwnDuringAStart()
+    {
+        InOrder(Method("MainWindow.Focus.cs", "private void FocusMoving("), "var takes = !_givingBack && TakesKeyboard(", "_keyboardMoves.Moved(", "InPopup(", "takes", "InWindow");
+        // A control that is hidden, as a page's button once its session opened, passes it on as one taken out does.
+        Assert.Contains("at is not (null or UIElement { Visibility: Visibility.Collapsed })", Method("MainWindow.Focus.cs", "private bool InWindow("));
+        Assert.Contains("_keyboardMoves.Used();", Method("MainWindow.Focus.cs", "private void KeyboardUsed("));
+        Assert.Contains("!HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(asked, KeyboardMoves?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, startedAlone) == true);", Source("SessionPane.cs"));
+        Assert.Contains("pane.KeyboardMoves = () => _keyboardMoves.Count;", Source("MainWindow.Sessions.cs"));
+        Assert.Contains("pane.KeyboardInPopup = KeyboardInPopup;", Source("MainWindow.Sessions.cs"));
+        InOrder(Method("SessionPane.cs", "private async Task TakeKeyboardAfterPopupAsync("), "while (KeyboardInPopup?.Invoke() == true", "!WentSince(asked, startedAlone)) FocusInput();");
     }
 
     /// <summary>By the source alone, as above: the text goes to the pane it was asked for, and the keyboard back to it only where the user has not gone elsewhere while the clipboard was read.</summary>

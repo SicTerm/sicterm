@@ -1899,9 +1899,46 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whether the user went elsewhere since <paramref name="since"/> (<see cref="KeyboardTakes"/>), when something they asked of this pane began: to a search box, a name box or
     /// another pane. What gives the keyboard at its end then leaves it there.
     /// </summary>
-    /// <param name="startedAlone">It is a start the user asked of this pane alone.</param>
-    private bool UserWentElsewhere(long since, bool startedAlone = false) =>
-        !HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, startedAlone) == true);
+    private bool UserWentElsewhere(long since) =>
+        !HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(since, KeyboardTakes?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, false) == true);
+
+    /// <summary>How often the user went to another control, SicTerm's own menus and dialogs left out (<see cref="Sic.Core.State.KeyboardMoves"/>).</summary>
+    internal Func<long>? KeyboardMoves { get; set; }
+
+    /// <summary>Whether a menu, a dialog or a flyout has the keyboard.</summary>
+    internal Func<bool>? KeyboardInPopup { get; set; }
+
+    // The count of KeyboardMoves as the start under way was asked for, which may be long before the terminal starts; null with none asked for.
+    private long? _startAsked;
+
+    /// <summary>A start of this pane was asked for, when the user's moves (<see cref="KeyboardMoves"/>) were at <paramref name="moves"/>. Asked for again while it is under way, the later one counts.</summary>
+    internal void AskStart(long moves) => _startAsked = Math.Max(_startAsked ?? moves, moves);
+
+    /// <summary>What the user asked with is over (MainWindow.SettleAskAsync): it counts from here, if the start is still under way.</summary>
+    internal void SettleAsk(long moves) { if (_startAsked is not null) AskStart(moves); }
+
+    /// <summary>The start asked for is over, whatever came of it.</summary>
+    internal void EndAsk() => _startAsked = null;
+
+    /// <summary>Whether the user went elsewhere since they asked for the start under way, as <see cref="UserWentElsewhere"/> says of anything else.</summary>
+    /// <param name="startedAlone">They asked for this pane alone.</param>
+    internal bool UserWentSinceAsked(bool startedAlone) => WentSince(_startAsked ?? KeyboardMoves?.Invoke() ?? 0, startedAlone);
+
+    private bool WentSince(long asked, bool startedAlone) =>
+        !HoldsKeys() && !KeyboardWaits && KeyboardWait.WentElsewhere(asked, KeyboardMoves?.Invoke() ?? 0, IsInAnotherPane?.Invoke(this, startedAlone) == true);
+
+    /// <summary>
+    /// The pane started while a menu or a dialog had the keyboard, which is not taken from under it: the pane has it once that has closed, unless the
+    /// user went elsewhere from there.
+    /// </summary>
+    private async Task TakeKeyboardAfterPopupAsync(TerminalView terminal, long asked, bool startedAlone)
+    {
+        bool Stands() => !_disposed && !Closing && CloseDecided?.Invoke(this) != true && terminal.IsRunning && ReferenceEquals(Terminal, terminal);
+        while (KeyboardInPopup?.Invoke() == true && Stands()) await Task.Delay(50);
+        // What closes may give the keyboard back a moment after it let go of it.
+        await Task.Delay(50);
+        if (Stands() && KeyboardInPopup?.Invoke() != true && !WentSince(asked, startedAlone)) FocusInput();
+    }
 
     /// <summary>Verification: the pane's body, for a control that comes and goes in it.</summary>
     internal Panel BodyForCheck => _frame;
@@ -2188,8 +2225,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         // gone elsewhere meanwhile. The header's name box and the find bar stay, and keep it.
         _keepsForStart = BesideSubAgent?.Invoke(this) == true;
         if (_keepsForStart && HoldsKeys()) FocusInput();
-        // In any other tab too it waits here, where nothing that goes lets it fall. What is given it after this, the user gave it.
-        var since = KeyboardTakes?.Invoke() ?? 0;
+        // In any other tab too it waits here, where nothing that goes lets it fall.
+        var unasked = _startAsked is null;
+        if (unasked) AskStart(KeyboardMoves?.Invoke() ?? 0);
         if (!_keepsForStart && takeKeyboard && HoldsKeys()) HoldKeyboard();
         // The tool started, which may differ from the pane's agent id for an agent the user defined to start one (AgentDefinition.ToolId).
         _launchedTool = request.Tool;
@@ -2350,7 +2388,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 began = true;
                 _keepsForStart = false;
                 if (KeyboardWaits) FocusInput();
-                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentElsewhere(since, startedAlone: !origin.Together)) await _views.FocusInputAsync();
+                else if (takeKeyboard && shown && IsSubAgent?.Invoke(this) != true && !UserWentSinceAsked(startedAlone: !origin.Together))
+                {
+                    if (KeyboardInPopup?.Invoke() == true) _ = TakeKeyboardAfterPopupAsync(view, _startAsked ?? 0, startedAlone: !origin.Together);
+                    else await _views.FocusInputAsync();
+                }
                 // Started before its page (a tab not showing): the settings reach the page when it loads.
                 if (!view.Ready.IsCompleted) _ = AppearanceWhenReadyAsync(view);
                 else await ApplyAppearanceAsync();
@@ -2374,6 +2416,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         finally
         {
             _starting = _keepsForStart = false;
+            if (unasked) EndAsk();
             // The run before is the pane's last after all.
             if (Controller.Exits.TakeUntold() is { } untold && !began && !IsRunning) ProcessExited?.Invoke(this, untold);
             // Still here: the start came to nothing, and the placeholder is back.

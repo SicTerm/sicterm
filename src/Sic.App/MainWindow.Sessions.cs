@@ -317,6 +317,8 @@ internal sealed partial class MainWindow
         pane.CloseDecided = CloseDecided;
         pane.KeyboardHeldElsewhere = KeyboardHeldOutsidePanes;
         pane.KeyboardTakes = () => _keyboardTakes;
+        pane.KeyboardMoves = () => _keyboardMoves.Count;
+        pane.KeyboardInPopup = KeyboardInPopup;
         pane.IsInAnotherPane = UserIsInAnotherPane;
         pane.KeyboardFor = KeyboardFor;
         pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);

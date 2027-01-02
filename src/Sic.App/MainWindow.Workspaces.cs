@@ -1262,10 +1262,7 @@ internal sealed partial class MainWindow
             || VisualTreeHelper.GetOpenPopupsForXamlRoot(_root.XamlRoot).Count > 0) return;
         var stop = SeenStops.FirstOrDefault(stop => stop.Key == key);
         if (stop.Row is null) stop = _rowStops.FirstOrDefault(stop => stop.Head && key.StartsWith(stop.Workspace.Id + '\u001f', StringComparison.Ordinal));
-        // It had it before: no move of the user's, which a pane that starts would leave the keyboard to (SessionPane.UserWentElsewhere).
-        var takes = _keyboardTakes;
-        stop.Row?.Focus(FocusState.Keyboard);
-        _keyboardTakes = takes;
+        GiveBack(stop.Row, FocusState.Keyboard);
     });
 
     /// <summary>
