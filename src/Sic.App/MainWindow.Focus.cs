@@ -37,6 +37,8 @@ internal sealed partial class MainWindow
         foreach (var shown in StripHosts.ToList()) RefreshTabLabel(shown);
         FitTabs();
         var pane = host is { Panes.Count: > 0 } ? KeyboardPaneOf(host) : null;
+        // Before the zoom follows, which may give the pane the keyboard, and also where a menu, a dialog or a search box has it, and gives it back later.
+        if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false);
         // With the zoom on, the tab shown zooms that pane (MainWindow.Zoom.cs).
         if (host is not null) ShowZoom(host, pane);
         SetActivePane(pane, focusZoomed: host is not null && !HasSubAgent(host));
@@ -50,10 +52,7 @@ internal sealed partial class MainWindow
         var onStrip = _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is TabViewItem { FocusState: FocusState.Keyboard } focused && ReferenceEquals(focused, host?.Item)
             && _stripMoves.Brought(focused);
         if (pane is not null && host?.Editor is null && !onStrip && !(_tabClosedByLead && KeyboardHeldOutsidePanes()))
-        {
-            if (_tabClosedByLead) BringKeyboard(pane, byUser: false);
             pane.FocusInput();
-        }
         if (_started && !_closing) SaveLayout();
     }
 
@@ -266,7 +265,8 @@ internal sealed partial class MainWindow
         if (!HasSubAgent(host) || FocusedPane(host) != pane || KeyboardGate.After(KeyboardPanes(host, pane), pane.Descriptor.Id) is not { } to) return;
         var next = host.Panes.First(other => other.Descriptor.Id == to.Pane);
         var had = !decided || pane.HoldsFocus() || pane.FocusWanted;
-        if (had && SelectedHost == host) BringKeyboard(next, byUser: !decided);
+        // Also where a menu, a dialog or a search box has the keyboard, and gives it to the tab's active pane later.
+        if (SelectedHost == host) BringKeyboard(next, byUser: !decided);
         if (_activePane == pane) SetActivePane(next, focusZoomed: false, moved: false); else next.LastActive = ++_activations;
         if (had && SelectedHost == host) next.FocusInput();
     }

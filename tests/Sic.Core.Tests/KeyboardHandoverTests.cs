@@ -135,7 +135,10 @@ public sealed class KeyboardHandoverTests
     {
         InOrder(Method("MainWindow.Focus.cs", "private void PassKeyboardOn("), "BringKeyboard(next, byUser: !decided);", "SetActivePane(next", "next.FocusInput();");
         InOrder(Method("MainWindow.Close.cs", "private async Task ClosePaneAsync("), "PassKeyboardOn(host, pane, decided);", "await pane.DisposeAsync();", "BringKeyboard(next, byUser: !decided);", "SetActivePane(next", "next.FocusInput();");
-        InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "if (_tabClosedByLead) BringKeyboard(pane, byUser: false);", "pane.FocusInput();");
+        InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false);", "ShowZoom(host, pane);", "SetActivePane(pane", "pane.FocusInput();");
+        // Also where a menu, a dialog or a search box has it then, which gives it back later: only the giving asks where it is.
+        Assert.Contains("        if (SelectedHost == host) BringKeyboard(next, byUser: !decided);", Method("MainWindow.Focus.cs", "private void PassKeyboardOn("));
+        Assert.Contains("        if (had && SelectedHost == host) next.FocusInput();", Method("MainWindow.Focus.cs", "private void PassKeyboardOn("));
         // Whoever gives the keyboard asks there.
         Assert.Contains("return (pane, pane.Handover.Waits);", Method("MainWindow.Focus.cs", "KeyboardFor(SessionPane pane)"));
         Assert.Contains("hold || to.Handover.Waits", Method("MainWindow.Focus.cs", "KeyboardFor(SessionPane pane)"));
