@@ -18,6 +18,57 @@ public sealed class KeyboardHandoverTests
         Assert.Equal(waits, handover.Waits);
     }
 
+    /// <summary>An Enter meant for the pane that went would allow what the agent asks; any other agent has the keyboard at once, as has one whose close the user asked for.</summary>
+    [Theory]
+    [InlineData(false, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public void AnAgentWaitsOnlyWhileItAsksForAPermission(bool byUser, bool asks, bool waits)
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser, shell: false, asks);
+        Assert.Equal((waits, waits), (handover.Waits, handover.ForQuestion));
+        Assert.Equal(waits, handover.Tell());
+        Assert.Equal(waits, handover.Answered());
+        Assert.Equal((false, false), (handover.Waits, handover.ForQuestion));
+        Assert.False(handover.Answered());
+    }
+
+    [Fact]
+    public void AShellWaitsOnWhateverIsAnswered()
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true, asks: true);
+        Assert.False(handover.ForQuestion);
+        Assert.False(handover.Answered());
+        Assert.True(handover.Waits);
+    }
+
+    [Theory]
+    [InlineData("state=blocked:kind=permission", true)]
+    [InlineData("state=blocked", true)]
+    [InlineData("state=blocked:kind=question", false)]
+    [InlineData("state=blocked:kind=auth", false)]
+    [InlineData("state=working", false)]
+    public void APermissionIsAskedForWhereTheAgentSaysSoOrDoesNotSayWhat(string report, bool asks)
+    {
+        var said = Sic.Core.Agents.ProgramStatus.Parse(report);
+        Assert.NotNull(said);
+        Assert.Equal(asks, Sic.Core.Terminals.PromptSnapshot.None.After(said).AsksPermission);
+    }
+
+    /// <summary>By the source alone, as below: what the agent asks is looked at as the keyboard comes and at each of its reports after, and the notice names what it is.</summary>
+    [Fact]
+    public void TheSourceHoldsTheKeyboardForAnAgentsQuestionAndPassesItOnAfterIt()
+    {
+        var focus = Source("MainWindow.Focus.cs");
+        Assert.Contains("asks: AsksPermission(pane));", focus);
+        Assert.Contains("pane.IsRunning && pane.Terminal?.Watch?.Prompt is { AsksPermission: true };", focus);
+        Assert.Contains("if (pane.Handover.ForQuestion && !AsksPermission(pane) && pane.Handover.Answered() && pane.KeyboardWaits) pane.FocusInput();", focus);
+        Assert.Contains("pane.PresenceChanged += PassKeyboardOnceAnswered;", Source("MainWindow.Sessions.cs"));
+        InOrder(Method("MainWindow.Focus.cs", "private void TellKeyboardWaits("), "pane.Handover.ForQuestion ? \"agent\" : \"shell\";", "Keys do not reach this {what} yet", "A click in the {what} or Alt+Arrow");
+    }
+
     [Fact]
     public void ItLastsUntilTheUserEntersThePaneOrClosesOneThemselves()
     {

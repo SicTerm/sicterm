@@ -306,6 +306,7 @@ internal sealed partial class MainWindow
         pane.InSight(ReferenceEquals(_tabs.SelectedItem, host.Item) && WindowShown);
         pane.ViewModeChanged += _ => SaveLayout();
         pane.PresenceChanged += _ => { if (HostOf(pane) is { } owner) RefreshPresence(owner); };
+        pane.PresenceChanged += PassKeyboardOnceAnswered;
         pane.SplitRequested += async (source, direction) => await SplitAsync(HostOf(source), source, direction);
         pane.KeepEvenRequested += (source, on) => { if (HostOf(source) is { } home) SetKeepEven(home, on); };
         pane.DuplicateRequested += async source => await DuplicateAsync(source);

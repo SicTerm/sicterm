@@ -108,14 +108,24 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// A close is about to give <paramref name="pane"/> the keyboard. One the user did not ask for leaves it on the pane itself when that is a shell
-    /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. What ends that is the user's: a press in the
+    /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. The same for an agent that has a permission question
+    /// open, while it has (<see cref="PassKeyboardOnceAnswered"/>): the Enter would allow what it asks. What ends that is the user's: a press in the
     /// pane, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
     /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
     /// </summary>
-    private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id));
+    private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id), asks: AsksPermission(pane));
+
+    /// <summary>Whether the pane's agent has a permission question open, by its newest report, which may be ahead of what the window was told.</summary>
+    private static bool AsksPermission(SessionPane pane) => pane.IsRunning && pane.Terminal?.Watch?.Prompt is { AsksPermission: true };
+
+    /// <summary>The pane's state changed: one that held the keyboard for its agent's permission question gives it to the agent once that is no longer open.</summary>
+    private void PassKeyboardOnceAnswered(SessionPane pane)
+    {
+        if (pane.Handover.ForQuestion && !AsksPermission(pane) && pane.Handover.Answered() && pane.KeyboardWaits) pane.FocusInput();
+    }
 
     /// <summary>
-    /// A key on a shell that holds the keyboard since a close reaches no program, which looks like a fault: the first one typed has a brief notice say
+    /// A key on a shell, or an agent that asks for a permission, that holds the keyboard since a close reaches no program, which looks like a fault: the first one typed has a brief notice say
     /// so, once for each wait. A key that only goes with others, a shortcut, and Tab, which goes into the pane, are not typed. A notice says itself to a
     /// screen reader as it opens, once the reader knows of it; one that is open already only changes its words, so they are said here.
     /// </summary>
@@ -125,7 +135,8 @@ internal sealed partial class MainWindow
             or VirtualKey.LeftWindows or VirtualKey.RightWindows or (>= VirtualKey.LeftShift and <= VirtualKey.RightMenu)) return;
         if (AltHeld || KeyHeld(VirtualKey.Control) && key != VirtualKey.V) return;
         if (!pane.KeyboardWaits || !pane.Handover.Tell()) return;
-        const string title = "Keys do not reach this shell yet", words = "An agent's pane was closed, and the keyboard came here. A click in the shell or Alt+Arrow lets it take keys.";
+        var what = pane.Handover.ForQuestion ? "agent" : "shell";
+        string title = $"Keys do not reach this {what} yet", words = $"An agent's pane was closed, and the keyboard came here. A click in the {what} or Alt+Arrow lets it take keys.";
         var open = _notice.IsOpen;
         var reader = Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.CreatePeerForElement(_notice);
         NotifyBriefly(title, words);

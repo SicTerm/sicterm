@@ -28,6 +28,9 @@ public sealed record PromptSnapshot(long Version = 0, long Prompt = 0, ProgramSt
     /// <summary>Whether it waits for the user.</summary>
     public bool Waits => State == ProgramState.Blocked;
 
+    /// <summary>Whether it waits for a permission, or does not say for what: an Enter may allow something then.</summary>
+    public bool AsksPermission => Waits && Kind is null or "permission";
+
     /// <summary>After one more report. A prompt said again is the same one; one of another kind is not.</summary>
     public PromptSnapshot After(ProgramStatus status) => new(Version + 1,
         status.State == ProgramState.Blocked && !(Waits && Kind == status.Kind) ? Prompt + 1 : Prompt, status.State, status.State == ProgramState.Blocked ? status.Kind : null);
