@@ -1649,7 +1649,7 @@ internal sealed partial class MainWindow
             var consolidate = new MenuFlyoutItem { Text = "Consolidate tabs", KeyboardAcceleratorTextOverride = "F6", Icon = new FontIcon { Glyph = ConsolidateGlyph, FontFamily = Theme.Icons } };
             ToolTipService.SetToolTip(consolidate, "Every tab of this workspace that shares a folder with another joins the first of them, as panes.");
             consolidate.IsEnabled = TabConsolidation.Groups(hosts, host => host.Panes.Count > 0 ? host.Panes[0].Descriptor.FolderKey : null).Count > 0;
-            consolidate.Click += (_, _) => { SwitchWorkspace(workspace); ConsolidateTabsFromUser(); };
+            consolidate.Click += (_, _) => { using var moving = MovingTabs(); SwitchWorkspace(workspace); ConsolidateTabsFromUser(); };
             menu.Items.Add(consolidate);
             var closeAll = new MenuFlyoutItem { Text = "Close all tabs", IsEnabled = hosts.Count > 0, Icon = new FontIcon { Glyph = "", FontFamily = Theme.Icons } };
             ToolTipService.SetToolTip(closeAll, "Closes this workspace's tabs, asking about live agents as a tab close does.");

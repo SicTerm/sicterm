@@ -60,13 +60,18 @@ internal sealed partial class MainWindow
     private int _tabMoves;
 
     /// <summary>Until it is disposed of, a pane that another takes the place of as the active one waits on for the user, where it held the keyboard since a close (<see cref="BringKeyboard"/>).</summary>
-    private TabMove MovingTabs() => new(this);
+    /// <param name="settles">A tab is taken out of the strip, which selects another then, or in a pass right after: it lasts until that pass is over.</param>
+    private TabMove MovingTabs(bool settles = false) => new(this, settles);
 
     private sealed class TabMove : IDisposable
     {
         private readonly MainWindow _window;
-        internal TabMove(MainWindow window) { _window = window; _window._tabMoves++; }
-        public void Dispose() => _window._tabMoves--;
+        private readonly bool _settles;
+        internal TabMove(MainWindow window, bool settles) { _window = window; _settles = settles; _window._tabMoves++; }
+        public void Dispose()
+        {
+            if (!_settles || !_window.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => _window._tabMoves--)) _window._tabMoves--;
+        }
     }
 
     // Counts activations, so each pane's LastActive says which of two panes was focused later.
@@ -86,6 +91,8 @@ internal sealed partial class MainWindow
         _activePane?.CancelFocus();
         _activePane = pane;
         if (pane is not null) pane.LastActive = ++_activations;
+        // Before the zoom follows, which may give it the keyboard.
+        pane?.Handover.Reached(byUser: moved && _tabMoves == 0);
         RefreshActiveRing();
         // With the zoom on, it goes where the keyboard does (MainWindow.Zoom.cs).
         if (pane is not null) FollowZoom(pane, focusZoomed);

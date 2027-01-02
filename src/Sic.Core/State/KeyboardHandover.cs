@@ -17,6 +17,8 @@ public sealed class KeyboardHandover
     public bool StartFailed { get; private set; }
 
     private bool _told;
+    // The wait outlasted another pane being the active one, which only SicTerm's own moves let it.
+    private bool _kept;
 
     /// <summary>What a key typed on the pane while it waits has the window say: what to do, then why.</summary>
     public (string Title, string Words) Notice => ("Click here to type",
@@ -35,6 +37,7 @@ public sealed class KeyboardHandover
         Waits = (shell ? !keptIt : asks) && !byUser;
         ForQuestion = Waits && !shell;
         StartFailed = startFailed;
+        _kept = false;
     }
 
     /// <summary>
@@ -65,8 +68,15 @@ public sealed class KeyboardHandover
     public void Left(bool byUser)
     {
         if (byUser) End();
+        else _kept = Waits;
+    }
+
+    /// <summary>The pane is the active one again. Where the user chose it, or its tab, that ends a wait kept while another was; where SicTerm shows it again by itself, it waits on.</summary>
+    public void Reached(bool byUser)
+    {
+        if (byUser && _kept) End();
     }
 
     /// <summary>The user entered the pane, or went to another: the keyboard given to it next goes to its program.</summary>
-    public void End() => Waits = ForQuestion = false;
+    public void End() => Waits = ForQuestion = _kept = false;
 }

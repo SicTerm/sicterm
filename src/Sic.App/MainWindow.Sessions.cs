@@ -195,7 +195,7 @@ internal sealed partial class MainWindow
         menu.Opening += (_, _) => resumeHere.IsEnabled = !ResumingAll && WorkspaceOf(host) is { } own && HasResumable(own);
         var consolidate = new MenuFlyoutItem { Text = "Consolidate tabs by folder", KeyboardAcceleratorTextOverride = "F6", Icon = new FontIcon { Glyph = ConsolidateGlyph, FontFamily = Theme.Icons } };
         // The tab's own workspace's tabs, shown first when the menu opened on a parked tab's row in the Workspaces panel.
-        consolidate.Click += (_, _) => { ShowHost(host); ConsolidateTabsFromUser(); };
+        consolidate.Click += (_, _) => { using var moving = MovingTabs(); ShowHost(host); ConsolidateTabsFromUser(); };
         menu.Opening += (_, _) => consolidate.IsEnabled = ConsolidationGroups(workspace: WorkspaceOf(host)).Count > 0;
         // The other tabs of this tab's workspace; another workspace's tabs are out of view and out of reach here.
         var closeOthers = new MenuFlyoutItem { Text = "Close other tabs" };

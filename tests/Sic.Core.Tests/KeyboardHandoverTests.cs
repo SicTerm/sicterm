@@ -94,6 +94,47 @@ public sealed class KeyboardHandoverTests
         Assert.False(handover.Tell());
     }
 
+    /// <summary>A wait kept over SicTerm's own moves is never one the user cannot end: choosing the pane or its tab does. One that a close has just brought is no kept one.</summary>
+    [Theory]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, true, true)]
+    public void AWaitKeptOverAMoveEndsWhereTheUserChoosesThePaneAgain(bool kept, bool byUser, bool waits)
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true);
+        handover.Left(byUser: false);
+        if (!kept) handover.Brought(byUser: false, shell: true);
+        // Shown again by SicTerm first, as a consolidation does, and left again.
+        else { handover.Reached(byUser: false); Assert.True(handover.Waits); handover.Left(byUser: false); }
+        handover.Reached(byUser);
+        Assert.Equal(waits, handover.Waits);
+    }
+
+    [Fact]
+    public void AWaitThatEndedLeavesNothingKeptForTheNext()
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true);
+        handover.Left(byUser: false);
+        handover.End();
+        handover.Left(byUser: false);
+        handover.Brought(byUser: false, shell: true);
+        handover.Reached(byUser: true);
+        Assert.True(handover.Waits);
+    }
+
+    /// <summary>By the source alone: a menu that shows the tab, or the workspace, and then consolidates is one move from its beginning.</summary>
+    [Fact]
+    public void TheSourceEndsNoWaitAsAMenuShowsATabToConsolidate()
+    {
+        Assert.Contains("{ using var moving = MovingTabs(); ShowHost(host); ConsolidateTabsFromUser(); }", Source("MainWindow.Sessions.cs"));
+        Assert.Contains("{ using var moving = MovingTabs(); SwitchWorkspace(workspace); ConsolidateTabsFromUser(); }", Source("MainWindow.Workspaces.cs"));
+        // Every way to the pane but SicTerm's own ends what was kept, before it is given the keyboard.
+        InOrder(Method("MainWindow.Focus.cs", "private void SetActivePane("), "if (_activePane == pane) return;", "pane?.Handover.Reached(byUser: moved && _tabMoves == 0);", "FollowZoom(pane, focusZoomed);");
+        InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "SetActivePane(pane", "pane.FocusInput();");
+    }
+
     /// <summary>By the source alone: every tab that SicTerm selects as it moves tabs, or for a drag and back, is selected within the move; what the user selects is not.</summary>
     [Fact]
     public void TheSourceEndsNoWaitAsItMovesTabs()
