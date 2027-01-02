@@ -96,7 +96,10 @@ public static class SoundFiles
                 // A file still being written, or cut short, says more data than it holds; what is there is read.
                 dataLength = (int)Math.Min(size, bytes.Length - body);
             }
-            offset = body + size + (size & 1);
+            // A size may be next to the most an int holds, and the sum past it. Nothing follows a chunk that goes past the file's end.
+            var next = (long)body + size + (size & 1);
+            if (next > bytes.Length) break;
+            offset = (int)next;
         }
         if (!formatSeen) throw new InvalidDataException("no format chunk");
         if (dataOffset < 0) throw new InvalidDataException("no data chunk");

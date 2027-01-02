@@ -142,6 +142,31 @@ public sealed class SoundsTests
         Assert.Equal(0.25, SoundFiles.Seconds(bytes), 3);
     }
 
+    /// <summary>A size next to the most an int holds took the place of the next chunk below zero, and the error closed the app at each start.</summary>
+    [Theory]
+    [InlineData(0x7FFFFFFF)]
+    [InlineData(0x7FFFFFF8)]
+    public void ReadFolder_ReadsAFileAsFarAsItGoes_WhenAChunkSaysTheMostAnIntHolds(int size)
+    {
+        var whole = Wav(1, 1, 8000, 16, 0.25, t => Math.Sin(2 * Math.PI * 200 * t));
+        byte[] other = [.. "LIST"u8, .. BitConverter.GetBytes(size), .. "INFO"u8];
+        var folder = Path.Combine(Path.GetTempPath(), "sic-sounds-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(folder, "a-data.wav"), Wav(1, 1, 8000, 16, 0.25, t => Math.Sin(2 * Math.PI * 200 * t), declaredData: size));
+            File.WriteAllBytes(Path.Combine(folder, "b-after.wav"), [.. whole, .. other]);
+            File.WriteAllBytes(Path.Combine(folder, "c-before.wav"), [.. whole[..36], .. other, .. whole[36..]]);
+            var (sounds, problems) = SoundFiles.ReadFolder(folder, SoundCatalog.MaxSeconds, ReadyChime.Peak);
+            Assert.Equal(["a-data.wav", "b-after.wav"], sounds.Select(sound => sound.Id));
+            Assert.All(sounds, sound => Assert.Equal(0.25, sound.Seconds, 3));
+            var problem = Assert.Single(problems);
+            Assert.Equal("c-before.wav", problem.File);
+            Assert.Contains("no data chunk", problem.Error);
+        }
+        finally { Directory.Delete(folder, recursive: true); }
+    }
+
     [Fact]
     public void ReadFolder_ListsGoodFilesInNameOrderAndReportsTheRest_AndTheCatalogPutsThemAfterTheBuiltInOnes()
     {
