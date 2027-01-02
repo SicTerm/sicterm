@@ -1818,8 +1818,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (on is not null && OnNotice(on) && IsSubAgent?.Invoke(this) == true) return;
         var held = Handover.Waits;
         Choice.Chosen = true;
-        Handover.Pressed(taken: handled, enters: on is null || SendsKeysFrom(on));
-        if (on is not null && SendsKeysFrom(on)) TakeKeyboardAfterPress();
+        // Only there does it enter the pane: one on the header, for its menu, a new name or a button, or on the find bar leaves a wait as it was.
+        if (on is not null && SendsKeysFrom(on)) { Handover.End(); TakeKeyboardAfterPress(); }
         // A control that took the press takes the keyboard itself.
         if (held && !handled && KeyboardWaits) FocusInput();
         if (!handled) Selected?.Invoke(this, true);

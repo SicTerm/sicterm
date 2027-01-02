@@ -41,11 +41,6 @@ public sealed class KeyboardHandover
         return _told = true;
     }
 
-    /// <summary>The user pressed in the pane, and so entered it, unless a button took the press that is not its program's, as the find bar's and the header's: the wait stays as it was then.</summary>
-    /// <param name="taken">A control took the press for itself.</param>
-    /// <param name="enters">It was in the terminal or the placeholder.</param>
-    public void Pressed(bool taken, bool enters) { if (!taken || enters) End(); }
-
     /// <summary>The user entered the pane, or another is the active one: the keyboard given to it next goes to its program.</summary>
     public void End() => Waits = ForQuestion = false;
 }

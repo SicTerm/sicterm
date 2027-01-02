@@ -109,8 +109,8 @@ internal sealed partial class MainWindow
     /// <summary>
     /// A close is about to give <paramref name="pane"/> the keyboard. One the user did not ask for leaves it on the pane itself when that is a shell
     /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. The same for an agent that has a permission question
-    /// open, while it has (<see cref="PassKeyboardOnceAnswered"/>): the Enter would allow what it asks. What ends that is the user's: a press in the
-    /// pane, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
+    /// open, while it has (<see cref="PassKeyboardOnceAnswered"/>): the Enter would allow what it asks. What ends that is the user's: a press in its
+    /// terminal or placeholder, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
     /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do.
     /// </summary>
     private void BringKeyboard(SessionPane pane, bool byUser) => pane.Handover.Brought(byUser, shell: pane.Descriptor.AgentId == "shell" && !_paneTeams.ContainsKey(pane.Descriptor.Id), asks: AsksPermission(pane));
