@@ -426,7 +426,7 @@ public static class TeamWorktrees
                 throw new TeamRefusal(TeamRefusal.Unavailable, "The record of the new worktree could not be saved, so no sub-agent started. The worktree is at " + worktreePath + ".");
             }
         }
-        if (OperatingSystem.IsWindows() && place.Reader?.Invoke() is { } reader && !CodexSandboxReads.Allow(worktreePath, reader))
+        if (OperatingSystem.IsWindows() && place.Reader?.Invoke() is { } reader && !CodexSandboxReads.Allow(worktreePath, reader, () => IsAsMade(made, place)))
         {
             if (TryRemoveIfClean(made, place) is { Removed: false } shut) kept?.Invoke(made, shut.Reason);
             else new WorktreeRecords(place.DataDirectory).Forget(made);
@@ -436,6 +436,10 @@ public static class TeamWorktrees
         if (TryRemoveIfClean(made, place) is { Removed: false } left) kept?.Invoke(made, left.Reason);
         throw new TeamRefusal(TeamRefusal.FolderNotAllowed, "The folder is not in the repository's last commit, so a worktree does not have it: " + folder);
     }
+
+    /// <summary>Whether the folder at a worktree's path is the one that was made, by its files, its mark and its record. No git is run.</summary>
+    private static bool IsAsMade(TeamWorktree made, Place place) => new WorktreeRecords(place.DataDirectory).Find(made.RecordId) is { } record
+        && SamePath(record.Path, made.WorktreePath) && WorktreeInventory.Verify(made.WorktreePath, place).Found is { } found && found.IsOf(record);
 
     /// <summary>The folder git keeps for a linked worktree alone, which names the worktree again; null when it cannot be told.</summary>
     private static string? OwnGitDir(Place place, string worktreePath, string commonDir)
@@ -523,6 +527,21 @@ public static class TeamWorktrees
         try { File.GetAttributes(path); return true; }
         catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return false; }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return true; }
+    }
+
+    /// <summary>
+    /// Why a worktree of this PC's is not taken for gone; null when it surely is: nothing is at its path, and the folder it was made in is there and lists nothing by its
+    /// name. With that folder or its drive away the worktree may come back with them, so its record is not to be dropped.
+    /// </summary>
+    internal static string? NotGone(string worktreePath)
+    {
+        if (IsThere(worktreePath)) return "something is at its path, or it could not be looked for.";
+        try
+        {
+            if (Path.GetDirectoryName(WorktreeRecord.Full(worktreePath)) is { } parent && !Directory.EnumerateFileSystemEntries(parent).Any(item => SamePath(item, worktreePath))) return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+        return "the folder it was made in is not there, or could not be read.";
     }
 
     /// <summary>Whether two paths name the same folder by their full names.</summary>
@@ -684,8 +703,9 @@ public static class TeamWorktrees
         // Looked for on the whole way before anything is, as when it was made: one could lead to another worktree of the same names, or to a share.
         const string linked = "Kept worktree: a folder on the way to it is a link, or it is one itself.";
         if (place.Linked(worktree.WorktreePath)) return new(false, linked);
-        if (!Directory.Exists(worktree.WorktreePath))
-            return new(true, "Worktree directory was already gone.");
+        // On another host one that is not found is gone: its bridge there looks for it first, in the user's own state folder.
+        WorktreeCleanupResult Absent() => !place.OnAnotherHost && NotGone(worktree.WorktreePath) is { } why ? new(false, KeptPrefix + why) : new(true, "Worktree directory was already gone.");
+        if (!Directory.Exists(worktree.WorktreePath)) return Absent();
         if (!IsSafeExistingDirectoryUnderRoot(worktree.WorktreePath, root))
             return new(false, "Kept worktree: directory is a link or resolves outside SicTerm's worktree root.");
         var repoCommon = RunGit(place, worktree.RepoRoot, "rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -696,7 +716,7 @@ public static class TeamWorktrees
         using var turn = RepositoryTurn.Take(commonDir);
         if (turn is null) return new(false, "Kept worktree: another worktree of its repository is still being made or removed.");
         // The one before may have removed it.
-        if (!Directory.Exists(worktree.WorktreePath)) return new(true, "Worktree directory was already gone.");
+        if (!Directory.Exists(worktree.WorktreePath)) return Absent();
         const string locked = "Kept worktree: it is locked.";
         // Git's own folder for it, as it was last told.
         string? own = null;

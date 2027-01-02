@@ -160,7 +160,7 @@ public static class WorktreeCleanup
 
     /// <summary>
     /// Drops the record of a worktree that is no longer there, and nothing else: its branch, and what git still keeps of it, stay. One whose
-    /// folder is there after all, or whose drive is not, keeps its record.
+    /// folder is there after all, or is not surely gone (<see cref="TeamWorktrees.NotGone"/>), keeps its record.
     /// </summary>
     /// <returns>Whether the record is gone, and the words for it.</returns>
     public static (bool Forgotten, string Words) Forget(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders)
@@ -170,20 +170,12 @@ public static class WorktreeCleanup
         {
             if (WorktreeInventory.PlaceOf(record.Path, dataDirectory, folders) is not { } own || WindowsFolders.IsNetwork(record.Path) || own.Place.Linked(record.Path))
                 return (false, "Kept record: its folder is outside SicTerm's worktrees folders, or behind a link.");
-            if (!IsGone(record.Path)) return (false, "Kept record: the worktree's folder is there, or could not be looked for.");
+            if (TeamWorktrees.NotGone(record.Path) is { } why) return (false, "Kept record: " + why);
             var records = new WorktreeRecords(dataDirectory);
             if (records.Find(record.Id) != record) return (false, "Kept record: it is gone or changed since it was shown.");
             return records.Forget(new(record.Source, record.Path, record.Path, record.Branch, record.BaseCommit) { RecordId = record.Id })
                 ? (true, "Forgot the record. The branch " + record.Branch + ", if it is still there, stays.") : (false, "Kept record: it could not be deleted.");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return (false, "Kept record: it could not be deleted."); }
-    }
-
-    /// <summary>Whether nothing is at a path, on a drive that is there: one that cannot be looked at is not gone.</summary>
-    private static bool IsGone(string path)
-    {
-        try { File.GetAttributes(path); return false; }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException) { return Path.GetPathRoot(path) is { Length: > 0 } root && Directory.Exists(root); }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return false; }
     }
 }

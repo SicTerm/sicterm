@@ -1,6 +1,8 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
+using Sic.Core.Sessions;
 
 namespace Sic.Core.Teams;
 
@@ -22,24 +24,44 @@ internal static class CodexSandboxReads
         catch (SystemException) { return null; }
     }
 
-    /// <summary>Lets <paramref name="account"/> read a worktree SicTerm has just made, unless it can already.</summary>
-    /// <returns>Whether it can read it now.</returns>
-    public static bool Allow(string worktreePath, string account)
+    /// <summary>
+    /// Lets <paramref name="account"/> read a worktree SicTerm has just made, unless it can already. The folder is held from before it is looked at until its rules are
+    /// set, and they are set on what is held: another that came to its path meanwhile is not opened to anyone.
+    /// </summary>
+    /// <param name="isIt">Whether the folder at the path is that very worktree, asked while it is held. Where it is not, nothing is changed.</param>
+    /// <returns>Whether it is that worktree, and the account can read it now.</returns>
+    public static bool Allow(string worktreePath, string account, Func<bool> isIt)
     {
         try
         {
-            var folder = new DirectoryInfo(worktreePath);
-            var access = folder.GetAccessControl(AccessControlSections.Access);
+            using var held = FolderIdentity.HoldForAccess(worktreePath);
+            if (held is null || !isIt()) return false;
+            var access = new HeldRules(held);
             if (Reads(access, account)) return true;
-            access.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(account), FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
-            folder.SetAccessControl(access);
-            return Reads(folder.GetAccessControl(AccessControlSections.Access), account);
+            access.Add(new FileSystemAccessRule(new SecurityIdentifier(account), FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+            access.SetOn(held);
+            return Reads(new HeldRules(held), account);
         }
         catch (SystemException) { return false; }
     }
 
+    /// <summary>The access rules of a folder that is open, read from it and set on it with no path. .NET's own class for a folder's (<see cref="DirectorySecurity"/>) goes by one.</summary>
+    private sealed class HeldRules(SafeHandle folder) : NativeObjectSecurity(isContainer: true, ResourceType.FileObject, folder, AccessControlSections.Access)
+    {
+        public void Add(FileSystemAccessRule rule) => AddAccessRule(rule);
+        public void SetOn(SafeHandle folder) => Persist(folder, AccessControlSections.Access);
+
+        public override Type AccessRightType => typeof(FileSystemRights);
+        public override Type AccessRuleType => typeof(FileSystemAccessRule);
+        public override Type AuditRuleType => typeof(FileSystemAuditRule);
+        public override AccessRule AccessRuleFactory(IdentityReference identity, int rights, bool isInherited, InheritanceFlags inheritance, PropagationFlags propagation, AccessControlType type) =>
+            new DirectorySecurity().AccessRuleFactory(identity, rights, isInherited, inheritance, propagation, type);
+        public override AuditRule AuditRuleFactory(IdentityReference identity, int rights, bool isInherited, InheritanceFlags inheritance, PropagationFlags propagation, AuditFlags flags) =>
+            new DirectorySecurity().AuditRuleFactory(identity, rights, isInherited, inheritance, propagation, flags);
+    }
+
     /// <summary>Whether a folder's rules let the account read it and all that is made in it: by itself, or as one of the users of this PC.</summary>
-    internal static bool Reads(DirectorySecurity access, string account)
+    internal static bool Reads(CommonObjectSecurity access, string account)
     {
         string[] names = [account, Sid(WellKnownSidType.WorldSid), Sid(WellKnownSidType.AuthenticatedUserSid), Sid(WellKnownSidType.BuiltinUsersSid)];
         var (here, below) = (false, false);

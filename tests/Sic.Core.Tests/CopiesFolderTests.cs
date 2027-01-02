@@ -296,6 +296,104 @@ public sealed class CopiesFolderTests : IDisposable
         Assert.Equal(WorktreeLocation.Durable, WorktreeInventory.List(Data, All(preferences)).Entries.Single().Location);
     }
 
+    private const string Away = "the folder it was made in is not there, or could not be read.", AtItsPath = "something is at its path, or it could not be looked for.";
+
+    private void IsKeptWithItsRecord(TeamWorktree tree, WorktreeFolders folders, string why)
+    {
+        Assert.Equal(new(false, "Kept worktree: " + why), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.False(Records.Forget(tree));
+        var entry = WorktreeInventory.List(Data, folders).Entries.Single(one => one.Path == tree.WorktreePath);
+        Assert.Equal(WorktreeLocation.Missing, entry.Location);
+        Assert.Equal((false, "Kept record: " + why), WorktreeCleanup.Forget(entry, Data, folders));
+        Assert.NotNull(Records.Find(tree.RecordId));
+    }
+
+    [Fact]
+    public void AWorktreeWhoseFolderIsAway_IsNotGone_AndIsKnownAgainOnceItIsBack()
+    {
+        var folder = Folder("drive");
+        var preferences = Chosen(folder);
+        var folders = All(preferences);
+        var tree = Make(Repo(), preferences);
+        Directory.Move(folder, folder + "-away");
+        IsKeptWithItsRecord(tree, folders, Away);
+        // A file there is no folder that could be read.
+        File.WriteAllText(folder, "x");
+        IsKeptWithItsRecord(tree, folders, Away);
+        File.Delete(folder);
+        Directory.Move(folder + "-away", folder);
+        Assert.Equal(tree.RecordId, WorktreeInventory.List(Data, folders).Entries.Single().Record?.Id);
+        Assert.Equal(new(true, "Removed clean worktree and branch."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.True(Records.Forget(tree));
+    }
+
+    [Fact]
+    public void AWorktreeOnADriveThatIsAway_IsNotGone()
+    {
+        var letter = Enumerable.Range('D', 'Z' - 'D' + 1).Select(code => (char)code).First(letter => !Directory.GetLogicalDrives().Contains(letter + @":\", StringComparer.OrdinalIgnoreCase));
+        var (root, path) = (letter + @":\copies", letter + @":\copies\site-builder-ab12cd");
+        var repo = Path.Combine(_temp, "site");
+        var record = new WorktreeRecord(1, Guid.NewGuid().ToString("N"), HostTarget.Local.ToString(), path, "", repo, Path.Combine(repo, ".git"), Path.Combine(repo, ".git", "worktrees", "x"), new('a', 40), "sicterm/x-ab12cd", "main", "Builder", Now);
+        Records.Save(record);
+        IsKeptWithItsRecord(new(repo, path, path, record.Branch, record.BaseCommit) { RecordId = record.Id }, All(Chosen(root)), Away);
+    }
+
+    [Fact]
+    public void AWorktreeInAFolderThatCannotBeRead_IsNotGone()
+    {
+        var folder = Folder("shut");
+        var preferences = Chosen(folder);
+        var tree = Make(Repo(), preferences);
+        Directory.Move(tree.WorktreePath, Path.Combine(_temp, "moved"));
+        var shut = new DirectoryInfo(folder);
+        var deny = new FileSystemAccessRule(WindowsIdentity.GetCurrent().User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
+        void Access(Action<DirectorySecurity> change) { var access = shut.GetAccessControl(); change(access); shut.SetAccessControl(access); }
+        var entry = WorktreeInventory.List(Data, All(preferences)).Entries.Single();
+        Access(access => access.AddAccessRule(deny));
+        try
+        {
+            Assert.Equal(new(false, "Kept worktree: " + Away), TeamWorktrees.TryRemoveIfClean(tree, All(preferences), Data));
+            Assert.Equal((false, "Kept record: " + Away), WorktreeCleanup.Forget(entry, Data, All(preferences)));
+            Assert.False(Records.Forget(tree));
+        }
+        finally { Access(access => access.RemoveAccessRule(deny)); }
+        Assert.NotNull(Records.Find(tree.RecordId));
+    }
+
+    [Fact]
+    public void AWorktreeIsGone_WhereItsFolderIsThereWithoutIt_AndNotWhereAFileIsInItsPlace()
+    {
+        var preferences = Chosen(Folder("mine"));
+        var folders = All(preferences);
+        var tree = Make(Repo(), preferences);
+        Directory.Move(tree.WorktreePath, Path.Combine(_temp, "moved"));
+        File.WriteAllText(tree.WorktreePath, "x");
+        IsKeptWithItsRecord(tree, folders, AtItsPath);
+        File.Delete(tree.WorktreePath);
+        Assert.Equal(new(true, "Worktree directory was already gone."), TeamWorktrees.TryRemoveIfClean(tree, folders, Data));
+        Assert.True(Records.Forget(tree));
+        Assert.Null(Records.Find(tree.RecordId));
+    }
+
+    [Fact]
+    public void AFolderThatGoesAwayDuringTheChecks_LeavesItsWorktreeKept_AndOneOfAnotherHostCountsAsGoneAsBefore()
+    {
+        var folder = Folder("drive");
+        var preferences = Chosen(folder);
+        var tree = Make(Repo(), preferences);
+        foreach (var elsewhere in new[] { false, true })
+        {
+            var asked = 0;
+            // Once the repository is known, by the third git, and before the turn for it is had.
+            var place = CopiesFolder.PlaceOf(preferences, Data) with { OnAnotherHost = elsewhere, Ended = () => { if (++asked == 3) Directory.Move(folder, folder + "-away"); } };
+            var result = TeamWorktrees.TryRemoveIfClean(tree, place);
+            Assert.Equal(3, asked);
+            Assert.Equal(elsewhere ? new(true, "Worktree directory was already gone.") : new(false, "Kept worktree: " + Away), result);
+            Directory.Move(folder + "-away", folder);
+        }
+        Assert.NotNull(Records.Find(tree.RecordId));
+    }
+
     // ---- nothing else is ever removed ----
 
     [Fact]
@@ -326,15 +424,14 @@ public sealed class CopiesFolderTests : IDisposable
             Records.Save(record);
             foreach (var id in new[] { null, record.Id })
             {
-                // A file is no folder that could be removed, and counts as gone.
-                var result = TeamWorktrees.TryRemoveIfClean(new(project, path, path, record.Branch, head) { RecordId = id }, folders, Data);
-                Assert.Equal(!Directory.Exists(path), result.Removed);
+                // A file is no folder that could be removed, and not nothing either.
+                Assert.False(TeamWorktrees.TryRemoveIfClean(new(project, path, path, record.Branch, head) { RecordId = id }, folders, Data).Removed);
             }
             var entry = new WorktreeEntry(path, WorktreeLocation.Durable, "project", record);
             var look = new WorktreeLook(new(null, record.Branch, false, new(0, 0, 0), 0), head, false) { Listed = "" };
             Assert.Equal(WorktreeAction.Remove, WorktreeCleanup.Offer(entry, look, open: false).Action);
             Assert.False(WorktreeCleanup.Remove(new(entry, look, WorktreeAction.Remove), Data, folders, () => false).Removed);
-            // At most the record of what is no folder may be dropped, which touches nothing else.
+            // At most the record of what is no folder is offered to be dropped, which touches nothing else, and is not done while anything is there.
             Assert.All(WorktreeInventory.List(Data, folders).Entries, one => Assert.Equal(Directory.Exists(one.Path) ? WorktreeAction.None : WorktreeAction.Forget, WorktreeCleanup.Offer(one, null, open: false).Action));
         }
         Assert.Equal(before, Everything(mine));
@@ -412,6 +509,111 @@ public sealed class CopiesFolderTests : IDisposable
         open.AddAccessRule(new(new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
         mine.SetAccessControl(open);
         Assert.DoesNotContain(new DirectoryInfo(Make(repo, preferences, reader: () => account).WorktreePath).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>(), rule => rule.IdentityReference.Value == account);
+    }
+
+    private static string Rules(FileSystemInfo item) => (item is DirectoryInfo folder ? (FileSystemSecurity)folder.GetAccessControl() : ((FileInfo)item).GetAccessControl()).GetSecurityDescriptorSddlForm(AccessControlSections.Access);
+
+    /// <summary>Any group no rule here has stands for the account.</summary>
+    private static readonly string Account = new SecurityIdentifier(WellKnownSidType.BuiltinGuestsSid, null).Value;
+
+    [Theory]
+    [InlineData("folder")]
+    [InlineData("link")]
+    [InlineData("another worktree")]
+    [InlineData("mark")]
+    [InlineData("record")]
+    public void WhatIsNotTheWorktreeJustMade_IsOpenedToNobody_AndStays(string what)
+    {
+        var (repo, mine, preferences) = (Repo(), Folder("mine"), Chosen(Path.Combine(_temp, "mine")));
+        var other = what == "another worktree" ? Make(repo, preferences, "Other").WorktreePath : Folder("other");
+        var file = Path.Combine(other, "notes.txt");
+        File.WriteAllText(file, "mine");
+        TeamWorktree? made = null;
+        string[] before = [];
+        string[] Found() => [Rules(new DirectoryInfo(mine)), .. new DirectoryInfo(made!.WorktreePath).EnumerateFileSystemInfos("*", SearchOption.AllDirectories).Prepend(new DirectoryInfo(made.WorktreePath)).Select(item => item.FullName + Rules(item)),
+            Rules(new DirectoryInfo(Directory.Exists(other) ? other : made.WorktreePath))];
+        var place = CopiesFolder.PlaceOf(preferences, Data) with
+        {
+            // Asked for once the worktree is made and its record saved.
+            Reader = () =>
+            {
+                var path = made!.WorktreePath;
+                var gitDir = Path.Combine(repo, ".git", "worktrees", Path.GetFileName(path));
+                if (what == "mark") File.Delete(Path.Combine(gitDir, WorktreeRecords.MarkName));
+                else if (what == "record") File.Delete(Path.Combine(Records.Folder, Assert.Single(Records.Read().Records).Id + ".json"));
+                else
+                {
+                    Directory.Move(path, Path.Combine(_temp, "moved"));
+                    if (what == "link") Junction(path, other); else Directory.Move(other, path);
+                }
+                before = Found();
+                return Account;
+            }
+        };
+        var kept = new List<string>();
+        var refusal = Assert.Throws<TeamRefusal>(() => TeamWorktrees.Create(repo, "Builder", place, kept: (tree, why) => kept.Add(tree.WorktreePath + why),
+            record: tree => { made = tree.Worktree; return Records.Keep(tree, "Builder", Now, "lead", "child"); }));
+        Assert.Equal(CopiesFolder.Refusal(mine, "Codex's sandbox account could not be given read access to the copy."), refusal.Message);
+        Assert.Equal(before, Found());
+        Assert.StartsWith(made!.WorktreePath + "Kept worktree: ", Assert.Single(kept));
+        Assert.Equal("mine", File.ReadAllText(what is "mark" or "record" or "link" ? file : Path.Combine(made.WorktreePath, "notes.txt")));
+        Assert.Equal("a\n", File.ReadAllText(Path.Combine(what is "mark" or "record" ? made.WorktreePath : Path.Combine(_temp, "moved"), "a.txt")).ReplaceLineEndings("\n"));
+    }
+
+    [Fact]
+    public void WhileTheSandboxAccountIsLetIn_TheWorktreeCannotBeMovedOrReplaced()
+    {
+        var (top, mine) = (Folder("top"), Folder("top\\mine"));
+        var tree = Make(Repo(), Chosen(mine)).WorktreePath;
+        var asked = 0;
+        Assert.True(CodexSandboxReads.Allow(tree, Account, () =>
+        {
+            asked++;
+            foreach (var folder in new[] { tree, mine, top })
+            {
+                Assert.ThrowsAny<IOException>(() => Directory.Move(folder, folder + "-moved"));
+                Assert.True(Directory.Exists(folder));
+            }
+            return true;
+        }));
+        Assert.Equal(1, asked);
+        Assert.True(CodexSandboxReads.Reads(new DirectoryInfo(tree).GetAccessControl(), Account));
+        // Let go again.
+        Directory.Move(tree, tree + "-moved");
+    }
+
+    [Fact]
+    public void WhereTheAccountCanReadAlready_TheRightToChangeTheRulesIsNotNeeded()
+    {
+        var mine = new DirectoryInfo(Folder("mine"));
+        var rules = new DirectorySecurity();
+        rules.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        // The owner of a folder may change its rules unless a rule for the owner says otherwise.
+        foreach (var (who, rights) in new[] { (WindowsIdentity.GetCurrent().User!, FileSystemRights.Modify), (new SecurityIdentifier("S-1-3-4"), FileSystemRights.Modify), (new(WellKnownSidType.BuiltinUsersSid, null), FileSystemRights.ReadAndExecute) })
+            rules.AddAccessRule(new(who, rights, InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        mine.SetAccessControl(rules);
+        var tree = new DirectoryInfo(Make(Repo(), Chosen(mine.FullName), reader: () => Account).WorktreePath);
+        var changed = tree.GetAccessControl();
+        changed.AddAccessRule(new(new SecurityIdentifier(Account), FileSystemRights.ReadAndExecute, AccessControlType.Allow));
+        Assert.Throws<UnauthorizedAccessException>(() => tree.SetAccessControl(changed));
+    }
+
+    [Fact]
+    public void ALinkInTheWorktree_LeadsTheAccessNowhereElse()
+    {
+        var other = Folder("other");
+        var file = Path.Combine(other, "notes.txt");
+        File.WriteAllText(file, "mine");
+        var tree = Make(Repo(), Chosen(Folder("mine"))).WorktreePath;
+        Junction(Path.Combine(tree, "link"), other);
+        var before = (Rules(new DirectoryInfo(other)), Rules(new FileInfo(file)));
+        Assert.True(CodexSandboxReads.Allow(tree, Account, () => true));
+        Assert.Contains(Account, new FileInfo(Path.Combine(tree, "a.txt")).GetAccessControl().GetAccessRules(true, true, typeof(SecurityIdentifier)).Cast<FileSystemAccessRule>().Select(rule => rule.IdentityReference.Value));
+        Assert.Equal(before, (Rules(new DirectoryInfo(other)), Rules(new FileInfo(file))));
+        // Nor does one on the way, or the folder itself being one.
+        Junction(Path.Combine(_temp, "way"), _temp);
+        foreach (var path in new[] { Path.Combine(tree, "link"), Path.Combine(_temp, "way", "other"), file, Path.Combine(_temp, "nothing") }) Assert.False(CodexSandboxReads.Allow(path, Account, () => true));
+        Assert.Equal(before, (Rules(new DirectoryInfo(other)), Rules(new FileInfo(file))));
     }
 
     [Fact]

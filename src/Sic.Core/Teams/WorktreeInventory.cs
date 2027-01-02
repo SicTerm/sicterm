@@ -148,7 +148,7 @@ public sealed class WorktreeRecords(string dataDirectory)
 
     /// <summary>
     /// Drops the record of a worktree SicTerm has just removed, by its id: one of another worktree that was or is at the same path stays. So does
-    /// this one while the folder is still there, or when it cannot be dropped.
+    /// this one while the folder is still there or is not surely gone (<see cref="TeamWorktrees.NotGone"/>), or when it cannot be dropped.
     /// </summary>
     /// <returns>Whether it was dropped.</returns>
     public bool Forget(TeamWorktree worktree)
@@ -156,7 +156,7 @@ public sealed class WorktreeRecords(string dataDirectory)
         if (!Guid.TryParseExact(worktree.RecordId, "N", out _)) return false;
         try
         {
-            if (IsElsewhere || Directory.Exists(worktree.WorktreePath)) return false;
+            if (IsElsewhere || TeamWorktrees.NotGone(worktree.WorktreePath) is not null) return false;
             var file = new FileInfo(Path.Combine(Folder, worktree.RecordId + ".json"));
             if (!file.Exists || ReadOne(file) is not { } record || !TeamWorktrees.SamePath(record.Path, worktree.WorktreePath)) return false;
             file.Delete();

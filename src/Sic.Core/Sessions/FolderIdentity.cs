@@ -76,6 +76,27 @@ public static class FolderIdentity
         return !handle.IsInvalid && HasOtherNames(handle);
     }
 
+    /// <summary>
+    /// Opens the folder at <paramref name="path"/> itself, for its access rules to be read and, where the user may, written, so that nobody renames, replaces or removes it, or
+    /// a folder on the way to it, until it is let go. Null where that cannot be had, and where a link or no folder is there, or a folder on the way is a link. Windows only.
+    /// </summary>
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    internal static SafeFileHandle? HoldForAccess(string path)
+    {
+        // The right to list it is asked for since Windows goes by what is shared only where one to read, write or delete is.
+        SafeFileHandle Open(uint access) => CreateFileW(Normalize(path), ListFolder | ReadAttributes | access, ShareReadWrite, IntPtr.Zero, OpenExisting, BackupSemantics | OpenLinkItself, IntPtr.Zero);
+        var folder = Open(ReadRules | WriteRules);
+        if (folder.IsInvalid) { folder.Dispose(); folder = Open(ReadRules); }
+        try
+        {
+            if (!folder.IsInvalid && File.GetAttributes(folder) is var kind && kind.HasFlag(FileAttributes.Directory) && !kind.HasFlag(FileAttributes.ReparsePoint)
+                && string.Equals(FinalPath(folder), Normalize(path), StringComparison.OrdinalIgnoreCase)) return folder;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        folder.Dispose();
+        return null;
+    }
+
     /// <summary>A test's own ear for each path that is looked at on disk (<see cref="Resolved"/>).</summary>
     internal static Action<string>? Looked { get => s_looked.Value; set => s_looked.Value = value; }
     private static readonly AsyncLocal<Action<string>?> s_looked = new();
@@ -106,6 +127,7 @@ public static class FolderIdentity
     private const int MostLinks = 8;
 
     private const uint ReadAttributes = 0x80, ShareAll = 0x7, OpenExisting = 3, BackupSemantics = 0x02000000;
+    private const uint ListFolder = 0x1, ReadRules = 0x20000, WriteRules = 0x40000, ShareReadWrite = 0x3, OpenLinkItself = 0x00200000;
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
