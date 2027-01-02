@@ -151,7 +151,7 @@ public sealed class KeyboardHandoverTests
         Assert.DoesNotContain("\n        Chosen = true;", Method("SessionPane.cs", "internal void TakePress("));
         Assert.Contains("set { Choice.Chosen = value; if (value) Handover.End(); }", Source("SessionPane.cs"));
         Assert.Contains("if (held && !handled && KeyboardWaits) FocusInput();", Method("SessionPane.cs", "internal void TakePress("));
-        InOrder(Method("SessionPane.cs", "internal void FocusInput(bool named = false)"), "if (named) Handover.End();", "KeyboardFor?.Invoke(this)");
+        InOrder(Method("MainWindow.TeamComms.cs", "private void GoToPane("), "ChoosePane(pane);", "pane.FocusInput(named: true);");
         // The keyboard moved into it by Tab or a screen reader.
         Assert.Contains("if (HoldsKeys()) Handover.End();", Source("SessionPane.cs"));
         // Another pane or tab chosen.
@@ -160,6 +160,14 @@ public sealed class KeyboardHandoverTests
         Assert.Contains("MovePaneFocus(direction) || _activePane is { Handover.Waits: true }", Source("MainWindow.Focus.cs"));
         InOrder(Method("MainWindow.Focus.cs", "private bool EnterTab("), "if (enters && !pane.FocusWanted) pane.Handover.End();", "pane.FocusInput();");
         InOrder(Method("MainWindow.Workspaces.cs", "private void OpenRow("), "pane?.Handover.End();", "pane?.FocusInput();");
+    }
+
+    /// <summary>By the source alone, as above: a folder, a pinned tab and the way back to a sub-agent name no pane, and the one that is given the keyboard for them holds it on. What goes to a pane the user named chooses it first.</summary>
+    [Fact]
+    public void TheSourceEndsNoWaitWhereSicTermPickedThePane()
+    {
+        Assert.DoesNotContain("Handover.End", Method("SessionPane.cs", "internal void FocusInput(bool named = false)"));
+        Assert.DoesNotContain("ChoosePane", Method("MainWindow.TeamComms.cs", "private void ShowPickedPane("));
     }
 
     /// <summary>By the source alone, as above: a menu, a bar or a name box that closes gives the keyboard back to the pane as it was, held or not.</summary>

@@ -1761,10 +1761,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// Whoever asks, the pane that has the keyboard is the one <see cref="KeyboardFor"/> names at that moment: for a sub-agent the user did
     /// not choose, another pane, or this one holding it.
     /// </summary>
-    /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what is given the keyboard after this.</param>
+    /// <param name="named">The user named the pane: a focus that waits for it then gives way only to what is given the keyboard after this. It ends no wait since a close: what chooses the pane does (<see cref="Chosen"/>).</param>
     internal void FocusInput(bool named = false)
     {
-        if (named) Handover.End();
         var (to, hold) = KeyboardFor?.Invoke(this) ?? (this, false);
         if (to != this)
         {
