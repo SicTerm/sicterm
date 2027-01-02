@@ -77,6 +77,21 @@ public static class Workspaces
     public static string? ShownRootFor(IReadOnlyCollection<string> folders, string? folder) => RootFor(folders, SeparateCopies.ShownFolder(folder, folders));
 
     /// <summary>
+    /// The folder a new session on <paramref name="host"/> starts in by default while <paramref name="focused"/> is the focused pane, as that host writes it: the pane's own, but for
+    /// one in a separate copy made for a sub-agent the same folder of the repository it was made of (<see cref="SeparateCopies.ShownFolder"/>). Null when the pane gives none there.
+    /// </summary>
+    /// <param name="host">Null for this PC's Windows.</param>
+    /// <param name="folders">The listed folders: a copy the user listed is a project of its own.</param>
+    public static string? NewSessionFolder(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders)
+    {
+        if (focused is null || focused.Host != host || focused.WorkingDirectory.Length == 0 || host is null && !WindowsFolders.CanOpen(focused.WorkingDirectory)) return null;
+        var own = focused.FolderKey;
+        var shown = SeparateCopies.ShownFolder(own, folders);
+        // Any other folder exactly as the pane has it, which its key may not be.
+        return shown != own && HostPath.TrySplit(shown, out _, out var repository) && repository.Length > 0 ? repository : focused.WorkingDirectory;
+    }
+
+    /// <summary>
     /// Fills the folder list of a settings file from before November 8, 2026, once: the saved workspaces' home folders in their
     /// order, then the pinned folders and the Workplaces list (or the older Workspaces list) that an even older file kept, each
     /// folder once, so nothing set up before the rule is lost. The old lists are cleared, so the next save drops them. Stops at

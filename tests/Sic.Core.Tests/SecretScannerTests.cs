@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using Sic.Core.Consult;
+using Sic.Core.Sessions;
 using Sic.Core.Shell;
 using Xunit;
 
@@ -737,6 +739,26 @@ public sealed class SecretScannerTests
     [InlineData("Bearer aaaaaaaaaaaaaaaaaaaaaaaaaaaa")]
     [InlineData("aws_secret_access_key ")]
     [InlineData("hvs.")]
+    [InlineData("authorization")]
+    [InlineData("Authorization: Basic ")]
+    [InlineData("Authorization: Basic aaaaaaaaaaaa")]
+    [InlineData("Authorization: Basic aaaaaaaaaaaa ")]
+    [InlineData("Authorization\\\\\\\\\" ")]
+    [InlineData("**Authorization:** ")]
+    [InlineData("*_`~authorization*_`~\"*_`~:*_`~ *_`~")]
+    [InlineData("\"Authorization\":\n  ")]
+    [InlineData("\"Authorization\"\n\n:\n\n[\n\n")]
+    [InlineData("\"Authorization\":[\"Basic ")]
+    [InlineData("Authorization: Basic \\\n")]
+    [InlineData("Authorization: Basic aaaa\\u002B\\/\\u003D")]
+    [InlineData("**Authorization: Basic** ")]
+    [InlineData("Authorization: Basic*_`~ *_`~")]
+    [InlineData("Authorization: Basic ~~Optional~~ ")]
+    [InlineData("Authorization, Basic Opt ")]
+    [InlineData("Authorization: Basic aaaa\\\\\\\\\\\\\\\\")]
+    [InlineData("-----BEGIN PGP PRIVATE ")]
+    [InlineData("-----BEGIN PGP PUBLIC KEY BLOCK-----\n")]
+    [InlineData("-----END PGP PRIVATE KEY BLOCK")]
     [InlineData("A")]
     [InlineData(" ")]
     public void ALongText_IsLookedThroughAtOnce(string part)
@@ -744,6 +766,28 @@ public sealed class SecretScannerTests
         var text = string.Concat(Enumerable.Repeat(part, 20_000 / part.Length));
         // Redact goes through every one of them, not only up to the first found.
         Within(1000, part, () => { Assert.NotEqual(SecretVerdict.Unread, SecretScanner.Look(text)); Assert.NotEqual((Mark, 1), SecretScanner.Redact(text)); });
+    }
+
+    /// <summary>The same for what stands once, with one long run behind it that the value may be looked for behind.</summary>
+    [Theory]
+    [InlineData("\"Authorization\"", "\n")]
+    [InlineData("\"Authorization\":", "\n")]
+    [InlineData("\"Authorization\":[", " \n")]
+    [InlineData("Authorization: Basic", " ")]
+    [InlineData("Authorization: Basic \\\n", " ")]
+    [InlineData("Authorization: Basic ", "a\\/")]
+    [InlineData("Authorization: Basic a", "\\")]
+    [InlineData("Authorization: Basic", "*")]
+    [InlineData("Authorization: Basic ", "`")]
+    [InlineData("Authorization: Basic ", "~_")]
+    [InlineData("Authorization: Basic Optional", "_")]
+    [InlineData("Authorization: Basic ", "Open")]
+    [InlineData("Authorization: Basic OPT", "IONAL")]
+    [InlineData("Authorization: Basic ", "Open-")]
+    public void ALongRunBehindAHeadersName_IsLookedThroughAtOnce(string before, string part)
+    {
+        var text = before + string.Concat(Enumerable.Repeat(part, 200_000 / part.Length)) + "!";
+        Within(1000, before, () => Assert.Equal((text, 0), SecretScanner.Redact(text)));
     }
 
     /// <summary>
@@ -798,6 +842,302 @@ public sealed class SecretScannerTests
         Assert.Equal((SecretVerdict.Found, 1), (verdict, clean.Count));
         Assert.DoesNotContain(secret.Length > 0 ? secret : "MIIEpAIBAAKCAQEA", clean.Text, StringComparison.Ordinal);
         Assert.Contains(Mark, clean.Text, StringComparison.Ordinal);
+    }
+
+    /// <summary>A name and a password as a header has them. Made here, so that none stands in this file.</summary>
+    private static string Basic(string credentials) => Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(credentials));
+
+    [Theory]
+    [InlineData("Authorization: Basic {0}")]
+    [InlineData("> authorization: basic {0}\r\n> Accept: */*")]
+    [InlineData("Proxy-Authorization:  Basic\t{0}")]
+    [InlineData("curl -H \"Authorization: Basic {0}\" https://example.com")]
+    [InlineData("curl -H 'Authorization: Basic {0}' https://example.com")]
+    [InlineData("{\"Authorization\":\"Basic {0}\"}")]
+    [InlineData("{\\\"Authorization\\\": \\\"Basic {0}\\\"}")]
+    [InlineData("$headers = @{ Authorization = \"Basic {0}\" }")]
+    [InlineData("headers[\"Authorization\"] = \"Basic {0}\"")]
+    [InlineData("client.headers.add('Authorization', 'Basic {0}')")]
+    [InlineData("'Authorization' => 'Basic {0}'")]
+    [InlineData("It sends Authorization: Basic {0}.")]
+    [InlineData("Authorization: Basic {0}... and so on")]
+    // Markdown's marks, in text that is looked through as it is written.
+    [InlineData("**Authorization:** Basic {0}")]
+    [InlineData("**Authorization**: Basic {0}")]
+    [InlineData("- __Authorization:__ Basic {0}")]
+    [InlineData("*Authorization*: Basic {0}")]
+    [InlineData("~~Authorization:~~ Basic {0}")]
+    [InlineData("`Authorization`: Basic {0}")]
+    [InlineData("`Authorization:` Basic {0}")]
+    [InlineData("`Authorization`: `Basic {0}`")]
+    [InlineData("**`Authorization`:** `Basic {0}`")]
+    [InlineData("`\"Authorization\"`: `\"Basic {0}\"`")]
+    [InlineData("**Authorization: Basic** {0}")]
+    [InlineData("__Authorization: Basic__ {0}")]
+    [InlineData("`Authorization: Basic` {0}")]
+    [InlineData("~~Authorization: Basic~~ {0}")]
+    [InlineData("Authorization: **Basic** {0}")]
+    [InlineData("Authorization: Basic **{0}**")]
+    [InlineData("Authorization: Basic *{0}*")]
+    [InlineData("Authorization: Basic __{0}__")]
+    [InlineData("Authorization: Basic _{0}_")]
+    [InlineData("Authorization: Basic `{0}`")]
+    [InlineData("Authorization: Basic ~~{0}~~")]
+    [InlineData("Authorization: Basic **`{0}`**")]
+    [InlineData("Authorization: Basic **~~{0}~~**")]
+    [InlineData("Authorization: Basic ~~**{0}**~~")]
+    [InlineData("**Authorization:** `Basic` `{0}`")]
+    [InlineData("**Authorization: Basic** `{0}`")]
+    // A heading or a word before it, and the header itself behind that.
+    [InlineData("**Authorization: Basic** `Authorization: Basic {0}`")]
+    [InlineData("**Authorization: Basic** Authorization: Basic {0}")]
+    // A comma sets it in a call, and in a table without quotes.
+    [InlineData("client.headers.add(HeaderNames.Authorization, 'Basic {0}')")]
+    [InlineData("Authorization,Basic {0}")]
+    [InlineData("For authorization, Basic {0} is sent.")]
+    // JSON with the value on a line of its own, or in a list.
+    [InlineData("{\"Authorization\":\n  \"Basic {0}\"}")]
+    [InlineData("{\"Authorization\"\r\n  :\r\n  \"Basic {0}\"\r\n}")]
+    [InlineData("{\"Authorization\":[\"Basic {0}\"]}")]
+    [InlineData("{\n  \"Authorization\": [\n    \"Basic {0}\"\n  ]\n}")]
+    [InlineData("{\\\"Authorization\\\":[\\\"Basic {0}\\\"]}")]
+    // A shell's line that goes on: Bash's, PowerShell's and cmd's.
+    [InlineData("curl -H \"Authorization: Basic \\\n{0}\" https://example.com")]
+    [InlineData("curl -H \"Authorization: Basic `\r\n  {0}\" https://example.com")]
+    [InlineData("curl -H \"Authorization: Basic^\r\n {0}\" https://example.com")]
+    public void BasicCredentials(string around)
+    {
+        // Of letters alone, with and without padding, with a digit, with marks, short, and long.
+        foreach (var credentials in new[] { "demo:some words", "demo:madeup", "demo:madeup77", "démo:mädé-up?>~", "a:b", ":madeup", "demo:" + new string('x', 5000) }) Hides(around, Basic(credentials));
+        // Written for an address, and without its padding.
+        Hides(around, Basic("démo:mädé-up?>~").Replace('+', '-').Replace('/', '_').TrimEnd('='));
+        // No name and password, but a service's own key.
+        Hides(around, "0a1b2c3d-" + "made-up-4e5f");
+        Hides(around, "madeup." + "a1b2c3d4." + "e5f6");
+    }
+
+    /// <summary>JSON may write a plus, a slash and an equals sign as an escape, and has more backslashes before it within other JSON.</summary>
+    [Theory]
+    [InlineData("\\u002B", "\\u002F", "\\u003D")]
+    [InlineData("\\u002b", "\\u002f", "\\u003d")]
+    [InlineData("\\\\u002B", "\\\\u002F", "\\\\u003D")]
+    [InlineData("+", "\\/", "=")]
+    [InlineData("\\u002B", "/", "=")]
+    public void BasicCredentials_WithEscapes(string plus, string slash, string equals)
+    {
+        string Escaped(string value) => value.Replace("+", plus, StringComparison.Ordinal).Replace("/", slash, StringComparison.Ordinal).Replace("=", equals, StringComparison.Ordinal);
+        // With a plus and two at the end, with a slash before the colon, and a service's own key with both.
+        var (pluses, slashes, key) = (Basic("ab>:madeup"), Basic("ab?:madeup1"), "madeup+" + "made/up+" + "4e5f==");
+        Assert.True(pluses.Contains('+') && pluses.EndsWith("==", StringComparison.Ordinal) && slashes.Contains('/'));
+        foreach (var value in new[] { pluses, slashes, key })
+        {
+            Hides("{\"Authorization\":\"Basic {0}\",\"Accept\":\"text\\u002Fhtml\"}", Escaped(value));
+            Hides("{\\\"Authorization\\\":\\\"Basic {0}\\\",\\\"Accept\\\":\\\"*\\\"}", Escaped(value));
+            Hides("\"Authorization: Basic {0}\\nAccept: text\\/html\"", Escaped(value));
+        }
+    }
+
+    /// <summary>Cut off anywhere, no part of the password is left.</summary>
+    [Fact]
+    public void BasicCredentials_CutOff_AreHiddenOnceAnyOfThePasswordIsThere()
+    {
+        var whole = Basic("demo:madeup-password");
+        // Six characters hold the name and four bits of the colon, seven the colon as well, and the password begins after it.
+        for (var length = 7; length <= whole.Length; length++) Hides("Authorization: Basic {0}", whole[..length]);
+    }
+
+    [Theory]
+    [InlineData("Authorization: Basic")]
+    [InlineData("Authorization: Basic authentication is off for this tenant.")]
+    [InlineData("Authorization: Basic Authentication, RFC 7617")]
+    [InlineData("Authorization: Basic or Bearer")]
+    [InlineData("Authorization: Basic <credentials>")]
+    [InlineData("Authorization: Basic YOUR_BASE64_CREDENTIALS_1")]
+    [InlineData("Authorization: Basic base64-encoded-credentials")]
+    [InlineData("Authorization: Basic base64(user:password)")]
+    [InlineData("Authorization: Basic toBase64(user)")]
+    [InlineData("curl -H \"Authorization: Basic $CREDENTIALS_1\" https://example.com")]
+    [InlineData("curl -H \"Authorization: Basic $(printf %s \"$USER1:$PASS1\" | base64)\" https://example.com")]
+    [InlineData("headers[\"Authorization\"] = \"Basic \" + encoded1;")]
+    [InlineData("WWW-Authenticate: Basic realm=\"site1\"")]
+    [InlineData("**Authorization:** Basic authentication is off for this tenant.")]
+    [InlineData("**Authorization**: `Basic <credentials>`")]
+    [InlineData("{\"Authorization\":\n  \"Basic authentication\"}")]
+    [InlineData("{\"Authorization\":[\"Basic <credentials>\",\"Bearer <token>\"]}")]
+    // The digits are an escape's.
+    [InlineData("{\"Authorization\":\"Basic credentials\\u002Fpassword\"}")]
+    [InlineData("curl -H \"Authorization: Basic \\\n$CREDENTIALS_1\" https://example.com")]
+    // A heading, and what is said below it.
+    [InlineData("Authorization:\n\nBasic tier2026-plan has none.")]
+    [InlineData("Basic tier, Basic 12345678, and a Basic B1 plan for 2026")]
+    [InlineData("Visual Basic 6.0 and BASIC-80 programs; the authorization: basic rules")]
+    // Words that read as Base64 have a colon in them.
+    [InlineData("Authorization: Basic Only")]
+    [InlineData("Authorization: Basic Or Bearer")]
+    [InlineData("Authorization: Basic Over TLS")]
+    [InlineData("Authorization: Basic Optional")]
+    [InlineData("Authorization: Basic Okta")]
+    [InlineData("Authorization: Basic OpenID")]
+    [InlineData("Authorization: Basic Optional.")]
+    [InlineData("**Authorization: Basic** Only for the old clients")]
+    [InlineData("**Authorization:** Basic **Only**")]
+    [InlineData("Authorization: Basic ~~Optional~~")]
+    [InlineData("Authorization: Basic __Optional__")]
+    // So have code and what stands for a credential.
+    [InlineData("headers.Authorization = Basic Open(creds)")]
+    [InlineData("Authorization: Basic Options[0]")]
+    [InlineData("Authorization: Basic Options.Auth")]
+    [InlineData("Authorization: Basic dummyToken")]
+    [InlineData("Authorization: Basic your_Token")]
+    [InlineData("Authorization: Basic dummyToken1")]
+    // A sentence's comma sets nothing.
+    [InlineData("For authorization, Basic RFC-7617 uses UTF-8.")]
+    [InlineData("For **authorization**, Basic tier2026-plan has none.")]
+    public void TheWordBasic_Stays(string text)
+    {
+        Stays(text);
+        Assert.Equal((SecretVerdict.Clear, new Redacted(text, 0)), RedactedCopy.LookAtMarkdown(text));
+    }
+
+    /// <summary>Words of any kind a text may have behind the header's, as a sentence, a heading and code write them.</summary>
+    private const string Ordinary = """
+        a about above access account action active add admin after all allow alone also always an and any api app are as at auth authentication authorization available azure base64 basic be bearer because before below between both bug but by
+        call can case certificate challenge change check clear client code config configuration connection cookie credential credentials data default deprecated details digest directory disabled does domain each enabled encoding endpoint
+        error even every example expected failed fails first flow for from gateway get has header headers here host how http if in instead into is it its job just kerberos key later less like list login major many may method mode more most must
+        name negotiate never new no nonce none not note now number object of off often ok okay old on once one ongoing only onto open opaque opens operation operations operator opt optional optionally options or oracle order ordinary organization
+        origin original other others otherwise ought our ours out outer output outside over overall overflow override overview own owner page password plain plus policy port prior protocol proxy public question rather read realm refresh remote
+        request required response retry rules same scheme scope secret security see sends server service session set should sign since site so some standard still stop string such support supported switch tenant than that the then there these this
+        tier to token tokens top type until up url use used user username uses value version very via was we web what when where which while who why will with without word works would yes you your zone adjoining benzol conjoin
+        Okta Oslo Ohio Olive Oxford Outlook Opera OpenID OpenIdConnect OpenAPI OpenSSL OpenVPN OpenSearch OneDrive OnPrem OptIn CloudTopic authToken accessToken
+        dummyToken clientToken firstOption adminOptions userOptions isOptional Options.Auth Options.Value Only.Basic your_Token my_Option on-premises on-prem Opt-in Or/And On/Off Open/Closed Over-the-wire open_id
+        """;
+
+    /// <summary>As written, with a capital and in capitals.</summary>
+    [Fact]
+    public void OrdinaryWords_AreNoBasicCredentials()
+    {
+        foreach (var word in Ordinary.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            foreach (var written in new[] { word, char.ToUpperInvariant(word[0]) + word[1..], word.ToUpperInvariant() })
+                foreach (var around in new[] { "Authorization: Basic {0}", "Authorization: Basic {0}, and more", "Authorization: Basic {0}(creds)", "Authorization: Basic {0}[0]", "**Authorization: Basic** {0}", "Authorization: Basic **{0}**" })
+                    Stays(around.Replace("{0}", written, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Names and passwords of every length, also with no name, as a service's token has it, and with letters outside ASCII in UTF-8 and in the encodings of one byte: none is taken for a word, whole or
+    /// cut off. Up to two characters of a password without a name may be: that Base64 is a word's as well (<c>Only</c>).
+    /// </summary>
+    [Theory]
+    [InlineData("", "utf-8")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "utf-8")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "utf-8")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !\"#$%&'()*+,-./:;<=>?@[]^_`{|}~", "utf-8")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789äöüßéèñçøåÄÖÜłžшдλ漢字€", "utf-8")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789äöüßéèñçøåÄÖÜ", "iso-8859-1")]
+    // As bytes: the euro sign and Š, Ž, š and ž in Windows' encodings, and ü, é, â, ä, ö, Ä, Ö and Ü in a console's.
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\u0080\u008a\u008e\u009a\u009e\u00e8\u00fc", "iso-8859-1")]
+    [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\u0081\u0082\u0083\u0084\u0094\u008e\u0099\u009a", "iso-8859-1")]
+    public void MadeUpNamesAndPasswords_AreNoWords(string beside, string encoding)
+    {
+        var (characters, bytes, random) = ("abcdefghijklmnopqrstuvwxyz" + beside, System.Text.Encoding.GetEncoding(encoding), new Random(7617));
+        string Of(int length) => string.Concat(Enumerable.Range(0, length).Select(_ => characters[random.Next(characters.Length)]));
+        for (var i = 0; i < 6000; i++)
+        {
+            var name = i % 4 == 0 ? "" : Of(random.Next(1, 20)).Replace(':', '.');
+            var whole = Convert.ToBase64String(bytes.GetBytes(name + ":" + Of(random.Next(3, 60))));
+            var inAddress = whole.Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            // With three bytes of the password.
+            var least = (bytes.GetByteCount(name) + 1 + 3) * 4 / 3 + 1;
+            foreach (var value in new[] { whole, inAddress, inAddress[..random.Next(Math.Min(least, inAddress.Length), inAddress.Length + 1)] })
+                Assert.Equal("Authorization: Basic " + Mark, SecretScanner.Redact("Authorization: Basic " + value).Text);
+        }
+    }
+
+    // Of parts and with no key in it, so that no scan of this repository takes it for one.
+    private const string PgpBegin = "-----BEGIN PGP PRIVATE " + "KEY BLOCK-----", PgpEnd = "-----END PGP PRIVATE " + "KEY BLOCK-----";
+    private const string PgpBody = "Version: Made Up 1\n\nbWFkZXVwbWFkZXVw\nbm90YWtleQ==\n=aB3d\n";
+
+    [Fact]
+    public void PgpPrivateKeyBlocks()
+    {
+        foreach (var line in new[] { "\n", "\r\n", "\\n", " " })
+        {
+            var block = (PgpBegin + "\n" + PgpBody + PgpEnd).Replace("\n", line, StringComparison.Ordinal);
+            Hides("gpg --armor --export-secret-keys\n{0}\nand more", block);
+        }
+        // Each ends with its own end, and what is between two stays.
+        var whole = PgpBegin + "\n" + PgpBody + PgpEnd;
+        Assert.Equal((Mark + "\nbetween\n" + Mark, 2), SecretScanner.Redact(whole + "\nbetween\n" + whole));
+    }
+
+    /// <summary>One that is cut off goes to the text's end, wherever the cut is.</summary>
+    [Fact]
+    public void APgpPrivateKeyBlock_CutOff_GoesToTheEnd()
+    {
+        var whole = PgpBegin + "\n" + PgpBody + PgpEnd;
+        for (var length = PgpBegin.Length; length <= whole.Length; length++) Assert.Equal(("key:\n" + Mark, 1), SecretScanner.Redact("key:\n" + whole[..length]));
+    }
+
+    private const string PemBegin = "-----BEGIN RSA PRIVATE " + "KEY-----", PemEnd = "-----END RSA PRIVATE " + "KEY-----";
+
+    /// <summary>Another kind's lines, as a comment in it may have, neither end a block nor take what is hidden after them.</summary>
+    [Fact]
+    public void APrivateKeyBlock_EndsOnlyWithItsOwnKindsEnd()
+    {
+        Hides("a\n{0}\nb", PgpBegin + "\nComment: " + PemEnd + "\n\n" + PgpBody + PgpEnd);
+        Hides("a\n{0}\nb", PgpBegin + "\nComment: -----END PRIVATE " + "KEY-----\n\n" + PgpBody + PgpEnd);
+        Hides("a\n{0}\nb", PemBegin + "\nComment: " + PgpEnd + "\n\nbWFkZXVw\n" + PemEnd);
+        // In every order of up to six of the lines, a word shows only where no block of either kind is open.
+        string[] lines = [PemBegin, PemEnd, PgpBegin, PgpEnd];
+        for (var length = 1; length <= 6; length++)
+            for (var order = 0; order < 1 << 2 * length; order++)
+            {
+                var (text, shown) = (new System.Text.StringBuilder("w0w\n"), new List<string> { "w0w" });
+                var (pem, pgp) = (false, false);
+                for (var at = 0; at < length; at++)
+                {
+                    var line = order >> 2 * at & 3;
+                    if (line < 2) pem = line == 0; else pgp = line == 2;
+                    text.Append(lines[line]).Append("\nw").Append(at + 1).Append("w\n");
+                    if (!pem && !pgp) shown.Add("w" + (at + 1) + "w");
+                }
+                Assert.Equal(shown, Regex.Matches(SecretScanner.Redact(text.ToString()).Text, "w[0-9]w").Select(word => word.Value));
+            }
+    }
+
+    [Theory]
+    [InlineData("-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nbWFkZXVw\n=aB3d\n-----END PGP PUBLIC KEY BLOCK-----")]
+    [InlineData("-----BEGIN PGP MESSAGE-----\n\nbWFkZXVw\n=aB3d\n-----END PGP MESSAGE-----")]
+    [InlineData("-----BEGIN PGP SIGNATURE-----\n\nbWFkZXVw\n=aB3d\n-----END PGP SIGNATURE-----")]
+    [InlineData("The armor says PGP PRIVATE KEY BLOCK in its first line.")]
+    public void OtherPgpBlocks_Stay(string text) => Stays(text);
+
+    /// <summary>Both are gone from what is kept of a message and of a copied reply, and from a second opinion's packet.</summary>
+    [Fact]
+    public void BasicCredentialsAndPgpBlocks_AreNotInWhatIsKept()
+    {
+        var secret = Basic("demo:madeup-password");
+        foreach (var (text, gone) in new[] { ("Run:\n\n```\ncurl -H \"Authorization: Basic " + secret + "\" https://example.com\n```\n", secret), ("**Authorization:** Basic " + secret, secret),
+            ("**Authorization: Basic** " + secret, secret), ("Authorization: Basic **" + secret + "**", secret), ("`Authorization: Basic` " + secret, secret), ("Authorization: Basic `" + secret + "`", secret),
+            ("~~Authorization: Basic~~ " + secret, secret), ("Authorization: Basic ~~" + secret + "~~", secret), ("The key:\n\n" + PgpBegin + "\n" + PgpBody + PgpEnd + "\n\nDone.", "bWFkZXVw") })
+        {
+            Assert.Equal(SecretVerdict.Found, CleanCopy.Look(text));
+            var (verdict, clean) = RedactedCopy.LookAtMarkdown(text);
+            Assert.Equal((SecretVerdict.Found, 1), (verdict, clean.Count));
+            Assert.DoesNotContain(gone, clean.Text, StringComparison.Ordinal);
+            Assert.Contains(Mark, clean.Text, StringComparison.Ordinal);
+            // As the question, as a message of either side, as the first request and as what was selected.
+            var nothing = new ConsultSnapshot("Claude Code", @"C:\work\app", []);
+            foreach (var packet in new[]
+            {
+                ConsultPacket.Create(nothing, text), ConsultPacket.Create(nothing with { Messages = [new("user", text, null, null)] }, null), ConsultPacket.Create(nothing with { Messages = [new("assistant", text, null, null)] }, null),
+                ConsultPacket.Create(nothing with { Messages = [new("user", "Go on", null, null)], First = text }, null), ConsultPacket.Create(nothing with { Selection = text }, null)
+            })
+            {
+                Assert.Equal(1, packet.Hidden);
+                Assert.DoesNotContain(gone, packet.Body, StringComparison.Ordinal);
+                Assert.Contains(Mark, packet.Body, StringComparison.Ordinal);
+            }
+        }
     }
 
     /// <summary>What an Azure administrator's sessions are full of, and nobody's secret.</summary>
