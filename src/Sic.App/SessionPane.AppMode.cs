@@ -73,7 +73,7 @@ internal sealed partial class SessionPane
     /// <summary>The user asked for the view: it has the keyboard, too.</summary>
     private void ChooseView(ViewMode mode)
     {
-        Chosen = true;
+        Choice.Chosen = true;
         ShowAs(mode);
         FocusInput(named: true);
     }

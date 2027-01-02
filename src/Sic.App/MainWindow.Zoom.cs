@@ -29,7 +29,7 @@ internal sealed partial class MainWindow
     private void SetZoomOn(bool on, TabHost host, SessionPane pane)
     {
         _zoomOn = on;
-        if (on) { pane.Chosen = true; SetZoomed(host, pane); return; }
+        if (on) { pane.Choice.Chosen = true; SetZoomed(host, pane); return; }
         foreach (var other in _open.Values.Where(item => !ReferenceEquals(item, host) && item.Saved.Zoomed is not null).ToList())
         {
             other.Saved = other.Saved with { Zoomed = null };

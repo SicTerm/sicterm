@@ -170,6 +170,19 @@ public sealed class KeyboardHandoverTests
         Assert.DoesNotContain("ChoosePane", Method("MainWindow.TeamComms.cs", "private void ShowPickedPane("));
     }
 
+    /// <summary>By the source alone, as above: the zoom, a move, the other view and Take over make a sub-agent the user's choice, as its header's buttons do, but enter no pane.</summary>
+    [Fact]
+    public void TheSourceEndsNoWaitWhereACommandIsForThePaneAndNotIntoIt()
+    {
+        Assert.Contains("if (on) { pane.Choice.Chosen = true; SetZoomed(host, pane); return; }", Source("MainWindow.Zoom.cs"));
+        Assert.Equal(2, Source("MainWindow.PaneMoves.cs").Split("pane.Choice.Chosen = true;").Length - 1);
+        Assert.DoesNotContain("pane.Chosen = true;", Source("MainWindow.PaneMoves.cs"));
+        Assert.Contains("        Choice.Chosen = true;\n", Method("SessionPane.AppMode.cs", "private void ChooseView("));
+        InOrder(Source("MainWindow.Teams.cs"), "source.Choice.Chosen = true;", "turns.TakeOver();");
+        // A press on a pane the zoom has dimmed goes to that pane.
+        Assert.Contains("        pane.Chosen = true;\n", Method("MainWindow.Zoom.cs", "private void ZoomPressed("));
+    }
+
     /// <summary>By the source alone, as above: a menu, a bar or a name box that closes gives the keyboard back to the pane as it was, held or not.</summary>
     [Fact]
     public void TheSourceLeavesTheWaitAsItWasWhereAMenuOrABarCloses()

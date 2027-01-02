@@ -77,7 +77,7 @@ internal sealed partial class MainWindow
             reuse: new Dictionary<string, SessionPane>(StringComparer.Ordinal) { [pane.Descriptor.Id] = pane });
         // A pane whose folder belongs to another workspace takes its new tab there, the strip following (the folder decides).
         PlaceTab(moved);
-        if (named) pane.Chosen = true;
+        if (named) pane.Choice.Chosen = true;
         SetActivePane(pane);
         pane.FocusInput();
         SaveLayout(); UpdateStatus(); RefreshConversationRows();
@@ -108,8 +108,8 @@ internal sealed partial class MainWindow
         if (!_open.ContainsKey(target.Item)) throw new InvalidOperationException("That tab is no longer open.");
         if (home.Closing || target.Closing || _closingTabs.Contains(home.Item) || _closingTabs.Contains(target.Item) || pane.Closing || _closingPanes.Contains(pane))
             throw new InvalidOperationException("That tab is closing.");
-        // The user moves this pane.
-        pane.Chosen = true;
+        // The user moves this pane, which enters none that holds the keyboard.
+        pane.Choice.Chosen = true;
         if (ReferenceEquals(home, target))
         {
             if (targetPaneId == pane.Descriptor.Id) return;

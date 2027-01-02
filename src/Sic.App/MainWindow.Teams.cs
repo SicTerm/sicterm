@@ -2830,7 +2830,7 @@ internal sealed partial class MainWindow
             if (LiveChild(source) is not { } turns || turns.Control == target) return;
             if (target == ChildControl.User)
             {
-                source.Chosen = true;
+                source.Choice.Chosen = true;
                 turns.TakeOver();
                 Diagnostics.Log(TeamPolicy.TakeoverLine(source.Descriptor.Id, null));
             }
