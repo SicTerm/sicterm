@@ -78,18 +78,23 @@ public static class Workspaces
 
     /// <summary>
     /// The folder a new session on <paramref name="host"/> starts in by default while <paramref name="focused"/> is the focused pane, as that host writes it: the pane's own, but for
-    /// one in a separate copy made for a sub-agent the same folder of the repository it was made of (<see cref="SeparateCopies.ShownFolder"/>). Null when the pane gives none there.
+    /// one in a separate copy made for a sub-agent the same folder of the repository it was made of, while the copy is still what stands there (<see cref="SeparateCopies.ProjectFolder"/>).
+    /// Null when the pane gives none there. It looks at the copy: see <see cref="CopyLooks"/> for the window.
     /// </summary>
     /// <param name="host">Null for this PC's Windows.</param>
     /// <param name="folders">The listed folders: a copy the user listed is a project of its own.</param>
-    public static string? NewSessionFolder(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders)
+    /// <param name="copies">The folders this PC's copies may be in besides the default one.</param>
+    public static string? NewSessionFolder(SavedPane? focused, HostTarget? host, IReadOnlyCollection<string> folders, string dataDirectory, WorktreeFolders copies)
     {
-        if (focused is null || focused.Host != host || focused.WorkingDirectory.Length == 0 || host is null && !WindowsFolders.CanOpen(focused.WorkingDirectory)) return null;
+        if (focused is null || focused.Host != host || !GivesFolder(focused)) return null;
         var own = focused.FolderKey;
-        var shown = SeparateCopies.ShownFolder(own, folders);
+        var project = SeparateCopies.ProjectFolder(own, folders, dataDirectory, copies);
         // Any other folder exactly as the pane has it, which its key may not be.
-        return shown != own && HostPath.TrySplit(shown, out _, out var repository) && repository.Length > 0 ? repository : focused.WorkingDirectory;
+        return project != own && HostPath.TrySplit(project, out _, out var repository) && repository.Length > 0 ? repository : focused.WorkingDirectory;
     }
+
+    /// <summary>Whether a pane has a folder a new session on its host can be offered.</summary>
+    internal static bool GivesFolder(SavedPane pane) => pane.WorkingDirectory.Length > 0 && (pane.Host is not null || WindowsFolders.CanOpen(pane.WorkingDirectory));
 
     /// <summary>
     /// Fills the folder list of a settings file from before November 8, 2026, once: the saved workspaces' home folders in their

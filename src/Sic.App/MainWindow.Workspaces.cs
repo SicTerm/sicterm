@@ -1630,7 +1630,7 @@ internal sealed partial class MainWindow
         {
             menu.Items.Clear();
             var start = new MenuFlyoutItem { Text = "New session here", Icon = new FontIcon { Glyph = "", FontFamily = Theme.Icons } };
-            start.Click += async (_, _) => { SwitchWorkspace(workspace); await ShowNewSessionAsync(WindowsFolders.CanOpen(workspace.Home) || HostPath.IsHostKey(workspace.Home) ? workspace.Home : NewSessionFolder); };
+            start.Click += async (_, _) => { SwitchWorkspace(workspace); await ShowNewSessionAsync(WindowsFolders.CanOpen(workspace.Home) || HostPath.IsHostKey(workspace.Home) ? workspace.Home : null, besidePane: true); };
             menu.Items.Add(start);
             if (workspace.Home is { } home)
             {
@@ -1668,12 +1668,17 @@ internal sealed partial class MainWindow
         return menu;
     }
 
-    /// <summary>
-    /// The folder a new session starts in by default: the focused pane's, or the repository's for one in a sub-agent's separate copy (<see cref="Workspaces.NewSessionFolder"/>), else the
-    /// current workspace's folder, else the first listed folder, else the user's profile. Only this PC's own, where new sessions start.
-    /// </summary>
-    private string NewSessionFolder => Workspaces.NewSessionFolder(_activePane?.Descriptor, null, Folders) is { } active ? active
-        : _workspace?.Home is { } home && WindowsFolders.CanOpen(home) ? home : Folders.FirstOrDefault(WindowsFolders.CanOpen) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    /// <summary>How long a new session waits for the look at the separate copy the focused pane is in before it is offered the pane's own folder.</summary>
+    private static readonly TimeSpan CopyPatience = TimeSpan.FromSeconds(2);
+
+    /// <summary>One for the window, so that a drive that kept one new session waiting is not asked by more and more looks.</summary>
+    private readonly CopyLooks _copyLooks = new();
+
+    /// <summary>What decides the folder of a new session asked for now (<see cref="NewSessionOffer"/>).</summary>
+    private NewSessionOffer OfferNow(string? named = null, string? chosen = null) => new(named, chosen, _activePane?.Descriptor, _workspace?.Home, [.. Folders], HostChoices);
+
+    /// <summary>The folder a new session is offered by the focused pane, as the pane's own host writes it (<see cref="Workspaces.NewSessionFolder"/>). The look at a copy is not on the window's thread.</summary>
+    private Task<string?> FolderBesideAsync(NewSessionOffer offer) => _copyLooks.FolderBesideAsync(offer.Focused, offer.Listed, _options.DataDirectory, CopiesFolders, CopyPatience);
 
     /// <summary>
     /// A new session asked for in a folder outside every listed one, by the New session dialog: the folder may join Folders, so

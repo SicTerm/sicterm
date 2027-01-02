@@ -1968,7 +1968,7 @@ internal sealed partial class MainWindow
             var wsStayedFolded = !WorkspaceExpanded(wsFirstWorkspace) && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Collapsed && _workspaceRows[wsSecond.Id].Tabs.Visibility == Visibility.Visible;
             new Microsoft.UI.Xaml.Automation.Peers.ButtonAutomationPeer(_workspaceRows[wsFirstWorkspace.Id].Fold).Invoke();
             Part("folded", wsFolded && wsStayedFolded && await EventuallyAsync(() => WorkspaceExpanded(wsFirstWorkspace) && _workspaceRows[wsFirstWorkspace.Id].Tabs.Visibility == Visibility.Visible));
-            Part("switched.status", _statusText.Text.StartsWith("grouped · ", StringComparison.Ordinal) && _workspaceChipText.Text == "grouped" && NewSessionFolder == wsFolder);
+            Part("switched.status", _statusText.Text.StartsWith("grouped · ", StringComparison.Ordinal) && _workspaceChipText.Text == "grouped" && OfferNow() is var wsOffer && wsOffer.On(null, await FolderBesideAsync(wsOffer)) == wsFolder);
             var wsSavedLayout = SavedLayout(() => new WorkspaceLayout());
             Part("saved.list", wsSavedLayout.Workspaces is { Count: 2 } && wsSavedLayout.SelectedWorkspaceId == wsSecond.Id && wsSavedLayout.Workspaces[1].Id == wsSecond.Id && wsSavedLayout.Workspaces[1].Home == wsFolder);
             Part("saved.second", wsSavedLayout.Workspaces is { Count: 2 } wsSavedList && wsSavedList[1].Tabs.Select(tab => tab.Id).SequenceEqual([wsGroupedHost.Saved.Id]) && wsSavedList[0].Tabs.Count == wsStripBefore - 1);

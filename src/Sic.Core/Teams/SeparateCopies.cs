@@ -15,8 +15,8 @@ public static class SeparateCopies
     /// <summary>Each copy's repository, by the key of the copy's folder (<see cref="HostPath.Key"/>); null for one that could not be told, which is not looked for again.</summary>
     private static readonly ConcurrentDictionary<string, string?> Repositories = new(FolderKeyComparer.Instance);
 
-    /// <summary>The top folder of the repository each copy was made of, both as keys: what whoever made the copy said of it, or its saved record.</summary>
-    private static readonly ConcurrentDictionary<string, string> Sources = new(FolderKeyComparer.Instance);
+    /// <summary>The top folder of the repository each copy was made of, both as keys, and the id of the copy's own record, null for one without: what whoever made the copy said of it, or its saved record.</summary>
+    private static readonly ConcurrentDictionary<string, (string Repository, string? RecordId)> Sources = new(FolderKeyComparer.Instance);
 
     /// <summary>The folders SicTerm makes worktrees in besides the ones known by their names, each as a full path without a separator at its end (<see cref="UseRoot"/>).</summary>
     private static readonly ConcurrentDictionary<string, byte> Roots = new(StringComparer.OrdinalIgnoreCase);
@@ -39,7 +39,7 @@ public static class SeparateCopies
         if (folders.Chosen.Count == 0) return;
         foreach (var record in new WorktreeRecords(dataDirectory).Read().Records)
             if (Path.GetDirectoryName(record.Path) is { } parent && folders.Chosen.Any(root => TeamWorktrees.SamePath(parent, root)))
-                Remember(new TeamWorktree(record.Source, record.Path, record.Path, record.Branch, record.BaseCommit));
+                Remember(new TeamWorktree(record.Source, record.Path, record.Path, record.Branch, record.BaseCommit) { RecordId = record.Id });
     }
 
     /// <summary>What is known of each distribution, for where it has this PC's drives. Replaced, never changed.</summary>
@@ -73,14 +73,14 @@ public static class SeparateCopies
         // It may be in a folder of the user's choosing, which says nothing of what is in it.
         if (host is null or { IsLocal: true } && HostPath.NormalizeLocal(copy.WorktreePath) is { Length: > 0 } made && Path.IsPathFullyQualified(made)) Known.TryAdd(made, 0);
         if (KeyOfCopy(host, copy.WorktreePath) is { } key) Repositories[key] = RepositoryOf(copy);
-        KeepSource(host, copy.WorktreePath, copy.RepoRoot);
+        KeepSource(host, copy.WorktreePath, copy.RepoRoot, copy.RecordId);
     }
 
     /// <summary>The same of a copy made before SicTerm was started, by its sub-agent's saved record. A name that is none says nothing, nor does a folder that is none.</summary>
     /// <param name="host">The host the copy is on; null for this PC's Windows.</param>
     public static void Remember(SavedWorktree? copy, HostTarget? host = null)
     {
-        KeepSource(host, copy?.Path, copy?.SourceRoot);
+        KeepSource(host, copy?.Path, copy?.SourceRoot, copy?.RecordId);
         if (copy is { Repository: { } name } && KeyOfCopy(host, copy.Path) is { } key && !name.Any(letter => char.IsControl(letter) || letter is '/' or '\\') && Named(name) is { } repository) Repositories[key] = repository;
     }
 
@@ -88,30 +88,73 @@ public static class SeparateCopies
     private static string? KeyOfCopy(HostTarget? host, string? directory) => directory is not null && OnDrive(host, directory) is var (windows, _) ? KeyOfCopy(null, windows) :
         HostPath.TryCreate(host, CopyRoot(directory, host), out var top) && (!top.Host.IsLocal || Path.IsPathFullyQualified(top.Path)) ? top.Key : null;
 
-    private static void KeepSource(HostTarget? host, string? copy, string? source)
+    private static void KeepSource(HostTarget? host, string? copy, string? source, string? recordId)
     {
         if (!HostPath.TryCreate(host, copy, out var top) || !HostPath.TryCreate(host, source, out var repository) || top.Host.IsLocal && !Path.IsPathFullyQualified(repository.Path)) return;
         // Only a copy's own top folder stands for another, so no record moves the sessions of any other folder.
-        if (CopyRoot(top.Path, top.Host) == top.Path && !top.Holds(repository)) Sources[top.Key] = repository.Key;
+        if (CopyRoot(top.Path, top.Host) == top.Path && !top.Holds(repository)) Sources[top.Key] = (repository.Key, recordId);
     }
 
-    /// <summary>The repository a copy was made of, as the copy's own host writes it; null when it is not known, or that host does not have it.</summary>
-    private static HostPath? SourceOf(HostPath top)
+    /// <summary>A copy and the repository it was made of.</summary>
+    /// <param name="Repository">The repository's top folder, as the copy's own host writes it.</param>
+    /// <param name="Here">The copy's top folder, its repository's and the id of its record, for one of this PC's Windows; null for one on another host, which is not looked at from here.</param>
+    private sealed record Source(HostPath Repository, (string Copy, string Repository, string? RecordId)? Here);
+
+    /// <summary>What is remembered of a copy; null when its repository is not known, or the copy's host does not have it.</summary>
+    private static Source? SourceOf(HostPath top)
     {
-        if (Sources.TryGetValue(top.Key, out var source)) return HostPath.TryParse(source, out var repository) ? repository : null;
+        if (Sources.TryGetValue(top.Key, out var source)) return HostPath.TryParse(source.Repository, out var repository) ? new(repository, top.Host.IsLocal ? (top.Path, repository.Path, source.RecordId) : null) : null;
         // Made on this PC, and worked in from a distribution: the repository is on a drive there too.
-        return OnDrive(top.Host, top.Path) is var (windows, there) && Sources.TryGetValue(HostPath.NormalizeLocal(windows), out var own) && HostPath.TryCreate(top.Host, there.FromWindows(own), out var mounted) ? mounted : null;
+        return OnDrive(top.Host, top.Path) is var (windows, there) && Sources.TryGetValue(HostPath.NormalizeLocal(windows), out var own) && HostPath.TryCreate(top.Host, there.FromWindows(own.Repository), out var mounted)
+            ? new(mounted, (windows, own.Repository, own.RecordId)) : null;
     }
 
     /// <summary>
     /// The folder a session is shown under: for one in a separate copy, the same folder of the repository the copy was made of, whose
     /// workspace the session belongs to; the folder as it was given for any other, and for a copy whose repository is not known. For what is
-    /// shown, and for the folder a new session is offered (<see cref="Workspaces.NewSessionFolder"/>): where a session resumes or is opened, what a lead may start in, and what is removed go by the folder itself.
+    /// shown, and nothing else: the folder a new session is offered takes a look at the copy as well (<see cref="ProjectFolder"/>), and where a session resumes or is opened, what a lead may start in, and what is removed go by the folder itself.
     /// It goes by what is remembered and never looks at a disk, being asked as the window is drawn.
     /// </summary>
     /// <param name="folder">The folder's key (<see cref="HostPath.KeyOf"/>).</param>
     /// <param name="listed">The folders the user chose: a copy, or a folder in one, that is among them is shown as itself.</param>
-    public static string? ShownFolder(string? folder, IReadOnlyCollection<string>? listed = null)
+    public static string? ShownFolder(string? folder, IReadOnlyCollection<string>? listed = null) => Follow(folder, listed, null);
+
+    /// <summary>
+    /// The folder of the repository a new session is offered beside a session in one of its copies: <see cref="ShownFolder"/>, but only while what stands at each copy's path now is that
+    /// copy, by its files (<see cref="WorktreeInventory.Verify(string, TeamWorktrees.Place?)"/>), and what stands at the repository's is the repository it belongs to. Otherwise the
+    /// folder as it was given: the record of a copy that was removed outside SicTerm stays, and another project may have come to its path. A copy whose folder is gone
+    /// is followed by what is remembered, as nothing else is there. No git is run, and nothing on another host is looked at. Not on the window's thread: a drive may be slow to answer.
+    /// </summary>
+    /// <inheritdoc cref="ShownFolder"/>
+    /// <param name="copies">The folders this PC's copies may be in besides the default one.</param>
+    internal static string? ProjectFolder(string? folder, IReadOnlyCollection<string>? listed, string dataDirectory, WorktreeFolders copies)
+    {
+        // Git's folder that all checkouts of the repository share, by the first copy that was looked at: one made of another copy has the same.
+        string? shared = null, repository = null;
+        try
+        {
+            var project = Follow(folder, listed, one =>
+            {
+                repository = one.Repository;
+                if (IsGone(one.Copy)) return true;
+                // One of an earlier version is under the %TEMP% of its time, which may be another by now.
+                var place = WorktreeInventory.PlaceOf(one.Copy, dataDirectory, copies)?.Place ?? (one.RecordId is null ? TeamWorktrees.Place.OfEarlierTemp(one.Copy, dataDirectory) : null);
+                if (WorktreeInventory.Verify(one.Copy, place).Found is not { } found) return false;
+                // The mark in git's own folder for the copy goes with it. One of an earlier version has none, and no record.
+                if (found.Mark != one.RecordId || shared is not null && !TeamWorktrees.SamePath(shared, found.CommonDir)) return false;
+                shared = found.CommonDir;
+                return true;
+            });
+            return shared is null || repository is not null && WorktreeInventory.IsCheckoutOf(repository, shared) ? project : folder;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return folder; }
+    }
+
+    /// <summary>Whether nothing is at a copy's path while its drive is there: with the drive away, anything may be.</summary>
+    private static bool IsGone(string copy) => !WindowsFolders.IsNetwork(copy) && !TeamWorktrees.IsThere(copy) && Directory.Exists(Path.GetPathRoot(copy));
+
+    /// <param name="proven">Asked of each copy of this PC's on the way; with false the folder stays as it was given. Null to ask nothing.</param>
+    private static string? Follow(string? folder, IReadOnlyCollection<string>? listed, Func<(string Copy, string Repository, string? RecordId), bool>? proven)
     {
         var shown = folder;
         // Asked for every pane and conversation: any folder outside a copy is done at the first look.
@@ -122,7 +165,8 @@ public static class SeparateCopies
             var under = top.Under(path);
             // A step up in a Windows path may lead out of the copy.
             if (under.Split('\\', '/').Contains("..")) return shown;
-            if (SourceOf(top) is not { } repository) return shown;
+            if (SourceOf(top) is not var (repository, here)) return shown;
+            if (proven is not null && here is { } copy && !proven(copy)) return folder;
             var separator = path.Host.IsLocal ? '\\' : '/';
             shown = under.Length == 0 ? repository.Key : HostPath.Create(path.Host, repository.Path.TrimEnd(separator) + separator + under).Key;
         }

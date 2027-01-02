@@ -124,6 +124,10 @@ public static class TeamWorktrees
         public static Place Local(string tempDirectory, string dataDirectory) =>
             new(TeamWorktrees.Root(tempDirectory), dataDirectory) { LinkFreeFrom = Path.GetPathRoot(Path.GetFullPath(tempDirectory)) };
 
+        /// <summary>The place of a worktree that an earlier version made under what was %TEMP% then, by its path; null for a path that is not as those were.</summary>
+        internal static Place? OfEarlierTemp(string worktreePath, string dataDirectory) =>
+            Path.GetDirectoryName(worktreePath) is { } root && Path.GetDirectoryName(Path.GetDirectoryName(root)) is { } temp && SamePath(root, TeamWorktrees.Root(temp)) ? Local(temp, dataDirectory) : null;
+
         /// <summary>The place a worktree of this PC's is in, by its path: the durable one, a folder the user chose that it is right in, or else the one under %TEMP%, which refuses a path that is not its own either.</summary>
         public static Place Of(string worktreePath, WorktreeFolders folders, string dataDirectory) =>
             IsUnderRoot(worktreePath, DurableRoot(dataDirectory)) ? Durable(dataDirectory)

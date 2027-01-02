@@ -879,4 +879,151 @@ public sealed class CopiesFolderTests : IDisposable
         SeparateCopies.Remember(next);
         Assert.Equal("Separate copy of site", SeparateCopies.Label(next.WorktreePath));
     }
+
+    // ---- the folder a new session is offered beside a copy ----
+
+    private string? Offered(string folder, AppPreferences preferences) =>
+        Workspaces.NewSessionFolder(new("a", "claude", "Pane", folder, _temp), null, [], Data, All(preferences));
+
+    /// <summary>What a start of SicTerm takes of a copy: its record's in a chosen folder, and its sub-agent's saved session.</summary>
+    private void Remember(TeamWorktree tree, AppPreferences preferences)
+    {
+        SeparateCopies.UseRoot(TeamWorktrees.DurableRoot(Data));
+        SeparateCopies.UseChosen(All(preferences), Data);
+        SeparateCopies.Remember(SavedWorktree.Of(tree));
+    }
+
+    /// <summary>A copy as an earlier version made it: with no record and no mark.</summary>
+    private TeamWorktree MakeUnrecorded(string repo, AppPreferences preferences) => TeamWorktrees.Create(repo, "Builder", CopiesFolder.PlaceOf(preferences, Data) with { Reader = null });
+
+    private static void RemoveOutside(string folder)
+    {
+        foreach (var file in Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+        Directory.Delete(folder, recursive: true);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void ANewSessionBesideACopy_IsOfferedItsProject_UntilAnotherProjectIsAtItsPath(bool chosen, bool recorded)
+    {
+        var repo = Repo();
+        var preferences = chosen ? Chosen(Folder("mine")) : new();
+        var tree = recorded ? Make(repo, preferences) : MakeUnrecorded(repo, preferences);
+        Assert.Equal(recorded, tree.RecordId is not null);
+        // In a folder the user chose, one without a record is known only from whoever made it.
+        if (chosen && !recorded) SeparateCopies.Remember(tree);
+        Remember(tree, preferences);
+        Assert.Equal(Path.Combine(repo, "src"), Offered(Path.Combine(tree.WorktreePath, "src"), preferences));
+        // The branch an agent went on to is no part of it.
+        Git(tree.WorktreePath, "switch", "-q", "-c", "other");
+        Assert.Equal(repo, Offered(tree.WorktreePath, preferences));
+
+        // Gone altogether: nothing else is there, and what is remembered is gone by.
+        RemoveOutside(tree.WorktreePath);
+        Assert.Equal(repo, Offered(tree.WorktreePath, preferences));
+
+        // A plain folder, and then a project of its own.
+        Directory.CreateDirectory(tree.WorktreePath);
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+        Git(tree.WorktreePath, "init", "-q", "-b", "main");
+        foreach (var folder in new[] { tree.WorktreePath, Path.Combine(tree.WorktreePath, "src") }) Assert.Equal(folder, Offered(folder, preferences));
+        // What is shown goes by the record still, and looks at nothing.
+        Assert.Equal(repo, SeparateCopies.ShownFolder(tree.WorktreePath));
+    }
+
+    [Fact]
+    public void ACopyOfAnEarlierVersion_IsKnownAfterTempChanged_WhileItIsWhatStandsThere()
+    {
+        var (repo, preferences) = (Repo(), new AppPreferences());
+        var tree = TeamWorktrees.Create(repo, "Builder", TeamWorktrees.Place.Local(Folder("earlier"), Data));
+        SeparateCopies.Remember(SavedWorktree.Of(tree));
+        Assert.Equal(repo, Offered(tree.WorktreePath, preferences));
+        // One with a record was never made there.
+        SeparateCopies.Remember(SavedWorktree.Of(tree with { RecordId = "another" }));
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+        SeparateCopies.Remember(SavedWorktree.Of(tree));
+
+        RemoveOutside(tree.WorktreePath);
+        Git(Directory.CreateDirectory(tree.WorktreePath).FullName, "init", "-q", "-b", "main");
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+    }
+
+    [Fact]
+    public void AWorktreeOfAnotherMaking_AtACopysPath_IsNotTheCopy()
+    {
+        var (repo, other, preferences) = (Repo(), Repo("other"), Chosen(Folder("mine")));
+        var tree = Make(repo, preferences);
+        Remember(tree, preferences);
+        foreach (var source in new[] { other, repo })
+        {
+            RemoveOutside(tree.WorktreePath);
+            Git(source, "worktree", "prune");
+            Git(source, "worktree", "add", "-q", "--detach", tree.WorktreePath);
+            Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+        }
+    }
+
+    [Fact]
+    public void ACopyOfACopy_IsFollowedToTheProject_WhileEachOnTheWayIsWhatItWas()
+    {
+        var (repo, preferences) = (Repo(), Chosen(Folder("mine")));
+        var first = Make(repo, preferences, "First");
+        var place = CopiesFolder.PlaceOf(preferences, Data) with { Reader = null, Allowed = _ => true };
+        var second = TeamWorktrees.Create(first.WorktreePath, "Second", place, record: made => Records.Keep(made, "Second", Now));
+        Remember(first, preferences);
+        Remember(second, preferences);
+        Assert.Equal(first.WorktreePath, second.RepoRoot);
+        Assert.Equal(repo, Offered(second.WorktreePath, preferences));
+
+        RemoveOutside(first.WorktreePath);
+        Assert.Equal(repo, Offered(second.WorktreePath, preferences));
+        // Another project where the first was: neither that one nor the project behind the first is offered.
+        Git(Directory.CreateDirectory(first.WorktreePath).FullName, "init", "-q", "-b", "main");
+        foreach (var copy in new[] { first, second }) Assert.Equal(copy.WorktreePath, Offered(copy.WorktreePath, preferences));
+    }
+
+    [Fact]
+    public void AnotherProjectWhereTheCopysOwnWas_IsNotOffered()
+    {
+        var (repo, preferences) = (Repo(), Chosen(Folder("mine")));
+        var tree = Make(repo, preferences);
+        Remember(tree, preferences);
+        // The project was moved, and its copy told so.
+        var moved = Path.Combine(_temp, "moved");
+        Directory.Move(repo, moved);
+        Git(moved, "worktree", "repair", tree.WorktreePath);
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+        Repo();
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+    }
+
+    [Fact]
+    public void ACopyMadeOfAWorktreeOfTheUsers_IsOfferedThatWorktree()
+    {
+        var (repo, preferences) = (Repo(), Chosen(Folder("mine")));
+        var own = Path.Combine(_temp, "own");
+        Git(repo, "worktree", "add", "-q", "-b", "own", own);
+        var tree = TeamWorktrees.Create(own, "Builder", CopiesFolder.PlaceOf(preferences, Data) with { Reader = null, Allowed = _ => true }, record: made => Records.Keep(made, "Builder", Now));
+        Remember(tree, preferences);
+        Assert.Equal(own, Offered(tree.WorktreePath, preferences));
+        // Another project took that worktree's place.
+        RemoveOutside(own);
+        Repo("own");
+        Assert.Equal(tree.WorktreePath, Offered(tree.WorktreePath, preferences));
+    }
+
+    [Fact]
+    public void ACopyOnADriveThatIsAwayOrOnANetwork_IsNotTakenForGone()
+    {
+        var away = Enumerable.Range('D', 23).Select(letter => (char)letter).First(letter => !Directory.Exists(letter + @":\"));
+        var copy = away + @":\SicTerm\worktrees\away-" + Guid.NewGuid().ToString("N");
+        SeparateCopies.Remember(new SavedWorktree(copy, "sicterm/builder", "site", @"C:\Batch\site"));
+        Assert.Equal(@"C:\Batch\site", SeparateCopies.ShownFolder(copy));
+        Assert.Equal(copy, Offered(copy, new()));
+        WindowsFolders.Drives = letter => letter == away ? DriveType.Network : DriveType.Fixed;
+        Assert.Equal(copy, Offered(copy, new()));
+    }
 }
