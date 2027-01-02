@@ -223,6 +223,19 @@ public sealed class ShownFolderTests
     }
 
     [Fact]
+    public async Task ALookBegunBeforeThatFails_IsNoFailureOfTheNext()
+    {
+        var (copy, looks) = (Copy("new-session-8"), new CopyLooks());
+        SeparateCopies.Remember(Saved(copy, Repo));
+        using var answers = new ManualResetEventSlim();
+        var first = looks.FolderBesideAsync(Pane("a", copy), [Repo], () => { answers.Wait(Ample); throw new InvalidOperationException("Failed."); }, Ample);
+        var second = looks.FolderBesideAsync(Pane("a", copy), [Repo], () => Repo, Ample);
+        answers.Set();
+        await Assert.ThrowsAsync<InvalidOperationException>(() => first);
+        Assert.Equal(Repo, await second);
+    }
+
+    [Fact]
     public async Task NoMoreThanAFewLooksAreUnderWay_AndPastThemThePanesOwnFolderIsOfferedAtOnce()
     {
         var looks = new CopyLooks();
@@ -283,6 +296,21 @@ public sealed class ShownFolderTests
         Assert.False(elsewhere.GoesByPane(ubuntu));
         Assert.Equal("/mnt/c/named", elsewhere.On(ubuntu, "/given"));
         Assert.Equal("/home/me", (elsewhere with { Named = null }).On(ubuntu, "/given"));
+    }
+
+    [Fact]
+    public void WhatThePaneGives_IsAskedForWhenAnyHostToChooseGoesByIt_WhicheverIsShownFirst()
+    {
+        var ubuntu = new SavedWslHost("Ubuntu", 1000, "/home/me", "1", "", Enabled: true, Drives: "/mnt");
+        SavedWslHost?[] both = [null, ubuntu];
+        var here = new NewSessionOffer(null, null, Pane("a", Repo), null, [], [HostTarget.Local, Ubuntu]);
+        var there = here with { Focused = Pane("a", "/home/me/copy", host: Ubuntu) };
+        // A folder that goes first on one host leaves the other to the pane there.
+        foreach (var offer in new[] { here, here with { Named = "wsl:Ubuntu:/srv" }, there, there with { Named = @"C:\named" } }) Assert.True(offer.MayGoByPane(both));
+        foreach (var offer in new[] { here with { Named = @"C:\named" }, here with { Chosen = @"C:\chosen" }, there with { Named = "wsl:Ubuntu:/srv" }, here with { Focused = null } }) Assert.False(offer.MayGoByPane(both));
+        // With no distribution on there is Windows alone.
+        Assert.True(here.MayGoByPane([]));
+        Assert.False(there.MayGoByPane([]));
     }
 
     [Fact]

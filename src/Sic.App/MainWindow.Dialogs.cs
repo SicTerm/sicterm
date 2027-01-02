@@ -284,20 +284,19 @@ internal sealed partial class MainWindow
         besidePane &= folder is null;
         var (ask, asked, splitHost) = (++_newSessionAsks, OfferNow(folder, besidePane ? null : _selectedFolder), target?.Pane.Descriptor.Host);
         var wanted = _preferences.Agents.FirstOrDefault(item => item.Id == (agent ?? _preferences.PreferredAgent));
-        HostTarget OpensOn() => HostPicker.Initial(hosts, asked.Opened, agent is null ? null : wanted, splitHost, wanted);
-        // What the focused pane gives: one in a separate copy has the copy looked at, off the window's thread, and any other is no wait. Only the folder offered first is waited for;
-        // one that a choice of host may still ask for is looked at meanwhile, and until that is known it is the pane's own.
-        var deciding = hosts.Select(WslHostOf).Append(null).Any(asked.GoesByPane) ? FolderBesideAsync(asked) : Task.FromResult<string?>(null);
-        string? Given() => deciding.IsCompletedSuccessfully ? deciding.Result : asked.Focused?.WorkingDirectory;
-        if (!deciding.IsCompleted && asked.GoesByPane(besidePane ? null : WslHostOf(OpensOn())))
+        // What the focused pane gives, known before the dialog opens when any host to choose there goes by it: one in a separate copy has the copy looked at, off the window's thread, and
+        // any other is no wait.
+        var deciding = asked.MayGoByPane(hosts.Select(WslHostOf)) ? FolderBesideAsync(asked) : Task.FromResult<string?>(null);
+        var waits = !deciding.IsCompleted;
+        var given = await deciding;
+        if (waits)
         {
-            await deciding;
             if (ask != _newSessionAsks || _dialogsOpen > 0 || _closing) return;
             // The pane to split closed meanwhile, or its tab is full: the session gets a tab of its own, as StartNewAsync gives it, and the dialog says no other.
             if (target is not null && !CanSplit(target)) target = null;
         }
-        if (besidePane) asked = asked with { Named = asked.On(null, Given()) };
-        var runsOn = OpensOn();
+        if (besidePane) asked = asked with { Named = asked.On(null, given) };
+        var runsOn = HostPicker.Initial(hosts, asked.Opened, agent is null ? null : wanted, splitHost, wanted);
         var content = new StackPanel { Spacing = 14, MinWidth = 460 };
         var hostButtons = new List<(HostTarget Host, RadioButton Button)>();
         Action<HostTarget>? followHost = null;
@@ -432,7 +431,7 @@ internal sealed partial class MainWindow
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var directory = new TextBox
         {
-            Text = asked.On(WslHostOf(runsOn), Given()),
+            Text = asked.On(WslHostOf(runsOn), given),
             FontFamily = Theme.Mono, MinWidth = 300
         };
         folderRow.Children.Add(directory);
@@ -495,7 +494,7 @@ internal sealed partial class MainWindow
             folders[runsOn] = directory.Text;
             runsOn = next;
             ShowTiles(before, sameTool: true);
-            directory.Text = folders.GetValueOrDefault(next) ?? asked.On(ChosenWsl(), Given());
+            directory.Text = folders.GetValueOrDefault(next) ?? asked.On(ChosenWsl(), given);
             if (noAgents is not null) noAgents.Visibility = next.IsLocal ? Visibility.Visible : Visibility.Collapsed;
             ShowHint();
             Changed();

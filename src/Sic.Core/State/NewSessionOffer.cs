@@ -22,6 +22,9 @@ public sealed record NewSessionOffer(string? Named, string? Chosen, SavedPane? F
     /// <param name="there">Null for this PC's Windows.</param>
     public bool GoesByPane(SavedWslHost? there) => Focused is not null && Focused.Host == there?.Host && First(there) is null;
 
+    /// <summary>Whether any host that can be chosen goes by the focused pane; this PC's Windows always can be.</summary>
+    public bool MayGoByPane(IEnumerable<SavedWslHost?> choices) => choices.Append(null).Any(GoesByPane);
+
     /// <summary>
     /// The folder offered on a host, as that writes it: the one named, else the one chosen, else the focused pane's when it runs there. Else on this PC the current workspace's, the first
     /// listed one or the user's profile, and in a distribution the one named or chosen where it has the Windows drives, or its home. One that is no Windows path is passed over on this PC.
@@ -79,7 +82,8 @@ public sealed class CopyLooks
                 // Whoever waits may give up; the look goes on, and its place stays taken until it ends.
                 if (own is not null) return await own.WaitAsync(patience.Token).ConfigureAwait(false);
                 // One that began before this was asked for may have seen what has changed since: its end is waited for, and its answer is not taken.
-                await Task.WhenAny(before!).WaitAsync(patience.Token).ConfigureAwait(false);
+                await before!.WaitAsync(patience.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                patience.Token.ThrowIfCancellationRequested();
             }
         }
         catch (OperationCanceledException) when (patience.IsCancellationRequested) { return focused.WorkingDirectory; }
