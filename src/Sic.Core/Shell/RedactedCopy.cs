@@ -21,7 +21,7 @@ public static class RedactedCopy
 
     /// <summary>
     /// What a Markdown text holds, looked for in it as written and as it reads (<see cref="CleanCopy.Look"/>), and the text without it. A key with a character of it escaped, or with a color or a code mark within
-    /// it, is one only in the latter: it cannot be taken out of the text as written, which is given as it reads then.
+    /// it, is one only in the latter: it cannot be taken out of the text as written, which is given as it reads then. So is one whose start alone is a key as written, since the rest of it would stay.
     /// </summary>
     public static (SecretVerdict Verdict, Redacted Clean) LookAtMarkdown(string markdown)
     {
@@ -29,10 +29,29 @@ public static class RedactedCopy
         var verdict = Look(markdown);
         if (verdict == SecretVerdict.Clear) return (verdict, new(markdown, 0));
         if (verdict == SecretVerdict.Unread) return (verdict, Hidden);
-        if (Without(markdown) is { } written) return (verdict, written);
+        var written = Without(markdown);
         var document = SafeMarkdown.Parse(TerminalSequences.Strip(markdown));
         // One that is longer than what is read of it would lose its end without a word.
-        return (verdict, document.Truncated ? Hidden : Without(SafeMarkdown.ToPlainText(document)) ?? Hidden);
+        if (document.Truncated) return (verdict, Hidden);
+        var plain = SafeMarkdown.ToPlainText(document);
+        var read = Without(plain);
+        if (written is null) return (verdict, read ?? Hidden);
+        // As written only where nothing is left of what is hidden in it as it reads.
+        var left = Words(SafeMarkdown.ToPlainText(SafeMarkdown.Parse(TerminalSequences.Strip(written.Text))));
+        if (IsWithin(left, Words(read?.Text ?? plain)) && (read is not null || Look(plain) == SecretVerdict.Clear)) return (verdict, written);
+        return (verdict, read is not null && IsWithin(Words(read.Text), left) ? read : Hidden);
+    }
+
+    /// <summary>The letters and digits of a text beside what is hidden in it: whatever marks are around them, as those change with what they stand around.</summary>
+    private static string Words(string text) => string.Concat(text.Replace(SecretScanner.HiddenMark, "", StringComparison.Ordinal).Where(char.IsLetterOrDigit));
+
+    /// <summary>Whether <paramref name="whole"/> has all of <paramref name="part"/>, in its order.</summary>
+    private static bool IsWithin(string part, string whole)
+    {
+        var at = 0;
+        foreach (var letter in whole)
+            if (at < part.Length && part[at] == letter) at++;
+        return at == part.Length;
     }
 
     /// <summary><paramref name="text"/> without what is found in it; null when nothing was, or something still is.</summary>

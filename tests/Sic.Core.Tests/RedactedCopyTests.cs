@@ -40,4 +40,34 @@ public sealed class RedactedCopyTests
         Assert.Equal(SecretVerdict.Clear, CleanCopy.Look(clean.Text));
         Assert.DoesNotContain("Before", clean.ToString());
     }
+
+    // Long enough to be a key before the mark as well as with what comes after it.
+    private static readonly string Start = "sk-ant-" + "abcdefghijklm" + "nopqrst", Rest = "uvwxyz" + "ABCDEF";
+
+    public static TheoryData<string> AKeyInTwo => new()
+    {
+        Start + "\\_" + Rest, Start + "\u001b[31m" + Rest, Start + "**" + Rest + "**", "**" + Start + "**" + Rest, Start + "`" + Rest + "`", Start + "\\_" + Rest + " and " + Start + "_" + Rest
+    };
+
+    /// <summary>What stands before the mark is a key by itself, and was hidden alone: what is left looks like nothing.</summary>
+    [Theory]
+    [MemberData(nameof(AKeyInTwo))]
+    public void AKeyWhoseStartIsOneAsWritten_IsHiddenWhole(string secret)
+    {
+        var (verdict, clean) = RedactedCopy.LookAtMarkdown("Before it. " + secret + " After it.");
+        Assert.Equal(SecretVerdict.Found, verdict);
+        Assert.StartsWith("Before it. " + SecretScanner.HiddenMark, clean.Text);
+        Assert.EndsWith(SecretScanner.HiddenMark + " After it.", clean.Text.TrimEnd());
+        Assert.DoesNotContain("uvwxyz", clean.Text);
+        Assert.DoesNotContain("abcdef", clean.Text);
+    }
+
+    /// <summary>A key that is whole as written is taken out there, whatever its place becomes of it as it reads.</summary>
+    [Fact]
+    public void AKeyWholeAsWritten_LeavesTheTextItsForm()
+    {
+        var key = Start + "_" + Rest;
+        foreach (var text in new[] { "# Done\n\n- **Key**: `{0}`\n- [page](https://example.org/?key={0})\n", "| Key | Of |\n| --- | --- |\n| {0} | *me* |\n", "```\nset KEY={0}\n```\n\nIt \\_works\\_." })
+            Assert.Equal(new Redacted(text.Replace("{0}", SecretScanner.HiddenMark), 1 + (text.Split("{0}").Length - 2)), RedactedCopy.LookAtMarkdown(text.Replace("{0}", key)).Clean);
+    }
 }
