@@ -8,6 +8,8 @@ public sealed class KeyboardWait
 {
     // The count as the user named the pane; null when they did not.
     private long? _namedAt;
+    // The pane had the keyboard and only gets it back.
+    private bool _returns;
 
     /// <summary>Whether the keyboard waits for the pane.</summary>
     public bool Wanted { get; private set; }
@@ -15,16 +17,19 @@ public sealed class KeyboardWait
     /// <param name="waits">False when the pane has loaded and is given the keyboard at once.</param>
     /// <param name="named">The user named the pane. Asked for again without that, a pane named before stays so.</param>
     /// <param name="takes">How many times something in the window has been given the keyboard.</param>
-    public void Ask(bool waits, bool named, long takes)
+    /// <param name="returns">The pane had the keyboard, and only gets it back once it has loaded. Asked for again by anything else, it is no longer so.</param>
+    public void Ask(bool waits, bool named, long takes, bool returns = false)
     {
         Wanted = waits;
+        _returns = waits && returns;
         if (!waits) _namedAt = null;
         else if (named) _namedAt = takes;
     }
 
     /// <summary>Whether the pane, now loaded, leaves the keyboard where it is.</summary>
     /// <param name="heldElsewhere">Something outside the panes and the tab strip has the keyboard: enough for a pane the user did not name.</param>
-    public bool GivesWay(long takes, bool heldElsewhere) => _namedAt is { } at ? WentElsewhere(at, takes, inAnotherPane: false) : heldElsewhere;
+    /// <param name="inAnotherPane">The keyboard is in another pane's terminal, which is no such take: a pane that only gets it back leaves it there. One the user named takes it from there.</param>
+    public bool GivesWay(long takes, bool heldElsewhere, bool inAnotherPane = false) => _returns && inAnotherPane || (_namedAt is { } at ? WentElsewhere(at, takes, inAnotherPane: false) : heldElsewhere);
 
     /// <summary>Whether the user went elsewhere while something they had asked of a pane was under way, at whose end it is given the keyboard: it is left where they are then.</summary>
     /// <param name="since">How many times something had been given the keyboard as it began.</param>
@@ -42,7 +47,7 @@ public sealed class KeyboardWait
 
     public void Cancel()
     {
-        Wanted = false;
+        Wanted = _returns = false;
         _namedAt = null;
     }
 }

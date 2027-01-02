@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Sic.App.Controls;
 using Sic.Core.Agents;
+using Sic.Core.State;
 using Sic.Core.Teams;
 using Sic.Core.Terminals;
 
@@ -976,13 +977,15 @@ internal sealed partial class MainWindow
     /// <summary>
     /// Shows the tab of a pane that SicTerm picked for what the user named (a folder, a pinned tab). The pane has the keyboard as after
     /// <see cref="GoToPane"/>, but a sub-agent the user has not chosen passes it on (<see cref="KeyboardFor"/>), the zoom with it.
+    /// The user chose neither the pane nor its tab: one that waits for them since a close waits on, and so does one that is only passed through or left.
     /// </summary>
     /// <param name="focus">False to leave the keyboard to the tab's own showing where the tab has no sub-agent.</param>
     private void ShowPickedPane(SessionPane pane, bool focus = true)
     {
         if (HostOf(pane) is not { } host) return;
+        using var moving = MovingTabs();
         ShowHost(host);
-        SetActivePane(KeyboardFor(pane).Pane);
+        SetActivePane(KeyboardFor(pane).Pane, by: PaneTurn.Picked);
         if (focus || HasSubAgent(host)) pane.FocusInput(named: true);
     }
 

@@ -96,18 +96,20 @@ public sealed class KeyboardHandoverTests
 
     /// <summary>A wait kept over SicTerm's own moves is never one the user cannot end: choosing the pane or its tab does. One that a close has just brought is no kept one.</summary>
     [Theory]
-    [InlineData(true, true, false)]
-    [InlineData(true, false, true)]
-    [InlineData(false, true, true)]
-    public void AWaitKeptOverAMoveEndsWhereTheUserChoosesThePaneAgain(bool kept, bool byUser, bool waits)
+    [InlineData(true, PaneTurn.Chosen, false)]
+    [InlineData(true, PaneTurn.Passed, true)]
+    [InlineData(true, PaneTurn.Pressed, true)]
+    [InlineData(true, PaneTurn.Picked, true)]
+    [InlineData(false, PaneTurn.Chosen, true)]
+    public void AWaitKeptOverAMoveEndsWhereTheUserChoosesThePaneAgain(bool kept, PaneTurn by, bool waits)
     {
         var handover = new KeyboardHandover();
         handover.Brought(byUser: false, shell: true);
         handover.Left(byUser: false);
         if (!kept) handover.Brought(byUser: false, shell: true);
         // Shown again by SicTerm first, as a consolidation does, and left again.
-        else { handover.Reached(byUser: false); Assert.True(handover.Waits); handover.Left(byUser: false); }
-        handover.Reached(byUser);
+        else { handover.Reached(PaneTurn.Passed); Assert.True(handover.Waits); handover.Left(byUser: false); }
+        handover.Reached(by);
         Assert.Equal(waits, handover.Waits);
     }
 
@@ -120,8 +122,47 @@ public sealed class KeyboardHandoverTests
         handover.End();
         handover.Left(byUser: false);
         handover.Brought(byUser: false, shell: true);
-        handover.Reached(byUser: true);
+        handover.Reached(PaneTurn.Chosen);
         Assert.True(handover.Waits);
+    }
+
+    /// <summary>
+    /// A shell waits, and another tab is consolidated into its tab. A press on the shell's header makes it the active pane, and it is dragged out, or moved with its menu, into a tab of its own:
+    /// it is given the keyboard there, and holds it, until the user enters it or leaves it and chooses it again.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AWaitKeptOutlastsAPressOnTheHeaderAndTheMoveAfterIt(bool entered)
+    {
+        var handover = new KeyboardHandover();
+        handover.Brought(byUser: false, shell: true);
+        handover.Left(byUser: false);
+        handover.Reached(PaneTurn.Pressed);
+        Assert.True(handover.Waits);
+        // The new tab is selected as tabs move, which the user did not choose, and the pane is made its active one.
+        handover.Left(byUser: false);
+        handover.Reached(PaneTurn.Chosen, movingTabs: true);
+        handover.Reached(PaneTurn.Passed);
+        Assert.True(handover.Waits);
+        if (entered) handover.End();
+        else { handover.Left(byUser: false); handover.Reached(PaneTurn.Chosen); }
+        Assert.False(handover.Waits);
+    }
+
+    /// <summary>A folder's badge shows a tab, and with it the pane that was the active one there, before the one picked: neither was chosen. The tab chosen by name after that ends the wait.</summary>
+    [Fact]
+    public void AWaitKeptOutlastsAPaneThatSicTermPicksForAFolder()
+    {
+        var (shown, picked) = (new KeyboardHandover(), new KeyboardHandover());
+        foreach (var handover in new[] { shown, picked }) { handover.Brought(byUser: false, shell: true); handover.Left(byUser: false); }
+        shown.Reached(PaneTurn.Chosen, movingTabs: true);
+        shown.Left(byUser: false);
+        picked.Reached(PaneTurn.Picked, movingTabs: true);
+        Assert.True(shown.Waits && picked.Waits);
+        picked.Left(byUser: false);
+        picked.Reached(PaneTurn.Chosen);
+        Assert.False(picked.Waits);
     }
 
     /// <summary>By the source alone: a menu that shows the tab, or the workspace, and then consolidates is one move from its beginning.</summary>
@@ -131,8 +172,28 @@ public sealed class KeyboardHandoverTests
         Assert.Contains("{ using var moving = MovingTabs(); ShowHost(host); ConsolidateTabsFromUser(); }", Source("MainWindow.Sessions.cs"));
         Assert.Contains("{ using var moving = MovingTabs(); SwitchWorkspace(workspace); ConsolidateTabsFromUser(); }", Source("MainWindow.Workspaces.cs"));
         // Every way to the pane but SicTerm's own ends what was kept, before it is given the keyboard.
-        InOrder(Method("MainWindow.Focus.cs", "private void SetActivePane("), "if (_activePane == pane) return;", "pane?.Handover.Reached(byUser: moved && _tabMoves == 0);", "FollowZoom(pane, focusZoomed);");
+        InOrder(Method("MainWindow.Focus.cs", "private void SetActivePane("), "if (_activePane == pane) return;", "pane?.Handover.Reached(by, movingTabs: _tabMoves > 0);", "FollowZoom(pane, focusZoomed);");
         InOrder(Method("MainWindow.Focus.cs", "private void OnTabSelected()"), "SetActivePane(pane", "pane.FocusInput();");
+    }
+
+    /// <summary>By the source alone: of all that makes a pane the active one, only a tab selected, a tab entered, a pinned tab's own and a pane the user named are chosen. Anything new is not, unless it says so.</summary>
+    [Fact]
+    public void TheSourceTakesAPaneForChosenOnlyWhereTheUserChoseItOrItsTab()
+    {
+        Assert.Contains("bool own = false, PaneTurn by = PaneTurn.Passed)", Source("MainWindow.Focus.cs"));
+        Assert.Contains("by: PaneTurn.Chosen);", Method("MainWindow.Focus.cs", "private void OnTabSelected()"));
+        InOrder(Method("MainWindow.Focus.cs", "private void ChoosePane("), "pane.Chosen = true;", "SetActivePane(pane, by: PaneTurn.Chosen);");
+        // Not where the keyboard only goes back after the tab's menu.
+        Assert.Contains("SetActivePane(pane, by: enters ? PaneTurn.Chosen : PaneTurn.Passed);", Method("MainWindow.Focus.cs", "private bool EnterTab("));
+        Assert.Contains("{ ShowHost(open); SetActivePane(FocusedPane(open), by: PaneTurn.Chosen); return open; }", Method("MainWindow.Groups.cs", "private TabHost? OpenGroup("));
+        var app = Directory.EnumerateFiles(RigExclusionTests.Repo("src", "Sic.App"), "*.cs").Select(File.ReadAllText).ToList();
+        Assert.Equal(4, app.Sum(text => text.Split("PaneTurn.Chosen").Length - 1));
+        // A press on the header, or the keyboard in one of its controls, comes this way; one in the terminal has ended the wait before.
+        InOrder(Source("MainWindow.Sessions.cs"), "pane.Selected += (selected, byUser) =>", "SetActivePane(selected, moved: byUser, by: PaneTurn.Pressed);");
+        InOrder(Method("SessionPane.cs", "internal void TakePress("), "if (on is not null && SendsKeysFrom(on)) { Handover.End(); TakeKeyboardAfterPress(); }", "if (!handled) Selected?.Invoke(this, true);");
+        InOrder(Source("SessionPane.cs"), "if (HoldsKeys()) Handover.End();", "else Selected?.Invoke(this, !FocusedByStart);");
+        // The tab it is shown with is not chosen either.
+        InOrder(Method("MainWindow.TeamComms.cs", "private void ShowPickedPane("), "using var moving = MovingTabs();", "ShowHost(host);", "SetActivePane(KeyboardFor(pane).Pane, by: PaneTurn.Picked);");
     }
 
     /// <summary>By the source alone: a tab that goes to another workspace, with its folder or as its pane gets a tab of its own, selects others on the way, the last of them perhaps in a pass after it.</summary>

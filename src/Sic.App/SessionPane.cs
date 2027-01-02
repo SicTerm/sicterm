@@ -1797,7 +1797,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     {
         if (CloseDecided?.Invoke(this) == true || KeyboardGoesOn?.Invoke(this) == true) return;
         if (IsInAnotherPane?.Invoke(this, false) == true) { Choice.Return(); _keyboardReturns = true; }
-        _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0);
+        _keyboardWait.Ask(waits: true, named: true, KeyboardTakes?.Invoke() ?? 0, returns: true);
         HoldKeyboard();
     }
 
@@ -1911,6 +1911,9 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// <summary>Whether the user is in another pane or tab than this pane's (MainWindow.UserIsInAnotherPane).</summary>
     internal Func<SessionPane, bool, bool>? IsInAnotherPane { get; set; }
 
+    /// <summary>Whether the keyboard is in another pane than this one (MainWindow.KeyboardIsInAnotherPane).</summary>
+    internal Func<SessionPane, bool>? KeyboardInAnotherPane { get; set; }
+
     // Set while this pane, not the active one, takes back the keyboard its browser had: the focus is told of later (GotFocus), and that once is no choice of the user's.
     private bool _keyboardReturns;
 
@@ -1984,8 +1987,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!FocusWanted) return;
-            // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it.
-            if (_keyboardWait.GivesWay(KeyboardTakes?.Invoke() ?? 0, KeyboardHeldElsewhere?.Invoke() == true)) { CancelFocus(); return; }
+            // Something else took the keyboard while the pane loaded (a setting, a search box, a dialog): it keeps it. So does another pane, where this one only gets it back.
+            if (_keyboardWait.GivesWay(KeyboardTakes?.Invoke() ?? 0, KeyboardHeldElsewhere?.Invoke() == true, KeyboardInAnotherPane?.Invoke(this) == true)) { CancelFocus(); return; }
             FocusInput();
         });
     }

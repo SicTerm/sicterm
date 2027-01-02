@@ -41,7 +41,7 @@ internal sealed partial class MainWindow
         if (_tabClosedByLead && pane is not null) BringKeyboard(pane, byUser: false, _closedTabUnstarted);
         // With the zoom on, the tab shown zooms that pane (MainWindow.Zoom.cs).
         if (host is not null) ShowZoom(host, pane);
-        SetActivePane(pane, focusZoomed: host is not null && !HasSubAgent(host));
+        SetActivePane(pane, focusZoomed: host is not null && !HasSubAgent(host), by: PaneTurn.Chosen);
         QueueCommsRefresh();
         // A tab chosen on the tab strip from the keyboard (Space on a tab the arrow keys reached) keeps the keyboard there, as a
         // list does; Enter, Down and any Alt+Arrow there go into the tab (EnterTab, the strip's KeyDown handler, MoveFocus). A click,
@@ -56,7 +56,7 @@ internal sealed partial class MainWindow
         if (_started && !_closing) SaveLayout();
     }
 
-    // Above 0 while SicTerm moves tabs, or shows one for a drag and goes back: it selects tabs then, and with them panes, that the user did not go to.
+    // Above 0 while SicTerm moves tabs, shows a pane it picked, or shows a tab for a drag and goes back: it selects tabs then, and with them panes, that the user did not go to.
     private int _tabMoves;
 
     /// <summary>Until it is disposed of, a pane that another takes the place of as the active one waits on for the user, where it held the keyboard since a close (<see cref="BringKeyboard"/>).</summary>
@@ -80,7 +80,8 @@ internal sealed partial class MainWindow
     /// <param name="focusZoomed">False when the zoom follows without giving the pane the keyboard: the caller does, or it stays where it is.</param>
     /// <param name="moved">False when SicTerm passes the keyboard on by itself, which is no move of the user's to go back from (MainWindow.PaneSwitcher.cs).</param>
     /// <param name="own">SicTerm gave a pane back the keyboard it had: the one it takes the place of waits on, where it did.</param>
-    private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true, bool own = false)
+    /// <param name="by">Only where the user chose the pane, or its tab, does a wait end that was kept while another pane was the active one.</param>
+    private void SetActivePane(SessionPane? pane, bool focusZoomed = true, bool moved = true, bool own = false, PaneTurn by = PaneTurn.Passed)
     {
         // As the user leaves it, before another pane of its tab takes the choice from it.
         if (_activePane is { } left && left != pane) { left.Choice.Leave(); left.Handover.Left(byUser: !own && _tabMoves == 0); }
@@ -93,7 +94,7 @@ internal sealed partial class MainWindow
         _activePane = pane;
         if (pane is not null) pane.LastActive = ++_activations;
         // Before the zoom follows, which may give it the keyboard.
-        pane?.Handover.Reached(byUser: moved && _tabMoves == 0);
+        pane?.Handover.Reached(by, movingTabs: _tabMoves > 0);
         RefreshActiveRing();
         // With the zoom on, it goes where the keyboard does (MainWindow.Zoom.cs).
         if (pane is not null) FollowZoom(pane, focusZoomed);
@@ -114,7 +115,7 @@ internal sealed partial class MainWindow
     private void ChoosePane(SessionPane pane)
     {
         pane.Chosen = true;
-        SetActivePane(pane);
+        SetActivePane(pane, by: PaneTurn.Chosen);
     }
 
     /// <summary>The pane that has the keyboard when it is meant for <paramref name="pane"/>, and whether that pane only holds it (<see cref="KeyboardGate.For"/>).</summary>
@@ -131,7 +132,7 @@ internal sealed partial class MainWindow
     /// (<see cref="KeyboardHandover"/>): a command may stand at its prompt, and a held Enter would run it. The same for an agent that has a permission question
     /// open, while it has (<see cref="PassKeyboardOnceAnswered"/>): the Enter would allow what it asks. What ends that is the user's: a press in its
     /// terminal or placeholder, a key or a command that names it or goes into it (<see cref="ChoosePane"/>, <see cref="EnterTab"/>, <see cref="MoveFocus"/>), another
-    /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do. A tab that SicTerm shows as it moves tabs is none chosen (<see cref="MovingTabs"/>).
+    /// pane or tab chosen, and the keyboard moved into it, as Tab and a screen reader do. A tab that SicTerm shows as it moves tabs is none chosen (<see cref="MovingTabs"/>), nor is a pane pressed on its header or picked for a folder (<see cref="PaneTurn"/>).
     /// </summary>
     /// <param name="startFailed">What closes is a pane whose session did not start, which the notice then says (<see cref="TellKeyboardWaits"/>).</param>
     /// <param name="keptIt">The pane had the keyboard all along (<see cref="KeyboardHandover.KeptByShell"/>).</param>
@@ -223,6 +224,10 @@ internal sealed partial class MainWindow
     /// <summary>Whether the keyboard goes on from <paramref name="pane"/>, whose browser has it and is taken out for a moment (<see cref="KeyboardWait.GoesOn"/>). From a tab no longer shown it always does.</summary>
     private bool KeyboardGoesOnFrom(SessionPane pane) => HostOf(pane) is not { } host || host != SelectedHost
         || KeyboardWait.GoesOn(anotherIsActive: _activePane != pane, onItsWay: _placingZoom || _activePane is { FocusWanted: true });
+
+    /// <summary>Whether another pane than <paramref name="pane"/> has the keyboard, in its terminal or placeholder or held by the pane itself. Asked of the focus, which a pane hears of later.</summary>
+    private bool KeyboardIsInAnotherPane(SessionPane pane) => _root.XamlRoot is { } root && FocusManager.GetFocusedElement(root) is DependencyObject focused
+        && PaneHolding(focused) is { } holder && holder != pane && (ReferenceEquals(holder, focused) || holder.SendsKeysFrom(focused));
 
     // The running pane a resume of several gives the keyboard, while it does.
     private SessionPane? _givingToStarted;
@@ -519,7 +524,7 @@ internal sealed partial class MainWindow
         if (!_open.TryGetValue(tab, out var host)) return false;
         _tabs.SelectedItem = tab;
         var pane = KeyboardPaneOf(host);
-        SetActivePane(pane);
+        SetActivePane(pane, by: enters ? PaneTurn.Chosen : PaneTurn.Passed);
         // Not while the pane still loads: the tab has the keyboard only until then, and an Enter held since before the tab was shown comes here.
         if (enters && !pane.FocusWanted) pane.Handover.End();
         pane.FocusInput();

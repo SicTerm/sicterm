@@ -290,7 +290,8 @@ internal sealed partial class MainWindow
             ForgetSelectedFolder();
             // A move of the user's still under way ends where they were, not where the start takes the keyboard.
             if (!byUser) SettlePaneMove();
-            SetActivePane(selected, moved: byUser);
+            // It tells of a press on the header too; one in the terminal has ended a wait already (SessionPane.TakePress).
+            SetActivePane(selected, moved: byUser, by: PaneTurn.Pressed);
         };
         pane.KeyboardReturned += back => SetActivePane(back, moved: false, own: true);
         pane.PinRequested += async source => await TogglePinPaneAsync(source);
@@ -321,6 +322,7 @@ internal sealed partial class MainWindow
         pane.KeyboardMoves = () => _keyboardMoves.Count;
         pane.KeyboardInPopup = KeyboardInPopup;
         pane.IsInAnotherPane = UserIsInAnotherPane;
+        pane.KeyboardInAnotherPane = KeyboardIsInAnotherPane;
         pane.KeyboardGoesOn = KeyboardGoesOnFrom;
         pane.KeyboardFor = KeyboardFor;
         pane.KeyDown += (_, args) => TellKeyboardWaits(pane, args.Key);

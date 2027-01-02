@@ -1,5 +1,18 @@
 namespace Sic.Core.State;
 
+/// <summary>How a pane comes to be the active one: whether the user chose it, which alone ends a wait kept while another was (<see cref="KeyboardHandover.Reached"/>).</summary>
+public enum PaneTurn
+{
+    /// <summary>SicTerm makes it so, as it opens, moves, zooms or closes panes and tabs.</summary>
+    Passed,
+    /// <summary>A press on its header, to drag it or for its menu, or the keyboard given to a control of it beside the terminal. What goes into the terminal ends the wait itself (<see cref="KeyboardHandover.End"/>).</summary>
+    Pressed,
+    /// <summary>SicTerm picked it for something else the user named, as a folder.</summary>
+    Picked,
+    /// <summary>The user chose the pane, or its tab.</summary>
+    Chosen
+}
+
 /// <summary>
 /// The keyboard as a close brings it to a pane. After a close the user did not ask for, what they type is still meant for the pane that went, and in
 /// a shell it would run as a command: the pane then holds the keyboard itself, where no key reaches a program, until the user enters it. So does an
@@ -71,10 +84,11 @@ public sealed class KeyboardHandover
         else _kept = Waits;
     }
 
-    /// <summary>The pane is the active one again. Where the user chose it, or its tab, that ends a wait kept while another was; where SicTerm shows it again by itself, it waits on.</summary>
-    public void Reached(bool byUser)
+    /// <summary>The pane is the active one again. Where the user chose it, or its tab, that ends a wait kept while another was; in any other case it waits on.</summary>
+    /// <param name="movingTabs">SicTerm is moving tabs, or shows a pane it picked: a tab selected meanwhile is none the user chose.</param>
+    public void Reached(PaneTurn by, bool movingTabs = false)
     {
-        if (byUser && _kept) End();
+        if (by == PaneTurn.Chosen && !movingTabs && _kept) End();
     }
 
     /// <summary>The user entered the pane, or went to another: the keyboard given to it next goes to its program.</summary>
