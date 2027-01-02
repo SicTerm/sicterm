@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.Numerics;
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace Sic.Core.Shell;
@@ -163,7 +165,7 @@ public static partial class SecretScanner
         return code.Length > 0 && char.IsWhiteSpace(value[0]) && char.IsWhiteSpace(value[^1]) && (char.IsAsciiLetter(code[0]) || code[0] is '_' or '$') && code.IndexOfAnyExcept(Name) < 0;
     }
 
-    private static readonly System.Buffers.SearchValues<char> Name = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.");
+    private static readonly SearchValues<char> Name = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.");
 
     /// <summary>
     /// Passwords in quotes, in an address or in a connection string. Only where one begins is a pattern's to find: its end, and whether it is one, is read here a character at a
@@ -229,35 +231,126 @@ public static partial class SecretScanner
     /// <summary>What an <c>Authorization: Basic</c> header gives: a name and a password in Base64, or a service's own key in their place.</summary>
     private static IEnumerable<(int Start, int End)> BasicValues(string text)
     {
-        for (var match = BasicStarts().Match(text); match.Success; match = match.NextMatch())
+        var next = 0;
+        while (BasicStarts().Match(text, next) is { Success: true } match)
         {
-            var start = match.Index + match.Groups["name"].Length;
+            // What is no value may be the name of another header.
+            var start = next = match.Index + match.Groups["name"].Length;
             // Those at its end are a sentence's, or say that it goes on.
             var end = start + text.AsSpan(start, match.Index + match.Length - start).TrimEnd('.').Length;
-            // Read without JSON's escapes, whose digits are none of its own.
-            var value = Escapes().Replace(text[start..end], static escape => escape.ValueSpan[^1] switch { 'B' or 'b' => "+", 'D' or 'd' => "=", _ => "/" }).AsSpan();
-            // A key is told as any value by a name is, by a digit, unless it is a call or an index in code, or stands for one.
-            if (IsNameAndPassword(value) || value.Length >= 8 && value.ContainsAnyInRange('0', '9') && !(end < text.Length && text[end] is '(' or '[') && !StandsForBasic().IsMatch(value))
-                yield return (start, end);
+            var comma = IsBehindComma(match.Groups["name"].ValueSpan);
+            var (within, before) = WithinMarks(text, start, end);
+            if (IsBasic(text, within, before, comma)) yield return (within, next = before);
+            // What looks like marks may be its own.
+            else if (within != start && IsBasic(text, start, end, comma)) yield return (start, next = end);
         }
     }
 
+    private static bool IsBasic(string text, int start, int end, bool comma)
+    {
+        // Read without JSON's escapes, whose digits are none of its own.
+        var value = Escapes().Replace(text[start..end], static escape => escape.ValueSpan[^1] switch { 'B' or 'b' => "+", 'D' or 'd' => "=", _ => "/" }).AsSpan();
+        // A mark on one side only is another's, or its own.
+        if (IsNameAndPassword(value) || IsNameAndPassword(value.Trim("_~"))) return true;
+        // A key is told as any value by a name is, by a digit, unless it is a call or an index in code, stands for one, or is a word with a number behind a sentence's comma.
+        return value.Length >= 8 && value.ContainsAnyInRange('0', '9') && !(end < text.Length && text[end] is '(' or '[') && !StandsForBasic().IsMatch(value) && !(comma && AreWords(value, numbers: true));
+    }
+
+    /// <summary>A value without Markdown's marks of underscores and tildes: only where as many stand on both its sides.</summary>
+    private static (int Start, int End) WithinMarks(string text, int start, int end)
+    {
+        var value = text.AsSpan(start, end - start);
+        var marks = value.Length - value.TrimStart("_~").Length;
+        if (marks == 0 || marks == value.Length) return (start, end);
+        // Behind Base64's equals signs they are no part of what was matched.
+        if (end < text.Length && text[end] is '_' or '~') return (start + marks, end);
+        return value.Length - value.TrimEnd("_~").Length >= marks ? (start + marks, end - marks) : (start, end);
+    }
+
+    /// <summary>Whether what sets a value is a comma that a sentence may have: with a space behind it, and no quotes, which a call has.</summary>
+    private static bool IsBehindComma(ReadOnlySpan<char> name) => name.Contains(',') && !name.ContainsAny('"', '\'') && !name.Contains(",basic", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
-    /// Whether a value is the Base64 of a name, a colon and a password, which hardly any word is by chance. One that is cut off is read as far as it goes: before the colon there is no password in it.
+    /// Whether a value is the Base64 of a name, a colon and a password. One that is cut off is read as far as it goes: before the colon there is no password in it. Many a word gives a
+    /// colon too, as those with a capital O. It is taken for one only where it is written as words are, and either gives what is no text in any usual encoding or is a known one.
     /// </summary>
     private static bool IsNameAndPassword(ReadOnlySpan<char> value)
     {
-        if (value.IndexOfAny('.', '~') is >= 0 and var other) value = value[..other];
-        value = value.TrimEnd('=');
+        var base64 = (value.IndexOfAny('.', '~') is >= 0 and var other ? value[..other] : value).TrimEnd('=');
         // A single character past the last four is not yet a byte.
-        if (value.Length % 4 == 1) value = value[..^1];
-        var whole = new char[(value.Length + 3) / 4 * 4];
-        whole.AsSpan(value.Length).Fill('=');
+        if (base64.Length % 4 == 1) base64 = base64[..^1];
+        var whole = new char[(base64.Length + 3) / 4 * 4];
+        whole.AsSpan(base64.Length).Fill('=');
         // The two an address has in the place of + and /.
-        for (var i = 0; i < value.Length; i++) whole[i] = value[i] switch { '-' => '+', '_' => '/', var same => same };
-        var read = new byte[whole.Length / 4 * 3];
-        return Convert.TryFromBase64Chars(whole, read, out var length) && read.AsSpan(0, length).Contains((byte)':')
-            && !read.AsSpan(0, length).ContainsAnyInRange((byte)0, (byte)0x1F) && !read.AsSpan(0, length).Contains((byte)0x7F);
+        for (var i = 0; i < base64.Length; i++) whole[i] = base64[i] switch { '-' => '+', '_' => '/', var same => same };
+        var bytes = new byte[whole.Length / 4 * 3];
+        if (!Convert.TryFromBase64Chars(whole, bytes, out var length)) return false;
+        var read = bytes.AsSpan(0, length);
+        if (!read.Contains((byte)':') || read.ContainsAnyInRange((byte)0, (byte)0x1F) || read.Contains((byte)0x7F)) return false;
+        var words = value.Trim("_~");
+        if (StandsForBasic().IsMatch(words) && AreWords(words, numbers: true)) return false;
+        if (!AreWords(words, numbers: false)) return true;
+        return IsText(read) && !KnownWords.GetAlternateLookup<ReadOnlySpan<char>>().Contains(words.IndexOfAny('.', '~') is >= 0 and var next ? words[..next] : words);
+    }
+
+    /// <summary>The words that give a colon and what may be text, as nearly all such words begin with a capital O. In their place a password without a name would have just these letters.</summary>
+    private static readonly HashSet<string> KnownWords = new("""
+        Oh Ohm Oil Oils Oily Ok Okay Okta Old Older Oldest Olive Olives Olympic Omega Omen Omit Omits Omitted Omitting Omission Omni On On/Off On-prem On-premises Onboard
+        Onboarding One One-time Ones Oneself Ongoing Onion Online Onlooker Only OnPrem OnPremises Onshore Onsite Onto Onus Onyx Oops Opal Opcode Opponent Opportunities
+        Opportunity Oppose Opposed Opposite Opt Opt-in Opt-out Opted Optic OptIn Opting Optimistic Option Optional Optionally Options OptOut Opts Or Or/And Oral Orb Orbit
+        Orchestrate Orchestration Orchestrator Order Ordered Ordering Orderly Orders Ordinal Ordinary Ore Oregon Org Orient Oriented Origin Original Originally Originate
+        Originated Originates Originating Originator Origins Orphan Orphaned Orphans Oslo Other Others Ottawa Ought Ounce Our Ours Ourselves Oust Out Outage Outages Outbound
+        Outbox Outcome Outcomes Outdated Outdoor Outer Outermost Outgoing Outlet Outlets Outline Outlined Outlines Outpost Output Outputs Outrun Outsource Outsourced Outstanding
+        Outward Oval Oven Over Overall Overdue Overflow Overflowed Overflowing Overflows Overnight Overridable Overridden Override Overrides Overriding Overrun Overruns Oversight
+        Oversized Overtime Overtype Overview Overwrite Overwrites Overwriting Overwritten
+        """.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal);
+
+    // Š, Ž and the like stand among them, and the euro sign.
+    private static readonly SearchValues<byte> NoLetterInWindows = SearchValues.Create([0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8B, 0x90, 0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9B]);
+
+    // Past the accented letters from 0x80 to 0xA5 only ß is one that a keyboard has.
+    private static readonly SearchValues<byte> NoLetterInConsoles = SearchValues.Create([.. Enumerable.Range(0xA6, 0x100 - 0xA6).Where(value => value != 0xE1).Select(value => (byte)value)]);
+
+    /// <summary>
+    /// Whether these may be text: in an encoding of one byte for each letter, as Latin-1, Windows' and a Windows console's, or in UTF-8 but for a last character that is cut off. What a word gives
+    /// seldom is: it has some byte of 0x81 to 0x9F, where the first two have hardly a letter, and some above 0xA5, where a console has hardly one.
+    /// </summary>
+    private static bool IsText(ReadOnlySpan<byte> bytes)
+    {
+        if (!bytes.ContainsAny(NoLetterInWindows) || !bytes.ContainsAny(NoLetterInConsoles)) return true;
+        while (bytes.Length > 0)
+        {
+            var status = Rune.DecodeFromUtf8(bytes, out _, out var used);
+            if (status != OperationStatus.Done) return status == OperationStatus.NeedMoreData;
+            bytes = bytes[used..];
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Whether a value is written as words and names in code are: <c>optional</c>, <c>OpenID</c>, <c>your_Token</c>, <c>Options.Auth</c>. Base64 soon has a digit, a capital that stands alone among small letters, or letters with no vowel.
+    /// </summary>
+    /// <param name="numbers">Whether each may have a number behind it, or be one: <c>RFC-7617</c>.</param>
+    private static bool AreWords(ReadOnlySpan<char> value, bool numbers)
+    {
+        for (var i = 0; i < value.Length;)
+        {
+            var from = i;
+            while (i < value.Length && char.IsAsciiLetterUpper(value[i])) i++;
+            var capitals = i - from;
+            while (i < value.Length && char.IsAsciiLetterLower(value[i])) i++;
+            var small = i - from - capitals;
+            // The last capital begins the word behind it, so that a single one before it stands alone.
+            var word = capitals switch { 0 => small >= 2, 1 => small >= 1, 2 => small == 0, _ => true };
+            if (small > 0) word &= value[(i - small - Math.Min(capitals, 1))..i].ContainsAny("aeiouyAEIOUY");
+            var digits = i;
+            while (numbers && i < value.Length && char.IsAsciiDigit(value[i])) i++;
+            if (!word && !(capitals + small == 0 && i > digits)) return false;
+            if (i == value.Length || i == digits && char.IsAsciiLetterUpper(value[i])) continue;
+            if (value[i] is not ('-' or '_' or '/' or '.' or '~')) return false;
+            i++;
+        }
+        return true;
     }
 
     /// <summary>
@@ -473,7 +566,7 @@ public static partial class SecretScanner
                 || End - Padding is 1 or 2 && NotBase64 < start);
     }
 
-    private static readonly System.Buffers.SearchValues<char> Base64 = System.Buffers.SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
+    private static readonly SearchValues<char> Base64 = SearchValues.Create("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
 
     /// <summary>Begins an expression of Azure's or a template's: <c>@Microsoft.KeyVault(…)</c>, <c>@{…}</c>.</summary>
     private const string Expression = """@(?:[A-Za-z_][\w.]{0,100})?[({\[]""";
@@ -664,10 +757,12 @@ public static partial class SecretScanner
     private const string GoesOn = """[\\`^]\r?\n""";
 
     // The header's name, what sets it in a header, in JSON or in code (":", "=", "=>", ","), and the characters such a value may have, in JSON also as an escape. On a line below the
-    // name or in a list only in quotes, as JSON has it: a heading may have a sentence below it. Which are one is BasicValues' to tell.
+    // name or in a list only in quotes, as JSON has it: a heading may have a sentence below it. Which are one is BasicValues' to tell,
+    // and whether underscores and tildes before it are marks (WithinMarks).
     [GeneratedRegex($$"""
         (?<name>(?i:authorization){{Marks}}(?:{{Quote}})?{{Marks}}\]?(?>\s*)(?:=>|[=:,]){{Marks}}
-            (?:(?>[\ \t]*){{Marks}}(?:{{Quote}})?|(?>\s*)(?:\[(?>\s*))?{{Quote}})(?i:basic)(?>[\ \t]+(?:{{GoesOn}}[\ \t]*)?|{{GoesOn}}[\ \t]+))
+            (?:(?>[\ \t]*){{Marks}}(?:{{Quote}})?|(?>\s*)(?:\[(?>\s*))?{{Quote}})(?i:basic){{Marks}}(?>[\ \t]+(?:{{GoesOn}}[\ \t]*)?|{{GoesOn}}[\ \t]+)
+            (?:{{Marks}}(?<=[*`]))?)
             (?:[A-Za-z0-9+/._~-]|\\{1,7}(?:/|u002[BbFf]))+(?:=|\\{1,7}u003[Dd]){0,2}
         """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicStarts();
