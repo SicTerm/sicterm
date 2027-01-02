@@ -171,18 +171,75 @@ public sealed class JsonStateStoreTests : IDisposable
     }
 
     [Fact]
-    public void Save_KeepsTheSidebarSideAndTheReadyChimeAndReadsAnOlderFileWithTheRailLeftAndNoChime()
+    public void Save_KeepsTheSidebarSideAndTheReadyChimeAndReadsAnOlderFileWithTheRailLeftAndTheChimeOn()
     {
         var path = Path.Combine(_root, "settings.json");
-        new JsonStateStore<AppPreferences>(path).Save(new AppPreferences { Sidebar = "right", ReadyChime = true });
+        new JsonStateStore<AppPreferences>(path).Save(new AppPreferences { Sidebar = "right", ReadyChime = false });
         var restored = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
         Assert.Equal("right", restored.Sidebar);
-        Assert.True(restored.ReadyChime);
+        Assert.False(restored.ReadyChime);
 
         File.WriteAllText(path, "{\"Version\":1,\"Theme\":\"sic-dark\"}");
         var older = new JsonStateStore<AppPreferences>(path).Load(() => throw new Exception("Missing preferences"));
         Assert.Equal("left", older.Sidebar);
-        Assert.False(older.ReadyChime);
+        Assert.True(older.ReadyChime);
+    }
+
+    [Fact]
+    public void TheReadyChime_IsOnInANewInstall()
+    {
+        Assert.Equal((true, true, "chime"), (new AppPreferences().ReadyChime, new AppPreferences().AttentionChime, new AppPreferences().Sound));
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
+        store.Save(store.Load(() => new AppPreferences()));
+        Assert.True(store.Load(() => throw new Exception("Missing preferences")).ReadyChime);
+    }
+
+    [Theory]
+    [InlineData("{\"ReadyChime\":false}", true)]
+    [InlineData("{\"readychime\":false,\"AttentionChime\":true,\"LastSeenVersion\":\"0.9.83\"}", true)]
+    // The other sound turned off was somebody's choice.
+    [InlineData("{\"ReadyChime\":false,\"AttentionChime\":false}", false)]
+    [InlineData("{\"Version\":1}", true)]
+    [InlineData("{}", true)]
+    [InlineData("{\"ReadyChime\":true}", true)]
+    public void TheReadyChime_IsTurnedOnOnceInAnOlderFile_AndAnOffChosenAfterThatStays(string json, bool attention)
+    {
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
+        AppPreferences Launch() => store.Load(() => throw new Exception("Missing preferences"));
+        File.WriteAllText(store.FilePath, json);
+        // Read again before anything was saved, it is on all the same.
+        Assert.True(Launch().ReadyChime);
+        var settings = Launch();
+        Assert.Equal((true, attention), (settings.ReadyChime, settings.AttentionChime));
+        // Turned off right after the upgrade: that save is the first this version makes.
+        settings.ReadyChime = false;
+        store.Save(settings);
+        for (var launch = 0; launch < 2; launch++)
+        {
+            settings = Launch();
+            Assert.Equal((false, attention), (settings.ReadyChime, settings.AttentionChime));
+            store.Save(settings);
+        }
+        settings.ReadyChime = true;
+        store.Save(settings);
+        Assert.True(Launch().ReadyChime);
+    }
+
+    /// <summary>A file as 0.9.83 wrote it, with both off: read and saved, nothing in it is another but those two, and the mark that says it was done.</summary>
+    [Fact]
+    public void AnOlderFile_KeepsEverythingElse_AsTheTwoAreTurnedOn()
+    {
+        const string mark = nameof(AppPreferences.OnDefaultsTaken);
+        var store = new JsonStateStore<AppPreferences>(Path.Combine(_root, "settings.json"));
+        store.Save(new AppPreferences { AttentionChime = false, AllowAgentTeams = false, TeamNotifications = false, Sound = "ding", TeamWakeLimit = 7, SteadyDots = true });
+        var older = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(store.FilePath))!.AsObject();
+        Assert.True(older.Remove(mark));
+        (older["ReadyChime"], older["TeamAutoWake"]) = (false, false);
+        File.WriteAllText(store.FilePath, older.ToJsonString());
+        store.Save(store.Load(() => throw new Exception("Missing preferences")));
+        var saved = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(store.FilePath))!.AsObject();
+        (older["ReadyChime"], older["TeamAutoWake"], older[mark]) = (true, true, true);
+        Assert.True(System.Text.Json.Nodes.JsonNode.DeepEquals(older, saved), saved.ToJsonString());
     }
 
     [Fact]

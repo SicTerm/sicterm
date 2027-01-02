@@ -149,8 +149,8 @@ public sealed class AppPreferences : IJsonStateMigration
                 TeamSpawnPrompt = item.Value.GetString()!;
         // SicTeams is on in a new install alone. A file from before it had the switch is an upgrade, where it stays off until it is turned on.
         if (!keys.Contains(nameof(AllowAgentTeams))) AllowAgentTeams = false;
-        // On by default since 0.9.84, and turned on once in a file from before that, whose off was mostly nobody's choice. An off saved since is one.
-        if (!keys.Contains(nameof(OnDefaultsTaken))) TeamAutoWake = true;
+        // Both on by default since 0.9.84, and turned on once in a file from before that, whose off was mostly nobody's choice. An off saved since is one.
+        if (!keys.Contains(nameof(OnDefaultsTaken))) TeamAutoWake = ReadyChime = true;
         // The density took the place of the two-line switch, whose off it keeps.
         if (!keys.Contains(nameof(InterfaceDensity)) && saved.EnumerateObject().Any(item =>
             item.Name.Equals(nameof(TwoLineSidebar), StringComparison.OrdinalIgnoreCase) && item.Value.ValueKind == System.Text.Json.JsonValueKind.False))
@@ -167,8 +167,8 @@ public sealed class AppPreferences : IJsonStateMigration
 
     public int Version { get; set; } = 1;
     /// <summary>
-    /// Written with every save and never read for its value: a file without it is from before 0.9.84, and <see cref="TeamAutoWake"/> is
-    /// turned on as it is read. A choice of off is saved together with this, so it stays.
+    /// Written with every save and never read for its value: a file without it is from before 0.9.84, and <see cref="TeamAutoWake"/> and
+    /// <see cref="ReadyChime"/> are turned on as it is read. A choice of off is saved together with this, so it stays.
     /// </summary>
     public bool OnDefaultsTaken => true;
     /// <summary>A <see cref="Appearance.ThemeCatalog"/> identifier. The original "Dark"/"Light" values are still accepted.</summary>
@@ -342,9 +342,9 @@ public sealed class AppPreferences : IJsonStateMigration
     public string AppIcon { get; set; } = Appearance.AppIcon.Default;
     /// <summary>
     /// When true, a soft chime sounds when an agent comes to rest after a turn the user started (<see cref="PresenceTracker.TurnsEnded"/>).
-    /// Off by default: a sound nobody asked for is worse than none.
+    /// On by default, and turned on once in a file from before that (<see cref="OnDefaultsTaken"/>).
     /// </summary>
-    public bool ReadyChime { get; set; }
+    public bool ReadyChime { get; set; } = true;
     /// <summary>
     /// When true, an agent that needs the user (a prompt, a stop at its usage limit, a failure) sounds a chime of its own, also while SicTerm is the active
     /// window (<see cref="Alerts.AttentionWatch"/>; Settings → Alerts). On by default; with <see cref="ReadyChime"/> off every sound is.

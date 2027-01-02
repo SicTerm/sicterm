@@ -156,7 +156,7 @@ internal sealed partial class MainWindow
             var resumeAllOnLaunchRestored = _preferences.ResumeAllOnLaunch && !ResumingAll;
             if (!resumeAllOnLaunchRestored) throw new InvalidOperationException("Resume all sessions on launch was not restored after restarting.");
             // The rail on the right from the first layout, the mark at the head of the tab strip (atop the rail still with the bars at
-            // the bottom, where Windows draws no close button over it), and the chime still on.
+            // the bottom, where Windows draws no close button over it), and the chime still off, which it is not by default.
             var sidebarRestored = _preferences.Sidebar == SidebarSide.Right && Grid.GetColumn(_rail) == 2 && Grid.GetColumn(_work) == 0 && _panelEdge.Reversed
                 && (TabsBottom ? _railMark : _stripMark).Visibility == Visibility.Visible && (TabsBottom ? _stripMark : _railMark).Visibility == Visibility.Collapsed
                 && _rail.TransformToVisual(_root).TransformPoint(default).X > _root.ActualWidth - RailWidth - 1.5;
@@ -175,8 +175,8 @@ internal sealed partial class MainWindow
                 && _preferences.PaneBorderColor == "green" && AllPanes.All(item => item.RingColor == Theme.Parse("4ADE80"))
                 && _paneBorderColorButton?.Content is Microsoft.UI.Xaml.Shapes.Ellipse { Fill: Microsoft.UI.Xaml.Media.SolidColorBrush { Color: var restoredDot } } && restoredDot == Theme.Parse("4ADE80");
             if (!paneBorderRestored) throw new InvalidOperationException($"The pane border did not come back {PaneBorder.Max} px wide and green after restarting: {_preferences.PaneBorderWidth} px, slider {_paneBorderSlider?.Value}, color {_preferences.PaneBorderColor}.");
-            var readyChimeRestored = _preferences.ReadyChime;
-            if (!readyChimeRestored) throw new InvalidOperationException("The ready chime was not on after restarting.");
+            var readyChimeRestored = !_preferences.ReadyChime;
+            if (!readyChimeRestored) throw new InvalidOperationException("The ready chime, turned off, was on again after restarting.");
             // The sound chosen and the folder's own came back, with the sounds folder's file listed and its broken file named.
             var soundRestored = Sound.SameId(_preferences.Sound, "long-tone.wav") && _preferences.FolderSound.GetValueOrDefault(PinnedFolders.Normalize(_options.DataDirectory)) == "ding"
                 && !SoundCatalog.Find("long-tone.wav").BuiltIn && SoundCatalog.Problems.Count == 1 && SoundFor(_options.DataDirectory).Id == "ding";
@@ -283,6 +283,9 @@ internal sealed partial class MainWindow
             // Waking leads is on in a new install too. The checks' stand-in leads are not to be woken, so it is off until its own checks turn it on.
             if (!_preferences.TeamAutoWake) throw new InvalidOperationException("A new install did not begin with Wake leads when teammates finish on.");
             SetTeamAutoWake(false);
+            // So is the sound, which is off until the ready chime's own check turns it on.
+            if (!_preferences.ReadyChime) throw new InvalidOperationException("A new install did not begin with the sound on.");
+            SetReadyChime(false);
             // Six rail buttons since November 8, 2026: Folders, Workspaces, Sessions, New session, Resume all and Settings (Consolidate tabs left
             // the rail that day for the workspace's menu; the light / dark toggle went on October 8). Four panels, Settings among them. The seeded folder list
             // became the Folders list (Workspaces.AdoptFolders), its one folder the one workspace, and the list is gone from the settings in
@@ -3003,7 +3006,7 @@ internal sealed partial class MainWindow
             // which the window coming back into view clears; a quicker one does not ring. With the window in view the same turn is
             // being watched: no chime, no attention. One that ends while the window is in the tray rings, which is what it is for.
             // The smoke counts chimes instead of sounding them; that the audio device takes the chime's format is checked by
-            // playing its length of silence. Left on for the restore stage.
+            // playing its length of silence. Left on for the checks of the sounds below.
             SetReadyChime(true);
             var chimesBefore = ChimesRung;
             async Task TurnAsync(int milliseconds)
@@ -5696,7 +5699,8 @@ internal sealed partial class MainWindow
             finally { Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(scratchMenuKey, throwOnMissingSubKey: false); }
 
             // Left for the restore stage, after everything measured with the rail on the left and the bars at the top: it expects the
-            // rail on the right, the bars at the bottom and the widest pane border.
+            // rail on the right, the bars at the bottom, the widest pane border and the sound off.
+            SetReadyChime(false);
             SetSidebarSide(SidebarSide.Right);
             SetTabBarSide(TabBarSide.Bottom);
             SetPaneBorder(PaneBorder.Max);
