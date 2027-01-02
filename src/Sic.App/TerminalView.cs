@@ -117,6 +117,8 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     internal Func<long>? DropMade { get; set; }
     /// <summary>The program asked to put this many characters on the clipboard, more than one message carries; nothing was copied.</summary>
     internal event Action<int>? ProgramCopyRefused;
+    /// <summary>Text the user pasted, dropped or, when true, copied was more than one message carries: nothing was pasted or copied, and a selection stays.</summary>
+    internal event Action<bool>? TextTooLarge;
     internal event Action<int, int>? SearchResults;
     /// <summary>Whether the alternate screen now shows, where a full-screen program draws every row and the terminal keeps no scrollback.</summary>
     internal event Action<bool>? ScreenChanged;
@@ -438,7 +440,8 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
             if (!string.Equals(args.Source, Page, StringComparison.OrdinalIgnoreCase)) return;
             // Read once: each read marshals the text from the browser, and a keystroke and an output report come this way.
             var json = args.WebMessageAsJson;
-            if (json.Length > 1_048_576) return;
+            // Of the user's own text the page says so instead of sending it ("too-large").
+            if (json.Length > ClipboardText.MessageLimit) return;
             using var document = JsonDocument.Parse(json);
             var message = document.RootElement;
             var type = message.GetProperty("type").GetString();
@@ -546,6 +549,10 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
                     break;
                 case "program-copy-refused":
                     ProgramCopyRefused?.Invoke(message.TryGetProperty("length", out var length) && length.TryGetInt32(out var characters) ? characters : 0);
+                    break;
+                case "too-large":
+                    var copying = message.GetProperty("copy").GetBoolean();
+                    if (copying || IsRunning) TextTooLarge?.Invoke(copying);
                     break;
                 case "shortcut":
                     Shortcut?.Invoke(message.GetProperty("name").GetString() ?? "", message.TryGetProperty("text", out var text) ? text.GetString() : null);

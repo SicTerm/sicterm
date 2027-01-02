@@ -11,7 +11,7 @@ public static class CoveredInput
     /// <param name="fromUser">For <c>input</c>, whether the user made it; no other kind goes by it. Text the host itself had the page make is not the user's.</param>
     public static bool Counts(string? type, bool fromUser) => type switch
     {
-        "pointer-down" or "program-click" or "link" or "drop" or "contextmenu" or "shortcut" or "focus-input" => false,
+        "pointer-down" or "program-click" or "link" or "drop" or "contextmenu" or "shortcut" or "too-large" or "focus-input" => false,
         "input" => !fromUser,
         _ => true
     };

@@ -295,6 +295,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal void CopyHeldProgramText(string text) => CopyToClipboard(text);
     /// <summary>The program asked to put this many characters on the clipboard, too many for SIC to take; nothing was copied.</summary>
     internal event Action<SessionPane, int>? ProgramCopyRefused;
+    /// <summary>Text the user pasted, dropped or, when true, copied was too large (<see cref="ClipboardText.TooLarge"/>); nothing was pasted or copied.</summary>
+    internal event Action<SessionPane, bool>? TextTooLarge;
     /// <summary>The keyboard or a press came to the pane. False when a start moved the keyboard here, which is no move of the user's (<see cref="FocusedByStart"/>).</summary>
     internal event Action<SessionPane, bool>? Selected;
     /// <summary>The pane's process or its team changed what it shows; its agent's part comes by <see cref="PresenceChanged"/>.</summary>
@@ -2369,6 +2371,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
             view.ProgramCopyRefused += length => { if (!Its()) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
+            view.TextTooLarge += copying => { if (Its()) TextTooLarge?.Invoke(this, copying); };
             // The user is in the pane they dropped it on, from the drop on: where they go while it is read, they stay.
             view.DropMade = () =>
             {
@@ -2879,6 +2882,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (Terminal is not { } terminal) return;
         var since = asked ?? KeyboardTakes?.Invoke() ?? 0;
         var paste = ClipboardText.ForPaste(text);
+        if (ClipboardText.TooLargeToPaste(paste)) { TextTooLarge?.Invoke(this, false); paste = ""; }
         if (Descriptor.AgentId == "shell")
         {
             paste = ClipboardText.TrimSingleLine(paste);

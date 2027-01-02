@@ -48,7 +48,19 @@ public static class ClipboardText
     /// </summary>
     public static readonly TimeSpan AskedForWithin = TimeSpan.FromSeconds(2);
 
+    /// <summary>The most the terminal page and its host hand each other in one message, in characters of its JSON (terminal/input.ts, MESSAGE_LIMIT).</summary>
+    public const int MessageLimit = 1_048_576;
+
     private const string Blank = " \t\r\n";
+
+    /// <summary>
+    /// Whether a paste is too large whatever is in it, so that it need not go to the page, nor be asked about first. JSON writes a character as one at
+    /// least. The page judges the rest by the message itself.
+    /// </summary>
+    public static bool TooLargeToPaste(string paste) => paste.Length > MessageLimit;
+
+    /// <summary>What is said of text that was too large to be pasted, dropped or copied.</summary>
+    public static (string Title, string Message) TooLarge(bool copying) => (copying ? "Not copied" : "Not pasted", "The text is too large. The limit is 1 MB.");
 
     /// <summary>
     /// Text as a paste sends it: CR LF and a lone LF become CR; C0 controls but tab and CR, DEL, and C1 controls are dropped.

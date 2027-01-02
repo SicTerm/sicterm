@@ -348,6 +348,11 @@ internal sealed partial class MainWindow
         WireCleanCopy(pane);
         pane.ProgramCopyRefused += (source, characters) => Notify(InfoBarSeverity.Warning, "Not copied",
             CopyingProgram(source) + " tried to copy " + Characters(characters) + ", over the 1 MB limit. Shift+drag selects the text for copying instead.");
+        pane.TextTooLarge += (_, copying) =>
+        {
+            var (title, message) = ClipboardText.TooLarge(copying);
+            Notify(InfoBarSeverity.Warning, title, message);
+        };
         // The placeholder page, once: with the saved conversation when the pane has one, else the page for a shell or an unlinked pane.
         if (saved.SessionId is not null) ShowSavedPreview(pane, TabLabels.Key(saved.AgentId, saved.SessionId));
         else pane.ShowPreview(null);

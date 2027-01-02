@@ -122,10 +122,10 @@ export function trackFindSelection(terminal: Pick<Terminal, 'onSelectionChange' 
   return {
     holds,
     picked,
-    /** What a copy key takes: the user's selection, which goes with it. Find's match is not copied, and stays. */
+    /** What a copy key takes: the user's selection, which goes with it unless it is too large to be copied. Find's match is not copied, and stays. */
     copy(): string {
       const text = picked();
-      if (text !== '') terminal.clearSelection();
+      if (text !== '' && copyFits(text)) terminal.clearSelection();
       return text;
     },
     /** A search has just run: what is selected now is its match. */
@@ -158,6 +158,27 @@ export function keepSnapshots(limit: number) {
       return text ?? null;
     }
   };
+}
+
+/** The most the host takes in one message, in characters of its JSON (ClipboardText.MessageLimit). WebView2 hands a message over as JSON.stringify writes it. */
+export const MESSAGE_LIMIT = 1_048_576;
+
+/** Whether the host takes the message this text goes in. JSON writes a character as six at most, so a short text need not be written out to be measured. */
+const fits = (message: unknown, text: string): boolean =>
+  text.length * 6 + 1024 <= MESSAGE_LIMIT || text.length <= MESSAGE_LIMIT && JSON.stringify(message).length <= MESSAGE_LIMIT;
+
+/** Whether the host takes this text as a copy key's. */
+export const copyFits = (text: string): boolean => fits({ type: 'shortcut', name: 'copy', text }, text);
+
+/**
+ * What the host is sent for a message: the message, or, when it is text the user pastes, drops or copies and the host would not take it, word of that
+ * without the text. An insert's own answer (insert-result) tells of an insert.
+ */
+export function withinLimit(message: unknown): unknown {
+  const { type, name, text, data, source, insert } = message as { type?: string; name?: string; text?: string; data?: string; source?: string; insert?: string };
+  const copy = type === 'shortcut' && name === 'copy';
+  const carried = copy || type === 'drop' ? text : type === 'input' && source !== undefined && insert === undefined ? data : undefined;
+  return carried === undefined || fits(message, carried) ? message : { type: 'too-large', copy };
 }
 
 // Returns the way every paste and drop goes in, so the host is told that it was one.
