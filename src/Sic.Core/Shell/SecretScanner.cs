@@ -78,7 +78,7 @@ public static partial class SecretScanner
 
     /// <summary>The looks a text is given, in their order: each says where every value it finds stands, one after another.</summary>
     private static readonly Func<string, IEnumerable<(int Start, int End)>>[] Looks =
-        [text => Values(text, Known()), text => Values(text, Cloud()), ConnectionValues, PasswordValues, text => Values(text, BarePasswords()), NamedValues, BasicValues];
+        [text => Values(text, Known()), text => Values(text, PgpBlocks()), text => Values(text, Cloud()), ConnectionValues, PasswordValues, text => Values(text, BarePasswords()), NamedValues, BasicValues];
 
     /// <summary>What a pattern matches, without the name before it.</summary>
     private static IEnumerable<(int Start, int End)> Values(string text, Regex pattern)
@@ -234,7 +234,8 @@ public static partial class SecretScanner
             var start = match.Index + match.Groups["name"].Length;
             // Those at its end are a sentence's, or say that it goes on.
             var end = start + text.AsSpan(start, match.Index + match.Length - start).TrimEnd('.').Length;
-            var value = text.AsSpan(start, end - start);
+            // Read without JSON's escapes, whose digits are none of its own.
+            var value = Escapes().Replace(text[start..end], static escape => escape.ValueSpan[^1] switch { 'B' or 'b' => "+", 'D' or 'd' => "=", _ => "/" }).AsSpan();
             // A key is told as any value by a name is, by a digit, unless it is a call or an index in code, or stands for one.
             if (IsNameAndPassword(value) || value.Length >= 8 && value.ContainsAnyInRange('0', '9') && !(end < text.Length && text[end] is '(' or '[') && !StandsForBasic().IsMatch(value))
                 yield return (start, end);
@@ -505,9 +506,9 @@ public static partial class SecretScanner
     [GeneratedRegex($$"""\A[\ \t]*;[\ \t]*{{ConnectionPart}}""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
     private static partial Regex PartAfter();
 
-    /// <summary>The forms the well-known services give their keys, and a private key's block, PGP's too, to the text's end where its own is missing.</summary>
+    /// <summary>The forms the well-known services give their keys, and a private key's block, to the text's end where its own is missing.</summary>
     private const string KnownForms = """
-        -----BEGIN[ A-Z]*PRIVATE\ KEY(?:\ BLOCK)?-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY(?:\ BLOCK)?-----|\z)
+        -----BEGIN[ A-Z]*PRIVATE\ KEY-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE\ KEY-----|\z)
         | \b(?:sk|pk|rk)[-_](?:ant-|proj-|live[-_]|test[-_])?[A-Za-z0-9_-]{20,}
         | \b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,})
         | \bxox[abeoprs]-[A-Za-z0-9-]{10,}
@@ -526,6 +527,10 @@ public static partial class SecretScanner
 
     [GeneratedRegex(KnownForms, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Known();
+
+    // PGP's block of a private key, in the same way. A look of its own: a line of the other kind within a block neither ends it nor is passed over with it.
+    [GeneratedRegex("""-----BEGIN[ A-Z]*PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END[ A-Z]*PRIVATE KEY BLOCK-----|\z)""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex PgpBlocks();
 
     /// <summary>A quote, with the backslashes before it that it has within other texts.</summary>
     private const string Quote = """\\{0,7}["']""";
@@ -652,11 +657,24 @@ public static partial class SecretScanner
         """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex Named();
 
-    // The header's name, what sets it in a header, in JSON or in code (":", "=", "=>", ","), and the characters such a value may have. Which are one is BasicValues' to tell.
+    /// <summary>Markdown's marks for bold, italic, struck out and code, which a text that is looked through as it is written still has.</summary>
+    private const string Marks = "[*_`~]{0,5}";
+
+    /// <summary>The end of a line that a shell reads on from: Bash's, PowerShell's or cmd's.</summary>
+    private const string GoesOn = """[\\`^]\r?\n""";
+
+    // The header's name, what sets it in a header, in JSON or in code (":", "=", "=>", ","), and the characters such a value may have, in JSON also as an escape. On a line below the
+    // name or in a list only in quotes, as JSON has it: a heading may have a sentence below it. Which are one is BasicValues' to tell.
     [GeneratedRegex($$"""
-        (?<name>(?i:authorization)(?:{{Quote}})?\]?[\ \t]*(?:=>|[=:,])[\ \t]*(?:{{Quote}})?(?i:basic)[\ \t]+)[A-Za-z0-9+/._~-]+={0,2}
+        (?<name>(?i:authorization){{Marks}}(?:{{Quote}})?{{Marks}}\]?(?>\s*)(?:=>|[=:,]){{Marks}}
+            (?:(?>[\ \t]*){{Marks}}(?:{{Quote}})?|(?>\s*)(?:\[(?>\s*))?{{Quote}})(?i:basic)(?>[\ \t]+(?:{{GoesOn}}[\ \t]*)?|{{GoesOn}}[\ \t]+))
+            (?:[A-Za-z0-9+/._~-]|\\{1,7}(?:/|u002[BbFf]))+(?:=|\\{1,7}u003[Dd]){0,2}
         """, RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex BasicStarts();
+
+    /// <summary>JSON's escapes for a plus, a slash and an equals sign, with the backslashes they have within other texts.</summary>
+    [GeneratedRegex("""\\{1,7}(?:/|u002[BbFf]|u003[Dd])""", RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 2000)]
+    private static partial Regex Escapes();
 
     [GeneratedRegex($$"""\A(?:(?i:base-?64)|{{ToBeGiven}})""", RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace, matchTimeoutMilliseconds: 2000)]
     private static partial Regex StandsForBasic();
