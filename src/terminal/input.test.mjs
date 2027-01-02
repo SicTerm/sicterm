@@ -1,7 +1,7 @@
 import xterm from '@xterm/xterm';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connectInput, hasOwnScreen, insertWhenParsed, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input.ts';
+import { connectInput, hasOwnScreen, insertWhenParsed, keepSnapshots, MESSAGE_LIMIT, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors, withinLimit } from './input.ts';
 
 test('Synthetic key codes distinguish the number row, keypad and arrows', () => {
   assert.equal(verificationKeyCode('1', 'Numpad1'), 97);
@@ -295,6 +295,46 @@ test('A copy key takes the user\'s selection and never find\'s match, which stay
   assert.deepEqual([find.copy(), terminal.getSelection(), find.holds()], ['', 'match', true]);
   terminal.select('mine');
   assert.deepEqual([find.copy(), terminal.getSelection()], ['mine', '']);
+});
+
+test('A selection too large to be copied stays, and one just within the limit goes with its copy', () => {
+  const terminal = selecting();
+  const find = trackFindSelection(terminal);
+  const room = MESSAGE_LIMIT - JSON.stringify({ type: 'shortcut', name: 'copy', text: '' }).length;
+  terminal.select('x'.repeat(room + 1));
+  assert.equal(find.copy().length, room + 1);
+  assert.equal(terminal.getSelection().length, room + 1);
+  terminal.select('x'.repeat(room));
+  assert.equal(find.copy().length, room);
+  assert.equal(terminal.getSelection(), '');
+});
+
+test('Text the host would not take is told of without the text, whether pasted, dropped or copied', () => {
+  const input = { type: 'input', fromUser: true, enter: false, wheel: false, button: false, key: false };
+  const of = {
+    paste: text => ({ ...input, source: 'paste', data: text }),
+    drop: text => ({ ...input, source: 'drop', data: text }),
+    page: text => ({ type: 'drop', text }),
+    copy: text => ({ type: 'shortcut', name: 'copy', text })
+  };
+  for (const [kind, message] of Object.entries(of)) {
+    // As the host measures it: by its JSON, where a line break is two characters and an escape six.
+    for (const character of ['x', '\r', '\x1b', '✓']) {
+      const size = JSON.stringify(character).length - 2;
+      const most = Math.floor((MESSAGE_LIMIT - JSON.stringify(message('')).length) / size);
+      const taken = message(character.repeat(most));
+      assert.ok(JSON.stringify(taken).length <= MESSAGE_LIMIT);
+      assert.equal(withinLimit(taken), taken);
+      assert.deepEqual(withinLimit(message(character.repeat(most + 1))), { type: 'too-large', copy: kind === 'copy' });
+    }
+  }
+});
+
+test('Everything else goes to the host as it is', () => {
+  const long = 'x'.repeat(MESSAGE_LIMIT + 1);
+  for (const message of [{ type: 'output-ack' }, { type: 'shortcut', name: 'paste' }, { type: 'input', data: 'a', fromUser: true, source: undefined },
+    // insert-result tells what became of an insert.
+    { type: 'input', data: long, source: 'paste', insert: 'id' }, { type: 'program-copy', text: long }]) assert.equal(withinLimit(message), message);
 });
 
 test('A selection the user makes while find is open is theirs, one of just the match too', () => {

@@ -163,6 +163,49 @@ public sealed class ClipboardTextTests
         Assert.NotEqual(new PasteTarget(one, run), new PasteTarget(one, new RunKey("pane", 2)));
     }
 
+    [Fact]
+    public void APasteLongerThanAMessageIsTooLargeWhateverIsInIt()
+    {
+        Assert.False(ClipboardText.TooLargeToPaste(new('x', ClipboardText.MessageLimit)));
+        Assert.True(ClipboardText.TooLargeToPaste(new('x', ClipboardText.MessageLimit + 1)));
+    }
+
+    [Fact]
+    public void TextThatIsTooLargeIsSaidToBe_AndThatNothingWasPastedOrCopied()
+    {
+        Assert.Equal(("Not pasted", "The text is too large. The limit is 1 MB."), ClipboardText.TooLarge(copying: false));
+        Assert.Equal(("Not copied", "The text is too large. The limit is 1 MB."), ClipboardText.TooLarge(copying: true));
+    }
+
+    /// <summary>By the source alone: the page's part is in input.test.mjs, and the rest only a window shows.</summary>
+    [Fact]
+    public void ThePageAndTheAppHaveOneLimit_AndTheWindowSaysWhenTextIsOverIt()
+    {
+        static string Source(params string[] file) => File.ReadAllText(RigExclusionTests.Repo(["src", .. file])).ReplaceLineEndings("\n");
+        Assert.Contains("export const MESSAGE_LIMIT = " + ClipboardText.MessageLimit.ToString("#,0", System.Globalization.CultureInfo.InvariantCulture).Replace(',', '_') + ";", Source("terminal", "input.ts"));
+        var page = Source("terminal", "terminal.ts");
+        Assert.Contains("const post = (asked: unknown): void => {\n  const message = withinLimit(asked);\n", page);
+        // Nothing else hands the host a text.
+        Assert.Equal(2, page.Split("bridge?.postMessage(").Length);
+        var terminal = Source("Sic.App", "TerminalView.cs");
+        Assert.Contains("if (json.Length > ClipboardText.MessageLimit) return;", terminal);
+        Assert.Contains("case \"too-large\":\n                    var copying = message.GetProperty(\"copy\").GetBoolean();\n                    if (copying || IsRunning) TextTooLarge?.Invoke(copying);", terminal);
+        var pane = Source("Sic.App", "SessionPane.cs");
+        Assert.Contains("view.TextTooLarge += copying => { if (Its()) TextTooLarge?.Invoke(this, copying); };", pane);
+        // Before the question a PowerShell pane asks, which has nothing to ask of an empty paste.
+        var at = pane.IndexOf("internal async Task PasteTextAsync(", StringComparison.Ordinal);
+        var refused = pane.IndexOf("if (ClipboardText.TooLargeToPaste(paste)) { TextTooLarge?.Invoke(this, false); paste = \"\"; }", at, StringComparison.Ordinal);
+        Assert.InRange(refused, at, pane.IndexOf("_confirmPaste(", at, StringComparison.Ordinal));
+        // A shell's is measured as it is sent: a line without the blanks after it.
+        Assert.InRange(pane.IndexOf("if (Descriptor.AgentId == \"shell\") paste = ClipboardText.TrimSingleLine(paste);", at, StringComparison.Ordinal), at, refused);
+        var line = "dir" + new string(' ', ClipboardText.MessageLimit);
+        Assert.True(ClipboardText.TooLargeToPaste(line));
+        Assert.False(ClipboardText.TooLargeToPaste(ClipboardText.TrimSingleLine(line)));
+        var window = Source("Sic.App", "MainWindow.Sessions.cs");
+        var told = window.IndexOf("pane.TextTooLarge += (_, copying) =>", StringComparison.Ordinal);
+        Assert.InRange(window.IndexOf("ClipboardText.TooLarge(copying);\n            Notify(InfoBarSeverity.Warning, title, message);", StringComparison.Ordinal), told, told + 200);
+    }
+
     /// <summary>
     /// By the source alone: what a real pane does with a clipboard another program holds, only a window shows. The pane reads through the target, a paste dropped
     /// leaves before anything gives the keyboard back and counts as dealt with, and the clipboard key goes only where the key was pressed.

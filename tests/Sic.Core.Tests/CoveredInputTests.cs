@@ -13,6 +13,7 @@ public sealed class CoveredInputTests
     [InlineData("drop")]
     [InlineData("contextmenu")]
     [InlineData("shortcut")]
+    [InlineData("too-large")]
     [InlineData("focus-input")]
     public void NothingTheUserDidCounts(string type) => Assert.False(CoveredInput.Counts(type, fromUser: false) || CoveredInput.Counts(type, fromUser: true));
 

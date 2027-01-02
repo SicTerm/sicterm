@@ -295,6 +295,8 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     internal void CopyHeldProgramText(string text) => CopyToClipboard(text);
     /// <summary>The program asked to put this many characters on the clipboard, too many for SIC to take; nothing was copied.</summary>
     internal event Action<SessionPane, int>? ProgramCopyRefused;
+    /// <summary>Text the user pasted, dropped or, when true, copied was too large (<see cref="ClipboardText.TooLarge"/>); nothing was pasted or copied.</summary>
+    internal event Action<SessionPane, bool>? TextTooLarge;
     /// <summary>The keyboard or a press came to the pane. False when a start moved the keyboard here, which is no move of the user's (<see cref="FocusedByStart"/>).</summary>
     internal event Action<SessionPane, bool>? Selected;
     /// <summary>The pane's process or its team changed what it shows; its agent's part comes by <see cref="PresenceChanged"/>.</summary>
@@ -2369,6 +2371,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
             view.ProgramCopyRefused += length => { if (!Its()) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
+            view.TextTooLarge += copying => { if (Its()) TextTooLarge?.Invoke(this, copying); };
             // The user is in the pane they dropped it on, from the drop on: where they go while it is read, they stay.
             view.DropMade = () =>
             {
@@ -2841,7 +2844,7 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
     /// it is, when the run ended, the pane was started again or its close was decided during the read, which can take seconds: the paste was meant
     /// for what was there before (<see cref="PasteTarget"/>). Read with the Win32 calls (<see cref="Win32Clipboard"/>), not the
     /// WinRT view: in a Remote Desktop session that view answered text copied on the local PC with nothing, until another program
-    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds.
+    /// had fetched it. Throws, to the status line, when another program held the clipboard for seconds, or another part of SicTerm for a moment, or it changed meanwhile.
     /// </summary>
     private async Task<bool> PasteFromClipboardAsync(bool asPath)
     {
@@ -2879,9 +2882,11 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
         if (Terminal is not { } terminal) return;
         var since = asked ?? KeyboardTakes?.Invoke() ?? 0;
         var paste = ClipboardText.ForPaste(text);
+        // First: the size that counts is that of the text as it is sent.
+        if (Descriptor.AgentId == "shell") paste = ClipboardText.TrimSingleLine(paste);
+        if (ClipboardText.TooLargeToPaste(paste)) { TextTooLarge?.Invoke(this, false); paste = ""; }
         if (Descriptor.AgentId == "shell")
         {
-            paste = ClipboardText.TrimSingleLine(paste);
             if (_preferences.ConfirmMultiLinePaste && ClipboardText.IsMultiLine(paste))
             {
                 var went = UserWentElsewhere(since);

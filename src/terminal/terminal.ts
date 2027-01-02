@@ -3,7 +3,7 @@ import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon, type ISearchOptions } from '@xterm/addon-search';
 import { UnicodeGraphemesAddon } from '@xterm/addon-unicode-graphemes';
 import { WebLinksAddon } from '@xterm/addon-web-links';
-import { connectInput, hasOwnScreen, insertWhenParsed, type InsertRequest, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors } from './input';
+import { connectInput, hasOwnScreen, insertWhenParsed, type InsertRequest, keepSnapshots, trackFindSelection, trackPointer, unsentText, verificationKeyCode, watchOwnColors, withinLimit } from './input';
 import { decodeBase64 } from './base64';
 import { followOutput } from './follow';
 import { isSend, reportActivity } from './activity';
@@ -83,7 +83,8 @@ declare global {
 }
 
 const bridge = window.chrome?.webview;
-const post = (message: unknown): void => {
+const post = (asked: unknown): void => {
+  const message = withinLimit(asked);
   if (isSend(message)) activity.sent();
   bridge?.postMessage(message);
 };
