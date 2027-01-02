@@ -412,9 +412,9 @@ internal sealed partial class MainWindow
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         folderRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         // The folder a distribution's box begins with, as it writes it: the one the dialog was opened for when that is its own, else the
-        // focused pane's when that runs there, else the one opened for where it has the Windows drives, else its home.
+        // focused pane's when that runs there (Workspaces.NewSessionFolder), else the one opened for where it has the Windows drives, else its home.
         string FolderThere(SavedWslHost there) => (HostPicker.HostOfFolder(opened, hosts) == there.Host ? HostPicker.FolderOn(there, opened) : null)
-            ?? (_activePane?.Descriptor is { } active && active.Host == there.Host && active.WorkingDirectory.Length > 0 ? active.WorkingDirectory : null)
+            ?? Workspaces.NewSessionFolder(_activePane?.Descriptor, there.Host, Folders)
             ?? HostPicker.FolderOn(there, opened) ?? there.Home;
         var directory = new TextBox
         {

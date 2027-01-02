@@ -89,7 +89,7 @@ public static class SeparateCopies
     /// <summary>
     /// The folder a session is shown under: for one in a separate copy, the same folder of the repository the copy was made of, whose
     /// workspace the session belongs to; the folder as it was given for any other, and for a copy whose repository is not known. For what is
-    /// shown alone: where a session starts, resumes or is opened, what a lead may start in, and what is removed go by the folder itself.
+    /// shown, and for the folder a new session is offered (<see cref="Workspaces.NewSessionFolder"/>): where a session resumes or is opened, what a lead may start in, and what is removed go by the folder itself.
     /// It goes by what is remembered and never looks at a disk, being asked as the window is drawn.
     /// </summary>
     /// <param name="folder">The folder's key (<see cref="HostPath.KeyOf"/>).</param>

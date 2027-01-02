@@ -123,6 +123,34 @@ public sealed class ShownFolderTests
     }
 
     [Fact]
+    public void ANewSessionBesideASubAgentsCopy_StartsInTheRepository()
+    {
+        string copy = Copy("new-session-1"), there = LinuxCopy("new-session-1");
+        SeparateCopies.Remember(Saved(copy, Repo));
+        SeparateCopies.Remember(Saved(there, "/home/me/Site"), Ubuntu);
+        string[] folders = [Home, Repo];
+        Assert.Equal(Repo, Workspaces.NewSessionFolder(Pane("a", copy), null, folders));
+        Assert.Equal(Repo + @"\src", Workspaces.NewSessionFolder(Pane("a", copy + @"\src"), null, folders));
+        // In a distribution, as the distribution writes it.
+        Assert.Equal("/home/me/Site/src", Workspaces.NewSessionFolder(Pane("a", there + "/src", host: Ubuntu), Ubuntu, folders));
+    }
+
+    [Fact]
+    public void ANewSessionBesideAnyOtherPane_StartsInThePanesOwnFolder()
+    {
+        string listed = Copy("new-session-2"), unknown = Copy("new-session-3");
+        SeparateCopies.Remember(Saved(listed, Repo));
+        // Exactly as the pane has it. A copy the user listed is a project of its own, and one whose repository is not known has no other folder to give.
+        foreach (var folder in new[] { Repo, Repo + @"\src\", "c:/Batch/other", @"C:\", listed, listed + @"\src", unknown }) Assert.Equal(folder, Workspaces.NewSessionFolder(Pane("a", folder), null, [Repo, listed]));
+        Assert.Equal("/home/me/site/", Workspaces.NewSessionFolder(Pane("a", "/home/me/site/", host: Ubuntu), Ubuntu, [Repo]));
+        // None to give: no pane, one on another host, one with no folder, and one that is no Windows path.
+        Assert.Null(Workspaces.NewSessionFolder(null, null, [Repo]));
+        Assert.Null(Workspaces.NewSessionFolder(Pane("a", "/home/me/site", host: Ubuntu), null, [Repo]));
+        Assert.Null(Workspaces.NewSessionFolder(Pane("a", Repo), Ubuntu, [Repo]));
+        foreach (var folder in new[] { "", " ", "wsl:Ubuntu:/home/me/site" }) Assert.Null(Workspaces.NewSessionFolder(Pane("a", folder), null, [Repo]));
+    }
+
+    [Fact]
     public void ACopyWhoseRepositoryWasNotSaidIsShownAsItself_AndNothingIsReadForIt()
     {
         var temp = Directory.CreateTempSubdirectory("sic-shown-").FullName;

@@ -96,7 +96,7 @@ internal sealed partial class MainWindow
 
     /// <summary>
     /// The folder a session's own counts as in the panels, the workspaces and the chimes: a sub-agent's separate copy is its repository
-    /// (<see cref="Sic.Core.Teams.SeparateCopies.ShownFolder"/>). Never where anything starts, resumes or opens, nor what a lead may start in (<see cref="RootFor"/>).
+    /// (<see cref="Sic.Core.Teams.SeparateCopies.ShownFolder"/>). Never where anything resumes or opens, nor what a lead may start in (<see cref="RootFor"/>).
     /// </summary>
     internal string? ShownFolder(string? folder) => Sic.Core.Teams.SeparateCopies.ShownFolder(folder, Folders);
 
@@ -1665,10 +1665,10 @@ internal sealed partial class MainWindow
     }
 
     /// <summary>
-    /// The folder a new session starts in by default: the focused pane's, else the current workspace's folder, else the first listed folder, else
-    /// the user's profile. Only this PC's own, where new sessions start.
+    /// The folder a new session starts in by default: the focused pane's, or the repository's for one in a sub-agent's separate copy (<see cref="Workspaces.NewSessionFolder"/>), else the
+    /// current workspace's folder, else the first listed folder, else the user's profile. Only this PC's own, where new sessions start.
     /// </summary>
-    private string NewSessionFolder => _activePane?.Descriptor is { Host: null, WorkingDirectory: var active } && WindowsFolders.CanOpen(active) ? active
+    private string NewSessionFolder => Workspaces.NewSessionFolder(_activePane?.Descriptor, null, Folders) is { } active ? active
         : _workspace?.Home is { } home && WindowsFolders.CanOpen(home) ? home : Folders.FirstOrDefault(WindowsFolders.CanOpen) ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
     /// <summary>
