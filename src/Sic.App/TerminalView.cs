@@ -110,9 +110,11 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     internal event Action<string, TimeSpan?>? ProgramCopied;
     /// <summary>
     /// Files, folders or text dropped on the terminal, as the text to paste: the paths quoted for PowerShell, or the text. The
-    /// pane pastes it as it pastes the clipboard.
+    /// pane pastes it as it pastes the clipboard. With it comes what <see cref="DropMade"/> answered as the drop was made.
     /// </summary>
-    internal event Action<string>? Dropped;
+    internal event Action<string, long>? Dropped;
+    /// <summary>Something was dropped on the terminal, and nothing of it is read yet, which can take a while. Answers how often something had been given the keyboard by then.</summary>
+    internal Func<long>? DropMade { get; set; }
     /// <summary>The program asked to put this many characters on the clipboard, more than one message carries; nothing was copied.</summary>
     internal event Action<int>? ProgramCopyRefused;
     internal event Action<int, int>? SearchResults;
@@ -560,9 +562,10 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
                     break;
                 case "drop" when IsRunning:
                     // Files and folders from Explorer arrive as File objects whose full paths only the host can read; text arrives as text.
+                    var asked = DropMade?.Invoke() ?? 0;
                     PasteDrop(args.AdditionalObjects is { Count: > 0 } files
                         ? PathPaste.Join(files.OfType<CoreWebView2File>().Select(file => file.Path))
-                        : PathPaste.FromText(message.TryGetProperty("text", out var droppedText) ? droppedText.GetString() ?? "" : ""));
+                        : PathPaste.FromText(message.TryGetProperty("text", out var droppedText) ? droppedText.GetString() ?? "" : ""), asked);
                     break;
             }
         }
@@ -1110,9 +1113,11 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     /// <summary>The Windows drop handler, also exercised with a storage item in verification.</summary>
     internal async Task OnDropAsync(DataPackageView data)
     {
+        if (_covered) return;
+        var asked = DropMade?.Invoke() ?? 0;
         PasteDrop(data.Contains(StandardDataFormats.StorageItems)
             ? PathPaste.Join((await data.GetStorageItemsAsync()).Select(item => item.Path))
-            : PathPaste.FromText(await data.GetTextAsync()));
+            : PathPaste.FromText(await data.GetTextAsync()), asked);
     }
 
     /// <summary>Lights or clears the page's accent outline, once per change, for a drag the page itself never sees.</summary>
@@ -1129,9 +1134,9 @@ internal sealed class TerminalView : Grid, IPaneLayer, IAsyncDisposable
     /// Hands dropped paths or text to the pane, which pastes them as it pastes the clipboard (<see cref="Dropped"/>). What was dropped can take a while to read:
     /// a terminal covered meanwhile takes it no more.
     /// </summary>
-    private void PasteDrop(string dropped)
+    private void PasteDrop(string dropped, long asked)
     {
-        if (dropped.Length > 0 && !_covered) Dropped?.Invoke(dropped);
+        if (dropped.Length > 0 && !_covered) Dropped?.Invoke(dropped, asked);
     }
 
     /// <summary>Puts text in the program's prompt for the user to send: a program that does not take bracketed pastes gets it as one line, so no line break in it is an Enter.</summary>

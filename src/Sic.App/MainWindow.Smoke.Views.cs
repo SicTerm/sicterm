@@ -104,7 +104,7 @@ internal sealed partial class MainWindow
             // Nothing the user did reaches the program there, in whatever way it was still on its way. What the terminal answers does.
             int typed = 0, replies = 0, drops = 0;
             terminal.Input += input => { if (input.IsUserInput) typed++; else if (input.Data.EndsWith('R')) replies++; };
-            terminal.Dropped += _ => drops++;
+            terminal.Dropped += (_, _) => drops++;
             var dropped = new Windows.ApplicationModel.DataTransfer.DataPackage();
             dropped.SetText("dropped");
             await terminal.SendFromRendererAsync("typed");

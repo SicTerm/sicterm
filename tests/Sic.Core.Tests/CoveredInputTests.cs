@@ -44,7 +44,7 @@ public sealed class CoveredInputTests
     {
         var terminal = File.ReadAllText(RigExclusionTests.Repo("src", "Sic.App", "TerminalView.cs")).ReplaceLineEndings("\n");
         Assert.InRange(terminal.IndexOf("if (_covered && !CoveredInput.Counts(", StringComparison.Ordinal), 0, terminal.IndexOf("            switch (type)", StringComparison.Ordinal));
-        Assert.Contains("if (dropped.Length > 0 && !_covered) Dropped?.Invoke(dropped);", terminal);
+        Assert.Contains("if (dropped.Length > 0 && !_covered) Dropped?.Invoke(dropped, asked);", terminal);
         // Text the host puts in is asked about as it begins, as the page judges it, and off the window's thread right before it is written.
         Assert.Contains("private volatile bool _covered;", terminal);
         Assert.Contains("private bool TakesInsert => !_covered && ", terminal);

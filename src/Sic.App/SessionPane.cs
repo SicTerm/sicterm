@@ -2361,14 +2361,20 @@ internal sealed partial class SessionPane : Grid, IAsyncDisposable
                 ProgramCopied?.Invoke(this, text, sinceGesture, held);
             };
             view.ProgramCopyRefused += length => { if (!Its()) return; _programCopy = null; ProgramCopyRefused?.Invoke(this, length); };
+            // The user is in the pane they dropped it on, from the drop on: where they go while it is read, they stay.
+            view.DropMade = () =>
+            {
+                if (!Its()) return 0;
+                Chosen = true;
+                Selected?.Invoke(this, true);
+                FocusInput();
+                return KeyboardTakes?.Invoke() ?? 0;
+            };
             // A drop is pasted as the clipboard is, so a PowerShell pane asks before several lines run here too.
-            view.Dropped += async dropped =>
+            view.Dropped += async (dropped, asked) =>
             {
                 if (!Its()) return;
-                Chosen = true;
-                // The user is in the pane they dropped it on.
-                Selected?.Invoke(this, true);
-                try { await PasteTextAsync(dropped, dropped: true); }
+                try { await PasteTextAsync(dropped, dropped: true, asked: asked); }
                 catch (Exception exception) { SetStatus(Status, "Error: " + exception.Message); }
             };
             view.SearchResults += (index, count) => { if (Its()) _find.SetResults(index, count); };

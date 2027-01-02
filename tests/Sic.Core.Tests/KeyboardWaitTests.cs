@@ -150,8 +150,24 @@ public sealed class KeyboardWaitTests
         InOrder(paste, "var since = asked ?? KeyboardTakes?.Invoke() ?? 0;", "var went = UserWentElsewhere(since);", "await _confirmPaste(", "if (!went) since = KeyboardTakes?.Invoke() ?? 0;", "await terminal.PasteAsync(paste, dropped);",
             "if (ReferenceEquals(Terminal, terminal) && !UserWentElsewhere(since)) await ReturnKeyboardAsync(terminal);");
         Assert.Equal(1, paste.Split("ReturnKeyboardAsync(").Length - 1);
-        // One dropped on a pane that is not the active one makes it so first.
-        InOrder(Method("SessionPane.cs", "internal async Task StartAsync("), "view.Dropped += async dropped =>", "Selected?.Invoke(this, true);", "await PasteTextAsync(dropped, dropped: true);");
+    }
+
+    /// <summary>By the source alone, as above: a pane that files were dropped on is the active one from the drop on, not from when Windows has handed them over, which can take a while.</summary>
+    [Fact]
+    public void TheSourceMakesAPaneTheActiveOneAsADropIsMade()
+    {
+        // The Windows handler, before it asks for anything, and the page's message, before its files' paths are looked at.
+        InOrder(Method("TerminalView.cs", "internal async Task OnDropAsync("), "if (_covered) return;", "var asked = DropMade?.Invoke() ?? 0;", "await data.GetStorageItemsAsync()", "await data.GetTextAsync()", ", asked);");
+        var message = Source("TerminalView.cs");
+        message = message[message.IndexOf("case \"drop\" when IsRunning:", StringComparison.Ordinal)..];
+        InOrder(message[..message.IndexOf("break;", StringComparison.Ordinal)], "var asked = DropMade?.Invoke() ?? 0;", "PasteDrop(", "file.Path", ", asked);");
+        var start = Method("SessionPane.cs", "internal async Task StartAsync(");
+        InOrder(start, "view.DropMade = () =>", "Chosen = true;", "Selected?.Invoke(this, true);", "FocusInput();", "return KeyboardTakes?.Invoke() ?? 0;", "view.Dropped += async (dropped, asked) =>", "await PasteTextAsync(dropped, dropped: true, asked: asked);");
+        // Once the files are there, the pane is not made the active one again.
+        var handed = start[start.IndexOf("view.Dropped += ", StringComparison.Ordinal)..];
+        handed = handed[..handed.IndexOf("};", StringComparison.Ordinal)];
+        Assert.DoesNotContain("Selected", handed);
+        Assert.DoesNotContain("Chosen", handed);
     }
 
     /// <summary>
