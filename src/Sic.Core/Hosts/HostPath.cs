@@ -272,7 +272,8 @@ public static class WindowsFolders
     public static bool IsNetwork([NotNullWhen(true)] string? path) => path is [ '\\' or '/', '\\' or '/', ..]
         || path is [var letter, ':', ..] && char.IsAsciiLetter(letter) && KindOfDrive(char.ToUpperInvariant(letter)) == DriveType.Network;
 
-    private static DriveType KindOfDrive(char letter)
+    /// <summary>What kind of drive a letter in upper case stands for, as Windows says by itself; unknown on another system.</summary>
+    internal static DriveType KindOfDrive(char letter)
     {
         if (s_drives.Value is { } told) return told(letter);
         return OperatingSystem.IsWindows() ? new DriveInfo(letter + @":\").DriveType : DriveType.Unknown;

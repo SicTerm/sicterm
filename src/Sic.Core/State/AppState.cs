@@ -595,6 +595,12 @@ public sealed class AppPreferences : IJsonStateMigration
     /// sub-agent on it are refused (<see cref="Teams.TeamBudget"/>). None set, every plan off, by default; cleaned on load.
     /// </summary>
     public Dictionary<string, int> TeamBudgets { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>Settings → SicTeams → Folder for agents' copies: where new worktrees are made (<see cref="Teams.CopiesFolder"/>); null, and not written, for the default folder.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WorktreeFolder { get; set; }
+    /// <summary>Every folder ever chosen there, where worktrees made before may still be. The list is replaced, never changed in place; null, and not written, while there is none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? WorktreeFoldersUsed { get; set; }
     /// <summary>
     /// The view a new agent session, or a conversation opened, starts in (<see cref="SavedPane.ViewMode"/>): a terminal by default, and for any word this SicTerm
     /// does not know. Settings → Terminal &amp; Shell → Default pane view; written only when it is another.

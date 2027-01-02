@@ -71,7 +71,7 @@ public sealed class WorktreeRecords(string dataDirectory)
     /// removed there then, nor is it looked at further.
     /// </summary>
     private bool IsElsewhere => WindowsFolders.IsNetwork(_data) || FolderLinks.OnTheWayTo(Folder);
-    private const string Elsewhere = "The folder of worktree records is on a network or behind a link.";
+    private const string Elsewhere = "The folder with the records of the copies is on a network or behind a link.";
 
     /// <summary>Marks a worktree git has just made as this record's, and saves the record.</summary>
     /// <returns>Its id.</returns>
@@ -232,7 +232,7 @@ public sealed record WorktreeChanges(int Tracked, int Untracked, int Ignored)
 }
 
 /// <summary>
-/// The worktrees SicTerm has made on this PC, for looking at only: what is in its two roots, set beside what was saved of each
+/// The worktrees SicTerm has made on this PC, for looking at only: what is in its own two roots and, of a folder the user chose, what is its own there, set beside what was saved of each
 /// (<see cref="WorktreeRecords"/>), and what git says of it. Nothing here removes, moves or writes anything in a worktree or its repository.
 /// A folder is shown to be a worktree by its files before git is run in it, since git does what it finds there.
 /// </summary>
@@ -252,33 +252,52 @@ public static class WorktreeInventory
     private const string IsLinked = "The folder is a link, or a folder on the way to it is.", Mismatch = "The saved record does not match the worktree.",
         Late = "Git did not answer in time.", Replaced = "The worktree was replaced since it was listed.", SettingsUnread = "The repository's git settings could not be read.";
 
-    private static (TeamWorktrees.Place Place, WorktreeLocation Location)[] Places(string dataDirectory, string tempDirectory) =>
-        [(TeamWorktrees.Place.Durable(dataDirectory), WorktreeLocation.Durable), (TeamWorktrees.Place.Local(tempDirectory, dataDirectory), WorktreeLocation.LegacyTemp)];
+    private static (TeamWorktrees.Place Place, WorktreeLocation Location)[] Places(string dataDirectory, WorktreeFolders folders) =>
+        [(TeamWorktrees.Place.Durable(dataDirectory), WorktreeLocation.Durable),
+            .. folders.Chosen.Where(root => !TeamWorktrees.SamePath(root, TeamWorktrees.DurableRoot(dataDirectory)) && !TeamWorktrees.SamePath(root, TeamWorktrees.Root(folders.TempDirectory))).Select(root => (TeamWorktrees.Place.In(root, dataDirectory), WorktreeLocation.Durable)),
+            (TeamWorktrees.Place.Local(folders.TempDirectory, dataDirectory), WorktreeLocation.LegacyTemp)];
 
-    /// <summary>Every folder in the two roots, and every record whose worktree is gone, the newest first. No git is run.</summary>
-    public static WorktreeListing List(string dataDirectory, string tempDirectory, CancellationToken stop = default) => List(dataDirectory, tempDirectory, WorktreeRecords.MostRecords, stop);
+    /// <summary>
+    /// Whether a folder in one the user chose is to be listed: a record names it, or it is a worktree with SicTerm's mark. Any other there is the user's own,
+    /// a worktree of theirs included. In SicTerm's own folders everything is listed.
+    /// </summary>
+    private static bool IsListed(string path, TeamWorktrees.Place place, ILookup<string, WorktreeRecord> saved) =>
+        !place.IsChosen || saved.Contains(path) || File.Exists(Path.Combine(path, ".git")) && Verify(path, place).Found?.Mark is not null;
 
-    internal static WorktreeListing List(string dataDirectory, string tempDirectory, int mostRecords, CancellationToken stop = default)
+    /// <summary>Every folder in the roots, and every record whose worktree is gone, the newest first. No git is run.</summary>
+    public static WorktreeListing List(string dataDirectory, WorktreeFolders folders, CancellationToken stop = default) => List(dataDirectory, folders, WorktreeRecords.MostRecords, stop);
+
+    internal static WorktreeListing List(string dataDirectory, WorktreeFolders folders, int mostRecords, CancellationToken stop = default)
     {
         var (records, unreadable, more, refused) = new WorktreeRecords(dataDirectory) { Most = mostRecords }.Read(stop);
         var saved = records.ToLookup(record => record.Path, LocalPaths.Comparer);
         var entries = new List<WorktreeEntry>();
         var notes = new List<string>();
         var listed = new HashSet<string>(LocalPaths.Comparer);
-        foreach (var (place, location) in Places(dataDirectory, tempDirectory))
+        foreach (var (place, location) in Places(dataDirectory, folders))
         {
             try
             {
                 if (WindowsFolders.IsNetwork(place.Root) || place.Linked(place.Root)) { notes.Add("Not looked in, being a link or on a network: " + place.Root); continue; }
-                if (!Directory.Exists(place.Root)) continue;
-                var folders = Directory.EnumerateDirectories(place.Root).Take(MostListed + 1).ToList();
-                if (folders.Count > MostListed) notes.Add("Only the first " + MostListed + " folders are listed of " + place.Root);
-                foreach (var folder in folders.Take(MostListed))
+                if (!Directory.Exists(place.Root))
+                {
+                    if (place.IsChosen && records.Any(record => TeamWorktrees.IsUnderRoot(record.Path, place.Root))) notes.Add("The folder is not there: " + place.Root);
+                    continue;
+                }
+                var found = new List<string>();
+                foreach (var folder in Directory.EnumerateDirectories(place.Root))
+                {
+                    stop.ThrowIfCancellationRequested();
+                    if (IsListed(WorktreeRecord.Full(folder), place, saved)) found.Add(folder);
+                    if (found.Count > MostListed) break;
+                }
+                if (found.Count > MostListed) notes.Add("Only the first " + MostListed + " folders are listed of " + place.Root);
+                foreach (var folder in found.Take(MostListed))
                 {
                     stop.ThrowIfCancellationRequested();
                     var path = WorktreeRecord.Full(folder);
                     listed.Add(path);
-                    entries.Add(Entry(path, location, [.. saved[path]], dataDirectory, tempDirectory));
+                    entries.Add(Entry(path, location, [.. saved[path]], dataDirectory, folders));
                 }
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { notes.Add("Not read: " + place.Root); }
@@ -288,20 +307,20 @@ public static class WorktreeInventory
             stop.ThrowIfCancellationRequested();
             var name = Path.GetFileName(record.Source);
             // A path outside the roots is anyone's to write in a file, and is not looked at.
-            entries.Add(PlaceOf(record.Path, dataDirectory, tempDirectory) is not { } own ? new(record.Path, WorktreeLocation.Unverified, name, record, "The record names a folder outside SicTerm's worktrees folders.")
+            entries.Add(PlaceOf(record.Path, dataDirectory, folders) is not { } own ? new(record.Path, WorktreeLocation.Unverified, name, record, "The record names a folder outside SicTerm's worktrees folders.")
                 : own.Place.Linked(record.Path) ? new(record.Path, WorktreeLocation.Unverified, name, record, IsLinked)
                 : Directory.Exists(record.Path) ? new(record.Path, WorktreeLocation.Unverified, name, record, "The folder was not listed.")
                 : new(record.Path, WorktreeLocation.Missing, name, record));
         }
         if (refused is not null) notes.Add(refused);
-        if (more) notes.Add("Only " + mostRecords + " worktree records were read; a worktree shown without its record may have one that was not.");
-        if (unreadable > 0) notes.Add(unreadable == 1 ? "1 worktree record could not be read." : unreadable + " worktree records could not be read.");
+        if (more) notes.Add("Only " + mostRecords + " records of copies were read; a copy shown without its record may have one that was not.");
+        if (unreadable > 0) notes.Add(unreadable == 1 ? "1 record of a copy could not be read." : unreadable + " records of copies could not be read.");
         return new([.. entries.OrderByDescending(entry => entry.Record?.CreatedAt ?? entry.FolderMade ?? default).ThenBy(entry => entry.Path, LocalPaths.Comparer)], notes);
     }
 
-    private static WorktreeEntry Entry(string path, WorktreeLocation location, IReadOnlyList<WorktreeRecord> saved, string dataDirectory, string tempDirectory)
+    private static WorktreeEntry Entry(string path, WorktreeLocation location, IReadOnlyList<WorktreeRecord> saved, string dataDirectory, WorktreeFolders folders)
     {
-        var (found, problem) = Verify(path, dataDirectory, tempDirectory);
+        var (found, problem) = Verify(path, dataDirectory, folders);
         // Only said, never gone by: a folder's own time is no proof of when the worktree was made.
         DateTimeOffset? made = null;
         try { made = Directory.GetCreationTimeUtc(path); }
@@ -320,10 +339,10 @@ public static class WorktreeInventory
         TeamWorktrees.IsOpenIn(new(entry.Record?.Source ?? "", entry.Path, entry.Path, entry.Record?.Branch ?? "", entry.Record?.BaseCommit ?? ""), null, panes, known, follow: entry.IsVerified);
 
     /// <summary>The place whose root <paramref name="path"/> lies in, right in it; null for any other path, as for one that is no full path or is on a network.</summary>
-    internal static (TeamWorktrees.Place Place, WorktreeLocation Location)? PlaceOf(string path, string dataDirectory, string tempDirectory)
+    internal static (TeamWorktrees.Place Place, WorktreeLocation Location)? PlaceOf(string path, string dataDirectory, WorktreeFolders folders)
     {
         if (WindowsFolders.IsNetwork(path) || !Path.IsPathFullyQualified(path)) return null;
-        foreach (var own in Places(dataDirectory, tempDirectory))
+        foreach (var own in Places(dataDirectory, folders))
             if (Path.GetDirectoryName(path) is { } parent && TeamWorktrees.SamePath(parent, own.Place.Root)) return own;
         return null;
     }
@@ -347,9 +366,9 @@ public static class WorktreeInventory
     /// Shows by its files alone, with no git run, that a folder is a linked worktree: its <c>.git</c> file names a folder of git's on this PC,
     /// in a repository's <c>worktrees</c>, which names that very file again and belongs to that repository.
     /// </summary>
-    internal static (Verified? Found, string? Problem) Verify(string path, string dataDirectory, string tempDirectory) => Verify(path, PlaceOf(path, dataDirectory, tempDirectory)?.Place);
+    internal static (Verified? Found, string? Problem) Verify(string path, string dataDirectory, WorktreeFolders folders) => Verify(path, PlaceOf(path, dataDirectory, folders)?.Place);
 
-    /// <inheritdoc cref="Verify(string, string, string)"/>
+    /// <inheritdoc cref="Verify(string, string, WorktreeFolders)"/>
     /// <param name="place">The place the folder has to be right in; null for none, which shows nothing.</param>
     internal static (Verified? Found, string? Problem) Verify(string path, TeamWorktrees.Place? place)
     {
@@ -380,27 +399,27 @@ public static class WorktreeInventory
     /// Why an entry's folder may not be opened now, looked at anew; null when it may. File Explorer may open any plain folder in the roots; a shell,
     /// whose prompt may run git by itself, only a worktree that is shown to be one.
     /// </summary>
-    public static string? OpenProblem(string path, string dataDirectory, string tempDirectory, bool forShell) =>
-        forShell ? Verify(path, dataDirectory, tempDirectory).Problem : FolderProblem(path, PlaceOf(path, dataDirectory, tempDirectory)?.Place);
+    public static string? OpenProblem(string path, string dataDirectory, WorktreeFolders folders, bool forShell) =>
+        forShell ? Verify(path, dataDirectory, folders).Problem : FolderProblem(path, PlaceOf(path, dataDirectory, folders)?.Place);
 
     /// <summary>Asks git about one worktree of the list, for <see cref="Patience"/> each time, <see cref="Whole"/> in all, and no longer than <paramref name="stop"/> lets it.</summary>
     /// <exception cref="OperationCanceledException"><paramref name="stop"/> ended it.</exception>
-    public static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, string tempDirectory, CancellationToken stop = default) => Probe(entry, dataDirectory, tempDirectory, place => place, stop);
+    public static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders, CancellationToken stop = default) => Probe(entry, dataDirectory, folders, place => place, stop);
 
-    internal static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, string tempDirectory, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? whole = null) =>
-        Look(entry, dataDirectory, tempDirectory, with, stop, whole).Status;
+    internal static WorktreeStatus Probe(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? whole = null) =>
+        Look(entry, dataDirectory, folders, with, stop, whole).Status;
 
-    /// <summary>The same as <see cref="Probe(WorktreeEntry, string, string, CancellationToken)"/>, with what a removal goes by (<see cref="WorktreeCleanup.Offer"/>).</summary>
+    /// <summary>The same as <see cref="Probe(WorktreeEntry, string, WorktreeFolders, CancellationToken)"/>, with what a removal goes by (<see cref="WorktreeCleanup.Offer"/>).</summary>
     /// <exception cref="OperationCanceledException"><paramref name="stop"/> ended it.</exception>
-    public static WorktreeLook Look(WorktreeEntry entry, string dataDirectory, string tempDirectory, CancellationToken stop = default) => Look(entry, dataDirectory, tempDirectory, place => place, stop);
+    public static WorktreeLook Look(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders, CancellationToken stop = default) => Look(entry, dataDirectory, folders, place => place, stop);
 
     private static WorktreeLook Unknown(string? problem) => new(new WorktreeStatus(problem));
 
-    internal static WorktreeLook Look(WorktreeEntry entry, string dataDirectory, string tempDirectory, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? whole = null)
+    internal static WorktreeLook Look(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? whole = null)
     {
         if (!entry.IsVerified) return Unknown(entry.Note ?? "The folder is no longer there.");
         // The list may be older than what is there now.
-        var (found, problem) = Verify(entry.Path, dataDirectory, tempDirectory);
+        var (found, problem) = Verify(entry.Path, dataDirectory, folders);
         if (found is null) return Unknown(problem);
         if (entry.Record is { } record && !found.IsOf(record)) return Unknown(Replaced);
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -410,7 +429,7 @@ public static class WorktreeInventory
             Directory.CreateDirectory(TeamWorktrees.HooksDirectory(dataDirectory));
             var look = Ask(entry, found, with(found.Place with { ReadsOnly = true, SettingsFile = Path.Combine(found.CommonDir, "config"), Patience = Patience, Stop = limit.Token }));
             // What git said is of the worktree that was looked at first only if that one is still there.
-            var (still, _) = Verify(entry.Path, dataDirectory, tempDirectory);
+            var (still, _) = Verify(entry.Path, dataDirectory, folders);
             return still is not null && still.Mark == found.Mark && TeamWorktrees.SamePath(still.GitDir, found.GitDir) ? look : Unknown(Replaced);
         }
         catch (OperationCanceledException) when (!stop.IsCancellationRequested) { return Unknown(Late); }

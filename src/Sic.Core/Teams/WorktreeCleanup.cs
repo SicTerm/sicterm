@@ -83,12 +83,12 @@ public static class WorktreeCleanup
     /// <summary>Removes a worktree as the user asked, or keeps it and says why. A <see cref="WorktreeAction.Remove"/> that finds changes is never made a forced one. Its record goes with it.</summary>
     /// <param name="isOpen">Whether a pane is open in it now; asked before anything else and again right before git is run.</param>
     /// <param name="stop">Ends the checks. Once git removes the worktree nothing does.</param>
-    public static WorktreeCleanupResult Remove(WorktreeRemoval asked, string dataDirectory, string tempDirectory, Func<bool> isOpen, CancellationToken stop = default) =>
-        Remove(asked, dataDirectory, tempDirectory, isOpen, place => place, stop);
+    public static WorktreeCleanupResult Remove(WorktreeRemoval asked, string dataDirectory, WorktreeFolders folders, Func<bool> isOpen, CancellationToken stop = default) =>
+        Remove(asked, dataDirectory, folders, isOpen, place => place, stop);
 
-    internal static WorktreeCleanupResult Remove(WorktreeRemoval asked, string dataDirectory, string tempDirectory, Func<bool> isOpen, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? patience = null)
+    internal static WorktreeCleanupResult Remove(WorktreeRemoval asked, string dataDirectory, WorktreeFolders folders, Func<bool> isOpen, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop = default, TimeSpan? patience = null)
     {
-        try { return Checked(asked, dataDirectory, tempDirectory, isOpen, with, stop, patience); }
+        try { return Checked(asked, dataDirectory, folders, isOpen, with, stop, patience); }
         catch (OperationCanceledException) { return Kept("The checks were stopped."); }
         catch (TeamRefusal refusal) { return Kept(refusal.Message); }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return Kept("It could not be read."); }
@@ -96,7 +96,7 @@ public static class WorktreeCleanup
 
     private static WorktreeCleanupResult Kept(string why) => new(false, TeamWorktrees.KeptPrefix + why);
 
-    private static WorktreeCleanupResult Checked(WorktreeRemoval asked, string dataDirectory, string tempDirectory, Func<bool> isOpen, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop, TimeSpan? patience)
+    private static WorktreeCleanupResult Checked(WorktreeRemoval asked, string dataDirectory, WorktreeFolders folders, Func<bool> isOpen, Func<TeamWorktrees.Place, TeamWorktrees.Place> with, CancellationToken stop, TimeSpan? patience)
     {
         var entry = asked.Entry;
         if (asked.Action is not (WorktreeAction.Remove or WorktreeAction.ForceRemove) || entry.Record is not { } record) return Kept(NoRecord);
@@ -106,7 +106,7 @@ public static class WorktreeCleanup
         if (asked.Action == WorktreeAction.ForceRemove && !IsConfirmed(entry, asked.Typed)) return Kept("The name of its branch was not typed.");
         if (isOpen()) return Kept(Open);
         var records = new WorktreeRecords(dataDirectory);
-        var (found, unfit) = WorktreeInventory.Verify(entry.Path, dataDirectory, tempDirectory);
+        var (found, unfit) = WorktreeInventory.Verify(entry.Path, dataDirectory, folders);
         if (found is null) return Kept(unfit ?? Another);
         if (!found.IsOf(record)) return Kept(Another);
 
@@ -123,7 +123,7 @@ public static class WorktreeCleanup
         var place = with(found.Place with { CommonDir = commonDir, ReadsOnly = true, SettingsFile = Path.Combine(commonDir, "config"), Patience = WorktreeInventory.Patience, Stop = stop });
         if (From() is not { } from) return Kept("No other checkout of its repository was found to remove it from.");
         // Its files, commits, branch and all: another count, or another file of the same count, is not what the user agreed to.
-        var now = WorktreeInventory.Look(entry, dataDirectory, tempDirectory, with, stop);
+        var now = WorktreeInventory.Look(entry, dataDirectory, folders, with, stop);
         if (now != asked.Look) return Kept(now.Status.Problem ?? Changed);
         if (isOpen()) return Kept(Open);
         // The panes may have been long in answering. What a look at the files alone would not show comes first.
@@ -144,7 +144,7 @@ public static class WorktreeCleanup
         string? Drift()
         {
             if (records.Find(record.Id) != record) return RecordChanged;
-            var (still, why) = WorktreeInventory.Verify(entry.Path, dataDirectory, tempDirectory);
+            var (still, why) = WorktreeInventory.Verify(entry.Path, dataDirectory, folders);
             return still is null ? why ?? Another : still.IsOf(record) ? null : Another;
         }
 
@@ -163,12 +163,12 @@ public static class WorktreeCleanup
     /// folder is there after all, or whose drive is not, keeps its record.
     /// </summary>
     /// <returns>Whether the record is gone, and the words for it.</returns>
-    public static (bool Forgotten, string Words) Forget(WorktreeEntry entry, string dataDirectory, string tempDirectory)
+    public static (bool Forgotten, string Words) Forget(WorktreeEntry entry, string dataDirectory, WorktreeFolders folders)
     {
         if (Offer(entry, null, open: false).Action != WorktreeAction.Forget || entry.Record is not { } record) return (false, "Kept record: the worktree is not missing.");
         try
         {
-            if (WorktreeInventory.PlaceOf(record.Path, dataDirectory, tempDirectory) is not { } own || WindowsFolders.IsNetwork(record.Path) || own.Place.Linked(record.Path))
+            if (WorktreeInventory.PlaceOf(record.Path, dataDirectory, folders) is not { } own || WindowsFolders.IsNetwork(record.Path) || own.Place.Linked(record.Path))
                 return (false, "Kept record: its folder is outside SicTerm's worktrees folders, or behind a link.");
             if (!IsGone(record.Path)) return (false, "Kept record: the worktree's folder is there, or could not be looked for.");
             var records = new WorktreeRecords(dataDirectory);
